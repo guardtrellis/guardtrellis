@@ -476,12 +476,18 @@ class InvisibleScanner:
         self.action = action
 
     def scan(self, text: str, *, stage: Stage) -> Check:
+        # Classify each distinct character once; most text has none to flag.
+        flagged = {
+            char
+            for char in set(text)
+            if char not in "\t\r\n" and unicodedata.category(char) in ("Cc", "Cf")
+        }
         findings = (
             Finding("invisible_control", index, index + 1)
             for index, char in enumerate(text)
-            if char not in "\t\r\n" and unicodedata.category(char) in ("Cc", "Cf")
+            if char in flagged
         )
-        return _decision(findings, self.action, "")
+        return _decision(findings if flagged else (), self.action, "")
 
 
 class LiteralScanner:

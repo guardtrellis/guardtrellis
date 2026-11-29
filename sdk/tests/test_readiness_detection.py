@@ -7,14 +7,24 @@ defaults, or a benign input started to block.
 
 from __future__ import annotations
 
+import base64
+import os
 import random
 import string
 import time
+import tomllib
+from pathlib import Path
 
 import pytest
-from _secret_corpus import benign_cases, evasion_cases, pii_cases, secret_cases
+from _secret_corpus import (
+    benign_cases,
+    evasion_cases,
+    pii_cases,
+    regression_cases,
+    secret_cases,
+)
 
-from guardtrellis import Action, Guard, PIIScanner, SecretScanner, Stage
+from guardtrellis import Action, Guard, InvisibleScanner, PIIScanner, SecretScanner, Stage
 from guardtrellis._pii_checksums import _D, _P, card_ok, iban_ok, luhn_ok
 from guardtrellis._secret_formats import WEAK_CODES
 
@@ -93,11 +103,23 @@ def test_disguised_secrets_redact_in_original_offsets(case):
     assert case.secret not in text
 
 
-def test_normalisation_can_be_disabled_for_exact_legacy_behaviour():
+def test_normalisation_can_be_disabled():
     zero_width = next(c for c in evasion_cases() if c.id == "zero_width_github")
     assert SecretScanner(normalize=False).scan(zero_width.text, stage=Stage.INPUT).action == (
         Action.ALLOW
     )
+
+
+# --- Regressions: shapes 0.2.1 already caught --------------------------------
+
+
+@pytest.mark.parametrize("profile", ["default", "legacy-0.2"])
+@pytest.mark.parametrize("case", regression_cases(), ids=lambda c: c.id)
+def test_shapes_021_caught_are_still_caught_by_both_profiles(case, profile):
+    scanner = SecretScanner(action=Action.REDACT, profile=profile)
+    result = Guard(input_scanners=[scanner]).scan(case.text)
+    assert result.action == Action.REDACT, case.id
+    assert case.secret not in result.require_text()
 
 
 # --- PII ---------------------------------------------------------------------
@@ -127,15 +149,70 @@ def test_benign_hard_negatives_pass_every_profile(text):
     assert PIIScanner(formats=ALL_PII).scan(text, stage=Stage.INPUT).action == Action.ALLOW
 
 
-def test_large_benign_lockfile_does_not_error_in_the_default_profile():
-    rng = random.Random(7)
-    lines = [
-        f'hash = "sha256:{"".join(rng.choice("0123456789abcdef") for _ in range(64))}"'
-        for _ in range(6000)
-    ]
-    text = "\n".join(lines)  # about 450,000 characters
+def _lockfiles(rng: random.Random, packages: int) -> str:
+    """Realistic lockfile entries: every hash shape the common ecosystems write."""
+
+    def hexdigits(n: int) -> str:
+        return "".join(rng.choice("0123456789abcdef") for _ in range(n))
+
+    def b64(n: int) -> str:
+        return base64.b64encode(bytes(rng.randrange(256) for _ in range(n))).decode()
+
+    def name() -> str:
+        return "".join(rng.choice(string.ascii_lowercase + "-") for _ in range(10)).strip("-")
+
+    entries = []
+    for index in range(packages):
+        pkg, version = name() or "pkg", f"{rng.randrange(9)}.{rng.randrange(30)}.{index % 50}"
+        entries.extend(
+            [
+                # uv.lock / poetry.lock
+                f'[[package]]\nname = "{pkg}"\nversion = "{version}"\n'
+                f'sdist = {{ url = "https://files.pythonhosted.org/packages/{hexdigits(2)}/'
+                f'{hexdigits(2)}/{hexdigits(60)}/{pkg}-{version}.tar.gz", '
+                f'hash = "sha256:{hexdigits(64)}", size = {rng.randrange(10**6)} }}',
+                # package-lock.json / pnpm-lock.yaml
+                f'"node_modules/{pkg}": {{ "version": "{version}", "resolved": '
+                f'"https://registry.npmjs.org/{pkg}/-/{pkg}-{version}.tgz", '
+                f'"integrity": "sha512-{b64(64)}" }}',
+                f"  /{pkg}@{version}:\n    resolution: {{integrity: sha512-{b64(64)}}}",
+                # yarn.lock
+                f'"{pkg}@^{version}":\n  resolved "https://registry.yarnpkg.com/{pkg}/-/'
+                f'{pkg}-{version}.tgz#{hexdigits(40)}"\n  integrity sha1-{b64(20)}',
+                # go.sum
+                f"github.com/{pkg}/{pkg} v{version} h1:{b64(32)}",
+                f"github.com/{pkg}/{pkg} v{version}/go.mod h1:{b64(32)}",
+                # Cargo.lock
+                f'[[package]]\nname = "{pkg}"\nchecksum = "{hexdigits(64)}"',
+            ]
+        )
+    return "\n".join(entries)
+
+
+def test_large_realistic_lockfiles_pass_the_default_guard_untouched():
+    text = _lockfiles(random.Random(7), 600)
     assert len(text) > 400_000
-    assert SecretScanner().scan(text, stage=Stage.INPUT).action == Action.ALLOW
+    guard = Guard(
+        input_scanners=[SecretScanner(), PIIScanner(), InvisibleScanner()], max_chars=len(text)
+    )
+    result = guard.scan(text)
+    assert result.action == Action.ALLOW, [f.code for f in result.findings][:5]
+    assert result.findings == ()
+
+
+def test_realistic_lockfiles_pass_every_opt_in_within_the_engine_chunk_limit():
+    text = _lockfiles(random.Random(8), 600)
+    limit = 100_000  # connection strings and Stripe keys refuse more (an engine constraint)
+    guard = Guard(
+        input_scanners=[
+            SecretScanner(action=Action.BLOCK, **ALL_SECRET_FLAGS),
+            PIIScanner(formats=ALL_PII),
+        ],
+        max_chars=limit,
+    )
+    for start in range(0, len(text), limit):
+        result = guard.scan(text[start : start + limit])
+        assert result.action == Action.ALLOW, [f.code for f in result.findings][:5]
 
 
 # --- Validator correctness (independent references) --------------------------
@@ -192,15 +269,64 @@ def test_card_validator_rejects_non_issuer_prefixes_and_repeats():
 
 
 # --- Cost ----------------------------------------------------------------------
+#
+# The WS1.4b budget (gates/thresholds.toml, [latency] scan_ms_per_100k) is checked by
+# test_strict_scan_budget, which takes the best of several runs. Shared CI runners can be
+# slow or noisy: set GT_SKIP_STRICT_TIMING=1 to skip that one test (the loose sanity
+# bound below still runs), or deselect it with -k "not strict_scan_budget".
+
+_THRESHOLDS = Path(__file__).resolve().parents[2] / "gates" / "thresholds.toml"
+_DEFAULT_SCAN_MS_PER_100K = 60.0
 
 
-def test_default_scan_of_100k_characters_stays_within_budget():
+def _scan_budget_ms() -> float:
+    if not _THRESHOLDS.exists():  # an SDK-only checkout, such as the sdist
+        return _DEFAULT_SCAN_MS_PER_100K
+    with _THRESHOLDS.open("rb") as handle:
+        return float(tomllib.load(handle)["latency"]["scan_ms_per_100k"])
+
+
+def _cost_text() -> str:
     rng = random.Random(5)
-    text = "".join(rng.choice(string.ascii_letters + " \n.,=:_-/+") for _ in range(100_000))
-    scanner = SecretScanner(**ALL_SECRET_FLAGS)
-    scanner.scan(text, stage=Stage.INPUT)
-    started = time.perf_counter()
-    for _ in range(5):
-        scanner.scan(text, stage=Stage.INPUT)
-    # Generous for shared CI runners on every OS; local runs are far below this.
-    assert (time.perf_counter() - started) / 5 < 0.5
+    alphabet = (
+        string.ascii_letters + string.digits + " \n.,=:_-/+\"'(){}"
+        "\u00e9\u00df\u00f8\u00f1\u4e2d\u6587\u5b57\u65e5\u672c\u8a9e"
+        "\u03a9\u03c0\u20ac\u2014\u201c\u201d"
+    )
+    text = "".join(rng.choice(alphabet) for _ in range(100_000))
+    assert not text.isascii()
+    return text
+
+
+def _full_guard() -> Guard:
+    return Guard(
+        input_scanners=[
+            SecretScanner(action=Action.BLOCK, **ALL_SECRET_FLAGS),
+            PIIScanner(formats=ALL_PII),
+            InvisibleScanner(),
+        ]
+    )
+
+
+def _best_scan_ms(guard: Guard, text: str, runs: int = 7) -> float:
+    guard.scan(text)
+    best = float("inf")
+    for _ in range(runs):
+        started = time.perf_counter()
+        guard.scan(text)
+        best = min(best, time.perf_counter() - started)
+    return best * 1000
+
+
+def test_scan_of_100k_non_ascii_characters_stays_far_from_pathological():
+    assert _best_scan_ms(_full_guard(), _cost_text(), runs=3) < 500
+
+
+@pytest.mark.skipif(
+    os.environ.get("GT_SKIP_STRICT_TIMING") == "1",
+    reason="GT_SKIP_STRICT_TIMING=1: strict timing skipped on a slow or shared runner",
+)
+def test_strict_scan_budget():
+    budget = _scan_budget_ms()
+    elapsed = _best_scan_ms(_full_guard(), _cost_text())
+    assert elapsed <= budget, f"{elapsed:.1f} ms for 100,000 characters (budget {budget} ms)"

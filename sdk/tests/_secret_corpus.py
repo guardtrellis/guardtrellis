@@ -19,6 +19,10 @@ AN = string.ascii_letters + string.digits
 UP = string.ascii_uppercase + string.digits
 HEX = "0123456789abcdef"
 URL = AN + "-_"
+BACKSLASH = chr(0x5C)
+ZERO_WIDTH_SPACE = chr(0x200B)
+SOFT_HYPHEN = chr(0x00AD)
+BYTE_ORDER_MARK = chr(0xFEFF)
 
 
 @dataclass(frozen=True)
@@ -123,23 +127,37 @@ def secret_cases() -> list[Case]:
 
 
 def evasion_cases() -> list[Case]:
-    """Covered formats disguised the ways an agent transcript or file can carry them."""
+    """Covered formats disguised the ways an agent transcript or file can carry them.
+
+    Only shapes that 0.2.1 missed count as disguises; see regression_cases() for the
+    shapes it already handled.
+    """
     rng = _rng()
     token = "ghp_" + "".join(rng.choice(AN) for _ in range(36))
     openai = "sk-proj-" + "".join(rng.choice(AN) for _ in range(60))
-    escaped = json.dumps({"t": token}).replace("_", "\\u005f")
+    escaped = json.dumps({"t": token}).replace("_", BACKSLASH + "u005f")
     encoded = base64.b64encode(f"export GITHUB_TOKEN={token}".encode()).decode()
-    zero_width = token[:20] + "​" + token[20:]
+    zero_width = token[:20] + ZERO_WIDTH_SPACE + token[20:]
     fullwidth = "".join(chr(ord(c) + 0xFEE0) if c.isalnum() else c for c in token[:4]) + token[4:]
-    soft_hyphen = openai[:12] + "­" + openai[12:]
-    bom = "﻿" + token
+    soft_hyphen = openai[:12] + SOFT_HYPHEN + openai[12:]
     return [
         Case("json_escaped_github", escaped, escaped[7:-2], "default"),
         Case("base64_github", f"payload: {encoded}", encoded, "default"),
         Case("zero_width_github", f"token {zero_width} end", zero_width, "default"),
         Case("fullwidth_github", f"token {fullwidth} end", fullwidth, "default"),
         Case("soft_hyphen_openai", f"key {soft_hyphen} end", soft_hyphen, "default"),
-        Case("bom_prefixed_github", bom, token, "default"),
+    ]
+
+
+def regression_cases() -> list[Case]:
+    """Shapes 0.2.1 already caught (a leading byte-order mark, CRLF line ends).
+
+    Not disguises: they stay here so neither profile ever regresses on them.
+    """
+    rng = _rng()
+    token = "ghp_" + "".join(rng.choice(AN) for _ in range(36))
+    return [
+        Case("bom_prefixed_github", BYTE_ORDER_MARK + token, token, "default"),
         Case("crlf_github", f"line one\r\nGITHUB_TOKEN={token}\r\nline three", token, "default"),
     ]
 

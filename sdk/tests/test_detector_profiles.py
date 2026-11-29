@@ -70,9 +70,7 @@ _LEGACY_FORMAT_IDS = {
 @pytest.mark.parametrize("case", evasion_cases(), ids=lambda c: c.id)
 def test_legacy_secret_profile_does_not_normalise_or_decode(case):
     legacy = SecretScanner(profile="legacy-0.2").scan(case.text, stage=Stage.INPUT)
-    # 0.2.1 already saw through a leading byte-order mark and CRLF line ends.
-    expected = Action.BLOCK if case.id in ("bom_prefixed_github", "crlf_github") else Action.ALLOW
-    assert legacy.action == expected
+    assert legacy.action == Action.ALLOW
 
 
 def test_legacy_pii_profile_keeps_the_021_defaults():
