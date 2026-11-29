@@ -22,10 +22,12 @@ from typing import Any
 __all__ = [
     "ACTIONS",
     "DEFAULT_POLICY",
+    "DEGRADE",
     "EVENT_KINDS",
     "FINDING_CLASSES",
     "HostEvent",
     "Policy",
+    "SEVERITY",
     "host_event",
     "host_events",
     "load_table",
@@ -57,6 +59,8 @@ def load_table() -> Mapping[str, Any]:
 
 
 ACTIONS: tuple[str, ...] = load_table()["actions"]
+SEVERITY: Mapping[str, int] = load_table()["severity"]
+DEGRADE: Mapping[str, tuple[str, ...]] = load_table()["degrade"]
 FINDING_CLASSES: frozenset[str] = frozenset(load_table()["finding_classes"])
 EVENT_KINDS: frozenset[str] = frozenset(load_table()["event_kinds"])
 

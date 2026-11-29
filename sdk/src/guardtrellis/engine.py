@@ -64,15 +64,23 @@ OVERLAP_CHARS = 16_400
 # The most characters one call reads; the rest is reported as coverage_partial.
 MAX_SCAN_CHARS = 1_000_000
 
-_SEVERITY = tuple(DecisionAction)
-_STAGES = {
-    "prompt": Stage.INPUT,
-    "file_read_pre": Stage.INPUT,
-    "file_read_content": Stage.RETRIEVAL,
-    "tool_args": Stage.TOOL,
-    "tool_output": Stage.TOOL,
-    "tool_error": Stage.TOOL,
-}
+
+def _severity(action: str) -> int:
+    """The decision table's severity: the most severe action wins."""
+    return policies.SEVERITY[action]
+
+
+def _stage(kind: str) -> Stage:
+    """The Stage label for a scanner call on an event kind. The table's event kinds name
+    where text is going (``tool_*``, ``file_*``, otherwise toward the model); scanners do
+    not depend on the stage, so an event kind added to the table still gets one."""
+    if kind.startswith("tool_"):
+        return Stage.TOOL
+    if kind.startswith("file_"):
+        return Stage.RETRIEVAL
+    return Stage.INPUT
+
+
 _PLACEHOLDERS = (("secret", "[SECRET]"), ("secret_weak", "[SECRET]"), ("pii", "[PII]"))
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 SCANNER_ERROR = "scanner_error"
@@ -87,7 +95,7 @@ _ENGINE_CLASSES = {SCANNER_ERROR: "scan_error", COVERAGE_PARTIAL: "coverage_part
 def _fit(wanted: str, can: frozenset[str]) -> DecisionAction:
     """Step 4 of decision-table.md: the first of the wanted action and its fallbacks the
     host event can take; log when none of them is possible (every host event can log)."""
-    for action in (wanted, *policies.load_table()["degrade"][wanted]):
+    for action in (wanted, *policies.DEGRADE[wanted]):
         if action in can:
             return DecisionAction(action)
     return DecisionAction.LOG
@@ -126,7 +134,7 @@ def resolve_action(
     rules = policies.policy(policy)
     kind, can, _ = _event(host, event, kind)
     chosen = [_fit(rules.wanted(kind, cls), can) for cls in classes]
-    return max(chosen, key=_SEVERITY.index, default=DecisionAction.ALLOW)
+    return max(chosen, key=_severity, default=DecisionAction.ALLOW)
 
 
 # --- Normalisation ----------------------------------------------------------------------
@@ -295,21 +303,33 @@ class Detector:
     normalized: bool = True
 
 
+def _family(prefix: str) -> frozenset[str]:
+    """The classes the catalogue gives codes starting with ``prefix``, and the class it
+    falls back to for a code of that family it does not list."""
+    catalogue, finding_class = _catalogue()
+    listed = {cls for code, cls in catalogue.items() if code.startswith(prefix)}
+    return frozenset(listed | {finding_class(f"{prefix}unlisted")})
+
+
 def default_detectors() -> tuple[Detector, ...]:
     """The built-in detectors behind every hook policy, with the URI and Stripe opt-ins on.
 
-    Each scanner runs in BLOCK mode so it only reports; the engine decides and masks.
+    Each scanner runs in BLOCK mode so it only reports; the engine decides and masks. Their
+    classes come from the detector catalogue, so a detector is skipped only when every
+    class its codes can have is allowed.
     """
+    secrets, pii = _family("secret_"), _family("pii_")
+    invisible = frozenset({_catalogue()[1]("invisible_control")})
     return (
         Detector(
             "secrets",
-            frozenset({"secret", "secret_weak"}),
+            secrets,
             lambda: SecretScanner(action=Action.BLOCK, connection_strings=True, stripe_keys=True),
         ),
-        Detector("pii", frozenset({"pii"}), lambda: PIIScanner(action=Action.BLOCK)),
+        Detector("pii", pii, lambda: PIIScanner(action=Action.BLOCK)),
         Detector(
             "invisible",
-            frozenset({"invisible"}),
+            invisible,
             lambda: InvisibleScanner(action=Action.BLOCK),
             normalized=False,
         ),
@@ -709,7 +729,7 @@ def _decide(
         _find(
             text,
             selected,
-            stage=_STAGES[kind],
+            stage=_stage(kind),
             chunk_chars=chunk_chars,
             overlap_chars=overlap_chars,
             scan_chars=scan_chars,
@@ -743,9 +763,9 @@ def _decide(
             classes.append("over_cap")
             wanted_actions.append(over_cap)
 
-    final = max((_fit(w, can) for w in wanted_actions), key=_SEVERITY.index, default=None)
+    final = max((_fit(w, can) for w in wanted_actions), key=_severity, default=None)
     final = final or DecisionAction.ALLOW
-    wanted_max = max((DecisionAction(w) for w in wanted_actions), key=_SEVERITY.index, default=None)
+    wanted_max = max((DecisionAction(w) for w in wanted_actions), key=_severity, default=None)
     wanted_max = wanted_max or DecisionAction.ALLOW
 
     masked: str | None = None

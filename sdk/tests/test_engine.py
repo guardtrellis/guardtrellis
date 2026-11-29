@@ -565,3 +565,68 @@ def test_nothing_that_carries_scanned_text_prints_it():
         shown.append(str(error.value))
     for item in shown:
         assert secret not in item and secret[6:] not in item and fullwidth(secret) not in item
+
+
+def test_severity_comes_from_the_table(monkeypatch):
+    table = policies.load_table()
+    assert {action: action.severity for action in DecisionAction} == dict(table["severity"])
+    assert policies.SEVERITY == dict(table["severity"])
+    # Reorder the table's severities: the engine must follow them, not the enum's order.
+    flipped = {**dict(table["severity"]), "warn": 9}
+    monkeypatch.setattr(policies, "SEVERITY", flipped)
+    assert (
+        resolve_action(policy="agent-default", kind="prompt", classes=["secret", "pii"]) == "warn"
+    )
+
+
+def test_every_event_kind_gets_a_stage_including_new_ones():
+    for kind in (*policies.EVENT_KINDS, "model_response", "file_write"):
+        assert isinstance(engine._stage(kind), Stage)
+    assert engine._stage("prompt") == Stage.INPUT
+    assert engine._stage("tool_output") == Stage.TOOL
+
+
+def test_detector_classes_come_from_the_catalogue():
+    catalogue, finding_class = engine._catalogue()
+    secret_family = {cls for code, cls in catalogue.items() if code.startswith("secret_")}
+    pii_family = {cls for code, cls in catalogue.items() if code.startswith("pii_")}
+    by_name = {item.name: item.classes for item in engine.default_detectors()}
+    for name, classes in by_name.items():
+        if name == "pii":
+            assert classes == frozenset(pii_family | {finding_class("pii_x")})
+        elif name == "invisible":
+            assert classes == frozenset({catalogue["invisible_control"]})
+        else:
+            assert classes == frozenset(secret_family | {finding_class("secret_x")})
+
+
+def sample_corpus() -> str:
+    alphabet = string.ascii_letters + string.digits
+    stripe = "sk_live_" + "".join(random.choice(alphabet) for _ in range(24))
+    return "\n".join(
+        [
+            token(),
+            "github_pat_" + "".join(random.choice(alphabet + "_") for _ in range(82)),
+            "AKIA" + "".join(random.choice(string.ascii_uppercase) for _ in range(16)),
+            pem(lines=3),
+            "postgresql://app:" + token() + "@db.example.invalid/x",
+            "mongodb+srv://app:pw" + token()[4:] + "@cluster.example.invalid/x",
+            stripe,
+            "dev@example.org +12025550123 123-45-6789",
+            "a​b‮c\x00",
+        ]
+    )
+
+
+def test_every_code_a_detector_emits_falls_in_its_declared_classes():
+    _, finding_class = engine._catalogue()
+    text = sample_corpus()
+    seen = set()
+    for detector in engine.default_detectors():
+        check = detector.scanner().scan(text, stage=Stage.INPUT)
+        assert check.action != Action.ERROR, detector.name
+        for item in check.findings:
+            seen.add(item.code)
+            assert finding_class(item.code) in detector.classes, (detector.name, item.code)
+    assert {"secret_github_classic", "secret_postgresql_uri", "pii_email"} <= seen
+    assert "invisible_control" in seen and "secret_stripe_secret_live" in seen
