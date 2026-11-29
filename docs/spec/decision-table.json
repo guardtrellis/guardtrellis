@@ -1,0 +1,94 @@
+{
+  "version": 1,
+  "doc": "docs/spec/decision-table.md",
+  "actions": ["allow", "log", "warn", "redact", "block"],
+  "severity": { "allow": 0, "log": 1, "warn": 2, "redact": 3, "block": 4 },
+  "degrade": {
+    "block": ["warn", "log"],
+    "redact": ["block", "warn", "log"],
+    "warn": ["log"],
+    "log": [],
+    "allow": []
+  },
+  "finding_classes": {
+    "secret": "A credential in a known, high-confidence format: vendor-prefixed tokens, private keys, connection strings with passwords",
+    "secret_weak": "A credential-shaped value with weaker evidence: JWTs, Google API keys, keyword-anchored assignments, context-free formats",
+    "pii": "Personal data: e-mail, phone, card, IBAN, national IDs",
+    "invisible": "Invisible or bidirectional control characters that can hide instructions",
+    "sensitive_path": "A path that names a secret store (.env, private keys, cloud credential files), judged before the content is read",
+    "coverage_partial": "The scan could not finish every pass (for example the encoded-content budget ran out); something may have been missed",
+    "over_cap": "More findings than the reporting cap; the capped findings are real, the rest were not listed",
+    "scan_error": "The SDK could not scan: bad event, internal error, unsupported protocol"
+  },
+  "event_kinds": {
+    "prompt": "Text the user is about to send to the model",
+    "file_read_pre": "A file read about to happen, with the path but not the content",
+    "file_read_content": "A file read about to happen, with the content in hand",
+    "tool_args": "Arguments of a tool call about to run (shell command, MCP arguments, fetch URL)",
+    "tool_output": "Output of a tool that already ran, before the model sees it",
+    "tool_error": "Error text of a tool that failed, before the model sees it"
+  },
+  "policies": {
+    "agent-default": {
+      "prompt":            { "secret": "block", "secret_weak": "warn",   "pii": "warn",  "invisible": "warn",   "coverage_partial": "warn", "over_cap": "block",  "scan_error": "block" },
+      "file_read_pre":     { "sensitive_path": "block", "scan_error": "block" },
+      "file_read_content": { "secret": "block", "secret_weak": "warn",   "pii": "allow", "invisible": "warn",   "coverage_partial": "warn", "over_cap": "block",  "scan_error": "block" },
+      "tool_args":         { "secret": "block", "secret_weak": "warn",   "pii": "allow", "invisible": "block",  "coverage_partial": "warn", "over_cap": "block",  "scan_error": "block" },
+      "tool_output":       { "secret": "redact", "secret_weak": "redact", "pii": "allow", "invisible": "redact", "coverage_partial": "warn", "over_cap": "redact", "scan_error": "block" },
+      "tool_error":        { "secret": "redact", "secret_weak": "redact", "pii": "allow", "invisible": "redact", "coverage_partial": "warn", "over_cap": "redact", "scan_error": "block" }
+    },
+    "secrets": {
+      "prompt":            { "secret": "block", "secret_weak": "warn",   "pii": "allow", "invisible": "allow",  "coverage_partial": "warn", "over_cap": "block",  "scan_error": "block" },
+      "file_read_pre":     { "sensitive_path": "block", "scan_error": "block" },
+      "file_read_content": { "secret": "block", "secret_weak": "warn",   "pii": "allow", "invisible": "allow",  "coverage_partial": "warn", "over_cap": "block",  "scan_error": "block" },
+      "tool_args":         { "secret": "block", "secret_weak": "warn",   "pii": "allow", "invisible": "allow",  "coverage_partial": "warn", "over_cap": "block",  "scan_error": "block" },
+      "tool_output":       { "secret": "redact", "secret_weak": "redact", "pii": "allow", "invisible": "allow",  "coverage_partial": "warn", "over_cap": "redact", "scan_error": "block" },
+      "tool_error":        { "secret": "redact", "secret_weak": "redact", "pii": "allow", "invisible": "allow",  "coverage_partial": "warn", "over_cap": "redact", "scan_error": "block" }
+    },
+    "privacy": {
+      "prompt":            { "secret": "block", "secret_weak": "warn",   "pii": "warn",   "invisible": "warn",   "coverage_partial": "warn", "over_cap": "block",  "scan_error": "block" },
+      "file_read_pre":     { "sensitive_path": "block", "scan_error": "block" },
+      "file_read_content": { "secret": "block", "secret_weak": "warn",   "pii": "block",  "invisible": "warn",   "coverage_partial": "warn", "over_cap": "block",  "scan_error": "block" },
+      "tool_args":         { "secret": "block", "secret_weak": "warn",   "pii": "block",  "invisible": "block",  "coverage_partial": "warn", "over_cap": "block",  "scan_error": "block" },
+      "tool_output":       { "secret": "redact", "secret_weak": "redact", "pii": "redact", "invisible": "redact", "coverage_partial": "warn", "over_cap": "redact", "scan_error": "block" },
+      "tool_error":        { "secret": "redact", "secret_weak": "redact", "pii": "redact", "invisible": "redact", "coverage_partial": "warn", "over_cap": "redact", "scan_error": "block" }
+    },
+    "audit": {
+      "prompt":            { "secret": "warn", "secret_weak": "warn", "pii": "warn", "invisible": "warn", "coverage_partial": "warn", "over_cap": "warn", "scan_error": "warn" },
+      "file_read_pre":     { "sensitive_path": "warn", "scan_error": "warn" },
+      "file_read_content": { "secret": "warn", "secret_weak": "warn", "pii": "warn", "invisible": "warn", "coverage_partial": "warn", "over_cap": "warn", "scan_error": "warn" },
+      "tool_args":         { "secret": "warn", "secret_weak": "warn", "pii": "warn", "invisible": "warn", "coverage_partial": "warn", "over_cap": "warn", "scan_error": "warn" },
+      "tool_output":       { "secret": "warn", "secret_weak": "warn", "pii": "warn", "invisible": "warn", "coverage_partial": "warn", "over_cap": "warn", "scan_error": "warn" },
+      "tool_error":        { "secret": "warn", "secret_weak": "warn", "pii": "warn", "invisible": "warn", "coverage_partial": "warn", "over_cap": "warn", "scan_error": "warn" }
+    }
+  },
+  "host_events": {
+    "claude-code": {
+      "UserPromptSubmit":       { "kind": "prompt",        "can": ["block", "warn", "log", "allow"] },
+      "PreToolUse:Read":        { "kind": "file_read_pre", "can": ["block", "warn", "log", "allow"] },
+      "PreToolUse":             { "kind": "tool_args",     "can": ["block", "warn", "log", "allow"] },
+      "PostToolUse":            { "kind": "tool_output",   "can": ["redact", "block", "warn", "log", "allow"] },
+      "PostToolUseFailure":     { "kind": "tool_error",    "can": ["warn", "log", "allow"] }
+    },
+    "codex": {
+      "UserPromptSubmit":       { "kind": "prompt",        "can": ["block", "warn", "log", "allow"] },
+      "PreToolUse":             { "kind": "tool_args",     "can": ["block", "warn", "log", "allow"] },
+      "PostToolUse":            { "kind": "tool_output",   "can": ["block", "warn", "log", "allow"], "redact_via": "block_with_reason" }
+    },
+    "copilot": {
+      "userPromptSubmitted":    { "kind": "prompt",        "can": ["log", "allow"] },
+      "preToolUse":             { "kind": "tool_args",     "can": ["block", "log", "allow"] },
+      "postToolUse":            { "kind": "tool_output",   "can": ["redact", "block", "warn", "log", "allow"] }
+    },
+    "cursor": {
+      "beforeSubmitPrompt":     { "kind": "prompt",            "can": ["block", "log", "allow"] },
+      "beforeReadFile":         { "kind": "file_read_content", "can": ["block", "log", "allow"] },
+      "beforeTabFileRead":      { "kind": "file_read_content", "can": ["block", "log", "allow"] },
+      "beforeShellExecution":   { "kind": "tool_args",         "can": ["block", "warn", "log", "allow"] },
+      "beforeMCPExecution":     { "kind": "tool_args",         "can": ["block", "warn", "log", "allow"] },
+      "postToolUse:mcp":        { "kind": "tool_output",       "can": ["redact", "warn", "log", "allow"] },
+      "postToolUse":            { "kind": "tool_output",       "can": ["warn", "log", "allow"] },
+      "afterShellExecution":    { "kind": "tool_output",       "can": ["log", "allow"] }
+    }
+  }
+}

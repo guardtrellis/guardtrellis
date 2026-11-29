@@ -1,0 +1,26 @@
+{
+  "captured_from": {
+    "method": "docs-example",
+    "source": "https://learn.chatgpt.com/docs/hooks",
+    "host_version": null,
+    "os": null,
+    "captured_on": "2026-11-29"
+  },
+  "host": "codex",
+  "event": "PostToolUse",
+  "payload": {
+    "session_id": "sess-1",
+    "transcript_path": null,
+    "cwd": "/home/user/my-project",
+    "model": "gpt-5",
+    "turn_id": "turn-1",
+    "permission_mode": "default",
+    "hook_event_name": "PostToolUse",
+    "tool_name": "Bash",
+    "tool_use_id": "call-1",
+    "tool_input": {
+      "command": "ls -la"
+    },
+    "tool_response": "total 0"
+  }
+}

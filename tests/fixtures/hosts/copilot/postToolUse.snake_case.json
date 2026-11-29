@@ -1,0 +1,25 @@
+{
+  "captured_from": {
+    "method": "docs-example",
+    "source": "https://docs.github.com/en/copilot/reference/hooks-reference",
+    "host_version": null,
+    "os": null,
+    "captured_on": "2026-11-29"
+  },
+  "host": "copilot",
+  "event": "postToolUse",
+  "payload": {
+    "hook_event_name": "PostToolUse",
+    "session_id": "s-1",
+    "timestamp": "2026-11-29T07:00:00Z",
+    "cwd": "/home/user/my-project",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "ls"
+    },
+    "tool_result": {
+      "result_type": "success",
+      "text_result_for_llm": "README.md"
+    }
+  }
+}

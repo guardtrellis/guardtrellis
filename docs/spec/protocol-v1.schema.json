@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/guardtrellis/guardtrellis-platform/docs/spec/protocol-v1.schema.json",
+  "title": "GuardTrellis editor protocol v1",
+  "description": "One JSON request on stdin to `guardtrellis check --protocol 1`, one JSON response on stdout. Formalises the protocol the VS Code arm already speaks (runtime/policy.py at 0.2.1). Arms must tolerate finding codes they do not know.",
+  "$defs": {
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text",
+        "stage",
+        "profile",
+        "formattedPhones",
+        "connectionStrings",
+        "stripeKeys",
+        "literals"
+      ],
+      "properties": {
+        "text": {
+          "type": "string",
+          "maxLength": 100000,
+          "description": "The draft to check. Limit 100,000 characters and 400,000 UTF-8 bytes; WS1.2 lifts this with chunked scanning."
+        },
+        "stage": {
+          "enum": [
+            "input",
+            "output",
+            "retrieval",
+            "tool"
+          ]
+        },
+        "profile": {
+          "enum": [
+            "privacy",
+            "secrets",
+            "audit",
+            "json",
+            "tool"
+          ]
+        },
+        "formattedPhones": {
+          "type": "boolean"
+        },
+        "connectionStrings": {
+          "type": "boolean"
+        },
+        "stripeKeys": {
+          "type": "boolean"
+        },
+        "literals": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        },
+        "schema": {
+          "type": "object",
+          "description": "JSON Schema for the json and tool profiles."
+        },
+        "toolName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "allowedToolName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "start",
+        "end"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "description": "Static finding code. The set grows with each release; an arm shows an unknown code generically and never fails on it."
+        },
+        "start": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "UTF-16 code unit offset into the request text, as VS Code ranges use. 0 and 0 when the finding has no position."
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "sdkVersion",
+        "action",
+        "findings"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "sdkVersion": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([.-][0-9A-Za-z.]+)?$"
+        },
+        "action": {
+          "enum": [
+            "allow",
+            "warn",
+            "redact",
+            "block",
+            "error"
+          ]
+        },
+        "findings": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/finding"
+          }
+        },
+        "text": {
+          "type": "string",
+          "description": "The checked or masked text, present when the result is accepted."
+        }
+      }
+    }
+  }
+}
