@@ -1,6 +1,5 @@
-"""Pattern data and validators for secrets and PII. Scanners in scanners.py read from here.
+"""Pattern data and validators for secrets and PII. Scanners in scanners.py read from here."""
 
-Stub created by WS1.0b; implemented by WS1.1 Detection.
-"""
+from .profiles import DEFAULT, LEGACY, PROFILES, Profile
 
-__all__: list[str] = []
+__all__ = ["DEFAULT", "LEGACY", "PROFILES", "Profile"]

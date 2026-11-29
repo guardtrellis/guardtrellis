@@ -18,6 +18,13 @@ from ._secret_formats import (
     normalized_view,
 )
 from ._stripe_keys import StripeKeyLimitError, find_stripe_keys
+from .detectors.profiles import (
+    DEFAULT_PII_FORMATS,
+    LEGACY,
+    LEGACY_PII_FORMATS,
+    Profile,
+    check_profile,
+)
 from .guard import MAX_FINDINGS
 from .models import Action, Check, Edit, Finding, Stage
 
@@ -130,33 +137,44 @@ class PIIScanner:
             re.ASCII,
         ),
         "iban": re.compile(
-            r"(?<![A-Za-z0-9])[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?(?![A-Za-z0-9])",
+            r"(?<![A-Za-z0-9])[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?"
+            r"(?![A-Za-z0-9])",
             re.ASCII,
         ),
         "aadhaar": re.compile(
             r"(?<![\w+\-.])[2-9][0-9]{3}(?P<sep>[ \-]?)[0-9]{4}(?P=sep)[0-9]{4}(?![\w\-]|\.[0-9])",
             re.ASCII,
         ),
-        "pan": re.compile(r"(?<![A-Za-z0-9])[A-Z]{3}[PCHFATBLJG][A-Z][0-9]{4}[A-Z](?![A-Za-z0-9])", re.ASCII),
-        "in_mobile": re.compile(r"(?<![\w+\-.])[6-9][0-9]{4}[ \-]?[0-9]{5}(?![\w\-]|\.[0-9])", re.ASCII),
+        "pan": re.compile(
+            r"(?<![A-Za-z0-9])[A-Z]{3}[PCHFATBLJG][A-Z][0-9]{4}[A-Z](?![A-Za-z0-9])", re.ASCII
+        ),
+        "in_mobile": re.compile(
+            r"(?<![\w+\-.])[6-9][0-9]{4}[ \-]?[0-9]{5}(?![\w\-]|\.[0-9])", re.ASCII
+        ),
     }
     _validators = {"card": card_ok, "iban": iban_ok, "aadhaar": aadhaar_ok}
 
     def __init__(
         self,
         *,
-        formats: Sequence[str] = ("email", "phone", "ssn", "card", "iban"),
+        formats: Sequence[str] | None = None,
         action: Action = Action.REDACT,
         phone_mode: Literal["contiguous", "formatted"] = "contiguous",
+        profile: Profile = "default",
     ):
         _validate_action(action)
-        if not formats or any(name not in self._patterns for name in formats):
+        legacy = check_profile(profile) == LEGACY
+        if formats is None:
+            formats = LEGACY_PII_FORMATS if legacy else DEFAULT_PII_FORMATS
+        supported = LEGACY_PII_FORMATS if legacy else self._patterns
+        if not formats or any(name not in supported for name in formats):
             raise ValueError("Unsupported or empty PII format selection")
         if not isinstance(phone_mode, str) or phone_mode not in ("contiguous", "formatted"):
             raise ValueError("phone_mode must be contiguous or formatted")
         self._formats = tuple(dict.fromkeys(formats))
         self.action = action
         self._phone_mode = phone_mode
+        self.profile = profile
 
     def _find(self, text: str) -> Iterable[Finding]:
         for name in self._formats:
@@ -205,9 +223,13 @@ class SecretScanner:
         stripe_keys: bool = False,
         extended_uris: bool = False,
         credential_assignments: bool = False,
-        normalize: bool = True,
+        normalize: bool | None = None,
+        profile: Profile = "default",
     ):
         _validate_action(action)
+        legacy = check_profile(profile) == LEGACY
+        if normalize is None:
+            normalize = not legacy
         for flag_name, flag in (
             ("connection_strings", connection_strings),
             ("stripe_keys", stripe_keys),
@@ -217,6 +239,8 @@ class SecretScanner:
         ):
             if type(flag) is not bool:
                 raise ValueError(f"{flag_name} must be a boolean")
+        if legacy and (extended_uris or credential_assignments or normalize):
+            raise ValueError("The legacy-0.2 profile has only the 0.2.1 detectors")
         if (connection_strings or extended_uris) and action != Action.BLOCK:
             raise ValueError("Connection-string detection requires BLOCK")
         self.action = action
@@ -225,6 +249,21 @@ class SecretScanner:
         self._stripe_keys = stripe_keys
         self._assignments = credential_assignments
         self._normalize = normalize
+        self._legacy = legacy
+        self.profile = profile
+
+    def _legacy_find(self, text: str) -> Iterable[Finding]:
+        # The 0.2.1 detectors, unchanged: no prefixed formats, views or envelope bound.
+        for name, pattern in self._patterns.items():
+            for match in pattern.finditer(text):
+                yield Finding(f"secret_{name}", match.start(), match.end())
+        for match in self._pem.finditer(text):
+            footer = f"-----END {match.group(1)}-----"
+            end = text.find(footer, match.end())
+            # An incomplete envelope is conservatively covered through end of input.
+            yield Finding(
+                "secret_private_key", match.start(), len(text) if end < 0 else end + len(footer)
+            )
 
     def _direct(self, text: str) -> Iterable[Finding]:
         for name, pattern in self._patterns.items():
@@ -242,6 +281,9 @@ class SecretScanner:
             yield from find_assignments(text)
 
     def _find(self, text: str) -> Iterable[Finding]:
+        if self._legacy:
+            yield from self._legacy_find(text)
+            return
         seen: set[tuple[str, int | None, int | None]] = set()
 
         def fresh(finding: Finding) -> bool:

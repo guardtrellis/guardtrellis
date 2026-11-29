@@ -202,7 +202,10 @@ class Observation:
 class RecordingGuard(Guard):
     def __init__(self, observation):
         super().__init__(
-            tool_scanners=[SecretScanner(), PIIScanner(formats=["email", "phone"])],
+            tool_scanners=[
+                SecretScanner(profile="legacy-0.2"),
+                PIIScanner(formats=["email", "phone"], profile="legacy-0.2"),
+            ],
             max_chars=decoded_query.MAX_QUERY_CHARS,
         )
         self.observation = observation
@@ -219,7 +222,10 @@ def observe(case, profile):
         if profile == "raw_serialized":
             validator = ToolGuard(
                 {"contact": SCHEMA},
-                argument_scanners=[SecretScanner(), PIIScanner(formats=["email", "phone"])],
+                argument_scanners=[
+                    SecretScanner(profile="legacy-0.2"),
+                    PIIScanner(formats=["email", "phone"], profile="legacy-0.2"),
+                ],
                 max_chars=4096,
                 max_depth=2,
             )

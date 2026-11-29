@@ -44,7 +44,9 @@ def worker(mode):
     policy = Guard(
         input_scanners=[
             PIIScanner(
-                formats=["phone"], **({"phone_mode": "formatted"} if mode == "formatted" else {})
+                formats=["phone"],
+                profile="legacy-0.2",
+                **({"phone_mode": "formatted"} if mode == "formatted" else {}),
             )
         ]
     )

@@ -55,7 +55,8 @@ def test_every_secret_format_is_caught_by_its_profile(case):
 
 
 @pytest.mark.parametrize(
-    "case", [c for c in secret_cases() if c.profile in ("default", "stripe", "assignments")],
+    "case",
+    [c for c in secret_cases() if c.profile in ("default", "stripe", "assignments")],
     ids=lambda c: c.id,
 )
 def test_redaction_never_leaves_the_secret_behind(case):
@@ -158,10 +159,14 @@ def test_luhn_matches_a_reference_implementation():
     rng = random.Random(11)
     for _ in range(2000):
         digits = "".join(rng.choice(string.digits) for _ in range(rng.randint(12, 19)))
-        reference = sum(
-            int(c) if i % 2 == 0 else sum(divmod(int(c) * 2, 10))
-            for i, c in enumerate(reversed(digits))
-        ) % 10 == 0
+        reference = (
+            sum(
+                int(c) if i % 2 == 0 else sum(divmod(int(c) * 2, 10))
+                for i, c in enumerate(reversed(digits))
+            )
+            % 10
+            == 0
+        )
         assert luhn_ok(digits) is reference
 
 

@@ -54,13 +54,12 @@ PREFIXED = {
         _B + r"SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}" + _E, re.ASCII
     ),
     "twilio_api_key": re.compile(_B + r"SK[0-9a-fA-F]{32}" + _E, re.ASCII),
-    "telegram_bot_token": re.compile(
-        r"(?<![0-9])[0-9]{8,10}:AA[0-9A-Za-z_\-]{33}" + _E, re.ASCII
-    ),
+    "telegram_bot_token": re.compile(r"(?<![0-9])[0-9]{8,10}:AA[0-9A-Za-z_\-]{33}" + _E, re.ASCII),
     "digitalocean_token": re.compile(_B + r"do[opr]_v1_[a-f0-9]{64}" + _E, re.ASCII),
     "shopify_token": re.compile(_B + r"shp(?:at|ss|ca|pa)_[a-fA-F0-9]{32}" + _E, re.ASCII),
     "jwt": re.compile(
-        _B + r"eyJ[A-Za-z0-9_\-]{10,4000}\.eyJ[A-Za-z0-9_\-]{10,8000}\.[A-Za-z0-9_\-]{10,4000}"
+        _B
+        + r"eyJ[A-Za-z0-9_\-]{10,4000}\.eyJ[A-Za-z0-9_\-]{10,8000}\.[A-Za-z0-9_\-]{10,4000}"
         + _E,
         re.ASCII,
     ),

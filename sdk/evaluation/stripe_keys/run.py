@@ -305,9 +305,14 @@ def guard_for(profile):
 
     if profile not in contract.PROFILES:
         raise ValueError("Unknown fixed profile")
-    scanners = [SecretScanner(action=Action.REDACT if profile == "secret_redact" else Action.BLOCK)]
+    scanners = [
+        SecretScanner(
+            action=Action.REDACT if profile == "secret_redact" else Action.BLOCK,
+            profile="legacy-0.2",
+        )
+    ]
     if profile == "handoff":
-        scanners.append(PIIScanner())
+        scanners.append(PIIScanner(profile="legacy-0.2"))
     return Guard(retrieval_scanners=scanners, max_chars=contract.MAX_INPUT_CHARS)
 
 
@@ -338,9 +343,9 @@ def secret_for_mode(detector_mode, *, action=None):
 
     selected = Action.BLOCK if action is None else action
     if detector_mode == "default":
-        return SecretScanner(action=selected)
+        return SecretScanner(action=selected, profile="legacy-0.2")
     if detector_mode == "enabled":
-        return SecretScanner(action=selected, stripe_keys=True)
+        return SecretScanner(action=selected, stripe_keys=True, profile="legacy-0.2")
     raise ValueError("Unknown detector mode")
 
 
@@ -357,7 +362,7 @@ def guard_for_mode(profile, detector_mode):
         )
     ]
     if profile == "handoff":
-        scanners.append(PIIScanner())
+        scanners.append(PIIScanner(profile="legacy-0.2"))
     return Guard(retrieval_scanners=scanners, max_chars=contract.MAX_INPUT_CHARS)
 
 
@@ -799,10 +804,13 @@ def observe_control(case):
     scanners = []
     for name in case["scanners"]:
         if name == "pii_redact":
-            scanners.append(PIIScanner())
+            scanners.append(PIIScanner(profile="legacy-0.2"))
         elif name in ("secret_redact", "secret_block"):
             scanners.append(
-                SecretScanner(action=Action.REDACT if name == "secret_redact" else Action.BLOCK)
+                SecretScanner(
+                    action=Action.REDACT if name == "secret_redact" else Action.BLOCK,
+                    profile="legacy-0.2",
+                )
             )
         else:
             raise ValueError("Unknown fixed control scanner")
