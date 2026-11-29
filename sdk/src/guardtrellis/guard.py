@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import inspect
 import math
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import replace
 from functools import partial
 from typing import Protocol, TypeVar, cast
@@ -17,6 +18,46 @@ from .models import Action, Check, Finding, Result, RunResult, Stage, Trace, com
 T = TypeVar("T")
 _IDENTIFIER = re.compile(r"[a-zA-Z][a-zA-Z0-9_]{0,63}\Z")
 MAX_FINDINGS = 256
+# Past MAX_FINDINGS a scanner reports the first MAX_FINDINGS findings and then this
+# position-free marker: the listed findings are real, the rest were not listed.
+OVER_CAP = "over_cap"
+# The 0.2.1 behaviour past the cap: the listed findings are dropped and the result is ERROR.
+FINDING_LIMIT_EXCEEDED = "finding_limit_exceeded"
+_CAPPED_FINDINGS: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "guardtrellis_capped_findings", default=False
+)
+
+
+@contextlib.contextmanager
+def capped_findings(enabled: bool = True) -> Iterator[None]:
+    """Choose what a built-in scanner returns past MAX_FINDINGS, within this context.
+
+    Enabled: the first MAX_FINDINGS findings plus a position-free OVER_CAP marker, with
+    BLOCK for a redaction (unlisted findings cannot be masked) and WARN or BLOCK otherwise.
+    Disabled (the default for now): the 0.2.1 ERROR with FINDING_LIMIT_EXCEEDED. The engine
+    and protocol v1 scan with it enabled. The default flips once the frozen 0.2.1
+    evaluations that record the old behaviour are pinned to the legacy-0.2 profile.
+    """
+    if type(enabled) is not bool:
+        raise ValueError("enabled must be a boolean")
+    token = _CAPPED_FINDINGS.set(enabled)
+    try:
+        yield
+    finally:
+        _CAPPED_FINDINGS.reset(token)
+
+
+def capped_findings_enabled() -> bool:
+    return _CAPPED_FINDINGS.get()
+
+
+def _is_over_cap_marker(finding: object) -> bool:
+    return (
+        isinstance(finding, Finding)
+        and finding.code == OVER_CAP
+        and finding.start is None
+        and finding.end is None
+    )
 
 
 class Scanner(Protocol):
@@ -107,8 +148,15 @@ class _Pipeline:
         # Validate a custom scanner's entire response before changing state.
         if not isinstance(check, Check) or not isinstance(check.action, Action):
             raise ValueError("Invalid scanner decision")
-        if len(check.findings) > MAX_FINDINGS or len(check.edits) > MAX_FINDINGS:
+        capped = len(check.findings) == MAX_FINDINGS + 1 and _is_over_cap_marker(check.findings[-1])
+        if (
+            len(check.findings) > MAX_FINDINGS + (1 if capped else 0)
+            or len(check.edits) > MAX_FINDINGS
+        ):
             raise ValueError("Scanner result limit exceeded")
+        if capped and check.action == Action.REDACT:
+            # Unlisted findings cannot be masked, so a capped redaction would leak them.
+            raise ValueError("A capped result cannot redact")
         if check.action == Action.ALLOW and (check.findings or check.edits):
             raise ValueError("Allow cannot contain findings or edits")
         if check.action != Action.ALLOW and not check.findings:

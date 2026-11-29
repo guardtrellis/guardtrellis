@@ -10,7 +10,7 @@ from typing import Literal
 
 from ._connection_strings import ConnectionStringLimitError, find_connection_strings
 from ._stripe_keys import StripeKeyLimitError, find_stripe_keys
-from .guard import MAX_FINDINGS
+from .guard import FINDING_LIMIT_EXCEEDED, MAX_FINDINGS, OVER_CAP, capped_findings_enabled
 from .models import Action, Check, Edit, Finding, Stage
 
 
@@ -20,14 +20,23 @@ def _validate_action(action: Action) -> None:
 
 
 def _decision(findings: Iterable[Finding], action: Action, replacement: str) -> Check:
-    collected = []
+    collected: list[Finding] = []
+    over_cap = False
     for finding in findings:
+        if len(collected) == MAX_FINDINGS:
+            over_cap = True
+            break
         collected.append(finding)
-        if len(collected) > MAX_FINDINGS:
-            return Check(Action.ERROR, (Finding("finding_limit_exceeded"),))
+    if over_cap and not capped_findings_enabled():
+        return Check(Action.ERROR, (Finding(FINDING_LIMIT_EXCEEDED),))
     if not collected:
         return Check()
     ordered = tuple(sorted(collected, key=lambda item: (item.start or 0, item.end or 0, item.code)))
+    if over_cap:
+        # The first MAX_FINDINGS findings plus a marker. Unlisted findings cannot be
+        # masked, so a redaction past the cap blocks instead of leaking them.
+        capped = Action.WARN if action == Action.WARN else Action.BLOCK
+        return Check(capped, (*ordered, Finding(OVER_CAP)))
     edits: list[Edit] = []
     if action == Action.REDACT:
         for item in ordered:
