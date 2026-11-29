@@ -195,3 +195,40 @@ def test_a_word_glued_in_front_of_a_token_hides_it_as_in_021():
     # Token starts need a non-identifier character before them (a known miss).
     value = next(v for n, v, _ in REAL if n == "openai")
     assert SecretScanner().scan("EXAMPLE" + value, stage=Stage.INPUT).action == Action.ALLOW
+
+
+# --- Placeholders found by triaging the real-file corpus (review, item 5) ----------------
+
+
+def test_slack_documentation_webhook_placeholder_passes_but_decoration_does_not():
+    placeholder = "https://hooks.slack.com/services/T00000000/B00000000/" + "X" * 24
+    assert SecretScanner().scan(f'"url": "{placeholder}"', stage=Stage.INPUT).action == (
+        Action.ALLOW
+    )
+    fake_token = "https://hooks.slack.com/services/T00000000/B00000000/" + _r(10)
+    assert SecretScanner().scan(f"url: {fake_token}", stage=Stage.INPUT).action == Action.ALLOW
+    real_ids = f"https://hooks.slack.com/services/T{_r(8, AN.upper())}/B{_r(10, AN.upper())}/"
+    for token in ("X" * 24, "X" * 24 + "EXAMPLE"):
+        assert SecretScanner().scan(f"url: {real_ids}{token}", stage=Stage.INPUT).action == (
+            Action.BLOCK
+        )
+    real = next(v for n, v, _ in REAL if n == "slack_webhook")
+    assert SecretScanner().scan(f"url: {real}", stage=Stage.INPUT).action == Action.BLOCK
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'header=b"-----BEGIN OPENSSH PRIVATE KEY-----\\n",',
+        "MARKER = '-----BEGIN RSA PRIVATE KEY-----\\r\\n'",
+        'key_str = "-----BEGIN PRIVATE KEY-----\\n..."',
+    ],
+)
+def test_a_private_key_header_ending_a_literal_after_an_escaped_newline_is_a_marker(line):
+    assert SecretScanner().scan(line, stage=Stage.INPUT).action == Action.ALLOW
+
+
+def test_a_header_with_key_material_after_an_escaped_newline_is_still_a_key():
+    body = "\\n".join(_r(64, AN + "+/") for _ in range(3))
+    text = 'KEY = b"-----BEGIN ENCRYPTED PRIVATE KEY-----\\n' + body + '\\n"'
+    assert SecretScanner().scan(text, stage=Stage.INPUT).action == Action.BLOCK

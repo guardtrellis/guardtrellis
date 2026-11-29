@@ -116,61 +116,148 @@ def test_a_failed_run_removes_stale_evidence(tmp_path, monkeypatch):
     assert not out.exists()
 
 
-# --- The pinned real-file corpus ----------------------------------------------------------
+# --- The pinned real-file corpus (review of #15, item 5) ---------------------------------
 
 
 def _manifest():
     return json.loads(run.MANIFEST.read_text(encoding="utf-8"))
 
 
-def _drift():
-    manifest = _manifest()
-    drifted = []
-    for group in ("tuned", "held_out"):
-        for name, pinned in manifest[group].items():
-            try:
-                if run.fingerprint(name) != pinned:
-                    drifted.append(name)
-            except run.PackageNotFoundError:
-                drifted.append(name)
-    return drifted
-
-
-def test_manifest_and_triage_are_well_formed():
+def test_the_corpus_is_pinned_to_pypi_artifacts_not_to_the_lock():
     manifest = _manifest()
     assert not set(manifest["tuned"]) & set(manifest["held_out"])
-    lines = sum(v["lines"] for group in ("tuned", "held_out") for v in manifest[group].values())
-    assert lines > 1_000_000
-    triage = json.loads(run.TRIAGE.read_text(encoding="utf-8"))["findings"]
-    for item in triage:
-        assert item["verdict"] in ("true_positive", "false_positive")
-        assert item["note"] and item["code"] and item["line"] > 0
+    totals = {"python": 0, "non_python": 0}
+    for group in ("tuned", "held_out"):
+        for name, entry in manifest[group].items():
+            assert entry["url"].startswith("https://files.pythonhosted.org/"), name
+            assert entry["url"].endswith("/" + entry["filename"]), name
+            assert len(entry["sha256"]) == 64 and int(entry["sha256"], 16) >= 0, name
+            for kind, count in entry["lines"].items():
+                totals[kind] += count
+    assert totals["python"] > 2_500_000 and totals["non_python"] > 400_000
+    # Nothing is read from the installed environment, so a lock change cannot move it.
+    import ast
+
+    tree = ast.parse((ROOT / "evaluation" / "readiness_v2" / "run.py").read_text("utf-8"))
+    modules = {
+        node.module if isinstance(node, ast.ImportFrom) else alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+        for alias in node.names
+    }
+    assert not any(module and module.startswith("importlib") for module in modules)
 
 
 @pytest.mark.parametrize(
-    ("distribution", "path"),
+    ("path", "kind"),
     [
-        ("pydantic", "pydantic/networks.py"),
-        ("google-auth", "google/auth/crypt/_python_rsa.py"),
-        ("google-auth", "google/auth/transport/_mtls_helper.py"),
-        ("google-auth", "google/oauth2/gdch_credentials.py"),
-        ("cryptography", "cryptography/hazmat/primitives/serialization/ssh.py"),
-        ("google-genai", "google/genai/tests/gaos/test_triggers_lifecycle.py"),
+        ("pkg/module.py", "python"),
+        ("pkg/stubs.pyi", "python"),
+        ("README.md", "non_python"),
+        ("docs/index.rst", "non_python"),
+        (".github/workflows/ci.yml", "non_python"),
+        ("tests/cassettes/recorded.json", "non_python"),
+        ("pyproject.toml", "non_python"),
+        ("uv.lock", "non_python"),
+        ("js/package-lock.json", "non_python"),
+        ("scripts/release.sh", "non_python"),
+        ("Makefile", "non_python"),
+        (".env.example", "non_python"),
+        ("pkg/_speedups.c", None),
+        ("pkg/logo.png", None),
     ],
 )
-def test_files_behind_the_triage_match_it(distribution, path):
-    drifted = _drift()
-    if drifted:
-        pytest.skip(f"installed packages differ from the pin: {drifted[:5]}")
-    text = dict(run._files(distribution))[path]
-    assert text is not None
-    triaged = {
-        (item["line"], item["code"])
-        for item in json.loads(run.TRIAGE.read_text(encoding="utf-8"))["findings"]
-        if (item["distribution"], item["path"]) == (distribution, path)
+def test_files_fall_into_the_python_and_non_python_slices(path, kind):
+    assert run.slice_of(path) == kind
+
+
+def test_triage_entries_are_well_formed():
+    triage = json.loads(run.TRIAGE.read_text(encoding="utf-8"))["findings"]
+    assert triage
+    for item in triage:
+        assert item["verdict"] in ("true_positive", "false_positive")
+        assert item["note"] and item["code"] and item["line"] > 0
+        assert set(item["configs"]) <= {"default", "all_families"}
+
+
+def _fake_sdist(tmp_path, files):
+    import io
+    import tarfile
+
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for name, text in files.items():
+            data = text.encode()
+            info = tarfile.TarInfo(f"fake-1.0/{name}")
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+def test_real_file_evaluation_reports_slices_configs_and_the_controls_off_rate(
+    tmp_path, monkeypatch
+):
+    import hashlib
+
+    aws_example = "AKIA" + "IOSFODNN7" + "EXAMPLE"
+    files = {
+        "pkg/marker.py": 'START = b"-----BEGIN OPENSSH PRIVATE KEY-----\\n"\n' * 3,
+        "docs/setup.md": f"Set `aws_access_key_id = {aws_example}`.\n" + "prose\n" * 50,
+        "config/db.yml": "url: postgres://user:pass@localhost/app\n",
+        "pkg/notes.c": "/* ignored */\n",
     }
-    assert run.scan_real_file(text, run._scanners(all_families=False)) == []
-    assert set(run.scan_real_file(text, run._scanners(all_families=True))) == triaged
+    data = _fake_sdist(tmp_path, files)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "fake-1.0.tar.gz").write_bytes(data)
+    entry = {
+        "version": "1.0",
+        "filename": "fake-1.0.tar.gz",
+        "url": "https://files.pythonhosted.org/fake-1.0.tar.gz",
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "lines": {"non_python": 52, "python": 3},
+    }
+    triage = tmp_path / "triage.json"
+    triage.write_text(
+        json.dumps(
+            {
+                "findings": [
+                    {
+                        "distribution": "fake",
+                        "path": "config/db.yml",
+                        "line": 1,
+                        "code": "secret_postgresql_uri",
+                        "verdict": "false_positive",
+                        "configs": ["all_families"],
+                        "note": "placeholder",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(run.CACHE_ENV, str(cache))
+    monkeypatch.setattr(run, "TRIAGE", triage)
+    result = run.evaluate_real_files({"tuned": {"fake": entry}, "held_out": {}})
+    assert result["drift"] == []
+    assert result["lines_by_group_and_slice"] == {"tuned/non_python": 52, "tuned/python": 3}
+    groups = result["groups"]
+    # Controls on: the marker and the documented example pass; the URI needs the opt-in.
+    assert groups["default/tuned/python"]["blocking"] == 0
+    assert groups["default/tuned/non_python"]["blocking"] == 0
+    assert groups["all_families/tuned/non_python"]["by_code"] == {"secret_postgresql_uri": 1}
+    assert groups["all_families/tuned/non_python"]["false_positives"] == 1
+    # Controls off: both come back, so the corpus shows what the controls remove.
+    assert groups["controls_off/tuned/python"]["by_code"] == {"secret_private_key": 3}
+    assert groups["controls_off/tuned/non_python"]["by_code"] == {"secret_aws_access_key_id": 1}
+    assert result["per_100k_lines"] == 0.0
+    assert result["controls_off_per_100k_lines"] > result["per_100k_lines"]
+    # A changed artifact is drift, found before any scan.
+    (cache / "fake-1.0.tar.gz").write_bytes(data + b"x")
+    assert (
+        result["drift"] == []
+        and run.evaluate_real_files({"tuned": {"fake": entry}, "held_out": {}})["drift"]
+    )
 
 
 # --- Review of #15, items 2 and 3: honest default metrics; no score from a failed run ----
@@ -241,11 +328,11 @@ def test_a_run_without_real_files_writes_no_scorable_evidence(tmp_path):
 
 def test_a_run_on_a_drifted_corpus_writes_no_scorable_evidence(tmp_path, monkeypatch):
     manifest = json.loads(run.MANIFEST.read_text(encoding="utf-8"))
-    first = next(iter(manifest["held_out"]))
-    manifest["held_out"][first]["sha256"] = "0" * 64
-    drifted = tmp_path / "manifest.json"
-    drifted.write_text(json.dumps(manifest), encoding="utf-8")
-    monkeypatch.setattr(run, "MANIFEST", drifted)
+    first = next(iter(manifest["tuned"].values()))
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / first["filename"]).write_bytes(b"not the pinned artifact")  # no network needed
+    monkeypatch.setenv(run.CACHE_ENV, str(cache))
     out = tmp_path / "detection.json"
     assert run.main(["--out", str(out)]) == 2
     assert not out.exists()
