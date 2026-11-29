@@ -16,6 +16,7 @@ from _secret_corpus import benign_cases, evasion_cases, pii_cases, secret_cases
 
 from guardtrellis import Action, Guard, PIIScanner, SecretScanner, Stage
 from guardtrellis._pii_checksums import _D, _P, card_ok, iban_ok, luhn_ok
+from guardtrellis._secret_formats import WEAK_CODES
 
 SECRET_PROFILES = {
     "default": {},
@@ -36,7 +37,9 @@ ALL_PII = ["email", "phone", "ssn", "card", "iban", "aadhaar", "pan", "in_mobile
 def _redacted(scanner_kwargs: dict, text: str) -> str | None:
     kwargs = dict(scanner_kwargs)
     uri = kwargs.get("connection_strings") or kwargs.get("extended_uris")
-    scanner = SecretScanner(action=Action.BLOCK if uri else Action.REDACT, **kwargs)
+    scanner = SecretScanner(
+        action=Action.BLOCK if uri else Action.REDACT, weak_action=Action.REDACT, **kwargs
+    )
     result = Guard(input_scanners=[scanner]).scan(text)
     return result.text if result.action == Action.REDACT else None
 
@@ -48,7 +51,8 @@ def _redacted(scanner_kwargs: dict, text: str) -> str | None:
 def test_every_secret_format_is_caught_by_its_profile(case):
     scanner = SecretScanner(**SECRET_PROFILES[case.profile])
     check = scanner.scan(case.text, stage=Stage.INPUT)
-    assert check.action == Action.BLOCK, case.id
+    weak = all(finding.code in WEAK_CODES for finding in check.findings)
+    assert check.action == (Action.WARN if weak else Action.BLOCK), case.id
     covered = [(f.start, f.end) for f in check.findings]
     start = case.text.index(case.secret)
     assert any(s <= start and start + len(case.secret) <= e for s, e in covered), case.id

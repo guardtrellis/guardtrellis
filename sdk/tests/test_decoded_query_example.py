@@ -233,10 +233,16 @@ def test_valid_surrogate_pair_and_literal_escape_decode_only_once():
         "search",
         {"query": "😀"},
     )
-    literal = r"casey\u0040example.org"
+    literal = r"note\u0041b"
     assert demo.check_query("search", json.dumps({"query": literal})).require_call() == (
         "search",
         {"query": literal},
+    )
+    # Since 0.3.0 the default detectors read through an escape left in the decoded text.
+    escaped_email = r"casey\u0040example.org"
+    assert demo.check_query("search", json.dumps({"query": escaped_email})).require_call() == (
+        "search",
+        {"query": "[PII]"},
     )
 
 

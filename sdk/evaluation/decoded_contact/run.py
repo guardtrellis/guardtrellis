@@ -43,6 +43,16 @@ def recipe(name):
 
 decoded_query = recipe("decoded_query")
 decoded_contact = recipe("decoded_contact")
+# This evaluation's own copy of the shipped helper keeps its scanners, order and limits
+# on the 0.2.1 detectors (legacy-0.2), so the frozen comparison keeps measuring them.
+decoded_contact.SECRET_POLICY = Guard(
+    tool_scanners=[SecretScanner(profile="legacy-0.2")],
+    max_chars=decoded_contact.MAX_EMAIL_CHARS,
+)
+decoded_contact.PII_POLICY = Guard(
+    tool_scanners=[PIIScanner(formats=["email", "phone"], profile="legacy-0.2")],
+    max_chars=decoded_contact.MAX_EMAIL_CHARS,
+)
 
 
 def unique_object(pairs):

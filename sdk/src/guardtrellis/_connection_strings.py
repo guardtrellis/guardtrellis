@@ -8,6 +8,10 @@ from collections.abc import Iterator
 from .models import Finding
 
 # Private processing budgets, independent of a caller's Guard configuration.
+# Engine constraint: input over MAX_TEXT_CHARS raises (the scanner answers ERROR,
+# connection_string_limit_exceeded) whatever the caller's max_chars, so an engine that
+# scans larger text must chunk it to at most this many characters. _stripe_keys has the
+# same limit. Exported as guardtrellis.detectors.MAX_CHUNK_CHARS.
 MAX_TEXT_CHARS = 100_000
 MAX_CANDIDATE_CHARS = 8_192
 MAX_CANDIDATES = 256
