@@ -6,7 +6,8 @@ One JSON request in, one JSON response out, exactly as the VS Code arm's runtime
 UTF-16 code units and compact serialisation, so ``JSON.stringify(JSON.parse(line)) + "\\n"``
 reproduces the line. Differences from that bridge, all deliberate:
 
-- Unknown request keys are ignored instead of rejected, so a newer arm can talk to this SDK.
+- A request that is valid apart from unknown keys gets an error response naming each key
+  (``unknown_request_key_<name>``) instead of no output, so the arm can say what to update.
 - Finding codes are passed through when they fit the schema's pattern, instead of being
   replaced by ``runtime_error`` when the bridge did not list them.
 - Past 256 findings the response lists the first 255 and an ``over_cap`` marker.
@@ -40,6 +41,7 @@ __all__ = [
     "PROTOCOL_VERSION",
     "ProtocolError",
     "Request",
+    "UnknownRequestKeys",
     "Response",
     "ResponseFinding",
     "check",
@@ -74,6 +76,28 @@ _ASTRAL = re.compile("[\U00010000-\U0010ffff]")
 
 class ProtocolError(ValueError):
     """A request or response that is not protocol v1. Carries no payload text."""
+
+
+class UnknownRequestKeys(ProtocolError):
+    """A valid request with keys protocol v1 does not define. ``codes`` name each key as a
+    finding code (``unknown_request_key_<snake_case>``), or generically when the key is not
+    a short identifier; never the text."""
+
+    def __init__(self, codes: tuple[str, ...]):
+        super().__init__("Unknown request keys")
+        self.codes = codes
+
+
+OPTIONAL_KEYS = ("schema", "toolName", "allowedToolName")
+_KEY_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]{0,39}")
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+UNKNOWN_KEY = "unknown_request_key"
+
+
+def _unknown_key_code(key: str) -> str:
+    if not _KEY_NAME.fullmatch(key):
+        return UNKNOWN_KEY
+    return f"{UNKNOWN_KEY}_{_CAMEL.sub('_', key).lower()}"
 
 
 @dataclass(frozen=True)
@@ -126,8 +150,12 @@ def _load(raw: bytes | str, limit: int) -> Any:
 
 
 def parse_request(raw: bytes | str) -> Request:
-    """Validate one protocol v1 request. Unknown keys are ignored; anything else that does
-    not match the schema (and the 400,000-byte text limit) raises ProtocolError."""
+    """Validate one protocol v1 request against the schema and the 400,000-byte text limit.
+
+    A malformed request raises ProtocolError. A request that is valid apart from keys the
+    schema does not define raises UnknownRequestKeys, which ``handle`` answers with an
+    error response naming them, so a newer arm's option is never dropped silently.
+    """
     value = _load(raw, MAX_REQUEST_BYTES)
     if not isinstance(value, dict) or not set(REQUIRED_KEYS) <= value.keys():
         raise ProtocolError("Request must be an object with every required key")
@@ -172,6 +200,10 @@ def parse_request(raw: bytes | str) -> Request:
         ):
             raise ProtocolError("Invalid tool name")
         names[key] = name
+    unknown = set(value) - set(REQUIRED_KEYS) - set(OPTIONAL_KEYS)
+    if unknown:
+        codes = sorted({_unknown_key_code(key) for key in unknown})
+        raise UnknownRequestKeys(tuple(codes[:MAX_RESPONSE_FINDINGS]))
     return Request(
         text,
         Stage(stage),
@@ -225,12 +257,12 @@ def _sdk_version() -> str:
     return __version__
 
 
-def _failure(code: str) -> dict[str, Any]:
+def _failure(*codes: str) -> dict[str, Any]:
     return {
         "version": PROTOCOL_VERSION,
         "sdkVersion": _sdk_version(),
         "action": "error",
-        "findings": [{"code": code, "start": 0, "end": 0}],
+        "findings": [{"code": code, "start": 0, "end": 0} for code in codes],
     }
 
 
@@ -290,8 +322,13 @@ def encode(response: Mapping[str, Any]) -> bytes:
 
 
 def handle(raw: bytes | str) -> bytes:
-    """Answer one request. Raises ProtocolError for a malformed request (no output)."""
-    serialized = encode(check(parse_request(raw)))
+    """Answer one request. Raises ProtocolError for a malformed request (no output); a
+    request with unknown keys gets an error response that names them."""
+    try:
+        request = parse_request(raw)
+    except UnknownRequestKeys as unknown:
+        return encode(_failure(*unknown.codes))
+    serialized = encode(check(request))
     if len(serialized) > MAX_RESPONSE_BYTES:
         serialized = encode(_failure("output_limit_exceeded"))
     return serialized
