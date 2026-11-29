@@ -20,6 +20,7 @@ from ._secret_formats import (
 )
 from ._stripe_keys import StripeKeyLimitError, find_stripe_keys
 from .detectors import pii, secrets
+from .detectors.allowlist import documented_pii, documented_secret, key_marker
 from .detectors.pii import CARD_CONTEXT as _CARD_CONTEXT
 from .detectors.pii import CARD_CONTEXT_AFTER, CARD_CONTEXT_BEFORE
 from .detectors.pii import PHONE_START as _PHONE_START
@@ -214,7 +215,11 @@ class PIIScanner:
                 valid = self._validators.get(name)
                 for match in self._patterns[name].finditer(text):
                     if valid is None or valid(match.group()):
-                        if name == "card" and not self._card_in_context(text, match):
+                        if not self._legacy and (
+                            documented_pii(name, match.group())
+                            or name == "card"
+                            and not self._card_in_context(text, match)
+                        ):
                             continue
                         yield Finding(f"pii_{name}", match.start(), match.end())
 
@@ -329,12 +334,14 @@ class SecretScanner:
             else:
                 body = _PEM_BODY.match(text, match.end(), limit)
                 end = body.end() if body else match.end()
-            yield Finding("secret_private_key", match.start(), end)
+            if not key_marker(text, match.end(), end):
+                yield Finding("secret_private_key", match.start(), end)
 
     def _direct(self, text: str) -> Iterable[Finding]:
         for name, pattern in self._patterns.items():
             for match in pattern.finditer(text):
-                yield Finding(f"secret_{name}", match.start(), match.end())
+                if not documented_secret(match.group()):
+                    yield Finding(f"secret_{name}", match.start(), match.end())
         yield from self._private_keys(text)
         yield from find_prefixed(text)
         if self._assignments:
@@ -375,7 +382,13 @@ class SecretScanner:
             uri_findings += tuple(find_connection_strings(text))
         if self._extended_uris:
             uri_findings += tuple(find_connection_strings(text, extended=True))
-        stripe_findings = tuple(find_stripe_keys(text)) if self._stripe_keys else ()
+        stripe_findings: tuple[Finding, ...] = ()
+        if self._stripe_keys:
+            stripe_findings = tuple(
+                finding
+                for finding in find_stripe_keys(text)
+                if not documented_secret(text[finding.start : finding.end])
+            )
         notes: list[Finding] = []
         found = chain(uri_findings, self._find(text), stripe_findings)
         collected = _decision(_spanned(found, notes), Action.WARN, "[SECRET]")

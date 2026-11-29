@@ -18,6 +18,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 
+from .detectors.allowlist import documented_secret
 from .detectors.catalogue import CLASS_BY_CODE
 from .detectors.secrets import (
     ANY_PRIVATE_KEY_HEADER,
@@ -61,16 +62,19 @@ def find_prefixed(text: str) -> Iterator[Finding]:
     for name, pattern in PREFIXED.items():
         if _hinted(name, lowered):
             for match in pattern.finditer(text):
-                yield Finding(f"secret_{name}", match.start(), match.end())
+                if not documented_secret(match.group()):
+                    yield Finding(f"secret_{name}", match.start(), match.end())
     for name, (pattern, keyword) in CONTEXTUAL.items():
         if _hinted(name, lowered):
             for match in pattern.finditer(text):
                 if _near(text, match.start(), match.end(), keyword):
-                    yield Finding(f"secret_{name}", match.start(), match.end())
+                    if not documented_secret(match.group()):
+                        yield Finding(f"secret_{name}", match.start(), match.end())
     for name, pattern in WEAK.items():
         if _hinted(name, lowered):
             for match in pattern.finditer(text):
-                yield Finding(f"secret_{name}", match.start(), match.end())
+                if not documented_secret(match.group()):
+                    yield Finding(f"secret_{name}", match.start(), match.end())
 
 
 def _entropy(value: str) -> float:
@@ -93,7 +97,8 @@ def find_assignments(text: str) -> Iterator[Finding]:
         if not _hinted(name, lowered):
             continue
         for match in pattern.finditer(text):
-            if secret_like(match.group("value")):
+            value = match.group("value")
+            if secret_like(value) and not documented_secret(value):
                 yield Finding(f"secret_{name}", match.start("value"), match.end("value"))
 
 
@@ -263,6 +268,8 @@ _BASE64_RUN = re.compile(
 )
 # The next line of a wrapped block: one line break, optional indentation, a whole line.
 _CONTINUATION = re.compile(r"[ \t]*\r?\n[ \t]*([A-Za-z0-9+/]+={0,2})(?=[ \t]*(?:\r?\n|$)|[\"'`,;])")
+# A padded last line ends a block even with more text after it on the same line.
+_PADDED_TAIL = re.compile(r"[ \t]*\r?\n[ \t]*([A-Za-z0-9+/]+={1,2})(?![A-Za-z0-9+/=_\-])")
 _HEX_ONLY = re.compile(r"[0-9a-fA-F]+")
 _PEM_HEADER = ANY_PRIVATE_KEY_HEADER
 _SNIFF_CHARS = 64
@@ -291,7 +298,7 @@ def _blocks(text: str) -> Iterator[tuple[int, int, str]]:
         width = end - start
         if "-" not in parts[0] and "_" not in parts[0]:
             while not parts[-1].endswith("=") and len(parts[-1]) == width:
-                line = _CONTINUATION.match(text, end)
+                line = _CONTINUATION.match(text, end) or _PADDED_TAIL.match(text, end)
                 if line is None or len(line.group(1)) > width:
                     break
                 parts.append(line.group(1))
@@ -363,7 +370,7 @@ def _decoded_runs(text: str, budget: _Budget) -> Iterator[tuple[int, int, str]]:
 
 def _first_name(decoded: str, signatures: Mapping[str, re.Pattern[str]]) -> str | None:
     for name, pattern in signatures.items():
-        if pattern.search(decoded):
+        if any(not documented_secret(match.group()) for match in pattern.finditer(decoded)):
             return name
     for finding in find_prefixed(decoded):
         return finding.code.removeprefix("secret_")

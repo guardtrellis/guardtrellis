@@ -1,0 +1,50 @@
+{
+  "about": "Every blocking finding (class secret, over_cap or scan_error) on the pinned real-file corpus, keyed by distribution, path, 1-based line and code, with a verdict. run.py fails on an untriaged finding and lists stale entries. Locations only: matched text is never recorded.",
+  "findings": [
+    {
+      "distribution": "pydantic",
+      "path": "pydantic/networks.py",
+      "line": 735,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "config": "all_families",
+      "note": "Docstring example URI whose password is the word 'pass'. The opt-in connection-string contract blocks any URI with a password component, placeholders included (frozen since 0.2.1, pinned by tests/test_cli_connection_strings.py), so this stays a known false positive of that opt-in family; the default detectors do not report it."
+    },
+    {
+      "distribution": "pydantic",
+      "path": "pydantic/networks.py",
+      "line": 737,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "config": "all_families",
+      "note": "Docstring example URI whose password is the word 'pass'. The opt-in connection-string contract blocks any URI with a password component, placeholders included (frozen since 0.2.1, pinned by tests/test_cli_connection_strings.py), so this stays a known false positive of that opt-in family; the default detectors do not report it."
+    },
+    {
+      "distribution": "pydantic",
+      "path": "pydantic/networks.py",
+      "line": 740,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "config": "all_families",
+      "note": "Docstring example URI whose password is the word 'pass'. The opt-in connection-string contract blocks any URI with a password component, placeholders included (frozen since 0.2.1, pinned by tests/test_cli_connection_strings.py), so this stays a known false positive of that opt-in family; the default detectors do not report it."
+    },
+    {
+      "distribution": "pydantic",
+      "path": "pydantic/networks.py",
+      "line": 748,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "config": "all_families",
+      "note": "Docstring example URI whose password is the word 'pass'. The opt-in connection-string contract blocks any URI with a password component, placeholders included (frozen since 0.2.1, pinned by tests/test_cli_connection_strings.py), so this stays a known false positive of that opt-in family; the default detectors do not report it."
+    },
+    {
+      "distribution": "pydantic",
+      "path": "pydantic/networks.py",
+      "line": 813,
+      "code": "secret_redis_uri",
+      "verdict": "false_positive",
+      "config": "all_families",
+      "note": "Docstring example URI whose password is the word 'pass'. The opt-in connection-string contract blocks any URI with a password component, placeholders included (frozen since 0.2.1, pinned by tests/test_cli_connection_strings.py), so this stays a known false positive of that opt-in family; the default detectors do not report it."
+    }
+  ]
+}
