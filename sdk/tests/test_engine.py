@@ -54,7 +54,7 @@ def token() -> str:
 def run(text: str, **options) -> Decision:
     """decide(), or the private small-window path when a test sets window sizes."""
     options.setdefault("classify", classify)
-    if "chunk_chars" in options or "overlap_chars" in options:
+    if {"chunk_chars", "overlap_chars", "scan_chars"} & options.keys():
         options.setdefault("chunk_chars", engine.CHUNK_CHARS)
         options.setdefault("overlap_chars", engine.OVERLAP_CHARS)
         return engine._decide(text, **options)
@@ -324,6 +324,67 @@ def test_disguised_tokens_are_found_with_original_spans():
         hits = [item for item in decision.findings if item.code == "secret_github_classic"]
         assert [(item.start, item.end) for item in hits] == [(5, 5 + len(disguised))]
         assert decision.text == "key: [SECRET] end"
+
+
+def test_only_characters_that_fold_to_ascii_are_folded():
+    # Every detector pattern is ASCII, so folding to anything else helps none of them.
+    for text in (chr(0xFDFA) * 50, "x" + chr(0x1E9B) + "y", "a" + chr(0x3001) + chr(0x3002)):
+        assert normalize(text) is None, [hex(ord(char)) for char in text]
+    mixed = chr(0xFDFA) + chr(0xFF21) + chr(0x3392)  # ARABIC LIGATURE, FULLWIDTH A, MHz
+    view = normalize(mixed)
+    assert view is not None and view.text == chr(0xFDFA) + "AMHz"
+    assert [view.position(index) for index in range(len(view.text))] == [0, 1, 2, 2, 2]
+
+
+def test_every_character_that_folds_to_ascii_is_in_the_fold_set():
+    missing = []
+    for point in range(0x80, 0x110000):
+        if 0xD800 <= point <= 0xDFFF:
+            continue
+        folded = unicodedata.normalize("NFKC", chr(point))
+        if folded != chr(point) and folded and folded.isascii():
+            if not engine._FOLD.match(chr(point)):
+                missing.append(hex(point))
+    assert not missing
+
+
+def test_the_view_grows_at_most_four_times_and_maps_every_character():
+    widest = chr(0x33C2)  # SQUARE AM: NFKC "a.m."
+    assert unicodedata.normalize("NFKC", widest) == "a.m."
+    text = "x" + widest * 1_000 + chr(0xFF21) * 1_000 + "y"
+    view = normalize(text)
+    assert view is not None and len(view.text) == 2 + 4_000 + 1_000
+    assert view.span(0, len(view.text)) == (0, len(text))
+
+
+def test_past_the_scan_budget_the_rest_is_coverage_partial():
+    assert engine.MAX_SCAN_CHARS >= 1_000_000
+    secret = token()
+    head = "lorem ipsum " * 50
+    text = head + " " + secret + " " + "dolor " * 20
+    decision = run(text, kind="prompt", chunk_chars=200, overlap_chars=80, scan_chars=300)
+    assert decision.action == DecisionAction.WARN and decision.text == text
+    assert decision.findings == (Finding("coverage_partial", 300, len(text)),)
+    assert decision.classes == (("coverage_partial", 1),)
+    # Within the budget the same secret blocks.
+    inside = run(
+        secret + " " + head, kind="prompt", chunk_chars=200, overlap_chars=80, scan_chars=300
+    )
+    assert inside.action == DecisionAction.BLOCK
+
+
+def test_a_view_past_the_scan_budget_reports_where_it_stopped():
+    text = "ok " + chr(0x3392) * 100  # each folds to "MHz": the view is three times longer
+    decision = run(text, kind="prompt", chunk_chars=200, overlap_chars=80, scan_chars=150)
+    partial = [item for item in decision.findings if item.code == "coverage_partial"]
+    view_covers = 3 + (150 - 3) // 3
+    assert [(item.start, item.end) for item in partial] == [(view_covers, len(text))]
+
+
+def test_the_public_decide_uses_the_scan_budget():
+    text = "a" * (engine.MAX_SCAN_CHARS + 10)
+    decision = decide(text, kind="prompt", classify=classify)
+    assert decision.findings == (Finding("coverage_partial", engine.MAX_SCAN_CHARS, len(text)),)
 
 
 def test_invisible_set_covers_every_control_and_format_character():
