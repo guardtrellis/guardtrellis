@@ -95,9 +95,12 @@ UNKNOWN_KEY = "unknown_request_key"
 
 
 def _unknown_key_code(key: str) -> str:
+    """A finding code naming ``key``, within the schema's code pattern (64 characters at
+    most); the generic code when the key cannot be named that way."""
     if not _KEY_NAME.fullmatch(key):
         return UNKNOWN_KEY
-    return f"{UNKNOWN_KEY}_{_CAMEL.sub('_', key).lower()}"
+    code = f"{UNKNOWN_KEY}_{_CAMEL.sub('_', key).lower()}"
+    return code if _CODE.fullmatch(code) else UNKNOWN_KEY
 
 
 @dataclass(frozen=True)
