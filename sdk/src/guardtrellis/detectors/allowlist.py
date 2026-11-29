@@ -11,12 +11,20 @@ import hashlib
 import re
 from typing import Final
 
-# AWS documentation marks every example credential with this word
-# (AKIAIOSFODNN7EXAMPLE, wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY and their kin).
-EXAMPLE_MARKER: Final = "EXAMPLE"
-# Documentation writes a token's secret part as a run of x (ghp_xxxxxxxx...). A random
-# token holds eight equal letters in a row with negligible probability.
-PLACEHOLDER_RUN: Final = re.compile(r"x{8,}|X{8,}")
+# Every rule here matches a whole value, never part of one: decoration added to a real
+# credential (an EXAMPLE suffix, a run of x) must not hide it.
+
+# AWS documentation's example access key IDs (AKIAIOSFODNN7EXAMPLE and its kin): a key ID
+# is exactly 20 characters, so the word fills its last seven.
+AWS_EXAMPLE_KEY_ID: Final = re.compile(r"(?:AKIA|ASIA)[A-Z0-9]{9}EXAMPLE")
+# Documentation writes a token's secret part as x's (ghp_xxxx..., sk-proj-xxxx...). It is a
+# placeholder only when everything after the vendor prefix is x's and separators.
+VENDOR_PREFIX: Final = re.compile(
+    r"github_pat_|gh[pousr]_|sk-ant-[a-z]+[0-9]{2}-|sk-(?:proj|svcacct|admin)-|sk-|hf_"
+    r"|gl(?:pat|dt|ptt)-|npm_|pypi-AgEIcHlwaS5vcmc|SG\.|do[opr]_v1_|shp(?:at|ss|ca|pa)_"
+    r"|AIza|[rs]k_(?:live|test)_|AKIA|ASIA|SK"
+)
+PLACEHOLDER_BODY: Final = re.compile(r"(?=(?:[._\-]*[xX]){8})[xX._\-]+")
 
 # Private-key markers rather than keys: a header that closes a string literal or trails
 # off ("...") with no key material after it (code constants, comments, docs), or an
@@ -33,6 +41,12 @@ SECRET_EXAMPLE_DIGESTS: Final = {
     ),
     "2cafc0970149a84f3b9e62eaf169f36f59907a3b3e31f7b82e68c69cd27f7326": (
         "Stripe API reference test secret key"
+    ),
+    "78314b11be2e581549ac1c4f616563fad3fdf0c3b71678f6e2299182080e0598": (
+        "AWS documentation's example secret access key (IAM)"
+    ),
+    "e21b597ba6b9cafa59d9ebc4d65c0385f5eb3fa56abab2607fa76589ad849a33": (
+        "AWS documentation's example secret access key (STS)"
     ),
 }
 
@@ -77,9 +91,15 @@ EXAMPLE_IBANS: Final = frozenset(
 
 
 def documented_secret(value: str) -> bool:
-    if EXAMPLE_MARKER in value or PLACEHOLDER_RUN.search(value):
+    """True only for a whole published example or a token that is all placeholder."""
+    if AWS_EXAMPLE_KEY_ID.fullmatch(value):
         return True
-    return hashlib.sha256(value.encode("utf-8")).hexdigest() in SECRET_EXAMPLE_DIGESTS
+    prefix = VENDOR_PREFIX.match(value)
+    if prefix is not None and PLACEHOLDER_BODY.fullmatch(value, prefix.end()):
+        return True
+    # surrogatepass: a lone surrogate (from a decoded escape) is data, not an error.
+    digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
+    return digest in SECRET_EXAMPLE_DIGESTS
 
 
 def key_marker(text: str, header_end: int, body_end: int) -> bool:

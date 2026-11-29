@@ -156,6 +156,10 @@ def evasion_cases() -> list[Case]:
     rng = _rng()
     token = _token(rng)
     openai = "sk-proj-" + "".join(rng.choice(AN) for _ in range(60))
+    gitlab = "glpat-" + "".join(rng.choice(URL) for _ in range(20))
+    slack = "xoxb-" + "".join(rng.choice(string.digits) for _ in range(11)) + "-"
+    slack += "".join(rng.choice(string.digits) for _ in range(13)) + "-"
+    slack += "".join(rng.choice(AN) for _ in range(24))
     under = token.replace("_", "{}")
     escaped = json.dumps({"t": token}).replace("_", BACKSLASH + "u005f")
     sentence = f"export GITHUB_TOKEN={token}\n"
@@ -194,6 +198,10 @@ def evasion_cases() -> list[Case]:
         ("control_character_github", _split(token, chr(0x00)), None),
         ("terminal_colour_github", _split(token, ESC + "[31m"), None),
         ("tag_characters_github", tags, None),
+        # Decoration that must never pass as a documented example (review of #15).
+        ("example_suffix_openai", openai + "EXAMPLE", None),
+        ("x_suffix_gitlab", gitlab + "xxxxxxxx", None),
+        ("example_suffix_slack", slack + "-EXAMPLE", None),
     ]
     return [
         Case(case_id, f"value {text} end", secret or text, "default")
@@ -206,6 +214,7 @@ def known_miss_cases() -> list[Case]:
     rng = _rng()
     token = _token(rng)
     sentence = f"export GITHUB_TOKEN={token}\n"
+    openai = "sk-proj-" + "".join(rng.choice(AN) for _ in range(60))
     decoys = "\n".join(
         "note: " + _b64(f"release note {i:04d} " + "".join(rng.choice(AN) for _ in range(8)))
         for i in range(300)
@@ -230,6 +239,7 @@ def known_miss_cases() -> list[Case]:
         ("double_percent_encoded_github", token.replace("_", "%255F")),
         ("named_html_entity_github", token.replace("_", "&lowbar;")),
         ("base64_after_budget_decoys_github", decoys + "\nnote: " + _b64(sentence)),
+        ("glued_prefix_openai", "EXAMPLE" + openai),
     ]
     return [Case(case_id, f"value {text} end", text, "default") for case_id, text in cases]
 

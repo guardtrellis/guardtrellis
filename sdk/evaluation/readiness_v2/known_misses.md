@@ -27,6 +27,7 @@ UTF-16LE, PEM keys in Kubernetes secrets).
 | `double_json_escape_github` | `\\u005f` (an escaped backslash, then `u005f`) | Backslash parity: this is the literal text `\u005f`, not an escape (a review fix) | Decoding a second level, which would reintroduce the parity bug |
 | `double_percent_encoded_github` | `%255F` | One level of percent decoding | A second level, bounded |
 | `named_html_entity_github` | `&lowbar;` | Only numeric character references are decoded | A small table of named entities for ASCII punctuation |
+| `glued_prefix_openai` | A word glued in front of a token (`EXAMPLEsk-proj-...`) | A token must start after a non-identifier character, so slugs such as `task-proj-...` are not read as keys (GitHub has worked this way since 0.1) | A boundary exception for the longest vendor prefixes, if real traffic shows it |
 | `base64_after_budget_decoys_github` | An encoded token after 300 encoded decoys | The base64 pass stops at 256 text runs | Reported as `coverage_partial_encoded` (agent-default warns), not silent; raising the budget trades latency |
 
 ## PII
@@ -38,6 +39,13 @@ UTF-16LE, PEM keys in Kubernetes secrets).
 | `email_named_entity` | `&commat;` | Only numeric character references are decoded | The named-entity table above |
 
 ## Not disguises, but limits worth knowing
+
+- The opt-in Stripe detector (frozen 0.2.1 contract) never accepts a shorter match, so a
+  key glued to `-` or `_` and more characters (`sk_live_...-EXAMPLE`) is a malformed
+  candidate and not reported. A glued letter or digit suffix is reported.
+- Opt-in credential assignments skip values that read as code (`(`, `[`, `{`, `<`, `${`,
+  paths, URLs) or as a whole-value placeholder (`${VAR}`, `<your-key>`, `changeme`). A real
+  value written with such decoration around it (`password=<value>()`) is skipped too.
 
 - A secret split across two scans (two chunks, two tool calls) is seen by neither unless
   the engine overlaps chunks by `guardtrellis.detectors.MAX_MATCH_CHARS`.
