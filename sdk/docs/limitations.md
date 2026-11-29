@@ -15,6 +15,12 @@ the callback or data captured by provider instrumentation. There is no streaming
 
 ## Detector coverage
 
+This section describes the `0.2.1` detectors, which `profile="legacy-0.2"` keeps. The
+`0.3.0` default profile adds formats, a normalised view, a base64 pass and documented-example
+controls: see [what changes in 0.3.0](compatibility_0.3.md), the
+[detector catalogue](detector_catalogue.md) and the
+[known misses](../evaluation/readiness_v2/known_misses.md).
+
 - PII: pragmatic ASCII email addresses with a dotted domain, contiguous international
   `+` phone numbers containing 8–15 digits by default, and hyphenated US SSN shapes
   (excluding invalid area/group/serial zero ranges and 666/9xx area ranges). The explicit
