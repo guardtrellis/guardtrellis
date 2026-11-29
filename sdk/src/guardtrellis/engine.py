@@ -7,9 +7,9 @@ How ``decide`` works:
    (invisible and default-ignorable characters removed, each other character folded with
    NFKC) when it differs from the text, so a token split by a zero-width space or written
    in fullwidth letters is still found. Spans always point back to the original text.
-2. **Scan in chunks.** Each view is read in windows of ``chunk_chars`` (at most 100,000,
-   the private budget of the URI and Stripe detectors) that overlap by ``overlap_chars``
-   (16,400 by default). A finding belongs to the one window whose owned range holds its
+2. **Scan in chunks.** Each view is read in windows of CHUNK_CHARS (100,000, the private
+   budget of the URI and Stripe detectors) that overlap by OVERLAP_CHARS (16,400); neither
+   is a public argument. A finding belongs to the one window whose owned range holds its
    start; the owned ranges split each overlap in half, so the owner always sees at least
    8,200 characters on either side of a finding. Every finding is therefore reported once,
    with the same context it would have in one whole-text scan.
@@ -415,15 +415,22 @@ def _check_sizes(chunk_chars: int, overlap_chars: int) -> None:
         raise ValueError("overlap_chars must be a positive integer below chunk_chars")
 
 
-def find(
+def find(text: str, detectors: Sequence[Detector], *, stage: Stage = Stage.INPUT) -> Found:
+    """Run ``detectors`` over ``text`` and its normalised view, in windows of CHUNK_CHARS
+    overlapping by OVERLAP_CHARS. Window sizes are not a public choice: a smaller overlap
+    would miss secrets at window edges."""
+    return _find(text, detectors, stage=stage, chunk_chars=CHUNK_CHARS, overlap_chars=OVERLAP_CHARS)
+
+
+def _find(
     text: str,
     detectors: Sequence[Detector],
     *,
     stage: Stage = Stage.INPUT,
-    chunk_chars: int = CHUNK_CHARS,
-    overlap_chars: int = OVERLAP_CHARS,
+    chunk_chars: int,
+    overlap_chars: int,
 ) -> Found:
-    """Run ``detectors`` over ``text`` and its normalised view, in overlapping chunks."""
+    """``find`` with chosen window sizes, for tests only."""
     if not isinstance(text, str):
         raise TypeError("text must be a string")
     _check_sizes(chunk_chars, overlap_chars)
@@ -561,8 +568,6 @@ def decide(
     kind: str | None = None,
     classify: Callable[[str], str] | None = None,
     detectors: Sequence[Detector] | None = None,
-    chunk_chars: int = CHUNK_CHARS,
-    overlap_chars: int = OVERLAP_CHARS,
 ) -> Decision:
     """Scan ``text`` for one event and decide what happens to it.
 
@@ -571,6 +576,32 @@ def decide(
     catalogue); ``detectors`` replaces the built-in detectors. Path rules for
     ``file_read_pre`` are not content scans: resolve them with ``resolve_action``.
     """
+    return _decide(
+        text,
+        policy=policy,
+        host=host,
+        event=event,
+        kind=kind,
+        classify=classify,
+        detectors=detectors,
+        chunk_chars=CHUNK_CHARS,
+        overlap_chars=OVERLAP_CHARS,
+    )
+
+
+def _decide(
+    text: str,
+    *,
+    policy: str = policies.DEFAULT_POLICY,
+    host: str | None = None,
+    event: str | None = None,
+    kind: str | None = None,
+    classify: Callable[[str], str] | None = None,
+    detectors: Sequence[Detector] | None = None,
+    chunk_chars: int,
+    overlap_chars: int,
+) -> Decision:
+    """``decide`` with chosen window sizes, for tests only."""
     rules = policies.policy(policy)
     kind, can, spec = _event(host, event, kind)
     classify = classify or _default_classifier()
@@ -580,7 +611,7 @@ def decide(
         if any(rules.wanted(kind, cls) != "allow" for cls in detector.classes)
     ]
     found = (
-        find(
+        _find(
             text,
             selected,
             stage=_STAGES[kind],

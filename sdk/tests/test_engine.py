@@ -52,7 +52,12 @@ def token() -> str:
 
 
 def run(text: str, **options) -> Decision:
+    """decide(), or the private small-window path when a test sets window sizes."""
     options.setdefault("classify", classify)
+    if "chunk_chars" in options or "overlap_chars" in options:
+        options.setdefault("chunk_chars", engine.CHUNK_CHARS)
+        options.setdefault("overlap_chars", engine.OVERLAP_CHARS)
+        return engine._decide(text, **options)
     return decide(text, **options)
 
 
@@ -345,10 +350,22 @@ def test_windows_tile_the_text_and_split_each_overlap():
             assert owned_start - start == 20 and end - owned_start == 20
 
 
-def test_sizes_are_checked():
+def test_window_sizes_cannot_be_chosen_through_public_arguments():
+    # Issue #5: the overlap is at least 16,400. Small windows exist only for tests,
+    # through the private engine._decide and engine._find.
+    assert engine.OVERLAP_CHARS >= 16_400
+    assert engine.CHUNK_CHARS >= 2 * engine.OVERLAP_CHARS
+    for small in ({"overlap_chars": 40}, {"chunk_chars": 100}, {"overlap_chars": 10}):
+        with pytest.raises(TypeError):
+            decide(token(), kind="prompt", **small)  # type: ignore[call-arg]
+        with pytest.raises(TypeError):
+            find(token(), engine.default_detectors(), **small)  # type: ignore[call-arg]
+
+
+def test_the_private_test_path_still_checks_sizes():
     for chunk, overlap in ((1, 0), (100_001, 16_400), (100, 100), (100, 0), (100.0, 10)):
         with pytest.raises(ValueError):
-            find("x", (), chunk_chars=chunk, overlap_chars=overlap)  # type: ignore[arg-type]
+            engine._find("x", (), chunk_chars=chunk, overlap_chars=overlap)  # type: ignore[arg-type]
 
 
 def test_a_large_text_is_scanned_in_full():
