@@ -19,6 +19,10 @@ from ._secret_formats import (
     normalized_view,
 )
 from ._stripe_keys import StripeKeyLimitError, find_stripe_keys
+from .detectors import pii, secrets
+from .detectors.pii import CARD_CONTEXT as _CARD_CONTEXT
+from .detectors.pii import CARD_CONTEXT_AFTER, CARD_CONTEXT_BEFORE
+from .detectors.pii import PHONE_START as _PHONE_START
 from .detectors.profiles import (
     DEFAULT_PII_FORMATS,
     LEGACY,
@@ -26,6 +30,8 @@ from .detectors.profiles import (
     Profile,
     check_profile,
 )
+from .detectors.secrets import MAX_PEM_CHARS
+from .detectors.secrets import PEM_BODY as _PEM_BODY
 from .guard import MAX_FINDINGS
 from .models import Action, Check, Edit, Finding, Stage
 
@@ -100,27 +106,6 @@ def _in_view(text: str, find: Callable[[str], Iterable[Finding]]) -> Iterable[Fi
         yield Finding(finding.code, start, end)
 
 
-_PHONE_START = re.compile(r"(?<![\w+])\+[1-9]")
-# A bare digit run is a card number only with a payment word nearby; separated groups
-# (4111 1111 ..., 3782-822463-...) need none. About 10% of 16-digit IDs starting with 4
-# pass Luhn and the issuer table.
-_CARD_CONTEXT = re.compile(
-    r"(?<![A-Za-z])(?i:card|credit|debit|visa|master\s?card|amex|american\s+express|discover"
-    r"|jcb|diners|union\s?pay|rupay|maestro|cc|ccn|cvv|cvc|payment)",
-    re.ASCII,
-)
-CARD_CONTEXT_BEFORE = 32
-CARD_CONTEXT_AFTER = 16
-# A private-key envelope without its footer covers the base64 body that follows the
-# header, never the rest of the input. The footer is searched for this far.
-MAX_PEM_CHARS = 16_384
-_PEM_BODY = re.compile(
-    r"(?:(?:[ \t]|\r?\n|\\[rn])+"
-    r"(?:Proc-Type:[^\r\n\\]{0,80}|DEK-Info:[^\r\n\\]{0,120}|[A-Za-z0-9+/=]{16,}"
-    r"|[A-Za-z0-9+/=]{1,15}(?=[ \t]*(?:\r?\n|\\[rn]|[\"'`]|$))))*"
-)
-
-
 def _formatted_phone_end(text: str, start: int) -> int | None:
     """Read whole ASCII groups without normalizing text or accepting a shorter prefix."""
     cursor, digits, parentheses = start + 1, 0, False
@@ -184,39 +169,7 @@ class PIIScanner:
     """
 
     name = "pii"
-    _patterns = {
-        "email": re.compile(
-            r"(?<![\w.!#$%&'*+/=?^`{|}~@-])"
-            r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]"
-            r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{0,63}"
-            r"@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.){1,8}"
-            r"[A-Za-z]{2,63}(?![\w@-])"
-        ),
-        "phone": re.compile(r"(?<![\w+])\+[1-9][0-9]{7,14}(?!\w)"),
-        "ssn": re.compile(
-            r"(?<!\w)(?!000|666|9[0-9]{2})[0-9]{3}-(?!00)[0-9]{2}-(?!0000)[0-9]{4}(?!\w)"
-        ),
-        "card": re.compile(
-            r"(?<![\w+\-.])(?:[0-9]{4}(?P<sep>[ \-]?)[0-9]{4}(?P=sep)[0-9]{4}(?P=sep)[0-9]{1,7}"
-            r"|3[47][0-9]{2}(?P<asep>[ \-]?)[0-9]{6}(?P=asep)[0-9]{5})(?![\w\-]|\.[0-9])",
-            re.ASCII,
-        ),
-        "iban": re.compile(
-            r"(?<![A-Za-z0-9])[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?"
-            r"(?![A-Za-z0-9])",
-            re.ASCII,
-        ),
-        "aadhaar": re.compile(
-            r"(?<![\w+\-.])[2-9][0-9]{3}(?P<sep>[ \-]?)[0-9]{4}(?P=sep)[0-9]{4}(?![\w\-]|\.[0-9])",
-            re.ASCII,
-        ),
-        "pan": re.compile(
-            r"(?<![A-Za-z0-9])[A-Z]{3}[PCHFATBLJG][A-Z][0-9]{4}[A-Z](?![A-Za-z0-9])", re.ASCII
-        ),
-        "in_mobile": re.compile(
-            r"(?<![\w+\-.])[6-9][0-9]{4}[ \-]?[0-9]{5}(?![\w\-]|\.[0-9])", re.ASCII
-        ),
-    }
+    _patterns = pii.PATTERNS
     _validators = {"card": card_ok, "iban": iban_ok, "aadhaar": aadhaar_ok}
 
     def __init__(
@@ -308,12 +261,8 @@ class SecretScanner:
     """
 
     name = "secrets"
-    _patterns = {
-        "github_classic": re.compile(r"(?<!\w)gh[pousr]_[A-Za-z0-9]{36}(?!\w)"),
-        "github_fine_grained": re.compile(r"(?<!\w)github_pat_[A-Za-z0-9_]{82}(?!\w)"),
-        "aws_access_key_id": re.compile(r"(?<!\w)(?:AKIA|ASIA)[A-Z0-9]{16}(?!\w)"),
-    }
-    _pem = re.compile(r"-----BEGIN ((?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY)-----")
+    _patterns = secrets.CORE
+    _pem = secrets.PRIVATE_KEY_HEADER
 
     def __init__(
         self,
