@@ -16,7 +16,7 @@ from pathlib import Path
 from hypothesis import HealthCheck, given, seed, settings
 from hypothesis import strategies as st
 
-from guardtrellis.engine import decide
+from guardtrellis.engine import _decide
 from guardtrellis.models import Decision
 
 THRESHOLDS = Path(__file__).resolve().parents[2] / "gates" / "thresholds.toml"
@@ -55,7 +55,8 @@ def classify(code: str) -> str:
 
 
 def run(text: str, policy: str = "agent-default") -> Decision:
-    return decide(
+    # The private path: decide() always uses CHUNK_CHARS and OVERLAP_CHARS.
+    return _decide(
         text,
         policy=policy,
         kind="tool_output",
