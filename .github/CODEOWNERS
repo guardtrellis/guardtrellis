@@ -7,18 +7,18 @@
 # the CI that runs them, the specs and fixtures, the tests that grade the work, the test
 # configuration that could switch tests off, and the dependency set.
 
-/VERSION                     @OMKAR_GITHUB_HANDLE
-/.github/                    @OMKAR_GITHUB_HANDLE
-/gates/                      @OMKAR_GITHUB_HANDLE
-/scripts/                    @OMKAR_GITHUB_HANDLE
-/tests/                      @OMKAR_GITHUB_HANDLE
-/docs/spec/                  @OMKAR_GITHUB_HANDLE
-/packaging/                  @OMKAR_GITHUB_HANDLE
-/sdk/pyproject.toml          @OMKAR_GITHUB_HANDLE
-/sdk/uv.lock                 @OMKAR_GITHUB_HANDLE
-/sdk/scripts/                @OMKAR_GITHUB_HANDLE
-/sdk/evaluation/             @OMKAR_GITHUB_HANDLE
-/sdk/tests/conftest.py       @OMKAR_GITHUB_HANDLE
-/sdk/tests/quarantine.txt    @OMKAR_GITHUB_HANDLE
-/sdk/tests/contracts/        @OMKAR_GITHUB_HANDLE
-/sdk/tests/_secret_corpus.py @OMKAR_GITHUB_HANDLE
+/VERSION                     @omkartralsawala
+/.github/                    @omkartralsawala
+/gates/                      @omkartralsawala
+/scripts/                    @omkartralsawala
+/tests/                      @omkartralsawala
+/docs/spec/                  @omkartralsawala
+/packaging/                  @omkartralsawala
+/sdk/pyproject.toml          @omkartralsawala
+/sdk/uv.lock                 @omkartralsawala
+/sdk/scripts/                @omkartralsawala
+/sdk/evaluation/             @omkartralsawala
+/sdk/tests/conftest.py       @omkartralsawala
+/sdk/tests/quarantine.txt    @omkartralsawala
+/sdk/tests/contracts/        @omkartralsawala
+/sdk/tests/_secret_corpus.py @omkartralsawala
