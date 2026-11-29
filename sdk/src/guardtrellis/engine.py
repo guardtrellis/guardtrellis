@@ -12,10 +12,14 @@ How ``decide`` works:
    table to act on.
 2. **Scan in chunks.** Each view is read in windows of CHUNK_CHARS (100,000, the private
    budget of the URI and Stripe detectors) that overlap by OVERLAP_CHARS (16,400); neither
-   is a public argument. A finding belongs to the one window whose owned range holds its
-   start; the owned ranges split each overlap in half, so the owner always sees at least
-   8,200 characters on either side of a finding. Every finding is therefore reported once,
-   with the same context it would have in one whole-text scan.
+   is a public argument. The URI and Stripe passes run as their own detectors in windows
+   of 32,800, so their 256-candidate budgets are per 32,800 characters, and exhausting one
+   fails closed without discarding other findings. A finding belongs to the one window
+   whose owned range holds its start; the owned ranges split each overlap in half, so the
+   owner always sees at least 8,200 characters on either side of a finding. Every finding
+   is therefore reported once, with the context a whole-text scan would give it, with one
+   exception: the URI detector's quote tracking starts afresh in each window, so a URI
+   inside a quote opened more than 8,200 characters earlier may get a wider span.
 3. **Track key blocks.** A private-key block is re-measured on the whole view from its
    ``-----BEGIN`` header to the matching ``-----END`` footer, however many windows it spans;
    with no footer it runs to the end of the text, as in a whole-text scan.
@@ -40,6 +44,8 @@ from types import MappingProxyType
 from typing import Any, cast
 
 from . import policies
+from ._connection_strings import ConnectionStringLimitError, find_connection_strings
+from ._stripe_keys import StripeKeyLimitError, find_stripe_keys
 from .guard import FINDING_LIMIT_EXCEEDED, MAX_FINDINGS, OVER_CAP, Scanner, capped_findings
 from .models import Action, Check, Decision, DecisionAction, Finding, Stage
 from .scanners import InvisibleScanner, PIIScanner, SecretScanner
@@ -294,13 +300,50 @@ class Detector:
     """A scanner the engine runs, and the finding classes its codes fall in.
 
     ``normalized`` False reads only the original text (the invisible-character detector
-    would find nothing in a view that has them removed).
+    would find nothing in a view that has them removed). ``window_chars`` gives a detector
+    with a per-call budget smaller windows than CHUNK_CHARS; it may not be less than twice
+    OVERLAP_CHARS, so the owned ranges keep their context.
     """
 
     name: str
     classes: frozenset[str]
     scanner: Callable[[], Scanner]
     normalized: bool = True
+    window_chars: int | None = None
+
+    def __post_init__(self) -> None:
+        size = self.window_chars
+        if size is not None and (
+            type(size) is not int or not 2 * OVERLAP_CHARS <= size <= CHUNK_CHARS
+        ):
+            raise ValueError("window_chars must be from twice OVERLAP_CHARS to CHUNK_CHARS")
+
+
+class _ConnectionStrings:
+    """The URI pass of SecretScanner(connection_strings=True) on its own, so running out of
+    its candidate budget does not discard the window's token and key findings."""
+
+    name = "connection_strings"
+
+    def scan(self, text: str, *, stage: Stage) -> Check:
+        try:
+            findings = tuple(find_connection_strings(text))
+        except ConnectionStringLimitError:
+            return Check(Action.ERROR, (Finding("connection_string_limit_exceeded"),))
+        return Check(Action.BLOCK, findings) if findings else Check()
+
+
+class _StripeKeys:
+    """The Stripe pass of SecretScanner(stripe_keys=True) on its own, for the same reason."""
+
+    name = "stripe_keys"
+
+    def scan(self, text: str, *, stage: Stage) -> Check:
+        try:
+            findings = tuple(find_stripe_keys(text))
+        except StripeKeyLimitError:
+            return Check(Action.ERROR, (Finding("stripe_key_limit_exceeded"),))
+        return Check(Action.BLOCK, findings) if findings else Check()
 
 
 def _family(prefix: str) -> frozenset[str]:
@@ -320,12 +363,13 @@ def default_detectors() -> tuple[Detector, ...]:
     """
     secrets, pii = _family("secret_"), _family("pii_")
     invisible = frozenset({_catalogue()[1]("invisible_control")})
+    # The URI and Stripe passes run apart, in the smallest windows the overlap allows, so
+    # their 256-candidate budgets cover 32,800 characters each rather than 100,000.
+    budgeted = 2 * OVERLAP_CHARS
     return (
-        Detector(
-            "secrets",
-            secrets,
-            lambda: SecretScanner(action=Action.BLOCK, connection_strings=True, stripe_keys=True),
-        ),
+        Detector("secrets", secrets, lambda: SecretScanner(action=Action.BLOCK)),
+        Detector("connection_strings", secrets, _ConnectionStrings, window_chars=budgeted),
+        Detector("stripe_keys", secrets, _StripeKeys, window_chars=budgeted),
         Detector("pii", pii, lambda: PIIScanner(action=Action.BLOCK)),
         Detector(
             "invisible",
@@ -437,6 +481,24 @@ def _scan_view(
     found: Found,
 ) -> None:
     blocks = _KeyBlocks(view)
+    sizes: dict[int, list[tuple[Detector, Scanner]]] = {}
+    for detector, scanner in detectors:
+        size = min(chunk, detector.window_chars or chunk)
+        sizes.setdefault(size if size > overlap else chunk, []).append((detector, scanner))
+    for size, group in sizes.items():
+        _scan_windows(view, to_original, group, blocks, stage, size, overlap, found)
+
+
+def _scan_windows(
+    view: str,
+    to_original: Callable[[int, int], tuple[int, int]],
+    detectors: list[tuple[Detector, Scanner]],
+    blocks: _KeyBlocks,
+    stage: Stage,
+    chunk: int,
+    overlap: int,
+    found: Found,
+) -> None:
     for window_start, window_end, owned_start, owned_end in _windows(len(view), chunk, overlap):
         window = view[window_start:window_end]
         for detector, scanner in detectors:
