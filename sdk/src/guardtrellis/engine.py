@@ -34,7 +34,7 @@ import importlib
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 from types import MappingProxyType
 from typing import Any, cast
@@ -190,10 +190,11 @@ class NormalizedText:
     together; an expanded segment is one source character that NFKC turned into several.
     """
 
-    text: str
-    _starts: tuple[int, ...]
-    _origins: tuple[int, ...]
-    _linear: tuple[bool, ...]
+    # The view is the de-obfuscated text, so it never appears in repr (or str).
+    text: str = field(repr=False)
+    _starts: tuple[int, ...] = field(repr=False)
+    _origins: tuple[int, ...] = field(repr=False)
+    _linear: tuple[bool, ...] = field(repr=False)
 
     def position(self, index: int) -> int:
         """The index in the original text of the character at ``index`` in the view."""
