@@ -119,10 +119,15 @@ def findings(count: int) -> tuple[Finding, ...]:
     return tuple(Finding("custom_hit", index, index + 1) for index in range(count))
 
 
-def test_custom_scanners_may_return_a_capped_result():
+def test_custom_scanners_may_return_a_capped_result_only_when_capping_is_on():
     check = Check(Action.BLOCK, (*findings(MAX_FINDINGS), Finding(OVER_CAP)))
-    result = Guard(input_scanners=[Custom(check)]).scan("x" * 300)
+    with capped_findings():
+        result = Guard(input_scanners=[Custom(check)]).scan("x" * 300)
     assert result.action == Action.BLOCK and len(result.findings) == MAX_FINDINGS + 1
+    # Outside the switch Guard is exactly 0.2.1: 257 findings are a scanner error.
+    legacy = Guard(input_scanners=[Custom(check)]).scan("x" * 300)
+    assert legacy.action == Action.ERROR
+    assert [item.code for item in legacy.findings] == ["scanner_error"]
 
 
 @pytest.mark.parametrize(
@@ -141,6 +146,7 @@ def test_custom_scanners_may_return_a_capped_result():
     ],
 )
 def test_malformed_capped_results_are_scanner_errors(check):
-    result = Guard(input_scanners=[Custom(check)]).scan("x" * 300)
+    with capped_findings():
+        result = Guard(input_scanners=[Custom(check)]).scan("x" * 300)
     assert result.action == Action.ERROR
     assert [item.code for item in result.findings] == ["scanner_error"]
