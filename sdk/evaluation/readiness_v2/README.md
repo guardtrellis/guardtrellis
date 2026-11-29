@@ -39,7 +39,7 @@ Opt-in coverage is reported next to them under its own keys.
 | `real_file_false_positive_per_100k_lines` | no | As above | Only findings triaged as false positives |
 | `real_file_all_families_per_100k_lines` | no | As above | Every opt-in family on |
 | `real_file_controls_off_per_100k_lines` | no | As above | Default detectors with the false-positive controls off (documented examples, private-key markers, Twilio and card context; JWTs and Google keys counted as blocking) |
-| `scan_ms_per_100k` | no | `corpus.cost_text()`, 100k characters that reach the normalised view | Every secret family, every PII format, invisible characters; best of 7 (the 60 ms budget is WS1.4b's, #8) |
+| `scan_ms_per_100k` | no | `corpus.cost_text()`, 100k characters that reach the normalised view | Every secret family, every PII format, invisible characters; best of 11, measured before the corpus scan (the 60 ms budget is WS1.4b's, #8) |
 
 Every credential-shaped value is generated at run time from a fixed seed; no file here
 holds one, and invisible or escape characters are built with `chr()`.

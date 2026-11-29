@@ -188,7 +188,7 @@ def evaluate_benign() -> dict[str, Any]:
 # --- Scan cost (reported; the 60 ms gate is WS1.4b's, issue #8) --------------------------
 
 
-def measure_scan_cost(runs: int = 7) -> dict[str, Any]:
+def measure_scan_cost(runs: int = 11) -> dict[str, Any]:
     """Best-of-runs time for one scan of corpus.cost_text() through the widest guard."""
     import platform
     import time
@@ -599,6 +599,9 @@ def build(*, real_files: bool, limit: float) -> tuple[dict[str, Any], list[str]]
         "pii": pii,
         "benign": benign,
     }
+    # Measured before the real-file scan, which leaves the process's heap much larger.
+    details["scan_cost"] = measure_scan_cost()
+    metrics["scan_ms_per_100k"] = details["scan_cost"]["ms_per_100k"]  # reported, not gated
     status_drift = False
     if not real_files:
         problems.append("real-file corpus not evaluated (--no-real-files): no evidence written")
@@ -625,8 +628,6 @@ def build(*, real_files: bool, limit: float) -> tuple[dict[str, Any], list[str]]
                 problems.append(f"{len(real['stale_triage'])} stale triage entries")
             # Over the limit is a measured outcome the score penalises, not a failed run.
             real["over_limit"] = real["per_100k_lines"] > limit
-    details["scan_cost"] = measure_scan_cost()
-    metrics["scan_ms_per_100k"] = details["scan_cost"]["ms_per_100k"]  # reported, not gated
     details["problems"] = problems
     details["drift"] = status_drift
     return {"metrics": metrics, "details": details}, problems
