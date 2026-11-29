@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import sys
 import tomllib
 from dataclasses import dataclass, field
@@ -46,14 +47,36 @@ class EvidenceError(ValueError):
 
 
 def _clamp(value: float) -> float:
+    if not math.isfinite(value):
+        raise EvidenceError("a score must be a finite number")
     return max(0.0, min(10.0, round(value, 2)))
 
 
+def _number(metrics: dict[str, Any], key: str) -> float:
+    value = metrics[key]
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise EvidenceError(f"{key} must be a finite number, got {value!r}")
+    if value < 0:
+        raise EvidenceError(f"{key} must not be negative")
+    return float(value)
+
+
+def _flag(metrics: dict[str, Any], key: str, default: bool | None = None) -> bool:
+    if key not in metrics and default is not None:
+        return default
+    value = metrics[key]
+    if not isinstance(value, bool):
+        raise EvidenceError(f"{key} must be true or false, got {value!r}")
+    return value
+
+
 def _rate(metrics: dict[str, Any], hit: str, total: str) -> float:
-    denominator = metrics[total]
+    numerator, denominator = _number(metrics, hit), _number(metrics, total)
     if denominator <= 0:
         raise EvidenceError(f"{total} must be positive")
-    return metrics[hit] / denominator
+    if numerator > denominator:
+        raise EvidenceError(f"{hit} ({numerator:g}) cannot exceed {total} ({denominator:g})")
+    return numerator / denominator
 
 
 # --- Formulas. Each takes the evidence metrics and returns a 0-10 score. ---------------
@@ -61,11 +84,11 @@ def _rate(metrics: dict[str, Any], hit: str, total: str) -> float:
 
 def score_code_quality(m: dict[str, Any], t: dict[str, Any]) -> float:
     # Up to 8 without mutation testing, which arrives in Wave 3.
-    passing = 1.0 if m["tests_failed"] == 0 and m["tests_passed"] > 0 else 0.0
-    mutation = float(m.get("mutation_score", 0.0))
-    return _clamp(
-        10 * (0.5 * passing + 0.2 * bool(m["typecheck_ok"]) + 0.1 * bool(m["lint_ok"]) + 0.2 * mutation)
-    )
+    passing = 1.0 if _number(m, "tests_failed") == 0 and _number(m, "tests_passed") > 0 else 0.0
+    mutation = _number(m, "mutation_score") if "mutation_score" in m else 0.0
+    if mutation > 1:
+        raise EvidenceError("mutation_score is a fraction between 0 and 1")
+    return _clamp(10 * (0.5 * passing + 0.2 * _flag(m, "typecheck_ok") + 0.1 * _flag(m, "lint_ok") + 0.2 * mutation))
 
 
 def score_detection(m: dict[str, Any], t: dict[str, Any]) -> float:
@@ -73,8 +96,8 @@ def score_detection(m: dict[str, Any], t: dict[str, Any]) -> float:
     disguises = _rate(m, "disguises_caught_default", "disguises_total")
     pii = _rate(m, "pii_cases_caught_default", "pii_cases_total")
     limit = t["detection"]["max_blocking_per_100k_lines"]
-    real_files = m.get("real_file_blocking_per_100k_lines")
-    clean = m["benign_false_positives"] == 0 and (real_files is None or real_files <= limit)
+    real_files = _number(m, "real_file_blocking_per_100k_lines") if "real_file_blocking_per_100k_lines" in m else None
+    clean = _number(m, "benign_false_positives") == 0 and (real_files is None or real_files <= limit)
     return _clamp(10 * (0.45 * secrets + 0.20 * disguises + 0.20 * pii + 0.15 * clean))
 
 
@@ -83,18 +106,29 @@ ENFORCEMENT_TIERS = {"verified": 1.0, "contract-tested": 0.6, "experimental": 0.
 
 
 def score_enforcement(m: dict[str, Any], t: dict[str, Any]) -> float:
-    # m["matrix"] = {host: {channel: tier}}; a host without a channel counts as "none".
-    matrix: dict[str, dict[str, str]] = m["matrix"]
-    if not matrix:
-        raise EvidenceError("matrix is empty")
+    # m["matrix"] = {host: {channel: tier}}. The hosts counted come from thresholds.toml, so
+    # leaving a host out of the evidence scores it as "none" instead of shrinking the average.
+    matrix = m["matrix"]
+    if not isinstance(matrix, dict):
+        raise EvidenceError("matrix must be an object")
+    hosts: list[str] = t["enforcement"]["hosts"]
+    unknown = set(matrix) - set(hosts)
+    if unknown:
+        raise EvidenceError(f"matrix names hosts not in thresholds.toml: {sorted(unknown)}")
     total = 0.0
-    for host, channels in matrix.items():
+    for host in hosts:
+        channels = matrix.get(host, {})
+        if not isinstance(channels, dict):
+            raise EvidenceError(f"{host} must map channels to tiers")
+        extra = set(channels) - set(ENFORCEMENT_CHANNELS)
+        if extra:
+            raise EvidenceError(f"{host}: unknown channels {sorted(extra)}")
         for channel, weight in ENFORCEMENT_CHANNELS.items():
             tier = channels.get(channel, "none")
             if tier not in ENFORCEMENT_TIERS:
                 raise EvidenceError(f"{host}.{channel}: unknown tier {tier!r}")
             total += weight * ENFORCEMENT_TIERS[tier]
-    return _clamp(10 * total / len(matrix))
+    return _clamp(10 * total / len(hosts))
 
 
 def score_robustness(m: dict[str, Any], t: dict[str, Any]) -> float:
@@ -102,10 +136,10 @@ def score_robustness(m: dict[str, Any], t: dict[str, Any]) -> float:
     return _clamp(
         10
         * (
-            0.30 * bool(m["large_input_ok"])
+            0.30 * _flag(m, "large_input_ok")
             + 0.30 * fail_closed
-            + 0.20 * bool(m.get("fuzz_ok", False))
-            + 0.20 * bool(m["property_tests_ok"])
+            + 0.20 * _flag(m, "fuzz_ok", default=False)
+            + 0.20 * _flag(m, "property_tests_ok")
         )
     )
 
@@ -116,9 +150,11 @@ def score_platform(m: dict[str, Any], t: dict[str, Any]) -> float:
 
 def score_install(m: dict[str, Any], t: dict[str, Any]) -> float:
     limit = t["install"]["max_seconds"]
-    seconds: dict[str, float] = m["install_to_block_seconds"]
-    within = sum(1 for os_name in ("linux", "macos", "windows") if seconds.get(os_name, limit + 1) <= limit)
-    return _clamp(7 * within / 3 + 3 * bool(m["no_python_required"]))
+    seconds = m["install_to_block_seconds"]
+    if not isinstance(seconds, dict):
+        raise EvidenceError("install_to_block_seconds must map OS to seconds")
+    within = sum(1 for os_name in ("linux", "macos", "windows") if os_name in seconds and _number(seconds, os_name) <= limit)
+    return _clamp(7 * within / 3 + 3 * _flag(m, "no_python_required"))
 
 
 RELEASE_CHECKS = (
@@ -133,12 +169,12 @@ RELEASE_CHECKS = (
 
 
 def score_release_security(m: dict[str, Any], t: dict[str, Any]) -> float:
-    return _clamp(10 * sum(bool(m.get(k, False)) for k in RELEASE_CHECKS) / len(RELEASE_CHECKS))
+    return _clamp(10 * sum(_flag(m, k, default=False) for k in RELEASE_CHECKS) / len(RELEASE_CHECKS))
 
 
 def score_docs(m: dict[str, Any], t: dict[str, Any]) -> float:
     quickstarts = _rate(m, "quickstarts_tested", "hosts_supported")
-    return _clamp(10 * (0.7 * quickstarts + 0.3 * bool(m["security_model_page"])))
+    return _clamp(10 * (0.7 * quickstarts + 0.3 * _flag(m, "security_model_page")))
 
 
 def score_distribution(m: dict[str, Any], t: dict[str, Any]) -> float:
@@ -196,6 +232,8 @@ def load_evidence(evidence_dir: Path, name: str, max_age_days: int, today: dt.da
         raise EvidenceError(f"{path.name}: {error}") from error
     if not isinstance(metrics, dict):
         raise EvidenceError(f"{path.name}: metrics must be an object")
+    if measured_on > today:
+        raise EvidenceError(f"{path.name}: measured_on {measured_on} is in the future")
     if (today - measured_on).days > max_age_days:
         return None
     return {"metrics": metrics, "measured_on": measured_on.isoformat(), "commit": data.get("commit", "")}
@@ -225,6 +263,8 @@ def compute(
             score = FORMULAS[name](evidence["metrics"], thresholds)
         except KeyError as missing:
             raise EvidenceError(f"{name}.json: missing metric {missing}") from missing
+        except (TypeError, AttributeError) as error:
+            raise EvidenceError(f"{name}.json: malformed metrics ({error})") from error
         dims.append(Dimension(name, weights[name], score, "measured", evidence["measured_on"]))
     total = round(sum(d.weight * d.score for d in dims), 2)
     return Report(total=total, dimensions=dims)

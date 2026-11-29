@@ -1,8 +1,10 @@
 name: platform
 
+# Platform-level checks. No job-level `if:` here: a skipped job reports success under the
+# same check name, so a required check must always run when its workflow runs.
+
 on:
   pull_request:
-  pull_request_review:
   push:
     branches: [main]
 
@@ -12,7 +14,6 @@ permissions:
 jobs:
   scripts:
     name: scripts
-    if: github.event_name != 'pull_request_review'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -30,36 +31,3 @@ jobs:
         run: python scripts/check_version.py
       - name: Readiness score (informational)
         run: python scripts/readiness_score.py
-
-  protected-paths:
-    name: protected paths
-    if: github.event_name == 'pull_request' || github.event_name == 'pull_request_review'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-    steps:
-      # Check out the base branch, not the pull request, so a pull request cannot
-      # change the rules it is judged by.
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          persist-credentials: false
-      - uses: actions/setup-python@v7.1.0
-        with:
-          python-version: "3.12"
-      - name: Fetch changed files and reviews
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-        run: |
-          gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[]' | python -c 'import json,sys; print(json.dumps([json.loads(l) for l in sys.stdin if l.strip()]))' > "$RUNNER_TEMP/files.json"
-          gh api "repos/$REPO/pulls/$PR/reviews" --paginate --jq '.[]' | python -c 'import json,sys; print(json.dumps([json.loads(l) for l in sys.stdin if l.strip()]))' > "$RUNNER_TEMP/reviews.json"
-      - name: Check code owner approval
-        run: |
-          python scripts/check_protected_paths.py \
-            --files "$RUNNER_TEMP/files.json" \
-            --reviews "$RUNNER_TEMP/reviews.json" \
-            --head-sha '${{ github.event.pull_request.head.sha }}'

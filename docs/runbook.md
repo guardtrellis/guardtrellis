@@ -15,12 +15,22 @@ The plan behind it: [GuardTrellis platform plan](https://claude.ai/artifact/JbV9
 
 All agents push with one GitHub identity, so GitHub cannot tell an author from a reviewer.
 The hard guarantee is therefore human: protected paths (see `.github/CODEOWNERS`) need a
-code owner's approval on the head commit, checked by `scripts/check_protected_paths.py`.
+code owner's approval on the head commit.
+
+- **Primary control:** branch protection on `main` with "Require review from Code Owners".
+  On a private repo this needs a paid GitHub plan (Team or above); on GitHub Free it becomes
+  available when the repo goes public in Wave 4.
+- **Second control:** the `protected paths` check (`.github/workflows/protected-paths.yml`).
+  It runs from the base branch through `pull_request_target`, so a pull request cannot edit
+  the workflow, script or CODEOWNERS that judge it, and a new review re-runs it.
+- **Until branch protection exists:** agents never merge a pull request that touches a
+  protected path, whatever the check says; the owner merges those.
 
 ## A pull request is done when
 
 1. It closes one workstream issue item (`Closes #<n>` or `Part of #<n>`).
-2. Required checks are green: `sdk / test (ubuntu, 3.12)`, `platform / scripts`, `platform / protected paths`.
+2. Required checks are green. Branch protection matches these names exactly:
+   `test (ubuntu-latest, 3.12)` (sdk), `scripts` (platform) and `protected paths`.
 3. A reviewer agent has posted `Review verdict: approve` and every comment it raised is answered.
 4. If it touches a protected path, a code owner approved its head commit.
 5. Its description says what changed, how it was tested, and anything a later workstream must know.
@@ -53,8 +63,8 @@ Linux minutes, Windows twice).
 | --- | --- |
 | Every pull request | Linux, Python 3.12: SDK suite, lint, types; platform script tests; protected-path check |
 | Push to `main` | Linux, Python 3.11 to 3.14 |
-| Nightly, only if `main` changed | Linux 3.11 to 3.14, macOS and Windows on 3.12 |
-| Label `full-matrix` on a pull request | The nightly matrix, on demand |
+| Nightly, only if `main` changed in the last 30 hours | Linux 3.11 to 3.14, macOS and Windows on 3.12 |
+| Run the `sdk` workflow by hand on a branch | The nightly matrix, on demand |
 
 A wave gate needs a green nightly run on the gate commit. Set a spending limit on the org
 before relying on this.
@@ -71,3 +81,9 @@ A test that fails because of the environment, not the code, is listed by node id
 `sdk/tests/quarantine.txt` with a reason and an issue link. Quarantined tests still run and
 report, but do not fail the build. The file is a protected path; the list should shrink, never
 grow quietly.
+
+## The bootstrap pull request
+
+The first pull request adds the protected-paths workflow itself, so its base branch has no
+such workflow and the check does not run on it. Review and merge it by hand; make the checks
+required only after it is on `main`.
