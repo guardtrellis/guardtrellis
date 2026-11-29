@@ -29,7 +29,7 @@ CLASSES = {
     "secret_aws_access_key_id": "secret_weak",
     "pii_email": "pii",
     "invisible_control": "invisible",
-    "coverage_partial": "coverage_partial",
+    "coverage_partial_encoded": "coverage_partial",
 }
 
 
@@ -177,6 +177,61 @@ def test_a_failing_detector_is_a_scan_error_and_fails_closed():
     assert run("anything", policy="audit", kind="prompt", detectors=detectors).action == "warn"
 
 
+class Returns:
+    """A custom detector that returns one fixed Check."""
+
+    name = "fixed"
+    check = Check()
+
+    def scan(self, text: str, *, stage: Stage) -> Check:
+        return self.check
+
+
+def returning(check: Check) -> list[Detector]:
+    scanner = type("Fixed", (Returns,), {"check": check})
+    return [Detector("fixed", frozenset({"secret"}), scanner)]
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        Check(Action.ERROR),
+        Check(Action.BLOCK),
+        Check(Action.WARN),
+        Check(Action.REDACT),
+        Check(Action.ALLOW, (Finding("secret_github_classic", 0, 1),)),
+    ],
+    ids=["error", "block", "warn", "redact", "allow-with-findings"],
+)
+def test_a_detector_answer_without_a_reason_is_a_scan_error(check):
+    for host, event in (("claude-code", "UserPromptSubmit"), ("claude-code", "PostToolUse")):
+        decision = run("hello", host=host, event=event, detectors=returning(check))
+        assert decision.action == DecisionAction.BLOCK, (host, event)
+        assert decision.findings == (Finding("scanner_error"),)
+        assert decision.classes == (("scan_error", 1),) and decision.masked is None
+
+
+SECRET_CODE = "hunter2 is the password"
+
+
+@pytest.mark.parametrize(
+    "code",
+    [SECRET_CODE, "Hunter2", "hunter2", "secret_" + "x" * 80, "x" * 65, ""],
+    ids=["spaces", "upper", "unknown", "too-long", "too-long-bare", "empty"],
+)
+def test_malformed_and_unknown_codes_are_scan_errors_and_never_echoed(code):
+    check = Check(Action.BLOCK, (Finding(code, 0, 3),))
+    decision = run("abcdef", kind="tool_output", detectors=returning(check))
+    assert decision.action == DecisionAction.BLOCK
+    assert {item.code for item in decision.findings} == {"scanner_error"}
+    assert dict(decision.classes) == {"scan_error": 1}
+    shown = repr(decision) + str(decision) + repr(decision.diagnostics())
+    found = engine.find("abcdef", returning(check))
+    shown += repr(found) + repr(decision.counts())
+    if code:
+        assert code not in shown and "hunter2" not in shown.lower()
+
+
 def test_scanner_limit_errors_are_scan_errors():
     text = "postgresql://x " * 300
     decision = run(text, kind="tool_output")
@@ -201,12 +256,12 @@ def test_position_free_findings_such_as_coverage_partial_are_kept():
         name = "partial"
 
         def scan(self, text: str, *, stage: Stage) -> Check:
-            return Check(Action.WARN, (Finding("coverage_partial"),))
+            return Check(Action.WARN, (Finding("coverage_partial_encoded"),))
 
     detectors = [Detector("partial", frozenset({"secret"}), Partial)]
     decision = run("x" * 50, kind="prompt", detectors=detectors, chunk_chars=20, overlap_chars=8)
     assert decision.action == DecisionAction.WARN
-    assert decision.findings == (Finding("coverage_partial"),)
+    assert decision.findings == (Finding("coverage_partial_encoded"),)
     assert decision.masked == "x" * 50
 
 

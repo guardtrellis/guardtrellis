@@ -30,9 +30,10 @@ import bisect
 import importlib
 import re
 import unicodedata
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
+from types import MappingProxyType
 from typing import Any, cast
 
 from . import policies
@@ -67,6 +68,10 @@ _STAGES = {
     "tool_error": Stage.TOOL,
 }
 _PLACEHOLDERS = (("secret", "[SECRET]"), ("secret_weak", "[SECRET]"), ("pii", "[PII]"))
+_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+SCANNER_ERROR = "scanner_error"
+# Codes the engine itself reports, with their decision-table classes.
+_ENGINE_CLASSES = {SCANNER_ERROR: "scan_error"}
 
 
 # --- Decision table ---------------------------------------------------------------------
@@ -306,6 +311,9 @@ def _windows(size: int, chunk: int, overlap: int) -> list[tuple[int, int, int, i
 
 
 def _check(scanner: Scanner, window: str, stage: Stage) -> Check | None:
+    """The detector's answer, or None when it failed or broke the Check rules ``Guard``
+    enforces: a non-allow answer needs findings, allow has none, codes are static
+    lowercase identifiers and spans lie inside the window."""
     try:
         with capped_findings():
             check = scanner.scan(window, stage=stage)
@@ -313,8 +321,12 @@ def _check(scanner: Scanner, window: str, stage: Stage) -> Check | None:
         return None
     if not isinstance(check, Check) or not isinstance(check.action, Action):
         return None
+    if bool(check.findings) == (check.action == Action.ALLOW):
+        return None
     for item in check.findings:
-        if not isinstance(item, Finding):
+        if not isinstance(item, Finding) or not isinstance(item.code, str):
+            return None
+        if not _CODE.fullmatch(item.code):
             return None
         if item.start is None and item.end is None:
             continue
@@ -341,16 +353,20 @@ def _scan_view(
         for detector, scanner in detectors:
             check = _check(scanner, window, stage)
             if check is None:
-                found.hits.append(Hit(Finding("scanner_error"), detector.name, failed=True))
+                found.hits.append(Hit(Finding(SCANNER_ERROR), detector.name, failed=True))
                 continue
             failed = check.action == Action.ERROR
             for item in check.findings:
+                if item.start is None and item.code in (OVER_CAP, FINDING_LIMIT_EXCEEDED):
+                    if window:
+                        found.overflow.append(to_original(window_start, window_end))
+                    continue
+                if not _known_code(item.code):
+                    # A code the catalogue does not list may carry anything; never echo it.
+                    found.hits.append(Hit(Finding(SCANNER_ERROR), detector.name, failed=True))
+                    continue
                 if item.start is None or item.end is None:
-                    if item.code in (OVER_CAP, FINDING_LIMIT_EXCEEDED):
-                        if window:
-                            found.overflow.append(to_original(window_start, window_end))
-                    else:
-                        found.hits.append(Hit(Finding(item.code), detector.name, failed))
+                    found.hits.append(Hit(Finding(item.code), detector.name, failed))
                     continue
                 if failed:
                     found.hits.append(Hit(Finding(item.code), detector.name, failed))
@@ -441,28 +457,75 @@ def find(
 # --- Code to class ----------------------------------------------------------------------
 
 
-# WS1.2 SHIM, remove at merge: WS1.1 provides guardtrellis.detectors.catalogue.finding_class.
-# Used only while that module does not exist; it follows the same rules for unknown codes.
+# WS1.2 SHIM, remove at merge: WS1.1 provides guardtrellis.detectors.catalogue (PR #15).
+# Used only while that module does not exist. It lists the codes this branch's scanners
+# emit with the classes WS1.1's catalogue gives them, and falls back the same way.
+_SHIM_CLASS_BY_CODE: Mapping[str, str] = MappingProxyType(
+    {
+        **dict.fromkeys(
+            (
+                "secret_github_classic",
+                "secret_github_fine_grained",
+                "secret_aws_access_key_id",
+                "secret_private_key",
+                "secret_postgresql_uri",
+                "secret_mongodb_uri",
+                "secret_stripe_secret_test",
+                "secret_stripe_secret_live",
+                "secret_stripe_restricted_test",
+                "secret_stripe_restricted_live",
+                "literal_match",
+            ),
+            "secret",
+        ),
+        **dict.fromkeys(("pii_email", "pii_phone", "pii_ssn"), "pii"),
+        "invisible_control": "invisible",
+        "coverage_partial_encoded": "coverage_partial",
+        "finding_limit_exceeded": "over_cap",
+        **dict.fromkeys(
+            (
+                "invalid_text_type",
+                "text_limit_exceeded",
+                "scanner_error",
+                "scanner_timeout",
+                "connection_string_configuration_error",
+                "connection_string_limit_exceeded",
+                "stripe_key_limit_exceeded",
+            ),
+            "scan_error",
+        ),
+    }
+)
+
+
 def _shim_finding_class(code: str) -> str:
+    known = _SHIM_CLASS_BY_CODE.get(code)
+    if known is not None:
+        return known
     if code.startswith("secret_"):
         return "secret"
-    if code.startswith("pii_"):
-        return "pii"
-    return {"invisible_control": "invisible", "coverage_partial": "coverage_partial"}.get(
-        code, "scan_error"
-    )
+    return "pii" if code.startswith("pii_") else "scan_error"
 
 
 @cache
-def _default_classifier() -> Callable[[str], str]:
+def _catalogue() -> tuple[Mapping[str, str], Callable[[str], str]]:
+    """WS1.1's CLASS_BY_CODE and finding_class, or the shim while they do not exist."""
     name = "guardtrellis.detectors.catalogue"
     try:
-        catalogue: Any = importlib.import_module(name)
+        module: Any = importlib.import_module(name)
     except ModuleNotFoundError as error:
         if error.name != name:
             raise
-        return _shim_finding_class
-    return cast(Callable[[str], str], catalogue.finding_class)
+        return _SHIM_CLASS_BY_CODE, _shim_finding_class
+    return module.CLASS_BY_CODE, cast(Callable[[str], str], module.finding_class)
+
+
+def _default_classifier() -> Callable[[str], str]:
+    return _catalogue()[1]
+
+
+def _known_code(code: str) -> bool:
+    return code in _ENGINE_CLASSES or code in _catalogue()[0]
 
 
 # --- Decisions --------------------------------------------------------------------------
@@ -530,8 +593,9 @@ def decide(
 
     rows: list[tuple[Finding, str, str]] = []
     for hit in found.hits:
+        code = hit.finding.code
         try:
-            cls = "scan_error" if hit.failed else classify(hit.finding.code)
+            cls = "scan_error" if hit.failed else _ENGINE_CLASSES.get(code) or classify(code)
         except Exception:
             cls = "scan_error"
         if cls not in policies.FINDING_CLASSES:
