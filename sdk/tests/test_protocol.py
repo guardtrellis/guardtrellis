@@ -591,3 +591,16 @@ def test_protocol_objects_and_errors_never_print_the_text():
             protocol.parse_request(raw)
         shown += [str(error.value), repr(error.value)]
     assert not [item for item in shown if secret in item]
+
+
+def test_unknown_key_codes_always_fit_the_schema():
+    keys = ["aBcDeFgHiJ" * 4, "a" * 40, "aB" * 20, "literalsCaseInsensitive", "x"]
+    body = json.loads(
+        protocol.handle(stringify({**vscode_request("draft"), **dict.fromkeys(keys, 1)}))
+    )
+    codes = [item["code"] for item in body["findings"]]
+    assert all(re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code) for code in codes), codes
+    assert "unknown_request_key" in codes and "unknown_request_key_x" in codes
+    assert "unknown_request_key_literals_case_insensitive" in codes
+    schema_validator("response").validate(body)
+    assert protocol.parse_response(stringify(body) + b"\n").action == "error"
