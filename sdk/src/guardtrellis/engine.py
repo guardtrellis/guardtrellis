@@ -11,15 +11,16 @@ How ``decide`` works:
    the view; whatever lies past that is reported as ``coverage_partial`` for the decision
    table to act on.
 2. **Scan in chunks.** Each view is read in windows of CHUNK_CHARS (100,000, the private
-   budget of the URI and Stripe detectors) that overlap by OVERLAP_CHARS (16,400); neither
-   is a public argument. The URI and Stripe passes run as their own detectors in windows
-   of 32,800, so their 256-candidate budgets are per 32,800 characters, and exhausting one
-   fails closed without discarding other findings. A finding belongs to the one window
-   whose owned range holds its start; the owned ranges split each overlap in half, so the
-   owner always sees at least 8,200 characters on either side of a finding. Every finding
-   is therefore reported once, with the context a whole-text scan would give it, with one
-   exception: the URI detector's quote tracking starts afresh in each window, so a URI
-   inside a quote opened more than 8,200 characters earlier may get a wider span.
+   budget of the URI and Stripe detectors) that overlap by OVERLAP_CHARS; neither is a
+   public argument. A finding counts only where its window shows a character on each side
+   of it (or the text's own edge), so a window edge can neither make nor cut one, and
+   every match shorter than OVERLAP_CHARS lies inside some window that way; duplicates from
+   overlapping windows collapse. OVERLAP_CHARS is therefore the one constant to raise to
+   the longest match a detector can make, plus one (the spec's minimum is 16,400). The URI
+   and Stripe passes run as their own detectors in windows of twice the overlap, so their
+   256-candidate budgets apply per such window, and exhausting one fails closed without
+   discarding other findings. URI quote tracking starts afresh in each window, so a URI
+   inside a quote opened before its window may get a wider span.
 3. **Track key blocks.** A private-key block is re-measured on the whole view from its
    ``-----BEGIN`` header to the matching ``-----END`` footer, however many windows it spans;
    with no footer it runs to the end of the text, as in a whole-text scan.
@@ -66,8 +67,11 @@ __all__ = [
 ]
 
 CHUNK_CHARS = 100_000
+# Matches shorter than this are always seen whole, with context, by some window. Set it
+# to at least the longest match a detector makes plus one; issue #5 requires 16,400.
 OVERLAP_CHARS = 16_400
-# The most characters one call reads; the rest is reported as coverage_partial.
+# The most characters one call reads, of the text and of its view; the rest is a
+# coverage_partial finding.
 MAX_SCAN_CHARS = 1_000_000
 
 
@@ -302,7 +306,7 @@ class Detector:
     ``normalized`` False reads only the original text (the invisible-character detector
     would find nothing in a view that has them removed). ``window_chars`` gives a detector
     with a per-call budget smaller windows than CHUNK_CHARS; it may not be less than twice
-    OVERLAP_CHARS, so the owned ranges keep their context.
+    OVERLAP_CHARS, so windows still advance by at least the overlap.
     """
 
     name: str
@@ -395,11 +399,14 @@ class Found:
     """Everything the detectors found in one text, before any policy is applied.
 
     ``hits`` are deduplicated across windows and views and carry original-text positions;
-    ``overflow`` holds the original spans of windows whose findings were not all listed.
+    ``overflow`` holds the original spans of windows whose findings were not all listed;
+    past ``stopped`` the text was not fully read (a ``coverage_partial`` hit covers it).
     """
 
     hits: list[Hit]
     overflow: list[tuple[int, int]]
+    # The original index from which the text was not fully read (its length when it was).
+    stopped: int = 0
 
 
 _KEY_BLOCK_CODES = frozenset({"secret_private_key"})
@@ -425,22 +432,19 @@ class _KeyBlocks:
         return len(self.view) if found < 0 else found + len(footer)
 
 
-def _windows(size: int, chunk: int, overlap: int) -> list[tuple[int, int, int, int]]:
-    """(window start, window end, owned start, owned end) covering ``size`` characters."""
+def _windows(size: int, chunk: int, overlap: int) -> list[tuple[int, int, int | None]]:
+    """(start, end, next window's start or None) of windows of ``chunk`` characters, each
+    overlapping the next by ``overlap``, covering ``size`` characters."""
     if size <= chunk:
-        return [(0, size, 0, size)]
-    step, half = chunk - overlap, overlap // 2
-    windows = []
+        return [(0, size, None)]
+    step = chunk - overlap
+    windows: list[tuple[int, int, int | None]] = []
     start = 0
-    while True:
-        end = min(start + chunk, size)
-        last = end == size
-        owned_start = 0 if start == 0 else start + half
-        owned_end = size if last else start + step + half
-        windows.append((start, end, owned_start, owned_end))
-        if last:
-            return windows
+    while start + chunk < size:
+        windows.append((start, start + chunk, start + step))
         start += step
+    windows.append((start, size, None))
+    return windows
 
 
 def _check(scanner: Scanner, window: str, stage: Stage) -> Check | None:
@@ -465,7 +469,7 @@ def _check(scanner: Scanner, window: str, stage: Stage) -> Check | None:
             continue
         if type(item.start) is not int or type(item.end) is not int:
             return None
-        if not 0 <= item.start < item.end <= len(window):
+        if not 0 <= item.start <= item.end <= len(window):
             return None
     return check
 
@@ -479,60 +483,99 @@ def _scan_view(
     chunk: int,
     overlap: int,
     found: Found,
+    cut: bool,
+    text_end: int,
 ) -> None:
+    """Scan one view. ``cut`` says the view stops before the text does (the scan budget),
+    so its end is an edge like a window's; ``text_end`` is the original text's length."""
     blocks = _KeyBlocks(view)
     sizes: dict[int, list[tuple[Detector, Scanner]]] = {}
     for detector, scanner in detectors:
         size = min(chunk, detector.window_chars or chunk)
         sizes.setdefault(size if size > overlap else chunk, []).append((detector, scanner))
     for size, group in sizes.items():
-        _scan_windows(view, to_original, group, blocks, stage, size, overlap, found)
-
-
-def _scan_windows(
-    view: str,
-    to_original: Callable[[int, int], tuple[int, int]],
-    detectors: list[tuple[Detector, Scanner]],
-    blocks: _KeyBlocks,
-    stage: Stage,
-    chunk: int,
-    overlap: int,
-    found: Found,
-) -> None:
-    for window_start, window_end, owned_start, owned_end in _windows(len(view), chunk, overlap):
-        window = view[window_start:window_end]
-        for detector, scanner in detectors:
-            check = _check(scanner, window, stage)
-            if check is None:
-                found.hits.append(Hit(Finding(SCANNER_ERROR), detector.name, failed=True))
-                continue
-            failed = check.action == Action.ERROR
-            for item in check.findings:
-                if item.start is None and item.code in (OVER_CAP, FINDING_LIMIT_EXCEEDED):
-                    if window:
-                        found.overflow.append(to_original(window_start, window_end))
-                    continue
-                if not _known_code(item.code):
-                    # A code the catalogue does not list may carry anything; never echo it.
+        for window_start, window_end, next_start in _windows(len(view), size, overlap):
+            window = view[window_start:window_end]
+            for detector, scanner in group:
+                check = _check(scanner, window, stage)
+                if check is None:
                     found.hits.append(Hit(Finding(SCANNER_ERROR), detector.name, failed=True))
                     continue
-                if item.start is None or item.end is None:
-                    found.hits.append(Hit(Finding(item.code), detector.name, failed))
-                    continue
-                if failed:
-                    found.hits.append(Hit(Finding(item.code), detector.name, failed))
-                    continue
-                start, end = window_start + item.start, window_start + item.end
-                if not owned_start <= start < owned_end:
-                    continue
-                if item.code in _KEY_BLOCK_CODES:
-                    end = blocks.end(start, len(view) if end == window_end else end)
-                elif end == window_end < len(view):
-                    # Longer than any bounded format: cover through the end, as for an
-                    # incomplete key block, rather than report a truncated span.
-                    end = len(view)
-                start, end = to_original(start, end)
-                found.hits.append(Hit(Finding(item.code, start, end), detector.name))
+                _take(
+                    check,
+                    detector.name,
+                    view,
+                    window_start,
+                    window_end,
+                    next_start,
+                    to_original,
+                    blocks,
+                    found,
+                    cut=cut,
+                    text_end=text_end,
+                )
+
+
+def _take(
+    check: Check,
+    detector: str,
+    view: str,
+    window_start: int,
+    window_end: int,
+    next_start: int | None,
+    to_original: Callable[[int, int], tuple[int, int]],
+    blocks: _KeyBlocks,
+    found: Found,
+    *,
+    cut: bool,
+    text_end: int,
+) -> None:
+    """Record one window's findings. A finding counts only where the window shows a
+    character on each side of it (or the text's own edge), so a window edge can neither
+    make nor cut one: every match shorter than the overlap lies inside some window so."""
+    failed = check.action == Action.ERROR
+    _, classify = _catalogue()
+    if failed and not any(
+        (_ENGINE_CLASSES.get(item.code) or classify(item.code)) in ("scan_error", "over_cap")
+        for item in check.findings
+    ):
+        # An ERROR answer fails closed even when its own codes name no failure.
+        found.hits.append(Hit(Finding(SCANNER_ERROR), detector, failed=True))
+    edge = len(view)
+    for item in check.findings:
+        if item.start is None and item.code in (OVER_CAP, FINDING_LIMIT_EXCEEDED):
+            if window_end > window_start:
+                found.overflow.append(to_original(window_start, window_end))
+            continue
+        if not _known_code(item.code):
+            # A code the catalogue does not list may carry anything; never echo it.
+            found.hits.append(Hit(Finding(SCANNER_ERROR), detector, failed=True))
+            continue
+        if failed or item.start is None or item.end is None or item.start == item.end:
+            found.hits.append(Hit(Finding(item.code), detector, failed))
+            continue
+        start, end = window_start + item.start, window_start + item.end
+        if start == window_start and window_start > 0:
+            continue  # no character before it here; an earlier window shows one
+        through_end = False
+        if item.code in _KEY_BLOCK_CODES:
+            end = blocks.end(start, edge if end == window_end else end)
+            through_end = cut and end == edge
+        elif end == window_end and (window_end < edge or cut):
+            if next_start is not None and start > next_start:
+                continue  # the next window shows it with a character after it
+            if next_start is None:
+                # Cut by the scan budget: it may be longer, so it is not reported, and
+                # the text counts as unread from where it starts.
+                found.stopped = min(found.stopped, to_original(start, start + 1)[0])
+                continue
+            # Longer than the overlap: cover through the end rather than truncate it.
+            end = edge
+            through_end = cut
+        original_start, original_end = to_original(start, end)
+        if through_end:
+            original_end = text_end
+        found.hits.append(Hit(Finding(item.code, original_start, original_end), detector))
 
 
 def _dedupe(hits: list[Hit]) -> list[Hit]:
@@ -595,11 +638,9 @@ def _find(
     _check_sizes(chunk_chars, overlap_chars)
     if type(scan_chars) is not int or scan_chars < 1:
         raise ValueError("scan_chars must be a positive integer")
-    found = Found([], [])
+    found = Found([], [], len(text))
     built = [(detector, detector.scanner()) for detector in detectors]
     scanned = text[:scan_chars]
-    # Past the budget nothing is read; past where the view stops, only the text was.
-    covered = len(scanned)
     _scan_view(
         scanned,
         lambda start, end: (start, end),
@@ -608,13 +649,16 @@ def _find(
         chunk=chunk_chars,
         overlap=overlap_chars,
         found=found,
+        cut=len(scanned) < len(text),
+        text_end=len(text),
     )
+    found.stopped = min(found.stopped, len(scanned))
     folded = [(detector, scanner) for detector, scanner in built if detector.normalized]
     view = normalize(scanned) if folded else None
     if view is not None:
         view, stopped = view.cut(scan_chars)
         if stopped >= 0:
-            covered = stopped
+            found.stopped = min(found.stopped, stopped)
         if view.text:
             _scan_view(
                 view.text,
@@ -624,9 +668,12 @@ def _find(
                 chunk=chunk_chars,
                 overlap=overlap_chars,
                 found=found,
+                cut=stopped >= 0 or len(scanned) < len(text),
+                text_end=len(text),
             )
-    if built and covered < len(text):
-        found.hits.append(Hit(Finding(COVERAGE_PARTIAL, covered, len(text)), "engine"))
+    if built and found.stopped < len(text):
+        partial = Finding(COVERAGE_PARTIAL, found.stopped, len(text))
+        found.hits.append(Hit(partial, "engine"))
     found.hits = _dedupe(found.hits)
     return found
 
@@ -804,7 +851,8 @@ def _decide(
     for hit in found.hits:
         code = hit.finding.code
         try:
-            cls = "scan_error" if hit.failed else _ENGINE_CLASSES.get(code) or classify(code)
+            # By code, as the catalogue says; a failed answer added its own scanner_error.
+            cls = _ENGINE_CLASSES.get(code) or classify(code)
         except Exception:
             cls = "scan_error"
         if cls not in policies.FINDING_CLASSES:
