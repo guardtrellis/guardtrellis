@@ -47,7 +47,9 @@ PREFIXED = {
     "huggingface_token": re.compile(_B + r"hf_[A-Za-z0-9]{34,40}" + _E, re.ASCII),
     "slack_token": re.compile(
         _B + r"(?:xox[abeoprs]-[0-9]{6,15}-[A-Za-z0-9\-]{10,250}"
-        r"|xapp-[0-9]-[A-Z0-9]{6,20}-[0-9]{6,20}-[a-z0-9]{20,100})" + _E,
+        r"|xapp-[0-9]-[A-Z0-9]{6,20}-[0-9]{6,20}-[a-z0-9]{20,100})"
+        # Slack tokens never contain "_", so one that follows ends the token.
+        r"(?![A-Za-z0-9\-])",
         re.ASCII,
     ),
     "slack_webhook": re.compile(
@@ -94,13 +96,16 @@ WEAK = {
 }
 
 # Keyword-anchored values: higher false-positive risk, so opt-in and weak.
+# A whole value that is a placeholder, template or reference rather than a secret. Matched
+# against the entire value, so a real secret with one of these words attached still counts.
 PLACEHOLDER_VALUE = re.compile(
-    r"^(?:\$|<|\{|%|#|@|\*{3}|x{3}|\.{3}|-{3}|_{3}"
-    r"|change_?me|password|passwd|secret|example|sample|dummy|fake|mock|test|demo"
-    r"|your[_\-]|my[_\-]|redacted|hidden|masked|null|nil|none|undefined|true|false"
-    r"|todo|tbd|fixme|placeholder|insert|replace|required|optional|string|env\b"
-    r"|os\.|process\.|config\.|settings\.|self\.|this\.|args\.|params\.|request\.)",
-    re.IGNORECASE | re.ASCII,
+    r"\$\{\{.*\}\}|\$\{[^}]*\}|\$\([^)]*\)|\$[A-Z_][A-Z0-9_]*|<[^<>]*>|\{\{.*\}\}"
+    r"|\{[a-z_][\w.]*\}|%\([a-z_]\w*\)s|#\{[^}]*\}|\*+|x+|X+|\.{3,}|-{3,}|_{3,}"
+    r"|(?i:change_?me|password|passwd|secret|example|sample|dummy|fake|mock|test|demo"
+    r"|redacted|hidden|masked|null|nil|none|undefined|true|false|todo|tbd|fixme"
+    r"|placeholder|insert|replace|required|optional|string|str|env)"
+    r"|(?:your|my|the)[_\-][a-z_\-]+",
+    re.ASCII,
 )
 # Code rather than a literal value: calls, indexing, interpolation, paths and URLs.
 CODE_VALUE = re.compile(r"[()\[\]{}<>]|\$\{|\$\(|^(?:[~.]?/|[A-Za-z]:\\|[A-Za-z][\w+.\-]*://)")

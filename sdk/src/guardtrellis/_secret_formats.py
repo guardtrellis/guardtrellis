@@ -97,7 +97,7 @@ def _entropy(value: str) -> float:
 
 def secret_like(value: str) -> bool:
     """A keyword-anchored value that reads as a literal secret, not code or prose."""
-    if len(set(value)) < 6 or _PLACEHOLDER.match(value) or _CODE.search(value):
+    if len(set(value)) < 6 or _PLACEHOLDER.fullmatch(value) or _CODE.search(value):
         return False
     if _IDENTIFIER.fullmatch(value):
         return False
