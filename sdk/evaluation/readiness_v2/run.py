@@ -20,14 +20,15 @@ the diagnostics, in a shape a gate cannot score.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import hashlib
 import json
 import os
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
-from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 from typing import Any
 
@@ -53,10 +54,9 @@ from guardtrellis.detectors import (  # noqa: E402
 )
 from guardtrellis.models import Check, Finding  # noqa: E402
 
-MANIFEST = HERE / "real_files_v1.json"
-TRIAGE = HERE / "triage_v1.json"
+MANIFEST = HERE / "real_files_v2.json"
+TRIAGE = HERE / "triage_v2.json"
 KNOWN_MISSES = HERE / "known_misses.md"
-SUFFIXES = (".py", ".pyi", ".md", ".txt", ".toml", ".cfg", ".json", ".yaml", ".yml", ".ini", ".rst")
 # decision-table.json, agent-default, file_read_content: these classes block.
 BLOCKING = frozenset({"secret", "over_cap", "scan_error"})
 SECRET_CLASSES = frozenset({"secret", "secret_weak"})
@@ -226,47 +226,149 @@ def measure_scan_cost(runs: int = 7) -> dict[str, Any]:
     }
 
 
-# --- Pinned real-file corpus -------------------------------------------------------------
+# --- Pinned real-file corpus ---------------------------------------------------------------
+#
+# Source distributions from PyPI, each pinned by version, file name and SHA-256 in
+# real_files_v2.json, fetched once into a cache. Independent of sdk/uv.lock: a dependency
+# bump never moves it. Text files fall into two slices: Python source, and everything else
+# that agents read (Markdown, reStructuredText, YAML, JSON, TOML and other config,
+# lockfiles, shell scripts, notebooks, recorded HTTP cassettes).
+
+CACHE_ENV = "GT_READINESS_CACHE"
+DEFAULT_CACHE = Path.home() / ".cache" / "guardtrellis" / "readiness_v2"
+LOCKFILES = frozenset(
+    {
+        "package-lock.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "poetry.lock",
+        "uv.lock",
+        "pipfile.lock",
+        "cargo.lock",
+        "go.sum",
+        "gemfile.lock",
+        "composer.lock",
+        "pdm.lock",
+    }
+)
+NON_PYTHON_SUFFIXES = (
+    *(".md", ".rst", ".txt", ".yaml", ".yml", ".json", ".toml", ".cfg", ".ini", ".lock"),
+    *(".sh", ".bash", ".zsh", ".ipynb"),
+)
+NON_PYTHON_NAMES = LOCKFILES | {"makefile", "dockerfile"}
 
 
-def _files(name: str) -> Iterator[tuple[str, str | None]]:
-    dist = distribution(name)
-    for entry in sorted(dist.files or [], key=str):
-        path = str(entry)
-        if not path.endswith(SUFFIXES) or ".dist-info" in path or "__pycache__" in path:
-            continue
+class CorpusError(Exception):
+    """The pinned corpus could not be fetched or does not match its pin."""
+
+
+def slice_of(path: str) -> str | None:
+    lowered = path.lower()
+    name = lowered.rsplit("/", 1)[-1]
+    if lowered.endswith((".py", ".pyi")):
+        return "python"
+    if lowered.endswith(NON_PYTHON_SUFFIXES) or name in NON_PYTHON_NAMES:
+        return "non_python"
+    if name.startswith(".env"):
+        return "non_python"
+    return None
+
+
+def _cache_dir() -> Path:
+    return Path(os.environ.get(CACHE_ENV) or DEFAULT_CACHE)
+
+
+def fetch(entry: dict[str, Any], cache: Path) -> bytes:
+    """The pinned artifact, from the cache or PyPI; it must match its SHA-256."""
+    import urllib.request
+
+    path = cache / entry["filename"]
+    if not path.exists():
+        cache.mkdir(parents=True, exist_ok=True)
         try:
-            yield path, Path(str(dist.locate_file(entry))).read_text(encoding="utf-8")
-        except (UnicodeDecodeError, FileNotFoundError):
-            yield path, None
+            with urllib.request.urlopen(entry["url"], timeout=120) as response:  # noqa: S310
+                data = response.read()
+        except OSError as error:
+            raise CorpusError(f"{entry['filename']}: download failed ({error})") from None
+        partial = path.with_suffix(path.suffix + ".part")
+        partial.write_bytes(data)
+        partial.replace(path)
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != entry["sha256"]:
+        raise CorpusError(f"{entry['filename']}: SHA-256 differs from the pin")
+    return data
+
+
+def archive_texts(filename: str, data: bytes) -> Iterator[tuple[str, str, str | None]]:
+    """(path without the top folder, slice, UTF-8 text or None) for each selected file."""
+    import io
+    import tarfile
+    import zipfile
+
+    def selected(name: str) -> tuple[str, str] | None:
+        relative = name.split("/", 1)[1] if "/" in name else name
+        kind = slice_of(relative)
+        return None if kind is None else (relative, kind)
+
+    def decoded(raw: bytes) -> str | None:
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+
+    if filename.endswith(".zip"):
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for info in sorted(archive.infolist(), key=lambda item: item.filename):
+                chosen = None if info.is_dir() else selected(info.filename)
+                if chosen is not None:
+                    yield *chosen, decoded(archive.read(info))
+        return
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        for member in sorted(archive.getmembers(), key=lambda item: item.name):
+            chosen = selected(member.name) if member.isfile() else None
+            if chosen is not None:
+                handle = archive.extractfile(member)
+                yield *chosen, None if handle is None else decoded(handle.read())
 
 
 def _lines(text: str) -> int:
     return text.count("\n") + (1 if text and not text.endswith("\n") else 0)
 
 
-def fingerprint(name: str) -> dict[str, Any]:
-    digest = hashlib.sha256()
-    files = lines = skipped = 0
-    for path, text in _files(name):
-        if text is None:
-            skipped += 1
-            continue
-        files += 1
-        lines += _lines(text)
-        digest.update(f"{path}\0{hashlib.sha256(text.encode()).hexdigest()}\n".encode())
-    return {
-        "version": distribution(name).version,
-        "files": files,
-        "lines": lines,
-        "skipped_not_utf8": skipped,
-        "sha256": digest.hexdigest(),
-    }
-
-
 def _scanners(all_families: bool) -> list[Any]:
     secrets = SecretScanner(**ALL_SECRET_FLAGS) if all_families else SecretScanner()  # type: ignore[arg-type]
     return [secrets, PIIScanner(), InvisibleScanner()]
+
+
+@contextlib.contextmanager
+def controls_off() -> Iterator[None]:
+    """The default detectors without their false-positive controls, for comparison.
+
+    Off: the documented-example allowlist, the private-key marker rule, Twilio's context
+    requirement and card context; weak formats (JWT, Google API keys) are counted as
+    blocking, as a single-action scanner would.
+    """
+    from unittest import mock
+
+    from guardtrellis import _secret_formats, scanners
+
+    with (
+        mock.patch.object(_secret_formats, "documented_secret", lambda value: False),
+        mock.patch.object(_secret_formats, "key_marker", lambda *args: False),
+        mock.patch.object(_secret_formats, "_near", lambda *args: True),
+        mock.patch.object(scanners, "documented_secret", lambda value: False),
+        mock.patch.object(scanners, "documented_pii", lambda name, value: False),
+        mock.patch.object(scanners.PIIScanner, "_card_in_context", lambda *args: True),
+    ):
+        yield
+
+
+# (name, all families, controls on, classes that block)
+CONFIGS = (
+    ("default", False, True, BLOCKING),
+    ("all_families", True, True, BLOCKING),
+    ("controls_off", False, False, BLOCKING | {"secret_weak"}),
+)
 
 
 def _chunks(text: str) -> Iterator[tuple[int, str]]:
@@ -281,83 +383,124 @@ def _chunks(text: str) -> Iterator[tuple[int, str]]:
         offset += step
 
 
-def scan_real_file(text: str, scanners: list[Any]) -> list[tuple[int, str]]:
+def scan_real_file(
+    text: str, scanners: list[Any], blocking: frozenset[str] = BLOCKING
+) -> list[tuple[int, str]]:
     """(line, code) of each blocking finding, deduplicated across chunk overlaps."""
     seen: set[tuple[str, int]] = set()
-    blocking = []
+    found = []
     for offset, chunk in _chunks(text):
         for scanner in scanners:
             for finding in scanner.scan(chunk, stage=Stage.INPUT).findings:
-                if finding_class(finding.code) not in BLOCKING:
+                if finding_class(finding.code) not in blocking:
                     continue
                 start = offset + (finding.start or 0)
                 key = (finding.code, start if finding.start is not None else -1 - offset)
                 if key in seen:
                     continue
                 seen.add(key)
-                blocking.append((text.count("\n", 0, start) + 1, finding.code))
-    return blocking
+                found.append((text.count("\n", 0, start) + 1, finding.code))
+    return found
 
 
 def evaluate_real_files(manifest: dict[str, Any]) -> dict[str, Any]:
-    drift = []
-    for group in ("tuned", "held_out"):
-        for name, pinned in manifest[group].items():
-            try:
-                actual = fingerprint(name)
-            except PackageNotFoundError:
-                drift.append({"distribution": name, "problem": "not installed"})
-                continue
-            if actual != pinned:
-                drift.append({"distribution": name, "problem": "differs from the pin"})
-    if drift:
-        return {"drift": drift}
+    cache = _cache_dir()
     triage = {
         (item["distribution"], item["path"], item["line"], item["code"]): item
         for item in json.loads(TRIAGE.read_text(encoding="utf-8"))["findings"]
     }
-    result: dict[str, Any] = {"drift": [], "groups": {}}
-    observed_keys = set()
-    for config, all_families in (("default", False), ("all_families", True)):
-        scanners = _scanners(all_families)
+    scanners = {name: _scanners(families) for name, families, _, _ in CONFIGS}
+    lines: dict[tuple[str, str], int] = {}
+    found: dict[tuple[str, str, str], list[tuple[str, str, int, str]]] = {}
+    try:
         for group in ("tuned", "held_out"):
-            lines = sum(item["lines"] for item in manifest[group].values())
-            found = []
-            for name in manifest[group]:
-                for path, text in _files(name):
+            for name, entry in manifest[group].items():
+                data = fetch(entry, cache)
+                counted: dict[str, int] = {}
+                for path, kind, text in archive_texts(entry["filename"], data):
                     if text is None:
                         continue
-                    for line, code in scan_real_file(text, scanners):
-                        found.append((name, path, line, code))
-            observed_keys.update(found)
-            untriaged = [key for key in found if key not in triage]
-            verdicts = [triage[key]["verdict"] for key in found if key in triage]
-            result["groups"][f"{config}/{group}"] = {
-                "lines": lines,
-                "blocking": len(found),
-                "per_100k_lines": round(len(found) / lines * 100_000, 3),
-                "false_positives": verdicts.count("false_positive"),
-                "true_positives": verdicts.count("true_positive"),
-                "untriaged": [
-                    {"distribution": d, "path": p, "line": n, "code": c} for d, p, n, c in untriaged
-                ],
+                    counted[kind] = counted.get(kind, 0) + _lines(text)
+                    for config, _, controls, blocking in CONFIGS:
+                        context = contextlib.nullcontext() if controls else controls_off()
+                        with context:
+                            hits = scan_real_file(text, scanners[config], blocking)
+                        bucket = found.setdefault((config, group, kind), [])
+                        bucket.extend((name, path, line, code) for line, code in hits)
+                if counted != entry["lines"]:
+                    raise CorpusError(f"{name}: line counts differ from the pin")
+                for kind, count in counted.items():
+                    lines[group, kind] = lines.get((group, kind), 0) + count
+    except CorpusError as error:
+        return {"drift": [str(error)]}
+    groups: dict[str, Any] = {}
+    observed = set()
+    for config, _, controls, _ in CONFIGS:
+        for (group, kind), count in sorted(lines.items()):
+            hits = found.get((config, group, kind), [])
+            row: dict[str, Any] = {
+                "lines": count,
+                "blocking": len(hits),
+                "per_100k_lines": round(len(hits) / count * 100_000, 3),
+                "by_code": dict(sorted(Counter(code for *_, code in hits).items())),
             }
-    result["stale_triage"] = sorted(
-        f"{d}:{p}:{n}:{c}" for d, p, n, c in set(triage) - observed_keys
-    )
-    default = [result["groups"][f"default/{g}"] for g in ("tuned", "held_out")]
-    total_lines = sum(group["lines"] for group in default)
-    total_blocking = sum(group["blocking"] for group in default)
-    result["lines"] = total_lines
-    result["blocking"] = total_blocking
-    result["per_100k_lines"] = round(total_blocking / total_lines * 100_000, 3)
-    return result
+            if controls:  # the controls-off pass is a counterfactual, not triaged
+                observed.update(hits)
+                verdicts = [triage[hit]["verdict"] for hit in hits if hit in triage]
+                row["true_positives"] = verdicts.count("true_positive")
+                row["false_positives"] = verdicts.count("false_positive")
+                row["untriaged"] = [
+                    {"distribution": d, "path": p, "line": n, "code": c}
+                    for d, p, n, c in hits
+                    if (d, p, n, c) not in triage
+                ]
+            groups[f"{config}/{group}/{kind}"] = row
+    total_lines = sum(lines.values())
+
+    def rate(config: str, verdict: str | None = None) -> float:
+        hits = [
+            hit
+            for (name, _, _), bucket in found.items()
+            if name == config
+            for hit in bucket
+            if verdict is None or (hit in triage and triage[hit]["verdict"] == verdict)
+        ]
+        return round(len(hits) / total_lines * 100_000, 3)
+
+    return {
+        "drift": [],
+        "lines": total_lines,
+        "lines_by_group_and_slice": {f"{g}/{k}": n for (g, k), n in sorted(lines.items())},
+        "per_100k_lines": rate("default"),
+        "false_positive_per_100k_lines": rate("default", "false_positive"),
+        "true_positive_per_100k_lines": rate("default", "true_positive"),
+        "all_families_per_100k_lines": rate("all_families"),
+        "controls_off_per_100k_lines": rate("controls_off"),
+        "groups": groups,
+        "stale_triage": sorted(f"{d}:{p}:{n}:{c}" for d, p, n, c in set(triage) - observed),
+    }
 
 
 def pin() -> None:
+    """Resolve each pinned name and version to its sdist on PyPI, and record it."""
+    import urllib.request
+
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    cache = _cache_dir()
     for group in ("tuned", "held_out"):
-        manifest[group] = {name: fingerprint(name) for name in manifest[group]}
+        for name, entry in manifest[group].items():
+            url = f"https://pypi.org/pypi/{name}/{entry['version']}/json"
+            with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310
+                release = json.load(response)
+            sdist = next(item for item in release["urls"] if item["packagetype"] == "sdist")
+            entry.update(
+                filename=sdist["filename"], url=sdist["url"], sha256=sdist["digests"]["sha256"]
+            )
+            counted: dict[str, int] = {}
+            for _, kind, text in archive_texts(entry["filename"], fetch(entry, cache)):
+                if text is not None:
+                    counted[kind] = counted.get(kind, 0) + _lines(text)
+            entry["lines"] = dict(sorted(counted.items()))
     MANIFEST.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
@@ -465,14 +608,23 @@ def build(*, real_files: bool, limit: float) -> tuple[dict[str, Any], list[str]]
         details["real_files"] = real
         if real["drift"]:
             status_drift = True
-            problems.append("real-file corpus drift: " + json.dumps(real["drift"]))
+            problems.append("real-file corpus unavailable or drifted: " + json.dumps(real["drift"]))
         else:
+            # Gated: every blocking finding of the default detectors, true positives too.
             metrics["real_file_blocking_per_100k_lines"] = real["per_100k_lines"]
+            # Reported, not gated.
+            metrics["real_file_false_positive_per_100k_lines"] = real[
+                "false_positive_per_100k_lines"
+            ]
+            metrics["real_file_all_families_per_100k_lines"] = real["all_families_per_100k_lines"]
+            metrics["real_file_controls_off_per_100k_lines"] = real["controls_off_per_100k_lines"]
             for name, group in real["groups"].items():
-                if group["untriaged"]:
+                if group.get("untriaged"):
                     problems.append(f"{len(group['untriaged'])} untriaged findings in {name}")
-            if real["per_100k_lines"] > limit:
-                problems.append(f"real-file rate {real['per_100k_lines']} is over {limit}")
+            if real["stale_triage"]:
+                problems.append(f"{len(real['stale_triage'])} stale triage entries")
+            # Over the limit is a measured outcome the score penalises, not a failed run.
+            real["over_limit"] = real["per_100k_lines"] > limit
     details["scan_cost"] = measure_scan_cost()
     metrics["scan_ms_per_100k"] = details["scan_cost"]["ms_per_100k"]  # reported, not gated
     details["problems"] = problems

@@ -24,54 +24,78 @@ report hold codes, counts, case ids and file locations, never matched text.
 
 ## What is measured
 
-| Metric | Corpus | Configuration |
-| --- | --- | --- |
-| `secret_formats_caught_default` / `_total` | `corpus.secret_cases()`, 32 formats | Each format under the profile it is documented in: the default `SecretScanner()`, or its opt-in family (`stripe_keys`, `connection_strings`, `extended_uris`, `credential_assignments`) |
-| `disguises_caught_default` / `_total` | `evasion_cases()`, `pii_evasion_cases()` (expected caught) and `known_miss_cases()`, `pii_known_miss_cases()` (expected missed, listed in [known_misses.md](known_misses.md)) | Default `SecretScanner()` / `PIIScanner()`; caught means a covering finding of the right class and a redaction that removes the disguised value |
-| `pii_cases_caught_default` / `_total` | `pii_cases()`, 11 cases | `PIIScanner(formats=[format])`; five of the formats are on by default |
-| `benign_false_positives` | `benign_cases()`: hashes, lockfiles, images, certificates, code that names credentials, documented examples | Every secret family, every PII format, invisible characters; any finding counts |
-| `real_file_blocking_per_100k_lines` | The pinned real-file corpus below | Default detectors; a finding blocks if agent-default blocks its class on a file read (`secret`, `over_cap`, `scan_error`) |
+Gated metrics (read by `scripts/readiness_score.py`) count the **default profile only**.
+Opt-in coverage is reported next to them under its own keys.
+
+| Metric | Gated | Corpus | Configuration |
+| --- | --- | --- | --- |
+| `secret_formats_caught_default` / `secret_formats_total` | yes | `corpus.secret_cases()`, 32 formats (10 of them opt-in) | The default `SecretScanner()` |
+| `secret_formats_caught_opt_in` / `secret_formats_opt_in_total` | no | The 10 opt-in formats | Each under its own option (`stripe_keys`, `connection_strings`, `extended_uris`, `credential_assignments`) |
+| `disguises_caught_default` / `disguises_total` | yes | `evasion_cases()`, `pii_evasion_cases()` (expected caught) and `known_miss_cases()`, `pii_known_miss_cases()` (expected missed, listed in [known_misses.md](known_misses.md)) | The default `SecretScanner()` / `PIIScanner()`; caught means a covering finding of the right class and a redaction that removes the disguised value |
+| `pii_cases_caught_default` / `pii_cases_total` | yes | `pii_cases()`, 11 cases (3 opt-in formats) | The default `PIIScanner()` |
+| `pii_cases_caught_opt_in` / `pii_cases_opt_in_total` | no | Aadhaar, PAN, Indian mobile | `PIIScanner(formats=[format])` |
+| `benign_false_positives` | yes | `benign_cases()`: hashes, lockfiles, images, certificates, code that names credentials, documented examples | Every secret family, every PII format, invisible characters; any finding counts |
+| `real_file_blocking_per_100k_lines` | yes | The pinned real-file corpus below | Default detectors; every finding whose class agent-default blocks on a file read (`secret`, `over_cap`, `scan_error`), true positives included |
+| `real_file_false_positive_per_100k_lines` | no | As above | Only findings triaged as false positives |
+| `real_file_all_families_per_100k_lines` | no | As above | Every opt-in family on |
+| `real_file_controls_off_per_100k_lines` | no | As above | Default detectors with the false-positive controls off (documented examples, private-key markers, Twilio and card context; JWTs and Google keys counted as blocking) |
+| `scan_ms_per_100k` | no | `corpus.cost_text()`, 100k characters that reach the normalised view | Every secret family, every PII format, invisible characters; best of 7 (the 60 ms budget is WS1.4b's, #8) |
 
 Every credential-shaped value is generated at run time from a fixed seed; no file here
 holds one, and invisible or escape characters are built with `chr()`.
 
 ## The real-file corpus
 
-`real_files_v1.json` pins the text files (`.py .pyi .md .txt .toml .cfg .json .yaml .yml
-.ini .rst`) of 52 distributions locked by `sdk/uv.lock`: 1.62 million lines, 6,779 files.
-Each distribution's version, file count, line count and a SHA-256 over its paths and file
-hashes are recorded, so any change to the corpus is detected (exit 2) rather than measured.
+`real_files_v2.json` pins 52 source distributions from PyPI by name, version, file name and
+SHA-256. They are fetched once into a cache (`GT_READINESS_CACHE`, default
+`~/.cache/guardtrellis/readiness_v2`; about 35 MB), so the corpus does not depend on
+`sdk/uv.lock` and a dependency bump never moves it. A missing or changed artifact is drift
+(exit 2), never a measurement. Text files fall into two slices:
 
-- **tuned** (21 distributions, 1.36M lines): the default profile's documented-example rules
-  were shaped by triaging blocking findings here.
-- **held_out** (31 distributions, 0.27M lines): not inspected until those rules were fixed.
+- **python** (`.py`, `.pyi`): 2.72M lines.
+- **non_python** (Markdown, reStructuredText, text, YAML, JSON, TOML, cfg and ini files,
+  lockfiles, shell scripts, Makefiles, Dockerfiles, notebooks, `.env` files, recorded HTTP
+  cassettes): 0.50M lines, including 34k lines of lockfiles and 38k of YAML.
 
-`triage_v1.json` records a verdict for every blocking finding, under both the default
-detectors and every opt-in family. The rate in the evidence uses the default detectors;
-`details.real_files.groups` also reports every opt-in family, and each group separately.
+Two groups:
 
-Results at the time of pinning (Linux, Python 3.12):
+- **tuned** (21 distributions, 2.54M lines): false positives found here shaped the
+  documented-example rules (x-run placeholders, private-key markers, Slack's zero-ID
+  webhook placeholder).
+- **held_out** (31 distributions, 0.69M lines): not inspected before those rules were
+  fixed. In the wheel-only corpus it replaced (`real_files_v1`, Python sources of installed
+  packages) held_out had no blocking finding even with the controls off, so it could not
+  tell the rules from no rules; with the sdists' tests, docs and cassettes it now has 30
+  findings with the controls off and 6 with them on.
 
-| Configuration | tuned | held_out |
-| --- | --- | --- |
-| default | 0 blocking | 0 blocking |
-| every opt-in family | 6 (0.44 per 100k lines), all false positives | 0 |
+`triage_v2.json` records a verdict for every blocking finding under the default detectors
+and under every opt-in family, checked by hand. Results at the time of pinning (Python 3.13):
 
-Before the rules, the default detectors gave 10 blocking findings on the tuned group, all
-false positives: two `ghp_` + `x`-run placeholders in a test file, and eight private-key
-markers in code (a header closing a string literal, a comment ending in `...`, an envelope
-whose body is `<key bytes>`). The six that remain with every opt-in on are docstring URIs in
-`pydantic/networks.py` whose password is the word `pass`: the connection-string contract
-blocks any URI with a password, placeholders included, by design.
+| Configuration | Blocking per 100k lines | Findings | Triage |
+| --- | --- | --- | --- |
+| Default detectors (gated) | 0.93 | 30 | All true positives: private-key material in test fixtures and documentation (24), AWS key IDs recorded in HTTP cassettes (6) |
+| Default, false-positive controls off | 2.67 | 86 | Adds 26 JWTs (19 in recorded cassettes), 25 private-key markers and placeholder envelopes, 2 `ghp_` x-placeholders, the AWS documentation key ID and 2 Slack zero-ID webhooks |
+| Every opt-in family | 3.57 | 115 | Adds 85 example or test connection URIs with placeholder or local passwords, all false positives of the frozen connection-string contract |
+
+The rate counts true positives: a private key in a test fixture is a private key, and
+agent-default blocks it. `real_file_false_positive_per_100k_lines` is 0.0.
 
 ## CI hook-up (for the integrator)
 
 Add a step after "Reproduce frozen evaluations" in `.github/workflows/sdk.yml`, on the
-Linux / Python 3.12 job only (the pin is for that environment):
+Linux / Python 3.12 job only. It needs network access to `files.pythonhosted.org` on a cache
+miss; cache the artifacts between runs:
 
 ```yaml
+- uses: actions/cache@v4
+  if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+  with:
+    path: ${{ runner.temp }}/readiness-cache
+    key: readiness-v2-${{ hashFiles('sdk/evaluation/readiness_v2/real_files_v2.json') }}
 - name: Readiness evidence (detection)
   if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+  env:
+    GT_READINESS_CACHE: ${{ runner.temp }}/readiness-cache
   run: >-
     uv run --frozen python evaluation/readiness_v2/run.py
     --out "${{ runner.temp }}/evidence/detection.json"
@@ -85,4 +109,4 @@ Linux / Python 3.12 job only (the pin is for that environment):
 ```
 
 The gate job then copies the artifact to `gates/evidence/detection.json` before running
-`scripts/readiness_score.py`. Takes about 25 seconds.
+`scripts/readiness_score.py`. Takes about 70 seconds.

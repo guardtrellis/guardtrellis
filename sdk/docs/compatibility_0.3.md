@@ -33,7 +33,7 @@ of ignoring them. Every frozen evaluation under `evaluation/` selects it explici
 | Disguises | none | Matched again in a normalised view (NFKC; format, combining and control characters and terminal colour codes removed; `\u`, `\U`, `\x`, `\u{}` escapes, `%XX` and numeric HTML references decoded) and inside base64 (wrapped lines joined, URL-safe, nested once, UTF-16LE). Spans always refer to the original text |
 | A private-key header without its footer | covered to the end of the input | covered to the end of the base64 body that follows it (the footer is searched for 16,384 characters) |
 | A private-key header that is a code constant (`"-----BEGIN RSA PRIVATE KEY-----"`) or `...` with no key material after it | blocked | not reported |
-| Published examples (`AKIA...EXAMPLE`, `ghp_xxxxxxxx...`, the jwt.io token, Stripe's documented test key) | blocked | not reported |
+| Published examples, matched as whole values only: AWS's documented key IDs (`AKIA` + 9 + `EXAMPLE`) and secret keys, the jwt.io token, Stripe's documented test key, Slack's zero-ID webhook, and tokens whose whole variable part is `x` (`ghp_xxxx...`) | blocked | not reported; a real token with `EXAMPLE` or x's attached is still reported |
 | An internal error while scanning | raised to `Guard`, which recorded `scanner_error` | returned as `Action.ERROR` with `scanner_error` (the same `Guard` result) |
 
 New, all optional:
@@ -91,8 +91,11 @@ Connection-string and Stripe detection still refuse input over 100,000 character
 
 ## Cost
 
-One scan of 100,000 characters of mixed ASCII and non-ASCII text through every secret
-family, the default PII formats and the invisible scanner takes about 30 ms on Python 3.13
-and 35 ms on Python 3.12 on a developer machine (budget: 60 ms, `gates/thresholds.toml`;
-`tests/test_readiness_detection.py::test_strict_scan_budget`). Adversarial input stays
-linear: 1 MB of interleaved zero-width characters, the worst case measured, takes about 1 s.
+One scan of 100,000 characters through every secret family, every PII format and the
+invisible scanner, on text that exercises the normalised view (escapes, percent and HTML
+references, characters NFKC changes), takes about 60 ms on Python 3.12 and 47 ms on
+Python 3.13 on a developer machine (`evaluation/readiness_v2/run.py` records it as
+`scan_ms_per_100k`). The 60 ms budget in `gates/thresholds.toml` is WS1.4b's gate; the SDK
+suite keeps a regression guard at twice that. The secret and PII scanners share one
+normalised view per scanned text, and 1 MB of input that folds character by character
+(tag characters) peaks at about 16 MB. Adversarial input stays linear.

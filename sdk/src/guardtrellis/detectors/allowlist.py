@@ -25,13 +25,20 @@ VENDOR_PREFIX: Final = re.compile(
     r"|AIza|[rs]k_(?:live|test)_|AKIA|ASIA|SK"
 )
 PLACEHOLDER_BODY: Final = re.compile(r"(?=(?:[._\-]*[xX]){8})[xX._\-]+")
+# Slack's documented incoming-webhook placeholder: all-zero workspace and channel IDs,
+# which no real workspace has, whatever the token part says.
+SLACK_WEBHOOK_PLACEHOLDER: Final = re.compile(
+    r"https://hooks\.slack\.com/(?:services|workflows|triggers)/T0+/B0+/[A-Za-z0-9]+"
+)
 
 # Private-key markers rather than keys: a header that closes a string literal or trails
 # off ("...") with no key material after it (code constants, comments, docs), or an
 # envelope whose body is a placeholder such as <key bytes>.
 KEY_MATERIAL: Final = re.compile(r"[A-Za-z0-9+/]{40,}")
 KEY_MATERIAL_WINDOW: Final = 256
-MARKER_FOLLOWERS: Final = ('"', "'", "`", "...", "\u2026")
+# A header closing a literal, possibly after escaped line ends (b"-----BEGIN ...-----\n"),
+# or trailing off.
+MARKER_AFTER: Final = re.compile(r"(?:\\[rn])*(?:[\"'`]|\.\.\.|\u2026)")
 BODY_PLACEHOLDER: Final = re.compile(r"<[^<>\n]{1,40}>|\.\.\.|\u2026|x{4,}|X{4,}|REDACTED")
 
 # SHA-256 of example credentials that carry no marker.
@@ -92,7 +99,7 @@ EXAMPLE_IBANS: Final = frozenset(
 
 def documented_secret(value: str) -> bool:
     """True only for a whole published example or a token that is all placeholder."""
-    if AWS_EXAMPLE_KEY_ID.fullmatch(value):
+    if AWS_EXAMPLE_KEY_ID.fullmatch(value) or SLACK_WEBHOOK_PLACEHOLDER.fullmatch(value):
         return True
     prefix = VENDOR_PREFIX.match(value)
     if prefix is not None and PLACEHOLDER_BODY.fullmatch(value, prefix.end()):
@@ -110,7 +117,7 @@ def key_marker(text: str, header_end: int, body_end: int) -> bool:
     material = KEY_MATERIAL.search(text, header_end, header_end + KEY_MATERIAL_WINDOW)
     if material is not None:
         return False
-    if text.startswith(MARKER_FOLLOWERS, header_end):
+    if MARKER_AFTER.match(text, header_end):
         return True
     return BODY_PLACEHOLDER.search(text, header_end, body_end) is not None
 
