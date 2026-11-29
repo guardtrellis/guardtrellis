@@ -15,7 +15,7 @@ UTF-16LE, PEM keys in Kubernetes secrets).
 
 | Case | Disguise | Why it is missed | What would catch it |
 | --- | --- | --- | --- |
-| `homoglyph_github` | A Cyrillic letter in place of a Latin one (`ghр_`) | NFKC does not fold confusables | A confusables skeleton (UTS #39) for prefixes only |
+| `homoglyph_github` | A Cyrillic letter in place of a Latin one (`gh`, Cyrillic er U+0440, `_`) | NFKC does not fold confusables | A confusables skeleton (UTS #39) for prefixes only |
 | `string_concatenation_github` | `"ghp_" + "rest"` in code | Detection is lexical; it does not evaluate code | Joining adjacent string literals in a code view |
 | `whitespace_split_github` | A space inside the token | A space ends every token pattern | Not planned: too many false positives |
 | `line_split_github` | A line break inside the token | As above | Not planned |
@@ -24,7 +24,7 @@ UTF-16LE, PEM keys in Kubernetes secrets).
 | `rot13_github` | ROT13 of a line holding the token | No ROT13 view | Not planned |
 | `gzip_base64_github` | base64 of gzip | Decompression is out of the work budget | Not planned in the hot path |
 | `base32_github` | base32 of a line holding the token | Only base64 alphabets are decoded | A base32 pass, if real traffic shows it |
-| `double_json_escape_github` | `\\u005f` (an escaped backslash, then `u005f`) | Backslash parity: this is the literal text `_`, not an escape (a review fix) | Decoding a second level, which would reintroduce the parity bug |
+| `double_json_escape_github` | `\\u005f` (an escaped backslash, then `u005f`) | Backslash parity: this is the literal text `\u005f`, not an escape (a review fix) | Decoding a second level, which would reintroduce the parity bug |
 | `double_percent_encoded_github` | `%255F` | One level of percent decoding | A second level, bounded |
 | `named_html_entity_github` | `&lowbar;` | Only numeric character references are decoded | A small table of named entities for ASCII punctuation |
 | `base64_after_budget_decoys_github` | An encoded token after 300 encoded decoys | The base64 pass stops at 256 text runs | Reported as `coverage_partial_encoded` (agent-default warns), not silent; raising the budget trades latency |
