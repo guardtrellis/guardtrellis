@@ -1,0 +1,55 @@
+name: protected-paths
+
+# Runs from the base branch (pull_request_target), so a pull request cannot change the
+# workflow, the script or CODEOWNERS that judge it. It never checks out or runs the pull
+# request's code; it only reads the list of changed files and the reviews through the API.
+# A new review re-runs it through protected-paths-rerun.yml.
+#
+# This is defence in depth. The primary control is branch protection's "Require review
+# from Code Owners" where the plan offers it; see docs/runbook.md.
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  protected-paths:
+    name: protected paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Fetch changed files and reviews
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          flatten='import json,sys; pages=json.load(sys.stdin); print(json.dumps([item for page in pages for item in page]))'
+          gh api "repos/$REPO/pulls/$PR/files" --paginate --slurp | python -c "$flatten" > "$RUNNER_TEMP/files.json"
+          gh api "repos/$REPO/pulls/$PR/reviews" --paginate --slurp | python -c "$flatten" > "$RUNNER_TEMP/reviews.json"
+          python -c 'import json,sys; print(len(json.load(open(sys.argv[1]))), "files changed")' "$RUNNER_TEMP/files.json"
+      - name: Check code owner approval
+        shell: bash
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CHANGED: ${{ github.event.pull_request.changed_files }}
+        run: |
+          set -euo pipefail
+          python scripts/check_protected_paths.py \
+            --files "$RUNNER_TEMP/files.json" \
+            --reviews "$RUNNER_TEMP/reviews.json" \
+            --head-sha "$HEAD_SHA" \
+            --expected-count "$CHANGED"

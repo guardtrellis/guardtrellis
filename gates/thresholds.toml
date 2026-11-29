@@ -7,7 +7,12 @@ weights = { code_quality = 0.15, detection = 0.20, enforcement = 0.20, robustnes
 
 [evidence]
 # A gate ignores evidence older than this, and falls back to the baseline score.
+# Evidence dated in the future is rejected.
 max_age_days = 30
+
+[enforcement]
+# Every supported host counts; a host missing from the evidence scores zero.
+hosts = ["claude-code", "codex", "copilot", "cursor"]
 
 # Each wave gate lists minimum dimension scores and which dimensions must be
 # measured from evidence (not taken from the baseline).
@@ -16,7 +21,9 @@ min_dimension = { code_quality = 8.0, detection = 7.0, robustness = 7.0 }
 must_measure = ["code_quality", "detection", "robustness"]
 
 [gates.wave2]
-min_dimension = { code_quality = 8.0, detection = 7.0, robustness = 7.0, enforcement = 6.0, platform = 7.0 }
+# Enforcement 5.0: every channel each host allows is contract-tested (scores 0.6). The
+# hosts' own gaps cap that at about 5.25; "verified" needs Wave 3's real-host trials.
+min_dimension = { code_quality = 8.0, detection = 7.0, robustness = 7.0, enforcement = 5.0, platform = 7.0 }
 must_measure = ["code_quality", "detection", "robustness", "enforcement", "platform"]
 
 [gates.wave3]

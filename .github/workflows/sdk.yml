@@ -2,11 +2,11 @@ name: sdk
 
 # Ported from the SDK's own CI (sdk/.github/workflows/ci.yml at e45c759) with the same steps,
 # run from sdk/. Which jobs run depends on the event, to keep private-repo minutes in budget
-# (docs/runbook.md, "CI and its cost").
+# (docs/runbook.md, "CI and its cost"). For the full matrix on a branch, run this workflow
+# by hand on it (Actions > sdk > Run workflow).
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
   schedule:
@@ -35,18 +35,18 @@ jobs:
       - id: pick
         env:
           EVENT: ${{ github.event_name }}
-          FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'full-matrix') }}
         run: |
           linux_one='{"include":[{"os":"ubuntu-latest","python":"3.12"}]}'
           linux_all='{"include":[{"os":"ubuntu-latest","python":"3.11"},{"os":"ubuntu-latest","python":"3.12"},{"os":"ubuntu-latest","python":"3.13"},{"os":"ubuntu-latest","python":"3.14"}]}'
           full='{"include":[{"os":"ubuntu-latest","python":"3.11"},{"os":"ubuntu-latest","python":"3.12"},{"os":"ubuntu-latest","python":"3.13"},{"os":"ubuntu-latest","python":"3.14"},{"os":"macos-26","python":"3.12"},{"os":"windows-2025","python":"3.12"}]}'
           skip=false
           case "$EVENT" in
-            pull_request) if [ "$FULL_LABEL" = "true" ]; then m="$full"; else m="$linux_one"; fi ;;
+            pull_request) m="$linux_one" ;;
             push) m="$linux_all" ;;
             schedule)
+              # 30 hours, not 24, so a late cron run never skips a day's commits.
               m="$full"
-              if [ -z "$(git log -1 --since='25 hours ago' --format=%H)" ]; then skip=true; fi ;;
+              if [ -z "$(git log -1 --since='30 hours ago' --format=%H)" ]; then skip=true; fi ;;
             *) m="$full" ;;
           esac
           echo "matrix=$m" >> "$GITHUB_OUTPUT"
@@ -58,6 +58,9 @@ jobs:
     if: needs.plan.outputs.skip != 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
+    env:
+      # Contract tests skip outside a platform checkout; in CI a missing spec is a failure.
+      GT_REQUIRE_SPEC: "1"
     defaults:
       run:
         shell: bash

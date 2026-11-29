@@ -120,11 +120,8 @@ def test_malformed_evidence_is_an_error_not_a_silent_baseline(thresholds, baseli
 
 
 def test_enforcement_tiers_and_unknown_tier(thresholds, baseline, tmp_path):
-    write_evidence(
-        tmp_path,
-        "enforcement",
-        {"matrix": {"claude-code": {"prompt": "verified", "file_read": "verified", "tool_args": "verified", "tool_output": "verified"}}},
-    )
+    full = {"prompt": "verified", "file_read": "verified", "tool_args": "verified", "tool_output": "verified"}
+    write_evidence(tmp_path, "enforcement", {"matrix": dict.fromkeys(thresholds["enforcement"]["hosts"], full)})
     assert rs.compute(thresholds, baseline, tmp_path, TODAY).dimensions[2].score == 10.0
     write_evidence(tmp_path, "enforcement", {"matrix": {"codex": {"prompt": "probably"}}})
     with pytest.raises(rs.EvidenceError):
@@ -217,3 +214,131 @@ def test_version_mismatch_is_reported(tmp_path):
     (tmp_path / "VERSION").write_text("0.3.0\n")
     (tmp_path / "sdk" / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "0.2.1"\n')
     assert cv.main(tmp_path) == 1
+
+
+# --- review fixes: evidence validation ------------------------------------------------------
+
+DETECTION_OK = {
+    "secret_formats_caught_default": 20,
+    "secret_formats_total": 29,
+    "disguises_caught_default": 4,
+    "disguises_total": 4,
+    "pii_cases_caught_default": 5,
+    "pii_cases_total": 12,
+    "benign_false_positives": 0,
+}
+
+
+@pytest.mark.parametrize(
+    "metrics",
+    [
+        {**DETECTION_OK, "secret_formats_caught_default": float("nan")},
+        {**DETECTION_OK, "secret_formats_caught_default": 30, "secret_formats_total": 10},
+        {**DETECTION_OK, "benign_false_positives": None},
+        {**DETECTION_OK, "benign_false_positives": -1},
+        {**DETECTION_OK, "disguises_total": True},
+    ],
+    ids=["nan", "hit-above-total", "null", "negative", "bool-as-number"],
+)
+def test_gameable_or_malformed_metrics_are_rejected(thresholds, baseline, tmp_path, metrics):
+    (tmp_path / "detection.json").write_text(
+        json.dumps({"measured_on": "2026-11-29", "metrics": metrics}, allow_nan=True)
+    )
+    with pytest.raises(rs.EvidenceError):
+        rs.compute(thresholds, baseline, tmp_path, TODAY)
+
+
+def test_future_dated_evidence_is_rejected(thresholds, baseline, tmp_path):
+    write_evidence(tmp_path, "detection", DETECTION_OK, measured_on="2099-01-01")
+    with pytest.raises(rs.EvidenceError):
+        rs.compute(thresholds, baseline, tmp_path, TODAY)
+
+
+def test_enforcement_counts_every_supported_host(thresholds, baseline, tmp_path):
+    full = {"prompt": "verified", "file_read": "verified", "tool_args": "verified", "tool_output": "verified"}
+    write_evidence(tmp_path, "enforcement", {"matrix": {"claude-code": full}})
+    score = next(d for d in rs.compute(thresholds, baseline, tmp_path, TODAY).dimensions if d.name == "enforcement")
+    assert score.score == 2.5, "one verified host out of four must not score 10"
+    write_evidence(tmp_path, "enforcement", {"matrix": {"claude-code": full, "made-up-host": full}})
+    with pytest.raises(rs.EvidenceError):
+        rs.compute(thresholds, baseline, tmp_path, TODAY)
+
+
+def test_cli_reports_malformed_evidence_with_exit_2(tmp_path):
+    (tmp_path / "platform.json").write_text(json.dumps({"measured_on": "2026-11-29", "metrics": {"cells_green": None, "cells_required": 3}}))
+    assert rs.main(["--evidence-dir", str(tmp_path), "--today", "2026-11-29"]) == 2
+
+
+def test_wave2_enforcement_gate_is_reachable_with_contract_tests():
+    t = rs.load_toml(ROOT / "gates" / "thresholds.toml")
+    contract = "contract-tested"
+    # Each host's channels that its hooks can cover at all (docs/spec/host-capabilities.md).
+    matrix = {
+        "claude-code": dict.fromkeys(["prompt", "file_read", "tool_args", "tool_output"], contract),
+        "codex": dict.fromkeys(["prompt", "tool_args", "tool_output"], contract),
+        "copilot": dict.fromkeys(["file_read", "tool_args", "tool_output"], contract),
+        "cursor": dict.fromkeys(["prompt", "file_read", "tool_args", "tool_output"], contract),
+    }
+    assert rs.score_enforcement({"matrix": matrix}, t) >= t["gates"]["wave2"]["min_dimension"]["enforcement"]
+
+
+# --- review fixes: protected paths ------------------------------------------------------------
+
+
+def test_empty_or_truncated_file_lists_fail_closed():
+    with pytest.raises(pp.CheckError):
+        pp.changed_paths([])
+    with pytest.raises(pp.CheckError):
+        pp.changed_paths([{"filename": f"f{i}"} for i in range(3000)])
+    with pytest.raises(pp.CheckError):
+        pp.changed_paths([{"filename": "a"}], expected_count=2)
+    assert pp.changed_paths([{"filename": "a"}], expected_count=1) == ["a"]
+
+
+def test_cli_fails_closed_on_empty_file_list(tmp_path):
+    (tmp_path / "files.json").write_text("[]")
+    (tmp_path / "reviews.json").write_text("[]")
+    assert pp.main(["--files", str(tmp_path / "files.json"), "--reviews", str(tmp_path / "reviews.json"), "--head-sha", "h1"]) == 2
+
+
+@pytest.mark.parametrize(
+    ("pattern", "path", "expected"),
+    [
+        ("gates", "gates/thresholds.toml", True),
+        ("gates", "sdk/gates/x.toml", True),
+        ("gates/", "gates", False),
+        ("/gates/", "gates/x", True),
+        ("/gates/", "sdk/gates/x", False),
+        ("docs/spec/", "docs/spec/a.md", True),
+        ("docs/spec/", "x/docs/spec/a.md", False),
+        ("*.toml", "gates/thresholds.toml", True),
+        ("/VERSION", "VERSION", True),
+        ("/VERSION", "sdk/VERSION", False),
+        ("/sdk/tests/conftest.py", "sdk/tests/conftest.py", True),
+        ("/scripts/", "scripts", False),
+    ],
+)
+def test_codeowners_patterns_follow_github_semantics(pattern, path, expected):
+    assert pp.Rule(pattern, ("o",)).matches(path) is expected
+
+
+def test_team_owners_never_match_a_user_approval():
+    # GitHub logins cannot contain "/", so a team owner can never be satisfied: fail closed.
+    rules = pp.parse_codeowners("/gates/ @guardtrellis/maintainers\n")
+    for login in ("maintainers", "guardtrellis", "omkar"):
+        assert pp.evaluate(rules, ["gates/a.toml"], [review(login, "APPROVED", "h1")], "h1")
+
+
+def test_repo_codeowners_protects_what_grades_the_work():
+    rules = pp.parse_codeowners((ROOT / ".github" / "CODEOWNERS").read_text())
+    for path in [
+        "scripts/measure_latency.py",
+        "tests/platform/test_scripts.py",
+        "sdk/tests/conftest.py",
+        "sdk/pyproject.toml",
+        "sdk/uv.lock",
+        "sdk/scripts/release_artifacts.py",
+        "packaging/binary/guardtrellis.spec",
+        ".github/workflows/protected-paths.yml",
+    ]:
+        assert pp.owning_rule(rules, path) is not None, path

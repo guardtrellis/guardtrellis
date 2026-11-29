@@ -9,10 +9,12 @@ do not count, so a change pushed after approval needs a fresh one.
 All coding agents share one GitHub identity, so GitHub cannot tell an author agent from
 a reviewer agent. Protected paths therefore require a human code owner.
 
-Usage (in CI):
-    python scripts/check_protected_paths.py --files files.json --reviews reviews.json --head-sha SHA
-where files.json is `gh api repos/{repo}/pulls/{n}/files --paginate` and reviews.json is
-`gh api repos/{repo}/pulls/{n}/reviews --paginate`.
+Usage (in CI, .github/workflows/protected-paths.yml):
+    python scripts/check_protected_paths.py --files files.json --reviews reviews.json \
+        --head-sha SHA --expected-count N
+where files.json and reviews.json are the flattened `gh api ... --paginate --slurp` lists.
+It fails closed (exit 2) on an empty, truncated or inconsistent file list, and on bad input.
+Owners must be users: an @org/team owner never matches an approval, so it fails closed.
 
 This file is a protected path.
 """
@@ -29,24 +31,41 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
+# The pull request files API lists at most 3,000 files; a list that long may be truncated.
+API_FILE_LIMIT = 3000
+
+
+class CheckError(ValueError):
+    """The inputs cannot be trusted; the check fails closed."""
+
+
 @dataclass(frozen=True)
 class Rule:
     pattern: str
     owners: tuple[str, ...]
 
     def matches(self, path: str) -> bool:
+        # gitignore-style semantics, as GitHub uses for CODEOWNERS:
+        # - a slash at the start or in the middle anchors the pattern at the repo root;
+        # - otherwise it matches a file or directory of that name at any depth;
+        # - a match on a directory covers everything beneath it.
         pattern = self.pattern
-        anchored = pattern.startswith("/")
-        pattern = pattern.lstrip("/")
-        if pattern.endswith("/"):
-            prefix = pattern
-            if anchored:
-                return path.startswith(prefix)
-            return path.startswith(prefix) or f"/{prefix}" in f"/{path}"
+        directory_only = pattern.endswith("/")
+        pattern = pattern.strip("/")
+        anchored = self.pattern.startswith("/") or "/" in pattern
+        parts = path.split("/")
         if anchored:
-            return fnmatch.fnmatchcase(path, pattern) or path.startswith(pattern + "/")
-        name = path.rsplit("/", 1)[-1]
-        return fnmatch.fnmatchcase(path, pattern) or fnmatch.fnmatchcase(name, pattern)
+            depth = pattern.count("/") + 1
+            head = "/".join(parts[:depth])
+            if not fnmatch.fnmatchcase(head, pattern):
+                return False
+            return len(parts) > depth or not directory_only
+        for i, part in enumerate(parts):
+            if fnmatch.fnmatchcase(part, pattern):
+                is_last = i == len(parts) - 1
+                if not (directory_only and is_last):
+                    return True
+        return False
 
 
 def parse_codeowners(text: str) -> list[Rule]:
@@ -98,7 +117,13 @@ def evaluate(rules: list[Rule], changed: list[str], reviews: list[dict], head_sh
     return problems
 
 
-def changed_paths(files: list[dict]) -> list[str]:
+def changed_paths(files: list[dict], expected_count: int | None = None) -> list[str]:
+    if not isinstance(files, list) or not files:
+        raise CheckError("no changed files reported; refusing to pass an empty list")
+    if len(files) >= API_FILE_LIMIT:
+        raise CheckError(f"{len(files)} files listed; the API truncates at {API_FILE_LIMIT}, so the list may be incomplete")
+    if expected_count is not None and len(files) != expected_count:
+        raise CheckError(f"API listed {len(files)} files but the pull request reports {expected_count}")
     paths = []
     for entry in files:
         paths.append(entry["filename"])
@@ -113,14 +138,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--reviews", type=Path, required=True)
     parser.add_argument("--head-sha", required=True)
     parser.add_argument("--codeowners", type=Path, default=ROOT / ".github" / "CODEOWNERS")
+    parser.add_argument("--expected-count", type=int, help="The pull request's changed_files count")
     args = parser.parse_args(argv)
-    rules = parse_codeowners(args.codeowners.read_text())
-    problems = evaluate(
-        rules,
-        changed_paths(json.loads(args.files.read_text())),
-        json.loads(args.reviews.read_text()),
-        args.head_sha,
-    )
+    try:
+        rules = parse_codeowners(args.codeowners.read_text())
+        reviews = json.loads(args.reviews.read_text())
+        if not isinstance(reviews, list):
+            raise CheckError("reviews must be a JSON list")
+        changed = changed_paths(json.loads(args.files.read_text()), args.expected_count)
+        problems = evaluate(rules, changed, reviews, args.head_sha)
+    except (CheckError, ValueError, KeyError, TypeError) as error:
+        print(f"Protected paths: cannot check ({error}); failing closed.")
+        return 2
     if problems:
         print("Protected paths changed without a code owner's approval on the head commit:")
         for problem in problems:
