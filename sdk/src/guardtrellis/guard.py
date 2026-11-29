@@ -33,9 +33,11 @@ def capped_findings(enabled: bool = True) -> Iterator[None]:
     """Choose what a built-in scanner returns past MAX_FINDINGS, within this context.
 
     Enabled: the first MAX_FINDINGS findings plus a position-free OVER_CAP marker, with
-    BLOCK for a redaction (unlisted findings cannot be masked) and WARN or BLOCK otherwise.
-    Disabled (the default for now): the 0.2.1 ERROR with FINDING_LIMIT_EXCEEDED. The engine
-    and protocol v1 scan with it enabled. The default flips once the frozen 0.2.1
+    BLOCK for a redaction (unlisted findings cannot be masked) and WARN or BLOCK otherwise;
+    Guard then also accepts such a capped result from a custom scanner. Disabled (the
+    default for now): Guard and the scanners behave exactly as in 0.2.1, with ERROR and
+    FINDING_LIMIT_EXCEEDED past the cap. The engine scans with it enabled; protocol v1 does
+    not, for parity with the VS Code runtime. The default flips once the frozen 0.2.1
     evaluations that record the old behaviour are pinned to the legacy-0.2 profile.
     """
     if type(enabled) is not bool:
@@ -148,7 +150,11 @@ class _Pipeline:
         # Validate a custom scanner's entire response before changing state.
         if not isinstance(check, Check) or not isinstance(check.action, Action):
             raise ValueError("Invalid scanner decision")
-        capped = len(check.findings) == MAX_FINDINGS + 1 and _is_over_cap_marker(check.findings[-1])
+        capped = (
+            capped_findings_enabled()
+            and len(check.findings) == MAX_FINDINGS + 1
+            and _is_over_cap_marker(check.findings[-1])
+        )
         if (
             len(check.findings) > MAX_FINDINGS + (1 if capped else 0)
             or len(check.edits) > MAX_FINDINGS
