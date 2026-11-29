@@ -1,7 +1,7 @@
 {
   "version": 1,
   "about": "Text files (.py .pyi .md .txt .toml .cfg .json .yaml .yml .ini .rst, UTF-8 only, no .dist-info) of distributions pinned by sdk/uv.lock. 'tuned': false positives found here shaped the 0.3.0 documented-example rules (WS1.1). 'held_out': never inspected before the rules were fixed. sha256 covers each file's path and content hash, sorted. Re-pin with run.py --pin after a lock change, then re-triage.",
-  "environment": "uv sync --frozen --all-extras --group dev --group build --group observability, Linux, Python 3.12",
+  "environment": "uv sync --frozen --all-extras --group dev --group build --group observability on Linux. Pinned with Python 3.13 and checked identical with Python 3.12; uv.lock holds one version of each distribution.",
   "tuned": {
     "openai": {
       "version": "3.57.0",
