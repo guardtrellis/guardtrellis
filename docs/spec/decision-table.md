@@ -24,8 +24,25 @@ JSON checks the implementation on every pull request.
 6. **Fail closed.** A scan error is its own finding (`scan_error`), so in every blocking policy
    the SDK answers block when it cannot check. Only `audit` never blocks.
 
+## What each action means
+
+- **allow:** let it through, say nothing.
+- **log:** let it through; record codes and counts in the local audit log (WS1.7).
+- **warn:** let it through and attach a notice. Where the host has a channel the user sees
+  (Cursor's `user_message`), the notice goes there; otherwise it goes into the model's
+  context (`additionalContext` and its equivalents), so the agent can tell the user.
+- **redact:** let it through with every finding masked.
+- **block:** stop it. Before an action, that is the host's deny or block. After a tool ran,
+  the host cannot un-run it, so block means replacing the whole output the model would see
+  with a short notice (`block_via: replace_output`). A post-tool `decision: "block"` is
+  not used for this on Claude Code, because the model still sees the original output.
+
 Codex cannot edit a tool result, so on its `PostToolUse` a redaction travels as a block whose
 reason is the redacted output (`redact_via: block_with_reason`).
+
+On Claude Code, a replacement for a built-in tool's output (`updatedToolOutput`) must match
+that tool's output shape exactly, or Claude Code ignores it and shows the original. WS1.3
+builds replacements per tool and keeps a golden for each built-in tool's shape.
 
 ## Policies
 
@@ -47,8 +64,17 @@ these plainly.
 | --- | --- | --- |
 | Claude Code | A secret in a failed tool's error text reaches the model, with a warning | `PostToolUseFailure` can only add context |
 | Claude Code | File content is judged after it is read, not before | `PreToolUse` on Read carries only the path |
-| Codex | File reads and hosted tools are not gated | No Read or WebFetch hook; hosted tools bypass hooks |
+| Claude Code | A replacement that does not match a built-in tool's output shape is ignored | Claude Code validates `updatedToolOutput` against the tool's schema |
+| Codex | Hosted tools (such as web search) are not gated; reads through Codex's own file tools are not seen | Hooks cover Bash, `apply_patch`, MCP and local tools only. Reads done with shell commands are covered as Bash |
 | Copilot | Prompts are not checked | Config-file hooks' output on `userPromptSubmitted` is dropped |
+| Copilot | A secret in a failed tool's error text reaches the model | `postToolUseFailure` can only add guidance |
 | Copilot | A hook timeout lets the tool call through | Timeouts fail open on every event |
 | Cursor | Shell output is not redacted | Only MCP output can be replaced |
+| Cursor | A secret in a failed tool's error text reaches the model | `postToolUseFailure` cannot change the error |
 | Cursor | A denied file read may still happen | Open bug in Cursor's `beforeReadFile` deny |
+
+## Events not used yet
+
+Documented events GuardTrellis does not hook in protocol 1, and why, are listed under
+`host_events_not_used` in the JSON. The ones that could close a gap (Cursor's generic
+`preToolUse`, Codex's `PreModelRequest`) are evaluated in WS1.3 against real captures.

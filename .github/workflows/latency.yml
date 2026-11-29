@@ -39,11 +39,16 @@ jobs:
           uv sync --frozen --group binary --python 3.12
           uv run --frozen --group binary pyinstaller ../packaging/binary/guardtrellis.spec --distpath ../dist --workpath ../build --noconfirm
       - name: Measure
+        env:
+          RUNNER_OS_NAME: ${{ runner.os }}
         run: |
-          exe=dist/guardtrellis/guardtrellis
-          [ -f "$exe.exe" ] && exe="$exe.exe"
-          python scripts/measure_latency.py --cmd "sdk/.venv/bin/python -m guardtrellis" --label interpreter --out latency.jsonl || \
-            python scripts/measure_latency.py --cmd "sdk/.venv/Scripts/python -m guardtrellis" --label interpreter --out latency.jsonl
+          set -euo pipefail
+          if [ "$RUNNER_OS_NAME" = "Windows" ]; then
+            py=sdk/.venv/Scripts/python.exe; exe=dist/guardtrellis/guardtrellis.exe
+          else
+            py=sdk/.venv/bin/python; exe=dist/guardtrellis/guardtrellis
+          fi
+          python scripts/measure_latency.py --cmd "$py -m guardtrellis" --label interpreter --out latency.jsonl
           python scripts/measure_latency.py --cmd "$exe" --label frozen-onedir --out latency.jsonl
           cat latency.jsonl >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v5

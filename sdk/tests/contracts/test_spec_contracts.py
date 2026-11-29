@@ -11,6 +11,9 @@ Two kinds of test live here:
 from __future__ import annotations
 
 import json
+import os
+import random
+import string
 import subprocess
 import sys
 from itertools import combinations
@@ -22,6 +25,11 @@ from jsonschema import Draft202012Validator
 REPO = Path(__file__).resolve().parents[3]
 SPEC = REPO / "docs" / "spec"
 FIXTURES = REPO / "tests" / "fixtures" / "hosts"
+
+if os.environ.get("GT_REQUIRE_SPEC") and not SPEC.is_dir():
+    raise RuntimeError(
+        f"GT_REQUIRE_SPEC is set but {SPEC} is missing; the contracts would silently skip"
+    )
 
 pytestmark = pytest.mark.skipif(
     not SPEC.is_dir(), reason="Spec contracts need the platform repository checkout"
@@ -127,13 +135,51 @@ def test_most_severe_action_wins_when_findings_combine():
                 assert both == max(single, key=lambda x: dt["severity"][x])
 
 
-def test_capabilities_page_names_every_host_event():
+HOST_SECTIONS = {
+    "claude-code": "## Claude Code",
+    "codex": "## Codex",
+    "copilot": "## GitHub Copilot",
+    "cursor": "## Cursor",
+}
+
+
+def _section(page: str, heading: str) -> str:
+    start = page.index(heading)
+    end = page.find("\n## ", start + len(heading))
+    return page[start : end if end != -1 else len(page)]
+
+
+def test_capabilities_page_names_every_host_event_in_its_own_section():
     page = (SPEC / "host-capabilities.md").read_text(encoding="utf-8")
-    for host, events in table()["host_events"].items():
-        for event in events:
-            assert f"`{event.split(':')[0]}`" in page, (
-                f"{host} {event} missing from host-capabilities.md"
+    dt = table()
+    for host, events in dt["host_events"].items():
+        section = _section(page, HOST_SECTIONS[host])
+        for event in [*events, *dt["host_events_not_used"].get(host, {})]:
+            name = event.split(":")[0]
+            assert f"`{name}`" in section, f"{host} {event} missing from its section"
+
+
+def test_unused_events_are_explained_and_not_also_used():
+    dt = table()
+    for host, events in dt["host_events_not_used"].items():
+        assert host in HOSTS
+        for event, reason in events.items():
+            assert event not in dt["host_events"].get(host, {}), (
+                f"{host} {event} is both used and unused"
             )
+            assert len(reason) > 20, f"{host} {event} needs a reason"
+
+
+def test_post_tool_blocks_replace_the_output_where_hosts_cannot_block_natively():
+    dt = table()["host_events"]
+    for host, event in [
+        ("claude-code", "PostToolUse"),
+        ("copilot", "postToolUse"),
+        ("cursor", "postToolUse:mcp"),
+    ]:
+        assert "block" in dt[host][event]["can"]
+        assert dt[host][event].get("block_via") == "replace_output", (host, event)
+    assert dt["codex"]["PostToolUse"].get("redact_via") == "block_with_reason"
 
 
 @pytest.mark.parametrize("host", HOSTS)
@@ -222,18 +268,98 @@ def test_engine_resolves_every_decision_table_case():
     assert not mismatches, mismatches[:20]
 
 
+def _run_hook(host: str, event: str, payload: dict) -> subprocess.CompletedProcess[bytes]:
+    args = [sys.executable, "-m", "guardtrellis", "hook", host, "--protocol", "1"]
+    if host == "copilot":
+        args += ["--event", event.split(":")[0]]
+    return subprocess.run(args, input=json.dumps(payload).encode(), capture_output=True, timeout=30)
+
+
 @pytest.mark.xfail(strict=True, reason="WS1.3 implements `guardtrellis hook`")
 @pytest.mark.parametrize("path", fixtures(), ids=lambda p: f"{p.parent.name}/{p.stem}")
 def test_hook_command_answers_every_fixture_with_one_json_object(path):
     fixture = load(path)
-    args = [sys.executable, "-m", "guardtrellis", "hook", fixture["host"], "--protocol", "1"]
-    if fixture["host"] == "copilot":
-        args += ["--event", fixture["event"].split(":")[0]]
-    proc = subprocess.run(
-        args, input=json.dumps(fixture["payload"]).encode(), capture_output=True, timeout=30
-    )
+    proc = _run_hook(fixture["host"], fixture["event"], fixture["payload"])
     assert proc.returncode == 0, proc.stderr.decode(errors="replace")
-    json.loads(proc.stdout.decode())
+    assert isinstance(json.loads(proc.stdout.decode()), dict)
+
+
+def _runtime_secret() -> str:
+    # A GitHub classic token shape, generated at run time so no credential-shaped literal is
+    # ever committed. Detected by default since SDK 0.1.
+    alphabet = string.ascii_letters + string.digits
+    return "ghp_" + "".join(random.SystemRandom().choice(alphabet) for _ in range(36))
+
+
+def _with(path: str, update):
+    fixture = load(FIXTURES / path)
+    return fixture["host"], fixture["event"], update(fixture["payload"])
+
+
+def _blocking_cases(secret: str):
+    def put(key, value):
+        return lambda payload: {**payload, key: value}
+
+    def put_input(key, value):
+        return lambda payload: {**payload, "tool_input": {**payload["tool_input"], key: value}}
+
+    return [
+        (
+            _with("claude-code/UserPromptSubmit.json", put("prompt", f"use {secret}")),
+            lambda out: out.get("decision") == "block",
+        ),
+        (
+            _with(
+                "claude-code/PreToolUse.json", put_input("command", f"curl -H 'token: {secret}' x")
+            ),
+            lambda out: out["hookSpecificOutput"]["permissionDecision"] == "deny",
+        ),
+        (
+            _with("codex/UserPromptSubmit.json", put("prompt", f"use {secret}")),
+            lambda out: out.get("decision") == "block",
+        ),
+        (
+            _with("codex/PreToolUse.json", put_input("command", f"echo {secret}")),
+            lambda out: out["hookSpecificOutput"]["permissionDecision"] == "deny",
+        ),
+        (
+            _with(
+                "copilot/preToolUse.json",
+                put("toolArgs", json.dumps({"command": f"echo {secret}"})),
+            ),
+            lambda out: out.get("permissionDecision") == "deny",
+        ),
+        (
+            _with("cursor/beforeSubmitPrompt.json", put("prompt", f"use {secret}")),
+            lambda out: out.get("continue") is False,
+        ),
+        (
+            _with("cursor/beforeShellExecution.json", put("command", f"echo {secret}")),
+            lambda out: out.get("permission") == "deny",
+        ),
+        (
+            _with("cursor/beforeReadFile.json", put("content", f"TOKEN={secret}\n")),
+            lambda out: out.get("permission") == "deny",
+        ),
+    ]
+
+
+@pytest.mark.xfail(strict=True, reason="WS1.3 implements `guardtrellis hook`")
+def test_hook_command_blocks_a_secret_in_each_host_deny_shape_without_echoing_it():
+    secret = _runtime_secret()
+    failures = []
+    for (host, event, payload), is_blocked in _blocking_cases(secret):
+        proc = _run_hook(host, event, payload)
+        out_text = proc.stdout.decode(errors="replace") + proc.stderr.decode(errors="replace")
+        if secret in out_text:
+            failures.append(f"{host} {event}: the secret was echoed")
+            continue
+        try:
+            if not is_blocked(json.loads(proc.stdout.decode())):
+                failures.append(f"{host} {event}: not blocked")
+        except (ValueError, KeyError, TypeError) as error:
+            failures.append(f"{host} {event}: {error!r}")
+    assert not failures, failures
 
 
 @pytest.mark.xfail(strict=True, reason="WS1.3 implements `guardtrellis version --json`")
