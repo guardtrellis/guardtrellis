@@ -82,6 +82,7 @@ def test_measured_detection_uses_the_formula(thresholds, baseline, tmp_path):
             "pii_cases_caught_default": 5,
             "pii_cases_total": 12,
             "benign_false_positives": 0,
+            "real_file_blocking_per_100k_lines": 0.4,
         },
     )
     report = rs.compute(thresholds, baseline, tmp_path, TODAY)
@@ -98,12 +99,20 @@ def test_a_benign_false_positive_costs_the_clean_share(thresholds, baseline, tmp
         "disguises_total": 4,
         "pii_cases_caught_default": 12,
         "pii_cases_total": 12,
+        "real_file_blocking_per_100k_lines": 0.0,
     }
     write_evidence(tmp_path, "detection", {**base, "benign_false_positives": 0})
     clean = rs.compute(thresholds, baseline, tmp_path, TODAY).dimensions[1].score
     write_evidence(tmp_path, "detection", {**base, "benign_false_positives": 1})
     noisy = rs.compute(thresholds, baseline, tmp_path, TODAY).dimensions[1].score
     assert clean == 10.0 and noisy == pytest.approx(8.5)
+    write_evidence(
+        tmp_path,
+        "detection",
+        {**base, "benign_false_positives": 0, "real_file_blocking_per_100k_lines": 1.5},
+    )
+    over_limit = rs.compute(thresholds, baseline, tmp_path, TODAY).dimensions[1].score
+    assert over_limit == pytest.approx(8.5)
 
 
 def test_stale_evidence_falls_back_to_baseline(thresholds, baseline, tmp_path):
@@ -226,6 +235,7 @@ DETECTION_OK = {
     "pii_cases_caught_default": 5,
     "pii_cases_total": 12,
     "benign_false_positives": 0,
+    "real_file_blocking_per_100k_lines": 0.0,
 }
 
 
@@ -237,8 +247,9 @@ DETECTION_OK = {
         {**DETECTION_OK, "benign_false_positives": None},
         {**DETECTION_OK, "benign_false_positives": -1},
         {**DETECTION_OK, "disguises_total": True},
+        {k: v for k, v in DETECTION_OK.items() if k != "real_file_blocking_per_100k_lines"},
     ],
-    ids=["nan", "hit-above-total", "null", "negative", "bool-as-number"],
+    ids=["nan", "hit-above-total", "null", "negative", "bool-as-number", "real-files-not-measured"],
 )
 def test_gameable_or_malformed_metrics_are_rejected(thresholds, baseline, tmp_path, metrics):
     (tmp_path / "detection.json").write_text(

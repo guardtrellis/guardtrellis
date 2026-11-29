@@ -96,8 +96,9 @@ def score_detection(m: dict[str, Any], t: dict[str, Any]) -> float:
     disguises = _rate(m, "disguises_caught_default", "disguises_total")
     pii = _rate(m, "pii_cases_caught_default", "pii_cases_total")
     limit = t["detection"]["max_blocking_per_100k_lines"]
-    real_files = _number(m, "real_file_blocking_per_100k_lines") if "real_file_blocking_per_100k_lines" in m else None
-    clean = _number(m, "benign_false_positives") == 0 and (real_files is None or real_files <= limit)
+    # Required: a run that skipped or failed the real-file corpus must not score as clean.
+    real_files = _number(m, "real_file_blocking_per_100k_lines")
+    clean = _number(m, "benign_false_positives") == 0 and real_files <= limit
     return _clamp(10 * (0.45 * secrets + 0.20 * disguises + 0.20 * pii + 0.15 * clean))
 
 
