@@ -16,11 +16,12 @@ from ._secret_formats import (
     find_encoded,
     find_prefixed,
     needs_view,
+    private_key_spans,
     shared_view,
 )
 from ._stripe_keys import StripeKeyLimitError, find_stripe_keys
 from .detectors import pii, secrets
-from .detectors.allowlist import documented_pii, documented_secret, key_marker
+from .detectors.allowlist import documented_pii, documented_secret
 from .detectors.pii import CARD_CONTEXT as _CARD_CONTEXT
 from .detectors.pii import CARD_CONTEXT_AFTER, CARD_CONTEXT_BEFORE
 from .detectors.pii import PHONE_START as _PHONE_START
@@ -31,8 +32,7 @@ from .detectors.profiles import (
     Profile,
     check_profile,
 )
-from .detectors.secrets import MAX_PEM_CHARS
-from .detectors.secrets import PEM_BODY as _PEM_BODY
+from .detectors.secrets import MAX_PEM_CHARS as MAX_PEM_CHARS  # re-exported
 from .guard import MAX_FINDINGS
 from .models import Action, Check, Edit, Finding, Stage
 
@@ -328,17 +328,8 @@ class SecretScanner:
             )
 
     def _private_keys(self, text: str) -> Iterable[Finding]:
-        for match in self._pem.finditer(text):
-            footer = f"-----END {match.group(1)}-----"
-            limit = min(len(text), match.end() + MAX_PEM_CHARS)
-            close = text.find(footer, match.end(), limit + len(footer))
-            if close >= 0:
-                end = close + len(footer)
-            else:
-                body = _PEM_BODY.match(text, match.end(), limit)
-                end = body.end() if body else match.end()
-            if not key_marker(text, match.end(), end):
-                yield Finding("secret_private_key", match.start(), end)
+        for start, end in private_key_spans(text, self._pem):
+            yield Finding("secret_private_key", start, end)
 
     def _direct(self, text: str) -> Iterable[Finding]:
         for name, pattern in self._patterns.items():

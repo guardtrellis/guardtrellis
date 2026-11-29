@@ -20,7 +20,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 
-from .detectors.allowlist import documented_secret
+from .detectors.allowlist import documented_secret, key_marker
 from .detectors.catalogue import CLASS_BY_CODE
 from .detectors.secrets import (
     ANY_PRIVATE_KEY_HEADER,
@@ -30,7 +30,9 @@ from .detectors.secrets import (
     CONTEXT_BEFORE,
     CONTEXTUAL,
     HINTS,
+    MAX_PEM_CHARS,
     MIN_ASSIGNMENT_ENTROPY,
+    PEM_BODY,
     PREFIXED,
     WEAK,
 )
@@ -320,8 +322,29 @@ _CONTINUATION = re.compile(r"[ \t]*\r?\n[ \t]*([A-Za-z0-9+/]+={0,2})(?=[ \t]*(?:
 # A padded last line ends a block even with more text after it on the same line.
 _PADDED_TAIL = re.compile(r"[ \t]*\r?\n[ \t]*([A-Za-z0-9+/]+={1,2})(?![A-Za-z0-9+/=_\-])")
 _HEX_ONLY = re.compile(r"[0-9a-fA-F]+")
-_PEM_HEADER = ANY_PRIVATE_KEY_HEADER
 _SNIFF_CHARS = 64
+_PRINTABLE_RUN = re.compile(rb"[\x20-\x7e\t\r\n]{16,}")
+
+
+def private_key_spans(
+    text: str, header: re.Pattern[str] = ANY_PRIVATE_KEY_HEADER
+) -> Iterator[tuple[int, int]]:
+    """Private-key envelopes that hold a key, not a marker; one rule for every pass.
+
+    An envelope ends at its footer (searched for MAX_PEM_CHARS) or, without one, at the
+    end of the base64 body after the header.
+    """
+    for match in header.finditer(text):
+        footer = f"-----END {match.group(1)}-----"
+        limit = min(len(text), match.end() + MAX_PEM_CHARS)
+        close = text.find(footer, match.end(), limit + len(footer))
+        if close >= 0:
+            end = close + len(footer)
+        else:
+            body = PEM_BODY.match(text, match.end(), limit)
+            end = body.end() if body else match.end()
+        if not key_marker(text, match.end(), end):
+            yield match.start(), end
 
 
 def _plausible(run: str) -> bool:
@@ -402,16 +425,27 @@ def _decoded_runs(text: str, budget: _Budget) -> Iterator[tuple[int, int, str]]:
     for start, end, run in _blocks(text):
         if not _plausible(run):
             continue
-        # Sniff the start of long runs: images and digests are skipped undecoded.
+        # Sniff the start of long runs: images and digests are skipped undecoded, unless
+        # their start already shows a printable stretch (text after a short binary prefix).
         sniffed = _raw(run[:_SNIFF_CHARS]) if len(run) > _SNIFF_CHARS else None
-        if sniffed is not None and _as_text(sniffed, final=False) is None:
+        if (
+            sniffed is not None
+            and _as_text(sniffed, final=False) is None
+            and not _PRINTABLE_RUN.search(sniffed)
+        ):
             continue
         if sniffed is None and len(run) > MAX_ENCODED_CHARS:
             continue
         raw = _raw(run)
-        decoded = None if raw is None else _as_text(raw, final=True)
-        if decoded is None:
+        if raw is None:
             continue
+        decoded = _as_text(raw, final=True)
+        if decoded is None:
+            # Mixed bytes: search the printable stretches, as strings(1) would.
+            stretches = _PRINTABLE_RUN.findall(raw)
+            if not stretches:
+                continue
+            decoded = "\n".join(stretch.decode("ascii") for stretch in stretches)
         if not budget.spend(len(decoded)):
             return
         yield start, end, decoded
@@ -423,7 +457,7 @@ def _first_name(decoded: str, signatures: Mapping[str, re.Pattern[str]]) -> str 
             return name
     for finding in find_prefixed(decoded):
         return finding.code.removeprefix("secret_")
-    return "private_key" if _PEM_HEADER.search(decoded) else None
+    return "private_key" if any(private_key_spans(decoded)) else None
 
 
 def _search_encoded(
