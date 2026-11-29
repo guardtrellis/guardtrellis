@@ -21,8 +21,9 @@ code owner's approval on the head commit.
   On a private repo this needs a paid GitHub plan (Team or above); on GitHub Free it becomes
   available when the repo goes public in Wave 4.
 - **Second control:** the `protected paths` check (`.github/workflows/protected-paths.yml`).
-  It runs from the base branch through `pull_request_target`, so a pull request cannot edit
-  the workflow, script or CODEOWNERS that judge it, and a new review re-runs it.
+  It runs through `pull_request_target`, which always takes the workflow from `main`, and it
+  reads `main`'s script and CODEOWNERS. So a pull request, stacked or not, cannot edit what
+  judges it. A new review re-runs it.
 - **Until branch protection exists:** agents never merge a pull request that touches a
   protected path, whatever the check says; the owner merges those. This also covers a gap no
   check can close: required checks match by name, so a pull request could add its own job
@@ -75,6 +76,10 @@ Linux minutes, Windows twice).
 A wave gate needs a green nightly run on the gate commit. Set a spending limit on the org
 before relying on this.
 
+Before the repo goes public (Wave 4): GitHub blocks `pull_request_target` in public repos by
+default from 2 December 2026. Allow it for `protected-paths.yml` in the org's Actions event
+policy first, or the `protected paths` check stops running.
+
 ## Wave gates
 
 Each wave has one gate issue with its checklist. The gate job posts the output of
@@ -90,6 +95,9 @@ grow quietly.
 
 ## The bootstrap pull request
 
-The first pull request adds the protected-paths workflow itself, so its base branch has no
-such workflow and the check does not run on it. Review and merge it by hand; make the checks
-required only after it is on `main`.
+The first pull request adds the protected-paths workflow itself. GitHub runs
+`pull_request_target` workflows only from `main`, so the check runs on no pull request,
+stacked ones included, until this one is merged. Review and merge it by hand; make the checks
+required only after it is on `main`. Merging it retargets the stacked pull requests to `main`
+(when its branch is deleted), and the retarget runs the check on them. If the check does not
+appear on one, close and reopen that pull request.
