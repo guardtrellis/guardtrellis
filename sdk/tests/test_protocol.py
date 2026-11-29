@@ -575,3 +575,19 @@ def test_parse_response_tolerates_unknown_keys_and_codes():
 def test_parse_response_rejects_what_it_cannot_act_on(body):
     with pytest.raises(protocol.ProtocolError):
         protocol.parse_response(json.dumps(body))
+
+
+def test_protocol_objects_and_errors_never_print_the_text():
+    secret = token()
+    request = protocol.parse_request(stringify(vscode_request(f"draft {secret}", literals=["x"])))
+    response = protocol.parse_response(expected("allow", (), f"draft {secret}"))
+    shown = [repr(request), str(request), repr(response), str(response)]
+    for raw in (
+        stringify({**vscode_request(secret), "zFuture": 1}),
+        stringify(vscode_request(secret, stage="unsupported")),
+        b'{"text":"' + secret.encode() + b'"',
+    ):
+        with pytest.raises(protocol.ProtocolError) as error:
+            protocol.parse_request(raw)
+        shown += [str(error.value), repr(error.value)]
+    assert not [item for item in shown if secret in item]

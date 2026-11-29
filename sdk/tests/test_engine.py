@@ -534,3 +534,22 @@ def test_engine_scans_with_capped_findings_even_though_the_default_is_legacy():
 
 def test_policies_module_and_engine_agree_on_actions():
     assert tuple(DecisionAction) == policies.ACTIONS
+
+
+def test_nothing_that_carries_scanned_text_prints_it():
+    secret = token()
+    disguised = secret[:6] + "​" + secret[6:]
+    text = f"key {disguised} and {fullwidth(secret)}"
+    view = normalize(text)
+    assert view is not None and secret in view.text
+    cut, _ = view.cut(20)
+    decision = decide(text, kind="tool_output", classify=classify)
+    found = find(text, engine.default_detectors())
+    shown = [repr(view), str(view), repr(cut), repr(decision), str(decision), repr(found)]
+    shown += [repr(hit) for hit in found.hits] + [repr(decision.diagnostics())]
+    for error_call in (lambda: view.span(5, 2), lambda: view.span(0, len(view.text) + 1)):
+        with pytest.raises(ValueError) as error:
+            error_call()
+        shown.append(str(error.value))
+    for item in shown:
+        assert secret not in item and secret[6:] not in item and fullwidth(secret) not in item
