@@ -630,3 +630,39 @@ def test_every_code_a_detector_emits_falls_in_its_declared_classes():
             assert finding_class(item.code) in detector.classes, (detector.name, item.code)
     assert {"secret_github_classic", "secret_postgresql_uri", "pii_email"} <= seen
     assert "invisible_control" in seen and "secret_stripe_secret_live" in seen
+
+
+def test_a_uri_budget_failure_keeps_the_windows_other_secret_findings():
+    # 300 password-free URIs in a few kilobytes exhaust the URI detector's 256-candidate
+    # budget. That still fails closed, but the GitHub token beside them is still found.
+    secret = token()
+    text = (
+        secret
+        + "\n"
+        + "\n".join(f"postgres://db{index}.example.invalid/app" for index in range(300))
+    )
+    decision = run(text, kind="tool_output")
+    assert decision.action == DecisionAction.BLOCK
+    codes = {item.code for item in decision.findings}
+    assert {"secret_github_classic", "connection_string_limit_exceeded"} <= codes
+
+
+def test_uri_candidates_spread_over_a_large_output_do_not_exhaust_the_budget():
+    # 300 password-free URIs, one every ~330 characters: no 32,800-character window holds
+    # 256 of them, so the output is redacted for its one token rather than blocked.
+    secret = token()
+    filler = "x" * 300
+    lines = [f"{filler} postgres://db{index}.example.invalid/app" for index in range(300)]
+    text = "\n".join(lines[:150] + [secret] + lines[150:])
+    assert len(text) > 100_000
+    decision = run(text, kind="tool_output")
+    assert decision.action == DecisionAction.REDACT, decision.findings
+    assert [item.code for item in decision.findings] == ["secret_github_classic"]
+    assert decision.text is not None and secret not in decision.text
+
+
+def test_detector_windows_respect_the_overlap():
+    with pytest.raises(ValueError):
+        Detector("x", frozenset({"secret"}), Returns, window_chars=engine.OVERLAP_CHARS)
+    with pytest.raises(ValueError):
+        Detector("x", frozenset({"secret"}), Returns, window_chars=engine.CHUNK_CHARS + 1)
