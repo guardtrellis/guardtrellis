@@ -806,6 +806,23 @@ def test_a_view_ending_at_the_budget_never_hides_what_follows(fold, plain, delta
     assert len(unread) == 1 and unread[0].start <= len(head)
 
 
+def test_the_unread_part_backs_off_by_the_overlap_in_scanned_characters():
+    # Invisible characters vanish from the view, so a token's span in the text can be
+    # longer than the overlap; the back-off is measured in the view, where it is short.
+    secret = token()
+    disguised = "​".join(secret)  # 79 characters in the text, 40 in the view
+    text = "a " * 40 + disguised + " " + "b " * 40
+    start = text.index(secret[0] + "​")
+    for scan in range(80, 200):
+        decision = run(text, kind="prompt", chunk_chars=200, overlap_chars=50, scan_chars=scan)
+        found = [item for item in decision.findings if item.code == "secret_github_classic"]
+        unread = [item for item in decision.findings if item.code == UNREAD]
+        if found:
+            assert found == [Finding("secret_github_classic", start, start + len(disguised))]
+        else:
+            assert unread and unread[0].start <= start, scan
+
+
 @pytest.mark.parametrize("delta", [-1, 0, 1], ids=["under", "exact", "over"])
 @pytest.mark.parametrize("fold", [chr(0xFB00), chr(0x33C2)], ids=["2x", "4x"])
 def test_a_budget_inside_a_run_of_expansions_never_hides_what_follows(fold, delta):

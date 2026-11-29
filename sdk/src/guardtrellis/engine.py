@@ -33,8 +33,10 @@ How ``decide`` works:
 **The scan budget, and the limit it sets.** One call scans at most MAX_SCAN_CHARS
 (1,000,000) characters of the text, and at most as many of its normalised view, which can
 be up to four times longer than the text it comes from. Both passes stop at the same
-boundary between source characters. Anything past that boundary, starting one overlap
-before it so a match the boundary cuts is included, is a ``scan_budget_exceeded``
+boundary between source characters; what was read is taken from how much the view
+represents in full, never from lengths. Anything past that boundary, starting one
+overlap of scanned characters before it (in the text or its view, whichever starts
+earlier) so a match the boundary cuts is included, is a ``scan_budget_exceeded``
 finding of class ``scan_error``. So an input whose scan exceeds the budget is blocked
 where the host event can block, or degraded along the decision table's fail-closed path
 where it cannot (warn, then log); it is never delivered as allowed, and nothing past the
@@ -743,8 +745,12 @@ def _find(
         )
     if cut and built:
         # Never read, so it fails closed (scan_error). It starts one overlap before the
-        # edge, so a match the edge cuts lies inside it.
-        unread = max(0, min(found.stopped, end - overlap_chars))
+        # edge, measured in scanned characters of each pass, so a match the edge cuts lies
+        # inside it even when invisible characters stretch it in the text.
+        unread = min(found.stopped, end - overlap_chars)
+        if view is not None and view.text:
+            unread = min(unread, view.position(max(0, len(view.text) - overlap_chars)))
+        unread = max(0, unread)
         found.hits.append(Hit(Finding(SCAN_BUDGET_EXCEEDED, unread, len(text)), "engine", True))
     found.hits = _dedupe(found.hits)
     return found
