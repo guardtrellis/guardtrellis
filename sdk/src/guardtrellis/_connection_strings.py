@@ -16,6 +16,24 @@ _START = re.compile(
     r"(?<![A-Za-z0-9_+.\-])(?:postgresql|postgres|mongodb(?:\+srv)?)://",
     re.IGNORECASE | re.ASCII,
 )
+# Opt-in schemes added after the frozen #67 evaluation; kept separate so the
+# original connection_strings contract and its evidence stay unchanged.
+_START_EXTENDED = re.compile(
+    r"(?<![A-Za-z0-9_+.\-])(?:mysql|mariadb|rediss?|amqps?)://",
+    re.IGNORECASE | re.ASCII,
+)
+_CODES = {
+    "postgresql": "secret_postgresql_uri",
+    "postgres": "secret_postgresql_uri",
+    "mongodb": "secret_mongodb_uri",
+    "mongodb+srv": "secret_mongodb_uri",
+    "mysql": "secret_mysql_uri",
+    "mariadb": "secret_mysql_uri",
+    "redis": "secret_redis_uri",
+    "rediss": "secret_redis_uri",
+    "amqp": "secret_amqp_uri",
+    "amqps": "secret_amqp_uri",
+}
 _HEX = frozenset("0123456789abcdefABCDEF")
 
 
@@ -87,12 +105,13 @@ def _has_password(text: str, start: int, end: int, *, postgresql: bool) -> bool:
     return False
 
 
-def find_connection_strings(text: str) -> Iterator[Finding]:
+def find_connection_strings(text: str, *, extended: bool = False) -> Iterator[Finding]:
     if len(text) > MAX_TEXT_CHARS:
         raise ConnectionStringLimitError
+    start_pattern = _START_EXTENDED if extended else _START
     cursor, attempts = 0, 0
     wrapper = None
-    while match := _START.search(text, cursor):
+    while match := start_pattern.search(text, cursor):
         attempts += 1
         if attempts > MAX_CANDIDATES:
             raise ConnectionStringLimitError
@@ -108,9 +127,9 @@ def find_connection_strings(text: str) -> Iterator[Finding]:
         # An immediately enclosing wrapper can sit inside a larger quoted string.
         candidate_wrapper = text[start - 1] if start and text[start - 1] in '"`' else wrapper
         end = _candidate_end(text, start, match.end(), candidate_wrapper)
-        postgresql = text[start] in "pP"
+        code = _CODES[match.group()[:-3].lower()]
+        postgresql = code == "secret_postgresql_uri"
         if _has_password(text, match.end(), end, postgresql=postgresql):
-            code = "secret_postgresql_uri" if postgresql else "secret_mongodb_uri"
             yield Finding(code, start, end)
         # Never search a candidate's suffix again, including nested scheme spellings.
         cursor = end
