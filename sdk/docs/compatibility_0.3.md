@@ -14,9 +14,9 @@ false-positive rate on 1.6 million lines of real files are in
 ## Keeping 0.2.1 behaviour
 
 ```python
-SecretScanner(profile="legacy-0.2")                # GitHub, AWS key IDs, PEM envelopes only
+SecretScanner(profile="legacy-0.2")  # GitHub, AWS key IDs, PEM envelopes only
 SecretScanner(connection_strings=True, profile="legacy-0.2")
-PIIScanner(profile="legacy-0.2")                    # email, phone, SSN only
+PIIScanner(profile="legacy-0.2")  # email, phone, SSN only
 ```
 
 `legacy-0.2` is byte-for-byte the `0.2.1` detection path. It refuses options that did not
