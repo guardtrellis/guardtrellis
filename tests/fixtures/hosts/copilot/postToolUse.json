@@ -4,7 +4,10 @@
     "source": "https://docs.github.com/en/copilot/reference/hooks-reference",
     "host_version": null,
     "os": null,
-    "captured_on": "2026-11-29"
+    "captured_on": "2026-11-29",
+    "unconfirmed": [
+      "toolArgs is shown as a JSON string; the docs do not fix its type"
+    ]
   },
   "host": "copilot",
   "event": "postToolUse",
