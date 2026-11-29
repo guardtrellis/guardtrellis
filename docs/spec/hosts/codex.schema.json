@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "codex hook event payloads (stdin)",
+  "description": "Input shapes from https://learn.chatgpt.com/docs/hooks, checked 2026-11-29. Hosts add fields over time, so extra properties are allowed.",
+  "$defs": {
+    "UserPromptSubmit": {
+      "type": "object",
+      "required": [
+        "session_id",
+        "transcript_path",
+        "cwd",
+        "hook_event_name",
+        "model",
+        "turn_id",
+        "prompt"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "transcript_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "hook_event_name": {
+          "const": "UserPromptSubmit"
+        },
+        "model": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "permission_mode": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        }
+      }
+    },
+    "PreToolUse": {
+      "type": "object",
+      "required": [
+        "session_id",
+        "transcript_path",
+        "cwd",
+        "hook_event_name",
+        "model",
+        "turn_id",
+        "tool_name",
+        "tool_use_id",
+        "tool_input"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "transcript_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "hook_event_name": {
+          "const": "PreToolUse"
+        },
+        "model": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "permission_mode": {
+          "type": "string"
+        },
+        "tool_name": {
+          "type": "string"
+        },
+        "tool_use_id": {
+          "type": "string"
+        },
+        "tool_input": {
+          "type": "object"
+        }
+      }
+    },
+    "PostToolUse": {
+      "type": "object",
+      "required": [
+        "session_id",
+        "transcript_path",
+        "cwd",
+        "hook_event_name",
+        "model",
+        "turn_id",
+        "tool_name",
+        "tool_use_id",
+        "tool_input",
+        "tool_response"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "transcript_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "hook_event_name": {
+          "const": "PostToolUse"
+        },
+        "model": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "permission_mode": {
+          "type": "string"
+        },
+        "tool_name": {
+          "type": "string"
+        },
+        "tool_use_id": {
+          "type": "string"
+        },
+        "tool_input": {
+          "type": "object"
+        },
+        "tool_response": {}
+      }
+    }
+  }
+}

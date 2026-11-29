@@ -1,0 +1,233 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "claude-code hook event payloads (stdin)",
+  "description": "Input shapes from https://code.claude.com/docs/en/hooks, checked 2026-11-29. Hosts add fields over time, so extra properties are allowed.",
+  "$defs": {
+    "UserPromptSubmit": {
+      "type": "object",
+      "required": [
+        "session_id",
+        "transcript_path",
+        "cwd",
+        "hook_event_name",
+        "prompt"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "transcript_path": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "hook_event_name": {
+          "const": "UserPromptSubmit"
+        },
+        "permission_mode": {
+          "type": "string"
+        },
+        "prompt_id": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        }
+      }
+    },
+    "PreToolUse": {
+      "type": "object",
+      "required": [
+        "session_id",
+        "transcript_path",
+        "cwd",
+        "hook_event_name",
+        "tool_name",
+        "tool_input",
+        "tool_use_id"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "transcript_path": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "hook_event_name": {
+          "const": "PreToolUse"
+        },
+        "permission_mode": {
+          "type": "string"
+        },
+        "prompt_id": {
+          "type": "string"
+        },
+        "tool_name": {
+          "type": "string"
+        },
+        "tool_input": {
+          "type": "object"
+        },
+        "tool_use_id": {
+          "type": "string"
+        }
+      }
+    },
+    "PreToolUse:Read": {
+      "type": "object",
+      "required": [
+        "session_id",
+        "transcript_path",
+        "cwd",
+        "hook_event_name",
+        "tool_name",
+        "tool_input",
+        "tool_use_id"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "transcript_path": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "hook_event_name": {
+          "const": "PreToolUse"
+        },
+        "permission_mode": {
+          "type": "string"
+        },
+        "prompt_id": {
+          "type": "string"
+        },
+        "tool_name": {
+          "const": "Read"
+        },
+        "tool_use_id": {
+          "type": "string"
+        },
+        "tool_input": {
+          "type": "object",
+          "required": [
+            "file_path"
+          ],
+          "properties": {
+            "file_path": {
+              "type": "string"
+            },
+            "offset": {
+              "type": "number"
+            },
+            "limit": {
+              "type": "number"
+            }
+          }
+        }
+      }
+    },
+    "PostToolUse": {
+      "type": "object",
+      "required": [
+        "session_id",
+        "transcript_path",
+        "cwd",
+        "hook_event_name",
+        "tool_name",
+        "tool_input",
+        "tool_response",
+        "tool_use_id"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "transcript_path": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "hook_event_name": {
+          "const": "PostToolUse"
+        },
+        "permission_mode": {
+          "type": "string"
+        },
+        "prompt_id": {
+          "type": "string"
+        },
+        "tool_name": {
+          "type": "string"
+        },
+        "tool_input": {
+          "type": "object"
+        },
+        "tool_response": {},
+        "tool_use_id": {
+          "type": "string"
+        },
+        "duration_ms": {
+          "type": "number"
+        }
+      }
+    },
+    "PostToolUseFailure": {
+      "type": "object",
+      "required": [
+        "session_id",
+        "transcript_path",
+        "cwd",
+        "hook_event_name",
+        "tool_name",
+        "tool_input",
+        "tool_use_id",
+        "error"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "transcript_path": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "hook_event_name": {
+          "const": "PostToolUseFailure"
+        },
+        "permission_mode": {
+          "type": "string"
+        },
+        "prompt_id": {
+          "type": "string"
+        },
+        "tool_name": {
+          "type": "string"
+        },
+        "tool_input": {
+          "type": "object"
+        },
+        "tool_use_id": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "is_interrupt": {
+          "type": "boolean"
+        },
+        "duration_ms": {
+          "type": "number"
+        }
+      }
+    }
+  }
+}

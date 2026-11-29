@@ -1,0 +1,19 @@
+{
+  "captured_from": {
+    "method": "docs-example",
+    "source": "https://code.claude.com/docs/en/hooks",
+    "host_version": null,
+    "os": null,
+    "captured_on": "2026-11-29"
+  },
+  "host": "claude-code",
+  "event": "UserPromptSubmit",
+  "payload": {
+    "session_id": "abc123",
+    "transcript_path": "/home/user/.claude/projects/demo/transcript.jsonl",
+    "cwd": "/home/user/my-project",
+    "permission_mode": "default",
+    "hook_event_name": "UserPromptSubmit",
+    "prompt": "Write a function to calculate the factorial of a number"
+  }
+}
