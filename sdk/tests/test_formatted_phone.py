@@ -10,11 +10,24 @@ from guardtrellis import Action, Guard, LiteralScanner, PIIScanner, Rejected, St
 PHONE = "+1 (202) 555-0123"
 
 
-def formatted_guard(*, action=Action.REDACT, **kwargs):
-    return Guard(
-        input_scanners=[PIIScanner(formats=["phone"], phone_mode="formatted", action=action)],
-        **kwargs,
-    )
+def formatted_guard(*, action=Action.REDACT, profile="default", **kwargs):
+    scanner = PIIScanner(formats=["phone"], phone_mode="formatted", action=action, profile=profile)
+    return Guard(input_scanners=[scanner], **kwargs)
+
+
+def _fullwidth(text):
+    return "".join(chr(ord(char) + 0xFEE0) if char.isdigit() else char for char in text)
+
+
+# Shapes the 0.3.0 normalised view folds into a supported grammar (NFKC turns a
+# no-break space into a space and fullwidth digits into ASCII; a zero-width space is
+# removed). The default profile matches each whole; legacy-0.2 still rejects them.
+NORMALISED_SHAPES = {
+    "+12025550123 " + _fullwidth("4567"),
+    "+1" + chr(0xA0) + "202" + chr(0xA0) + "555" + chr(0xA0) + "0123",
+    "+1" + chr(0x200B) + "2025550123",
+    "+1 " + _fullwidth("202") + " 555 0123",
+}
 
 
 @pytest.mark.parametrize(
@@ -94,10 +107,27 @@ def test_supported_shapes_cover_the_entire_original_span(phone):
     ],
 )
 def test_unsupported_shapes_do_not_fall_back_to_contiguous_prefixes(text):
+    legacy = formatted_guard(profile="legacy-0.2").scan(text)
+    assert legacy.action == Action.ALLOW
+    assert legacy.require_text() == text
+    assert legacy.findings == ()
     result = formatted_guard().scan(text)
+    if text in NORMALISED_SHAPES:
+        assert result.require_text() == "[PII]"
+        assert [(item.start, item.end) for item in result.findings] == [(0, len(text))]
+        return
     assert result.action == Action.ALLOW
     assert result.require_text() == text
     assert result.findings == ()
+
+
+def test_every_normalised_shape_is_in_the_unsupported_list():
+    params = next(
+        mark.args[1]
+        for mark in test_unsupported_shapes_do_not_fall_back_to_contiguous_prefixes.pytestmark
+        if mark.name == "parametrize"
+    )
+    assert NORMALISED_SHAPES <= set(params)
 
 
 @pytest.mark.parametrize(
