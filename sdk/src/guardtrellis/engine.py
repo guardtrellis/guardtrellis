@@ -7,9 +7,7 @@ How ``decide`` works:
    (invisible and default-ignorable characters removed, and each character whose NFKC
    form is ASCII replaced by it) when it differs from the text, so a token split by a
    zero-width space or written in fullwidth letters is still found. Spans always point
-   back to the original text. One call reads at most MAX_SCAN_CHARS of the text and of
-   the view; whatever lies past that is reported as ``coverage_partial`` for the decision
-   table to act on.
+   back to the original text.
 2. **Scan in chunks.** Each view is read in windows of CHUNK_CHARS (100,000, the private
    budget of the URI and Stripe detectors) that overlap by OVERLAP_CHARS; neither is a
    public argument. A finding counts only where its window shows a character on each side
@@ -27,9 +25,20 @@ How ``decide`` works:
 4. **Cap the report.** Past the finding cap a detector lists its first findings and an
    ``over_cap`` marker; the engine reports at most ``MAX_FINDINGS`` findings plus one
    marker, and a redaction masks the whole window whose findings were not all listed.
-5. **Decide.** Each finding gets its class (``guardtrellis.detectors.catalogue``), the
-   policy's action for the event kind, fitted to what the host event can do; the most
-   severe action wins (``resolve_action``). A detector failure is a ``scan_error``.
+5. **Decide.** Each finding gets its class by code (``guardtrellis.detectors.catalogue``),
+   the policy's action for the event kind, fitted to what the host event can do; the most
+   severe action wins (``resolve_action``). A detector failure is a ``scan_error``. A
+   custom detector's codes must be in the catalogue: any other code is ``scanner_error``.
+
+**The scan budget, and the limit it sets.** One call scans at most MAX_SCAN_CHARS
+(1,000,000) characters of the text, and at most as many of its normalised view, which can
+be up to four times longer than the text it comes from. Both passes stop at the same
+boundary between source characters. Anything past that boundary, starting one overlap
+before it so a match the boundary cuts is included, is a ``scan_budget_exceeded``
+finding of class ``scan_error``. So an input whose scan exceeds the budget is blocked
+where the host event can block, or degraded along the decision table's fail-closed path
+where it cannot (warn, then log); it is never delivered as allowed, and nothing past the
+budget is redacted rather than blocked. ``audit`` warns, as it does for every class.
 """
 
 from __future__ import annotations
@@ -70,8 +79,9 @@ CHUNK_CHARS = 100_000
 # Matches shorter than this are always seen whole, with context, by some window. Set it
 # to at least the longest match a detector makes plus one; issue #5 requires 16,400.
 OVERLAP_CHARS = 16_400
-# The most characters one call reads, of the text and of its view; the rest is a
-# coverage_partial finding.
+# The most characters one call scans, of the text and of its view. Past it the input fails
+# closed (scan_budget_exceeded, class scan_error): blocked, or degraded where a host cannot
+# block, never allowed.
 MAX_SCAN_CHARS = 1_000_000
 
 
@@ -94,9 +104,10 @@ def _stage(kind: str) -> Stage:
 _PLACEHOLDERS = (("secret", "[SECRET]"), ("secret_weak", "[SECRET]"), ("pii", "[PII]"))
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 SCANNER_ERROR = "scanner_error"
-COVERAGE_PARTIAL = "coverage_partial"
+# The part of a text past MAX_SCAN_CHARS that was never read.
+SCAN_BUDGET_EXCEEDED = "scan_budget_exceeded"
 # Codes the engine itself reports, with their decision-table classes.
-_ENGINE_CLASSES = {SCANNER_ERROR: "scan_error", COVERAGE_PARTIAL: "coverage_partial"}
+_ENGINE_CLASSES = {SCANNER_ERROR: "scan_error", SCAN_BUDGET_EXCEEDED: "scan_error"}
 
 
 # --- Decision table ---------------------------------------------------------------------
@@ -227,11 +238,15 @@ class NormalizedText:
         return self.position(start), self.position(end - 1) + 1
 
     def cut(self, limit: int) -> tuple[NormalizedText, int]:
-        """The first ``limit`` view characters, and the original index from which the
-        text is no longer fully covered (a character cut inside its expansion is not)."""
+        """At most ``limit`` view characters ending on a boundary between source
+        characters (an expansion is never split), and the original index where they end;
+        -1 when the whole view fits."""
         if limit >= len(self.text):
             return self, -1
-        keep = bisect.bisect_right(self._starts, limit - 1)
+        segment = bisect.bisect_right(self._starts, limit) - 1
+        if not self._linear[segment]:
+            limit = self._starts[segment]
+        keep = bisect.bisect_right(self._starts, limit - 1) if limit else 1
         view = NormalizedText(
             self.text[:limit], self._starts[:keep], self._origins[:keep], self._linear[:keep]
         )
@@ -245,6 +260,12 @@ def normalize(text: str) -> NormalizedText | None:
     form is ASCII is replaced by it. Only those characters are visited one by one, and the
     view is at most four times as long as the text.
     """
+    return _normalize(text, None)
+
+
+def _normalize(text: str, limit: int | None) -> NormalizedText | None:
+    """``normalize``, stopping soon after the view passes ``limit`` characters (a caller
+    then cuts it with ``NormalizedText.cut``), so the work is bounded by the budget."""
     if text.isascii() and _ASCII_CONTROL.search(text) is None:
         return None
     if _CHANGES.search(text) is None:
@@ -265,19 +286,32 @@ def normalize(text: str) -> NormalizedText | None:
         size += len(piece)
 
     cursor = 0
+    # No view is longer than four characters per source character.
+    bound = 4 * len(text) + 1 if limit is None else limit
+    stopped = False
     for match in _CHANGES.finditer(text):
         if match.start() > cursor:
             emit(text[cursor : match.start()], cursor)
+        if size > bound:
+            stopped = True
+            break
         cursor = match.end()
         if match.lastgroup == "drop":
             continue
-        run, base = match.group(), match.start()
+        # Never fold more of a run than can still fit under the bound.
+        run, base = match.group()[: bound - size + 1], match.start()
+        stopped = len(run) < match.end() - base
         folded = unicodedata.normalize("NFKC", run)
         if len(folded) == len(run) and folded.isascii():
             # The common case, such as fullwidth letters: one ASCII character each.
             emit(folded, base)
+            if stopped:
+                break
             continue
         for offset, char in enumerate(run):
+            if size > bound:
+                stopped = True
+                break
             folded = _fold(char)
             if len(folded) == 1:
                 emit(folded, base + offset)
@@ -288,7 +322,9 @@ def normalize(text: str) -> NormalizedText | None:
                 linear.append(False)
                 pieces.append(folded)
                 size += len(folded)
-    if cursor < len(text):
+        if stopped:
+            break
+    if not stopped and cursor < len(text):
         emit(text[cursor:], cursor)
     if not starts:
         # Everything was removed; keep one segment so positions stay defined.
@@ -301,7 +337,8 @@ def normalize(text: str) -> NormalizedText | None:
 
 @dataclass(frozen=True)
 class Detector:
-    """A scanner the engine runs, and the finding classes its codes fall in.
+    """A scanner the engine runs, and the finding classes its codes fall in. Every code it
+    reports must be in the detector catalogue; any other code becomes ``scanner_error``.
 
     ``normalized`` False reads only the original text (the invisible-character detector
     would find nothing in a view that has them removed). ``window_chars`` gives a detector
@@ -400,12 +437,13 @@ class Found:
 
     ``hits`` are deduplicated across windows and views and carry original-text positions;
     ``overflow`` holds the original spans of windows whose findings were not all listed;
-    past ``stopped`` the text was not fully read (a ``coverage_partial`` hit covers it).
+    ``stopped`` is where a match cut by the scan budget began (the text's length when
+    none was).
     """
 
     hits: list[Hit]
     overflow: list[tuple[int, int]]
-    # The original index from which the text was not fully read (its length when it was).
+    # Where a match cut by the scan budget began; the text's length when none was.
     stopped: int = 0
 
 
@@ -640,40 +678,46 @@ def _find(
         raise ValueError("scan_chars must be a positive integer")
     found = Found([], [], len(text))
     built = [(detector, detector.scanner()) for detector in detectors]
-    scanned = text[:scan_chars]
+    folded = [(detector, scanner) for detector, scanner in built if detector.normalized]
+    # The budget counts what is scanned: the text, and its view when that is longer. Both
+    # passes read the same original prefix, which ends between two source characters.
+    prefix = text[:scan_chars]
+    view = _normalize(prefix, scan_chars) if folded else None
+    end = len(prefix)
+    if view is not None:
+        view, boundary = view.cut(scan_chars)
+        if boundary >= 0:
+            end = boundary
+    prefix = prefix[:end]
+    cut = end < len(text)
     _scan_view(
-        scanned,
-        lambda start, end: (start, end),
+        prefix,
+        lambda start, stop: (start, stop),
         built,
         stage=stage,
         chunk=chunk_chars,
         overlap=overlap_chars,
         found=found,
-        cut=len(scanned) < len(text),
+        cut=cut,
         text_end=len(text),
     )
-    found.stopped = min(found.stopped, len(scanned))
-    folded = [(detector, scanner) for detector, scanner in built if detector.normalized]
-    view = normalize(scanned) if folded else None
-    if view is not None:
-        view, stopped = view.cut(scan_chars)
-        if stopped >= 0:
-            found.stopped = min(found.stopped, stopped)
-        if view.text:
-            _scan_view(
-                view.text,
-                view.span,
-                folded,
-                stage=stage,
-                chunk=chunk_chars,
-                overlap=overlap_chars,
-                found=found,
-                cut=stopped >= 0 or len(scanned) < len(text),
-                text_end=len(text),
-            )
-    if built and found.stopped < len(text):
-        partial = Finding(COVERAGE_PARTIAL, found.stopped, len(text))
-        found.hits.append(Hit(partial, "engine"))
+    if view is not None and view.text:
+        _scan_view(
+            view.text,
+            view.span,
+            folded,
+            stage=stage,
+            chunk=chunk_chars,
+            overlap=overlap_chars,
+            found=found,
+            cut=cut,
+            text_end=len(text),
+        )
+    if cut and built:
+        # Never read, so it fails closed (scan_error). It starts one overlap before the
+        # edge, so a match the edge cuts lies inside it.
+        unread = max(0, min(found.stopped, end - overlap_chars))
+        found.hits.append(Hit(Finding(SCAN_BUDGET_EXCEEDED, unread, len(text)), "engine", True))
     found.hits = _dedupe(found.hits)
     return found
 
@@ -790,7 +834,8 @@ def decide(
 
     Give ``host`` and ``event`` for a hook, or only ``kind`` for an event kind with every
     action available. ``classify`` maps a finding code to its class (default: the detector
-    catalogue); ``detectors`` replaces the built-in detectors. An event kind whose classes
+    catalogue); ``detectors`` replaces the built-in detectors, whose codes must all be in
+    the catalogue. An event kind whose classes
     no detector reports, such as ``file_read_pre`` (path rules), raises ValueError: resolve
     it with ``resolve_action``.
     """

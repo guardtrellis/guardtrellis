@@ -370,34 +370,85 @@ def test_the_view_grows_at_most_four_times_and_maps_every_character():
     assert view.span(0, len(view.text)) == (0, len(text))
 
 
-def test_past_the_scan_budget_the_rest_is_coverage_partial():
-    assert engine.MAX_SCAN_CHARS >= 1_000_000
+UNREAD = "scan_budget_exceeded"
+
+
+def content_events() -> list[policies.HostEvent]:
+    return [item for item in policies.host_events() if item.kind != "file_read_pre"]
+
+
+def assert_fails_closed(decision: Decision, host: str, event: str) -> None:
+    """Only the unread tail was found: the table's scan_error action for this event,
+    never allow, nothing masked to deliver, and no text at all where it blocks."""
+    fitted = resolve_action(policy="agent-default", host=host, event=event, classes=["scan_error"])
+    assert decision.action == fitted != DecisionAction.ALLOW, (host, event)
+    assert dict(decision.classes) == {"scan_error": 1}
+    assert decision.masked is None
+    if decision.action == DecisionAction.BLOCK:
+        assert decision.text is None
+
+
+def test_a_token_past_the_budget_fails_closed_on_every_host_event():
     secret = token()
-    head = "lorem ipsum " * 50
-    text = head + " " + secret + " " + "dolor " * 20
-    decision = run(text, kind="prompt", chunk_chars=200, overlap_chars=80, scan_chars=300)
-    assert decision.action == DecisionAction.WARN and decision.text == text
-    assert decision.findings == (Finding("coverage_partial", 300, len(text)),)
-    assert decision.classes == (("coverage_partial", 1),)
-    # Within the budget the same secret blocks.
-    inside = run(
-        secret + " " + head, kind="prompt", chunk_chars=200, overlap_chars=80, scan_chars=300
-    )
-    assert inside.action == DecisionAction.BLOCK
+    text = "lorem ipsum " * 87_500 + secret
+    assert len(text) == 1_050_040 > engine.MAX_SCAN_CHARS
+    for item in content_events():
+        decision = decide(text, host=item.host, event=item.event, classify=classify)
+        assert_fails_closed(decision, item.host, item.event)
+        tail = engine.MAX_SCAN_CHARS - engine.OVERLAP_CHARS
+        assert decision.findings == (Finding(UNREAD, tail, len(text)),)
 
 
-def test_a_view_past_the_scan_budget_reports_where_it_stopped():
+def test_a_view_that_outgrows_the_budget_fails_closed_on_every_host_event():
+    # Every U+33C2 folds to four characters, so the view reaches the budget a quarter of
+    # the way in; the fullwidth token can only be found in the view.
+    secret = token()
+    text = chr(0x33C2) * 300_000 + " " + fullwidth(secret)
+    read = engine.MAX_SCAN_CHARS // 4
+    for item in content_events():
+        decision = decide(text, host=item.host, event=item.event, classify=classify)
+        assert_fails_closed(decision, item.host, item.event)
+        assert decision.findings == (Finding(UNREAD, read - engine.OVERLAP_CHARS, len(text)),)
+
+
+def test_the_budget_counts_what_is_scanned_and_cuts_between_characters():
     text = "ok " + chr(0x3392) * 100  # each folds to "MHz": the view is three times longer
-    decision = run(text, kind="prompt", chunk_chars=200, overlap_chars=80, scan_chars=150)
-    partial = [item for item in decision.findings if item.code == "coverage_partial"]
-    view_covers = 3 + (150 - 3) // 3
-    assert [(item.start, item.end) for item in partial] == [(view_covers, len(text))]
+    found = engine._find(
+        text, engine.default_detectors(), chunk_chars=200, overlap_chars=20, scan_chars=150
+    )
+    # 150 view characters hold "ok " and 49 whole expansions: 52 original characters.
+    assert [hit.finding for hit in found.hits] == [Finding(UNREAD, 52 - 20, len(text))]
 
 
-def test_the_public_decide_uses_the_scan_budget():
-    text = "a" * (engine.MAX_SCAN_CHARS + 10)
-    decision = decide(text, kind="prompt", classify=classify)
-    assert decision.findings == (Finding("coverage_partial", engine.MAX_SCAN_CHARS, len(text)),)
+def test_a_token_straddling_the_budget_edge_lies_in_the_unread_part():
+    secret = token()
+    for offset in range(300, 420):
+        text = "x " * 150 + "y" * (offset - 300) + " " + secret + " " + "z " * 40
+        start = text.index(secret)
+        decision = run(text, kind="tool_output", chunk_chars=200, overlap_chars=80, scan_chars=400)
+        unread = [item for item in decision.findings if item.code == UNREAD]
+        found = [item for item in decision.findings if item.code == "secret_github_classic"]
+        # Found whole when the budget reads it, otherwise inside the unread part.
+        assert len(unread) == 1, offset
+        exact = [Finding("secret_github_classic", start, start + 40)]
+        assert found == exact or (not found and unread[0].start <= start), offset
+        assert decision.action == DecisionAction.BLOCK and decision.text is None
+
+
+def test_within_the_budget_nothing_is_unread():
+    secret = token()
+    text = secret + " " + "lorem ipsum " * 30
+    decision = run(text, kind="prompt", chunk_chars=200, overlap_chars=80, scan_chars=len(text))
+    assert [item.code for item in decision.findings] == ["secret_github_classic"]
+    audit = run(
+        text * 3,
+        policy="audit",
+        kind="prompt",
+        chunk_chars=200,
+        overlap_chars=80,
+        scan_chars=len(text),
+    )
+    assert audit.action == DecisionAction.WARN and UNREAD in audit.counts()
 
 
 def test_invisible_set_covers_every_control_and_format_character():
@@ -694,24 +745,23 @@ def test_a_match_one_shorter_than_the_overlap_is_found_once_at_every_offset():
         assert run(longer, kind="prompt", detectors=detectors, **sizes).findings == (), offset
 
 
-def test_the_budget_edge_neither_makes_a_token_nor_hides_where_reading_stopped():
+def test_the_budget_edge_never_makes_a_token():
     # Cutting 48 alphanumerics after the prefix at the budget, right after the 36th, must
-    # not make a token: the cut run is dropped and coverage_partial starts where it began.
-    text = "x " * 20 + "ghp_" + "A" * 48 + " tail" * 50
-    decision = run(text, kind="prompt", chunk_chars=200, overlap_chars=80, scan_chars=80)
-    assert decision.findings == (Finding("coverage_partial", 40, len(text)),)
-    assert decision.action == DecisionAction.WARN
-    # The budget exactly at the end of the text reads everything.
+    # not make a token; the unread part starts one overlap before the edge.
+    text = "x " * 60 + "ghp_" + "A" * 48 + " tail" * 50
+    decision = run(text, kind="prompt", chunk_chars=200, overlap_chars=80, scan_chars=160)
+    assert decision.findings == (Finding(UNREAD, 80, len(text)),)
+    assert decision.action == DecisionAction.BLOCK
     whole = run(text, kind="prompt", chunk_chars=200, overlap_chars=80, scan_chars=len(text))
     assert whole.findings == ()
 
 
-def test_a_key_header_inside_the_budget_masks_through_the_end():
+def test_a_key_header_inside_the_budget_is_still_listed_through_the_end():
     text = "intro " + pem(lines=20) + " outro" * 10
     decision = run(text, kind="tool_output", chunk_chars=200, overlap_chars=80, scan_chars=106)
     keys = [item for item in decision.findings if item.code == "secret_private_key"]
     assert [(item.start, item.end) for item in keys] == [(6, len(text))]
-    assert decision.action == DecisionAction.REDACT and decision.text == "intro [SECRET]"
+    assert decision.action == DecisionAction.BLOCK and decision.masked is None
 
 
 def test_findings_are_classified_by_code_and_an_error_answer_still_fails_closed():

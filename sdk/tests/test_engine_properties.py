@@ -9,6 +9,7 @@ gates/thresholds.toml ([property_tests]).
 
 from __future__ import annotations
 
+import re
 import string
 import tomllib
 from pathlib import Path
@@ -16,7 +17,8 @@ from pathlib import Path
 from hypothesis import HealthCheck, given, seed, settings
 from hypothesis import strategies as st
 
-from guardtrellis.engine import _decide
+from guardtrellis import Action, Check, Finding, Stage
+from guardtrellis.engine import Detector, _decide, _find
 from guardtrellis.models import Decision
 
 THRESHOLDS = Path(__file__).resolve().parents[2] / "gates" / "thresholds.toml"
@@ -28,6 +30,7 @@ _GATE = (
 SEED: int = _GATE["seed"]
 EXAMPLES: int = _GATE["min_examples"]
 
+UNREAD = "scan_budget_exceeded"
 CHUNK, OVERLAP = 160, 96  # half the overlap (48) exceeds every inline secret used here
 INVISIBLES = "\u200b\u200c\u200d\u2060\ufeff\u00ad\u202e\u2066\U000e0041\x00\x7f"
 # Characters the view folds: ligature fi, SQUARE AM ("a.m."), PARENTHESIZED ONE ("(1)"),
@@ -242,3 +245,45 @@ def test_every_offset_across_every_chunk_edge():
                     glued = text[:start] + before + disguised + after + text[end:]
                     found = [item for item in run(glued).findings if item.code == code]
                     assert not found, (code, offset, before, after)
+
+
+TINY = re.compile(r"(?<![aX])a{1,3}X(?![aX])")
+
+
+class Tiny:
+    """Matches of at most four characters, so any overlap of five or more holds them."""
+
+    name = "tiny"
+
+    def scan(self, text: str, *, stage: Stage) -> Check:
+        found = tuple(
+            Finding("secret_github_classic", match.start(), match.end())
+            for match in TINY.finditer(text)
+        )
+        return Check(Action.BLOCK, found) if found else Check()
+
+
+@seed(SEED)
+@PROPERTY
+@given(
+    text=st.text("aX .", max_size=60),
+    scan=st.integers(1, 70),
+    chunk=st.integers(8, 20),
+    data=st.data(),
+)
+def test_every_match_is_reported_exactly_or_lies_in_the_unread_part(text, scan, chunk, data):
+    overlap = data.draw(st.integers(5, chunk - 1))
+    detectors = [Detector("tiny", frozenset({"secret"}), Tiny, normalized=False)]
+    found = _find(text, detectors, chunk_chars=chunk, overlap_chars=overlap, scan_chars=scan)
+    spans = {
+        (hit.finding.start, hit.finding.end)
+        for hit in found.hits
+        if hit.finding.code == "secret_github_classic"
+    }
+    unread = [hit.finding.start for hit in found.hits if hit.finding.code == UNREAD]
+    expected = {(match.start(), match.end()) for match in TINY.finditer(text)}
+    assert spans <= expected
+    for start, _ in expected - spans:
+        assert unread and unread[0] is not None and start >= unread[0], (start, unread)
+    if scan >= len(text):
+        assert spans == expected and not unread
