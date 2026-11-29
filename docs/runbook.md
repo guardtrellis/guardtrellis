@@ -24,7 +24,13 @@ code owner's approval on the head commit.
   It runs from the base branch through `pull_request_target`, so a pull request cannot edit
   the workflow, script or CODEOWNERS that judge it, and a new review re-runs it.
 - **Until branch protection exists:** agents never merge a pull request that touches a
-  protected path, whatever the check says; the owner merges those.
+  protected path, whatever the check says; the owner merges those. This also covers a gap no
+  check can close: required checks match by name, so a pull request could add its own job
+  called `protected paths`.
+- **When the check does not turn green after an approval:** an approval re-runs it through
+  `protected-paths-rerun.yml`, except when the first run is still going, the run is older
+  than 30 days, or the pull request comes from Dependabot (read-only token). In those cases,
+  re-run `protected-paths` by hand from the pull request's Checks tab.
 
 ## A pull request is done when
 

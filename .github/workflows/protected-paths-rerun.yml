@@ -27,9 +27,14 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          run_id=$(gh api "repos/$REPO/actions/workflows/protected-paths.yml/runs?head_sha=$HEAD_SHA&per_page=1" --jq '.workflow_runs[0].id // empty')
+          run_id=$(gh api "repos/$REPO/actions/workflows/protected-paths.yml/runs?head_sha=$HEAD_SHA&event=pull_request_target&per_page=1" --jq '.workflow_runs[0].id // empty')
           if [ -z "$run_id" ]; then
-            echo "No protected-paths run for $HEAD_SHA yet; nothing to re-run."
-            exit 0
+            echo "::error::No protected-paths run found for $HEAD_SHA. Re-run 'protected-paths' by hand from the pull request's Checks tab."
+            exit 1
+          fi
+          status=$(gh api "repos/$REPO/actions/runs/$run_id" --jq '.status')
+          if [ "$status" != "completed" ]; then
+            echo "::error::The protected-paths run is still $status; re-run it by hand once it finishes."
+            exit 1
           fi
           gh run rerun "$run_id" --repo "$REPO"
