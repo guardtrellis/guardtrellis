@@ -150,7 +150,7 @@ def combine_actions(*actions: Action) -> Action:
 
 
 class DecisionAction(StrEnum):
-    """The actions of docs/spec/decision-table.md, least severe first."""
+    """The actions of docs/spec/decision-table.md. Severity is the table's, not this order."""
 
     ALLOW = "allow"
     LOG = "log"
@@ -160,10 +160,9 @@ class DecisionAction(StrEnum):
 
     @property
     def severity(self) -> int:
-        return _DECISION_SEVERITY.index(self)
+        from . import policies
 
-
-_DECISION_SEVERITY = tuple(DecisionAction)
+        return policies.SEVERITY[self.value]
 
 
 @dataclass(frozen=True)
