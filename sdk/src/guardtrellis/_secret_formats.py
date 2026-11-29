@@ -11,10 +11,12 @@ import binascii
 import codecs
 import math
 import re
+import threading
 import unicodedata
+from array import array
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -177,13 +179,19 @@ def _codepoint(digits: str, base: int) -> str | None:
 
 @dataclass(frozen=True)
 class View:
-    """A transformed text and a piecewise map from its offsets back to the original."""
+    """A transformed text and a piecewise map from its offsets back to the original.
+
+    Segment i starts at view_starts[i] and comes from original_starts[i] to
+    original_ends[i]. An identity segment maps offsets one to one (its characters may
+    still differ, such as a fullwidth letter folded to ASCII); any other segment is one
+    decoded unit, and every offset inside it maps to the whole unit.
+    """
 
     text: str
-    view_starts: tuple[int, ...]
-    original_starts: tuple[int, ...]
-    original_ends: tuple[int, ...]
-    identity: tuple[bool, ...]
+    view_starts: Sequence[int]
+    original_starts: Sequence[int]
+    original_ends: Sequence[int]
+    identity: Sequence[int]
 
     def span(self, start: int, end: int) -> tuple[int, int]:
         first = bisect_right(self.view_starts, start) - 1
@@ -200,51 +208,52 @@ class View:
 
 
 class _Builder:
+    # Compact arrays rather than lists of ints: a view of 1 MB of single-character folds
+    # (tag characters) is one segment, and of 1 MB of interleaved removals is 8 bytes a field.
     def __init__(self) -> None:
         self.pieces: list[str] = []
         self.size = 0
-        self.view_starts: list[int] = []
-        self.original_starts: list[int] = []
-        self.original_ends: list[int] = []
-        self.identity: list[bool] = []
+        self.view_starts = array("q")
+        self.original_starts = array("q")
+        self.original_ends = array("q")
+        self.identity = bytearray()
 
     def add(self, piece: str, start: int, end: int, identity: bool) -> None:
         if not piece:
             return
-        self.view_starts.append(self.size)
-        self.original_starts.append(start)
-        self.original_ends.append(end)
-        self.identity.append(identity)
         self.pieces.append(piece)
+        if identity and self.identity and self.identity[-1] and self.original_ends[-1] == start:
+            self.original_ends[-1] = end  # extends the previous one-to-one segment
+        else:
+            self.view_starts.append(self.size)
+            self.original_starts.append(start)
+            self.original_ends.append(end)
+            self.identity.append(identity)
         self.size += len(piece)
 
     def unit(self, char: str | None, text: str, start: int, end: int) -> None:
         if char is None:  # not a valid code point: keep the escape as written
             self.add(text[start:end], start, end, True)
         else:
-            self.add(_fold(char), start, end, False)
+            folded = _fold(char)
+            self.add(folded, start, end, len(folded) == end - start)
 
     def wide(self, text: str, start: int, end: int) -> None:
         run = text[start:end]
         if all(_fold(char) == char for char in set(run)):
             self.add(run, start, end, True)
             return
-        kept = start
         for index in range(start, end):
             folded = _fold(text[index])
-            if folded != text[index]:
-                self.add(text[kept:index], kept, index, True)
-                self.add(folded, index, index + 1, False)
-                kept = index + 1
-        self.add(text[kept:end], kept, end, True)
+            self.add(folded, index, index + 1, len(folded) == 1)
 
     def view(self) -> View:
         return View(
             "".join(self.pieces),
-            tuple(self.view_starts),
-            tuple(self.original_starts),
-            tuple(self.original_ends),
-            tuple(self.identity),
+            self.view_starts,
+            self.original_starts,
+            self.original_ends,
+            self.identity,
         )
 
 
@@ -258,7 +267,7 @@ def normalized_view(text: str) -> View:
     chars = set(text)
     changing = frozenset(c for c in chars if c > "\x7f" and _fold(c) != c)
     if not changing and chars.isdisjoint(_ASCII_TRIGGERS):
-        return View(text, (0,), (0,), (len(text),), (True,))
+        return View(text, (0,), (0,), (len(text),), (1,))
     builder = _Builder()
     cursor = 0
     for match in _special_for(changing).finditer(text):
@@ -276,6 +285,25 @@ def normalized_view(text: str) -> View:
             builder.unit(_codepoint(match.group(kind), base), text, start, end)
     builder.add(text[cursor:], cursor, len(text), True)
     return builder.view()
+
+
+_shared = threading.local()
+
+
+def shared_view(text: str) -> View:
+    """normalized_view(text), built once for a given text object, per thread.
+
+    A Guard hands every scanner the same string until one of them changes it, so the
+    secret and PII scanners share one view instead of building two. One slot per thread
+    keeps the most recent text and its view until the next text arrives.
+    """
+    entry = getattr(_shared, "entry", None)
+    if entry is not None and entry[0] is text:
+        view: View = entry[1]
+        return view
+    view = normalized_view(text)
+    _shared.entry = (text, view)
+    return view
 
 
 # ---------------------------------------------------------------------------

@@ -474,3 +474,39 @@ def test_size_limited_detectors_refuse_input_over_their_engine_limit(options, co
     assert scanner.scan("a" * limit, stage=Stage.INPUT).action == Action.ALLOW
     over = scanner.scan("a" * (limit + 1), stage=Stage.INPUT)
     assert over.action == Action.ERROR and [f.code for f in over.findings] == [code]
+
+
+# --- The rewritten PII patterns match exactly what their originals matched -------------
+
+_ORIGINAL_PII = {
+    "card": (
+        r"(?<![\w+\-.])(?:[0-9]{4}(?P<sep>[ \-]?)[0-9]{4}(?P=sep)[0-9]{4}(?P=sep)[0-9]{1,7}"
+        r"|3[47][0-9]{2}(?P<asep>[ \-]?)[0-9]{6}(?P=asep)[0-9]{5})(?![\w\-]|\.[0-9])"
+    ),
+    "iban": (
+        r"(?<![A-Za-z0-9])[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?"
+        r"(?![A-Za-z0-9])"
+    ),
+    "aadhaar": (
+        r"(?<![\w+\-.])[2-9][0-9]{3}(?P<sep>[ \-]?)[0-9]{4}(?P=sep)[0-9]{4}(?![\w\-]|\.[0-9])"
+    ),
+    "pan": r"(?<![A-Za-z0-9])[A-Z]{3}[PCHFATBLJG][A-Z][0-9]{4}[A-Z](?![A-Za-z0-9])",
+    "in_mobile": r"(?<![\w+\-.])[6-9][0-9]{4}[ \-]?[0-9]{5}(?![\w\-]|\.[0-9])",
+}
+
+
+@pytest.mark.parametrize("name", sorted(_ORIGINAL_PII))
+def test_rewritten_pii_patterns_match_like_the_lookbehind_first_originals(name):
+    import re
+
+    from guardtrellis.detectors import pii
+
+    original = re.compile(_ORIGINAL_PII[name], re.ASCII)
+    rewritten = pii.PATTERNS[name]
+    rng = _rng(21)
+    alphabet = "0123456789" * 6 + "ABCPFTXZ" * 2 + "ab_+-. x\n" + chr(0xE9)
+    for _ in range(4000):
+        text = "".join(rng.choice(alphabet) for _ in range(rng.randint(1, 60)))
+        assert [m.span() for m in rewritten.finditer(text)] == [
+            m.span() for m in original.finditer(text)
+        ], repr(text)

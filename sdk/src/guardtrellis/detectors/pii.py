@@ -22,25 +22,31 @@ PATTERNS = {
     "ssn": re.compile(
         r"(?<!\w)(?!000|666|9[0-9]{2})[0-9]{3}-(?!00)[0-9]{2}-(?!0000)[0-9]{4}(?!\w)"
     ),
+    # The formats below start with their first character class and check the boundary
+    # just after it ("[0-9](?<![...][0-9])" rather than "(?<![...])[0-9]"): the same
+    # matches, but the regex engine can skip ahead to candidate characters.
     "card": re.compile(
-        r"(?<![\w+\-.])(?:[0-9]{4}(?P<sep>[ \-]?)[0-9]{4}(?P=sep)[0-9]{4}(?P=sep)[0-9]{1,7}"
-        r"|3[47][0-9]{2}(?P<asep>[ \-]?)[0-9]{6}(?P=asep)[0-9]{5})(?![\w\-]|\.[0-9])",
+        r"[0-9](?<![\w+\-.][0-9])"
+        r"(?:[0-9]{3}(?P<sep>[ \-]?)[0-9]{4}(?P=sep)[0-9]{4}(?P=sep)[0-9]{1,7}"
+        r"|(?<=3)[47][0-9]{2}(?P<asep>[ \-]?)[0-9]{6}(?P=asep)[0-9]{5})(?![\w\-]|\.[0-9])",
         re.ASCII,
     ),
     "iban": re.compile(
-        r"(?<![A-Za-z0-9])[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?"
+        r"[A-Z](?<![A-Za-z0-9][A-Z])[A-Z][0-9]{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?"
         r"(?![A-Za-z0-9])",
         re.ASCII,
     ),
     "aadhaar": re.compile(
-        r"(?<![\w+\-.])[2-9][0-9]{3}(?P<sep>[ \-]?)[0-9]{4}(?P=sep)[0-9]{4}(?![\w\-]|\.[0-9])",
+        r"[2-9](?<![\w+\-.][2-9])[0-9]{3}(?P<sep>[ \-]?)[0-9]{4}(?P=sep)[0-9]{4}"
+        r"(?![\w\-]|\.[0-9])",
         re.ASCII,
     ),
     "pan": re.compile(
-        r"(?<![A-Za-z0-9])[A-Z]{3}[PCHFATBLJG][A-Z][0-9]{4}[A-Z](?![A-Za-z0-9])", re.ASCII
+        r"[A-Z](?<![A-Za-z0-9][A-Z])[A-Z]{2}[PCHFATBLJG][A-Z][0-9]{4}[A-Z](?![A-Za-z0-9])",
+        re.ASCII,
     ),
     "in_mobile": re.compile(
-        r"(?<![\w+\-.])[6-9][0-9]{4}[ \-]?[0-9]{5}(?![\w\-]|\.[0-9])", re.ASCII
+        r"[6-9](?<![\w+\-.][6-9])[0-9]{4}[ \-]?[0-9]{5}(?![\w\-]|\.[0-9])", re.ASCII
     ),
 }
 # A character every match of a format contains; a format whose hint is absent is skipped.

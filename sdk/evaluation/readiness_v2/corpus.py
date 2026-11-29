@@ -412,3 +412,39 @@ def benign_cases() -> list[str]:
         "0x52908400098527886E0F7030069857D2E4169EE7 is an Ethereum address",
         "go.opentelemetry.io/otel v1.24.0 h1:0LAOdjNmQeSTzGBzduGe/rU4tZhMwL5rWgtp9Ku5Jfo=",
     ]
+
+
+def cost_text() -> str:
+    """100,000 characters that exercise the normalised view, as code, JSON and URLs do.
+
+    Ordinary ASCII and non-ASCII letters, plus the characters the view acts on: backslash
+    escapes, percent and HTML references, and characters NFKC changes (no-break space,
+    ellipsis, fullwidth letters, a ligature, a superscript).
+    """
+    rng = random.Random(5)
+    plain = list(string.ascii_letters + string.digits + " \n.,=:_-/+\"'(){}@#")
+    wide = [chr(c) for c in (0xE9, 0xDF, 0xF8, 0xF1, 0x4E2D, 0x6587, 0x5B57, 0x65E5, 0x3A9)]
+    wide += [chr(c) for c in (0x3C0, 0x20AC, 0x2014, 0x201C, 0x201D)]
+    folding = [chr(c) for c in (0xA0, 0x2026, 0xFF21, 0xFF4B, 0xFB01, 0xB2, 0x2122)]
+    backslash = chr(0x5C)
+    escapes = [
+        backslash + "n",
+        backslash + "u00e9",
+        backslash + "x41",
+        backslash + backslash,
+        "%20",
+        "%2F",
+        "&amp;",
+        "&#x5f;",
+        "&#39;",
+        "&&",
+        "100%",
+    ]
+    atoms = plain * 6 + wide * 2 + folding + escapes
+    pieces: list[str] = []
+    size = 0
+    while size < 100_000:
+        piece = rng.choice(atoms)
+        pieces.append(piece)
+        size += len(piece)
+    return "".join(pieces)[:100_000]

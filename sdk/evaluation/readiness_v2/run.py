@@ -185,6 +185,47 @@ def evaluate_benign() -> dict[str, Any]:
     return {"cases": len(corpus.benign_cases()), "findings": findings, "flagged": flagged}
 
 
+# --- Scan cost (reported; the 60 ms gate is WS1.4b's, issue #8) --------------------------
+
+
+def measure_scan_cost(runs: int = 7) -> dict[str, Any]:
+    """Best-of-runs time for one scan of corpus.cost_text() through the widest guard."""
+    import platform
+    import time
+    import tomllib
+
+    guard = Guard(
+        input_scanners=[
+            SecretScanner(action=Action.BLOCK, **ALL_SECRET_FLAGS),  # type: ignore[arg-type]
+            PIIScanner(formats=list(ALL_PII)),
+            InvisibleScanner(),
+        ]
+    )
+    text = corpus.cost_text()
+    guard.scan(text)
+    best = float("inf")
+    for _ in range(runs):
+        started = time.perf_counter()
+        guard.scan(text)
+        best = min(best, time.perf_counter() - started)
+    thresholds = ROOT.parent / "gates" / "thresholds.toml"
+    budget = None
+    if thresholds.exists():
+        with thresholds.open("rb") as handle:
+            budget = float(tomllib.load(handle)["latency"]["scan_ms_per_100k"])
+    elapsed = round(best * 1000 * 100_000 / len(text), 1)
+    return {
+        "ms_per_100k": elapsed,
+        "budget_ms_per_100k": budget,
+        "within_budget": None if budget is None else elapsed <= budget,
+        "python": platform.python_version(),
+        "runs": runs,
+        "input": "corpus.cost_text(): 100,000 characters with escapes, references and "
+        "NFKC-changing characters (it reaches the normalised view)",
+        "scanners": "every secret family, every PII format, invisible characters",
+    }
+
+
 # --- Pinned real-file corpus -------------------------------------------------------------
 
 
@@ -432,6 +473,8 @@ def build(*, real_files: bool, limit: float) -> tuple[dict[str, Any], list[str]]
                     problems.append(f"{len(group['untriaged'])} untriaged findings in {name}")
             if real["per_100k_lines"] > limit:
                 problems.append(f"real-file rate {real['per_100k_lines']} is over {limit}")
+    details["scan_cost"] = measure_scan_cost()
+    metrics["scan_ms_per_100k"] = details["scan_cost"]["ms_per_100k"]  # reported, not gated
     details["problems"] = problems
     details["drift"] = status_drift
     return {"metrics": metrics, "details": details}, problems
