@@ -1,0 +1,403 @@
+"""The engine: decision table, normalisation, chunked scanning, key blocks and the cap (WS1.2)."""
+
+from __future__ import annotations
+
+import random
+import string
+import unicodedata
+
+import pytest
+
+from guardtrellis import (
+    Action,
+    Check,
+    Finding,
+    InvisibleScanner,
+    Stage,
+    engine,
+    policies,
+)
+from guardtrellis.engine import Detector, decide, find, normalize, resolve_action
+from guardtrellis.guard import MAX_FINDINGS, OVER_CAP, capped_findings_enabled
+from guardtrellis.models import Decision, DecisionAction
+
+# The code-to-class rules WS1.1's catalogue follows for codes these tests use.
+CLASSES = {
+    "secret_github_classic": "secret",
+    "secret_private_key": "secret",
+    "secret_postgresql_uri": "secret",
+    "secret_aws_access_key_id": "secret_weak",
+    "pii_email": "pii",
+    "invisible_control": "invisible",
+    "coverage_partial": "coverage_partial",
+}
+
+
+def classify(code: str) -> str:
+    if code in CLASSES:
+        return CLASSES[code]
+    return (
+        "secret"
+        if code.startswith("secret_")
+        else "pii"
+        if code.startswith("pii_")
+        else ("scan_error")
+    )
+
+
+def token() -> str:
+    # Generated at run time so no credential-shaped literal is committed.
+    alphabet = string.ascii_letters + string.digits
+    return "ghp_" + "".join(random.SystemRandom().choice(alphabet) for _ in range(36))
+
+
+def run(text: str, **options) -> Decision:
+    options.setdefault("classify", classify)
+    return decide(text, **options)
+
+
+# --- resolve_action ----------------------------------------------------------------------
+
+
+def test_no_findings_allow_and_the_most_severe_action_wins():
+    assert resolve_action(policy="agent-default", kind="prompt", classes=[]) == "allow"
+    both = resolve_action(policy="agent-default", kind="prompt", classes=["pii", "secret"])
+    assert both == DecisionAction.BLOCK and isinstance(both, str)
+    assert resolve_action(policy="audit", kind="tool_output", classes=["secret", "pii"]) == "warn"
+
+
+def test_actions_degrade_to_what_the_host_event_can_do():
+    cases = [
+        # Codex cannot edit a tool result: redact falls back to block.
+        ("codex", "PostToolUse", "secret", "block"),
+        # Cursor's generic postToolUse can only warn.
+        ("cursor", "postToolUse", "secret", "warn"),
+        # Copilot drops prompt-hook output: block falls back to log.
+        ("copilot", "userPromptSubmitted", "secret", "log"),
+        # Claude Code's PostToolUseFailure only adds context.
+        ("claude-code", "PostToolUseFailure", "scan_error", "warn"),
+        ("claude-code", "PostToolUse", "secret", "redact"),
+    ]
+    for host, event, cls, expected in cases:
+        got = resolve_action(policy="agent-default", host=host, event=event, classes=[cls])
+        assert got == expected, (host, event, cls)
+
+
+def test_classes_outside_a_row_allow_and_unknown_classes_fail_closed():
+    # Content classes do not apply before a read; only path rules and scan errors do.
+    assert resolve_action(policy="agent-default", kind="file_read_pre", classes=["secret"]) == (
+        "allow"
+    )
+    assert resolve_action(policy="privacy", kind="prompt", classes=["from_2027"]) == "block"
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"policy": "legacy-0.2", "kind": "prompt"},
+        {"policy": "agent-default"},
+        {"policy": "agent-default", "kind": "model_output"},
+        {"policy": "agent-default", "host": "claude-code"},
+        {"policy": "agent-default", "host": "claude-code", "event": "Stop"},
+        {
+            "policy": "agent-default",
+            "host": "claude-code",
+            "event": "PostToolUse",
+            "kind": "prompt",
+        },
+    ],
+)
+def test_unresolvable_calls_raise(options):
+    with pytest.raises(ValueError):
+        resolve_action(classes=["secret"], **options)
+
+
+# --- decide ------------------------------------------------------------------------------
+
+
+def test_a_secret_blocks_a_prompt_without_echoing_it_in_metadata():
+    secret = token()
+    decision = run(f"deploy with {secret} please", host="claude-code", event="UserPromptSubmit")
+    assert decision.action == DecisionAction.BLOCK and decision.text is None
+    assert [(item.code, item.start, item.end) for item in decision.findings] == [
+        ("secret_github_classic", 12, 52)
+    ]
+    assert decision.classes == (("secret", 1),)
+    assert decision.masked == "deploy with [SECRET] please"
+    assert secret not in repr(decision) and secret not in str(decision.diagnostics())
+    assert decision.diagnostics()["codes"] == {"secret_github_classic": 1}
+
+
+def test_tool_output_is_redacted_and_codex_carries_the_redaction_as_a_block():
+    secret = token()
+    text = f"result: {secret} for dev@example.org"
+    claude = run(text, host="claude-code", event="PostToolUse")
+    assert claude.action == DecisionAction.REDACT
+    assert claude.text == claude.masked == "result: [SECRET] for dev@example.org"
+    codex = run(text, host="codex", event="PostToolUse")
+    assert codex.action == DecisionAction.BLOCK and codex.wanted == DecisionAction.REDACT
+    assert codex.text is None and codex.masked == claude.masked
+
+
+def test_privacy_redacts_pii_coming_back_and_warns_going_out():
+    text = "contact dev@example.org now"
+    out = run(text, policy="privacy", kind="tool_output")
+    assert out.action == DecisionAction.REDACT and out.text == "contact [PII] now"
+    prompt = run(text, policy="privacy", kind="prompt")
+    assert prompt.action == DecisionAction.WARN and prompt.text == text
+
+
+def test_pii_that_a_policy_allows_is_not_scanned_or_listed():
+    text = " ".join(f"user{index}@example.org" for index in range(MAX_FINDINGS + 10))
+    decision = run(text, kind="file_read_content")
+    assert decision.action == DecisionAction.ALLOW and decision.findings == ()
+    assert decision.text == text
+
+
+def test_invisible_characters_are_removed_when_redacted():
+    text = "ok\u200bay\u202e"
+    decision = run(text, kind="tool_output")
+    assert decision.action == DecisionAction.REDACT and decision.text == "okay"
+    assert run(text, policy="secrets", kind="tool_output").action == DecisionAction.ALLOW
+
+
+def test_a_failing_detector_is_a_scan_error_and_fails_closed():
+    class Broken:
+        name = "broken"
+
+        def scan(self, text: str, *, stage: Stage) -> Check:
+            raise RuntimeError("detector bug")
+
+    detectors = [Detector("broken", frozenset({"secret"}), Broken)]
+    decision = run("anything", kind="prompt", detectors=detectors)
+    assert decision.action == DecisionAction.BLOCK
+    assert decision.classes == (("scan_error", 1),)
+    assert [item.code for item in decision.findings] == ["scanner_error"]
+    assert decision.masked is None
+    assert run("anything", policy="audit", kind="prompt", detectors=detectors).action == "warn"
+
+
+def test_scanner_limit_errors_are_scan_errors():
+    text = "postgresql://x " * 300
+    decision = run(text, kind="tool_output")
+    assert decision.action == DecisionAction.BLOCK
+    assert decision.findings == (Finding("connection_string_limit_exceeded"),)
+
+
+def test_findings_with_bad_spans_are_scanner_errors():
+    class OutOfRange:
+        name = "bad"
+
+        def scan(self, text: str, *, stage: Stage) -> Check:
+            return Check(Action.BLOCK, (Finding("secret_x", 0, len(text) + 5),))
+
+    detectors = [Detector("bad", frozenset({"secret"}), OutOfRange)]
+    decision = run("abc", kind="prompt", detectors=detectors)
+    assert [item.code for item in decision.findings] == ["scanner_error"]
+
+
+def test_position_free_findings_such_as_coverage_partial_are_kept():
+    class Partial:
+        name = "partial"
+
+        def scan(self, text: str, *, stage: Stage) -> Check:
+            return Check(Action.WARN, (Finding("coverage_partial"),))
+
+    detectors = [Detector("partial", frozenset({"secret"}), Partial)]
+    decision = run("x" * 50, kind="prompt", detectors=detectors, chunk_chars=20, overlap_chars=8)
+    assert decision.action == DecisionAction.WARN
+    assert decision.findings == (Finding("coverage_partial"),)
+    assert decision.masked == "x" * 50
+
+
+def test_path_rules_before_a_read_are_not_content_scans():
+    decision = run(token(), host="claude-code", event="PreToolUse:Read")
+    assert decision.kind == "file_read_pre" and decision.action == DecisionAction.ALLOW
+
+
+def test_classes_the_table_does_not_know_and_classifier_failures_are_scan_errors():
+    def broken(code: str) -> str:
+        raise KeyError(code)
+
+    for classifier in (lambda code: "from_2027", broken):
+        decision = decide(token(), kind="tool_output", classify=classifier)
+        assert decision.action == DecisionAction.BLOCK
+        assert decision.classes == (("scan_error", 1),) and decision.masked is None
+
+
+def test_default_classifier_uses_the_catalogue_or_the_marked_shim():
+    classifier = engine._default_classifier()
+    assert classifier("secret_github_classic") in ("secret", "secret_weak")
+    assert classifier("pii_email") == "pii"
+    assert classifier("invisible_control") == "invisible"
+    assert classifier("a_code_from_2027") == "scan_error"
+
+
+# --- normalisation -----------------------------------------------------------------------
+
+
+def fullwidth(text: str) -> str:
+    return "".join(chr(ord(char) + 0xFEE0) if "!" <= char <= "~" else char for char in text)
+
+
+def test_plain_text_needs_no_view():
+    assert normalize("plain ascii\ttext\r\n") is None
+    assert normalize("こんにちは 😀") is None
+
+
+def test_the_view_folds_and_strips_and_maps_back():
+    text = "a\u200bb\ufb01c\uff24\u00a0e"
+    view = normalize(text)
+    assert view is not None and view.text == "abficD e"
+    assert [view.position(index) for index in range(len(view.text))] == [0, 2, 3, 3, 4, 5, 6, 7]
+    assert view.span(1, 4) == (2, 4)
+    with pytest.raises(ValueError):
+        view.span(3, 3)
+
+
+def test_disguised_tokens_are_found_with_original_spans():
+    secret = token()
+    split = secret[:9] + "\u200b\u2060" + secret[9:30] + "\ufeff" + secret[30:]
+    for disguised in (split, fullwidth(secret)):
+        text = f"key: {disguised} end"
+        decision = run(text, kind="tool_output")
+        hits = [item for item in decision.findings if item.code == "secret_github_classic"]
+        assert [(item.start, item.end) for item in hits] == [(5, 5 + len(disguised))]
+        assert decision.text == "key: [SECRET] end"
+
+
+def test_invisible_set_covers_every_control_and_format_character():
+    missing = [
+        hex(point)
+        for point in range(0x110000)
+        if chr(point) not in "\t\n\r"
+        and unicodedata.category(chr(point)) in ("Cc", "Cf")
+        and not engine._INVISIBLE.match(chr(point))
+    ]
+    assert not missing
+
+
+# --- chunks ------------------------------------------------------------------------------
+
+
+def test_windows_tile_the_text_and_split_each_overlap():
+    for size in (1, 99, 100, 101, 250, 1_000):
+        windows = engine._windows(size, 100, 40)
+        assert windows[0][2] == 0 and windows[-1][3] == size
+        pairs = zip(windows, windows[1:], strict=False)
+        for (_, end, _, owned_end), (start, _, owned_start, _) in pairs:
+            assert owned_end == owned_start and end - start == 40
+            assert owned_start - start == 20 and end - owned_start == 20
+
+
+def test_sizes_are_checked():
+    for chunk, overlap in ((1, 0), (100_001, 16_400), (100, 100), (100, 0), (100.0, 10)):
+        with pytest.raises(ValueError):
+            find("x", (), chunk_chars=chunk, overlap_chars=overlap)  # type: ignore[arg-type]
+
+
+def test_a_large_text_is_scanned_in_full():
+    secret = token()
+    text = ("lorem ipsum " * 40_000) + secret + (" dolor" * 1_000)
+    decision = run(text, kind="prompt")
+    assert len(text) > 3 * engine.CHUNK_CHARS
+    assert [(item.start, item.end) for item in decision.findings] == [(480_000, 480_040)]
+
+
+def test_a_secret_cut_by_a_window_edge_is_not_found_as_a_shorter_one():
+    # 48 alphanumerics after the prefix is not a classic token; a window edge must not
+    # turn its first 36 into one. Half the overlap (60) exceeds the 52-character run.
+    text = "x " * 30 + "ghp_" + "A" * 48 + " y" * 30
+    for chunk in range(121, 240):
+        decision = run(text, kind="prompt", chunk_chars=chunk, overlap_chars=120)
+        assert decision.findings == (), chunk
+
+
+def pem(label: str = "PRIVATE KEY", lines: int = 40) -> str:
+    body = "\n".join(
+        "".join(random.choice(string.ascii_letters) for _ in range(64)) for _ in range(lines)
+    )
+    return f"-----BEGIN {label}-----\n{body}\n-----END {label}-----"
+
+
+def test_a_key_block_longer_than_the_overlap_is_tracked_across_windows():
+    block = pem(lines=40)
+    text = "intro " * 20 + block + "\noutro" * 20
+    start = text.index("-----BEGIN")
+    decision = run(text, kind="tool_output", chunk_chars=400, overlap_chars=100)
+    assert len(block) > 2_000
+    assert [(item.code, item.start, item.end) for item in decision.findings] == [
+        ("secret_private_key", start, start + len(block))
+    ]
+    assert decision.text == text[:start] + "[SECRET]" + text[start + len(block) :]
+
+
+def test_an_unterminated_key_block_runs_to_the_end_of_the_text():
+    text = "intro " * 20 + pem()[:-30] + "\ntrailing" * 50
+    start = text.index("-----BEGIN")
+    decision = run(text, kind="tool_output", chunk_chars=300, overlap_chars=100)
+    assert [(item.start, item.end) for item in decision.findings] == [(start, len(text))]
+
+
+def test_many_unterminated_headers_stay_linear():
+    text = "-----BEGIN RSA PRIVATE KEY-----\n" * 3_000
+    decision = run(text, kind="tool_output", chunk_chars=2_000, overlap_chars=400)
+    assert decision.action == DecisionAction.REDACT and decision.text == "[SECRET]"
+
+
+# --- the cap -----------------------------------------------------------------------------
+
+
+def test_past_the_cap_the_first_findings_and_one_marker_are_listed():
+    secrets = [token() for _ in range(MAX_FINDINGS + 20)]
+    text = " ".join(secrets)
+    decision = run(text, kind="prompt", chunk_chars=4_000, overlap_chars=400)
+    assert decision.action == DecisionAction.BLOCK
+    assert len(decision.findings) == MAX_FINDINGS + 1
+    assert decision.findings[-1] == Finding(OVER_CAP)
+    assert dict(decision.classes) == {"secret": MAX_FINDINGS + 20, "over_cap": 1}
+    starts = [item.start for item in decision.findings[:-1]]
+    assert starts == sorted(starts) and starts[0] == 0
+
+
+def test_a_window_past_the_cap_is_masked_whole_when_redacting():
+    # One window holds more findings than a detector lists; the rest cannot be located,
+    # so the redaction covers the window rather than leak them.
+    secrets = [token() for _ in range(MAX_FINDINGS + 30)]
+    text = " ".join(secrets)
+    decision = run(text, kind="tool_output")
+    assert decision.action == DecisionAction.REDACT
+    assert decision.findings[-1] == Finding(OVER_CAP)
+    assert decision.text is not None and not any(item in decision.text for item in secrets)
+
+
+def test_over_cap_in_audit_only_warns():
+    text = " ".join(token() for _ in range(MAX_FINDINGS + 1))
+    decision = run(text, policy="audit", kind="prompt")
+    assert decision.action == DecisionAction.WARN and decision.text == text
+    assert decision.findings[-1] == Finding(OVER_CAP)
+
+
+def test_engine_scans_with_capped_findings_even_though_the_default_is_legacy():
+    seen: list[Check] = []
+
+    class Spy:
+        name = "spy"
+
+        def __init__(self) -> None:
+            self.inner = InvisibleScanner(action=Action.BLOCK)
+
+        def scan(self, text: str, *, stage: Stage) -> Check:
+            seen.append(self.inner.scan(text, stage=stage))
+            return seen[-1]
+
+    detectors = [Detector("spy", frozenset({"invisible"}), Spy, normalized=False)]
+    run("\u200b" * 300, kind="prompt", detectors=detectors)
+    assert seen and seen[0].findings[-1] == Finding(OVER_CAP)
+    assert not capped_findings_enabled()
+    legacy = InvisibleScanner().scan("\u200b" * 300, stage=Stage.INPUT)
+    assert legacy.action == Action.ERROR
+
+
+def test_policies_module_and_engine_agree_on_actions():
+    assert tuple(DecisionAction) == policies.ACTIONS

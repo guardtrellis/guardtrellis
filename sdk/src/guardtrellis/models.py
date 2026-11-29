@@ -147,3 +147,69 @@ class RunResult:
 def combine_actions(*actions: Action) -> Action:
     priority = (Action.ALLOW, Action.WARN, Action.REDACT, Action.BLOCK, Action.ERROR)
     return max(actions, key=priority.index)
+
+
+class DecisionAction(StrEnum):
+    """The actions of docs/spec/decision-table.md, least severe first."""
+
+    ALLOW = "allow"
+    LOG = "log"
+    WARN = "warn"
+    REDACT = "redact"
+    BLOCK = "block"
+
+    @property
+    def severity(self) -> int:
+        return _DECISION_SEVERITY.index(self)
+
+
+_DECISION_SEVERITY = tuple(DecisionAction)
+
+
+@dataclass(frozen=True)
+class Decision:
+    """What the engine decided for one piece of text on one event.
+
+    ``action`` is fitted to what the host event can do; ``wanted`` is the policy's action
+    before that. ``findings`` lists, in order, findings whose policy action is not allow:
+    at most MAX_FINDINGS, then an ``over_cap`` marker if more exist. Offsets are Python
+    character indices into the original text. ``classes`` counts every such finding by
+    class, listed or not.
+
+    ``text`` is what may be delivered: the original for allow, log and warn, the masked text
+    for redact, None for block. ``masked`` is the text with every finding that asked for
+    redact or block masked, or None when the scan could not complete; a host that carries a
+    redaction as a block (``redact_via``) sends it as the reason. Neither is in repr or in
+    ``diagnostics()``.
+    """
+
+    action: DecisionAction
+    wanted: DecisionAction
+    policy: str
+    kind: str
+    findings: tuple[Finding, ...] = ()
+    classes: tuple[tuple[str, int], ...] = ()
+    text: str | None = field(default=None, repr=False)
+    masked: str | None = field(default=None, repr=False)
+    host: str | None = None
+    event: str | None = None
+
+    def counts(self) -> dict[str, int]:
+        """Finding codes and how often each is listed, for reasons and audit lines."""
+        totals: dict[str, int] = {}
+        for item in self.findings:
+            totals[item.code] = totals.get(item.code, 0) + 1
+        return totals
+
+    def diagnostics(self) -> dict[str, Any]:
+        """Codes and counts only: no text, lengths or positions."""
+        return {
+            "action": self.action.value,
+            "wanted": self.wanted.value,
+            "policy": self.policy,
+            "kind": self.kind,
+            "host": self.host,
+            "event": self.event,
+            "classes": dict(self.classes),
+            "codes": self.counts(),
+        }
