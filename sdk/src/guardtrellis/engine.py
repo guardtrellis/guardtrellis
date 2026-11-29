@@ -661,8 +661,9 @@ def decide(
 
     Give ``host`` and ``event`` for a hook, or only ``kind`` for an event kind with every
     action available. ``classify`` maps a finding code to its class (default: the detector
-    catalogue); ``detectors`` replaces the built-in detectors. Path rules for
-    ``file_read_pre`` are not content scans: resolve them with ``resolve_action``.
+    catalogue); ``detectors`` replaces the built-in detectors. An event kind whose classes
+    no detector reports, such as ``file_read_pre`` (path rules), raises ValueError: resolve
+    it with ``resolve_action``.
     """
     return _decide(
         text,
@@ -694,9 +695,14 @@ def _decide(
     rules = policies.policy(policy)
     kind, can, spec = _event(host, event, kind)
     classify = classify or _default_classifier()
+    candidates = default_detectors() if detectors is None else tuple(detectors)
+    if not any(cls in rules.rows[kind] for item in candidates for cls in item.classes):
+        # Such as file_read_pre, decided by path rules (sensitive_path) that no content
+        # detector reports: allowing it here would let any path through.
+        raise ValueError("No detector reports this event kind's classes; use resolve_action")
     selected = [
         detector
-        for detector in (default_detectors() if detectors is None else detectors)
+        for detector in candidates
         if any(rules.wanted(kind, cls) != "allow" for cls in detector.classes)
     ]
     found = (

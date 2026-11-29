@@ -270,9 +270,21 @@ def test_position_free_findings_such_as_coverage_partial_are_kept():
     assert decision.masked == "x" * 50
 
 
-def test_path_rules_before_a_read_are_not_content_scans():
-    decision = run(token(), host="claude-code", event="PreToolUse:Read")
-    assert decision.kind == "file_read_pre" and decision.action == DecisionAction.ALLOW
+def test_path_rules_before_a_read_are_refused_rather_than_allowed():
+    # The table decides file_read_pre only by sensitive_path and scan_error, which no
+    # content detector reports, so decide() must not answer allow for a .env read.
+    for options in ({"host": "claude-code", "event": "PreToolUse:Read"}, {"kind": "file_read_pre"}):
+        with pytest.raises(ValueError):
+            run(token(), **options)
+    assert (
+        resolve_action(
+            policy="agent-default",
+            host="claude-code",
+            event="PreToolUse:Read",
+            classes=["sensitive_path"],
+        )
+        == "block"
+    )
 
 
 def test_classes_the_table_does_not_know_and_classifier_failures_are_scan_errors():
