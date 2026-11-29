@@ -54,12 +54,24 @@ def secret_cases() -> list[Case]:
             "default",
         ),
         # Vendor-prefixed formats added to the defaults
-        "openai_project_key": ("sk-proj-" + r(48, URL) + "T3BlbkFJ" + r(48, URL), "OPENAI_API_KEY={}", "default"),
+        "openai_project_key": (
+            "sk-proj-" + r(48, URL) + "T3BlbkFJ" + r(48, URL),
+            "OPENAI_API_KEY={}",
+            "default",
+        ),
         "openai_legacy_key": ("sk-" + r(20) + "T3BlbkFJ" + r(20), "key = '{}'", "default"),
         "anthropic_key": ("sk-ant-api03-" + r(93, URL) + "AA", "ANTHROPIC_API_KEY={}", "default"),
         "huggingface": ("hf_" + r(34), "HF_TOKEN={}", "default"),
-        "slack_bot": (f"xoxb-{r(11, string.digits)}-{r(13, string.digits)}-{r(24)}", "SLACK_BOT_TOKEN={}", "default"),
-        "slack_webhook": (f"https://hooks.slack.com/services/T{r(8, UP)}/B{r(10, UP)}/{r(24)}", "url: {}", "default"),
+        "slack_bot": (
+            f"xoxb-{r(11, string.digits)}-{r(13, string.digits)}-{r(24)}",
+            "SLACK_BOT_TOKEN={}",
+            "default",
+        ),
+        "slack_webhook": (
+            f"https://hooks.slack.com/services/T{r(8, UP)}/B{r(10, UP)}/{r(24)}",
+            "url: {}",
+            "default",
+        ),
         "google_api_key": ("AIza" + r(35, URL), "GOOGLE_API_KEY={}", "default"),
         "gitlab_pat": ("glpat-" + r(20, URL), "GITLAB_TOKEN={}", "default"),
         "npm_token": ("npm_" + r(36), "//registry.npmjs.org/:_authToken={}", "default"),
@@ -70,7 +82,11 @@ def secret_cases() -> list[Case]:
         "digitalocean": ("dop_v1_" + r(64, HEX), "DO_TOKEN={}", "default"),
         "shopify": ("shpat_" + r(32, HEX), "SHOPIFY_TOKEN={}", "default"),
         "jwt": (
-            b64url({"alg": "HS256", "typ": "JWT"}) + "." + b64url({"sub": r(8), "exp": 1999999999}) + "." + r(43, URL),
+            b64url({"alg": "HS256", "typ": "JWT"})
+            + "."
+            + b64url({"sub": r(8), "exp": 1999999999})
+            + "."
+            + r(43, URL),
             "Authorization: Bearer {}",
             "default",
         ),
@@ -93,10 +109,17 @@ def secret_cases() -> list[Case]:
         "amqp_uri": (f"amqps://worker:{r(16)}@mq.internal:5671/vhost", "{}", "extended_uris"),
         "aws_secret_key": (r(40, AN + "+/"), "aws_secret_access_key = {}", "assignments"),
         "dotenv_password": (r(20), 'DB_PASSWORD="{}"', "assignments"),
-        "bearer_generic": (r(40), "curl -H 'Authorization: Bearer {}' https://api.example.com", "assignments"),
+        "bearer_generic": (
+            r(40),
+            "curl -H 'Authorization: Bearer {}' https://api.example.com",
+            "assignments",
+        ),
         "datadog_api_key": (r(32, HEX), "DD_API_KEY={}", "assignments"),
     }
-    return [Case(name, template.format(value), value, profile) for name, (value, template, profile) in values.items()]
+    return [
+        Case(name, template.format(value), value, profile)
+        for name, (value, template, profile) in values.items()
+    ]
 
 
 def evasion_cases() -> list[Case]:
@@ -156,8 +179,18 @@ def pii_cases() -> list[Case]:
         Case("visa_spaced", "Card 4111 1111 1111 1111 exp 12/29", "4111 1111 1111 1111", "card"),
         Case("mastercard_contiguous", "card=5555555555554444;", "5555555555554444", "card"),
         Case("amex_hyphen", "Amex 3782-822463-10005 on file", "3782-822463-10005", "card"),
-        Case("iban_gb_spaced", "IBAN GB82 WEST 1234 5698 7654 32", "GB82 WEST 1234 5698 7654 32", "iban"),
-        Case("iban_de_compact", "pay to DE89370400440532013000 today", "DE89370400440532013000", "iban"),
+        Case(
+            "iban_gb_spaced",
+            "IBAN GB82 WEST 1234 5698 7654 32",
+            "GB82 WEST 1234 5698 7654 32",
+            "iban",
+        ),
+        Case(
+            "iban_de_compact",
+            "pay to DE89370400440532013000 today",
+            "DE89370400440532013000",
+            "iban",
+        ),
         Case("aadhaar", f"Aadhaar {aadhaar} verified", aadhaar, "aadhaar"),
         Case("pan_india", "PAN ABCPE1234F on file", "ABCPE1234F", "pan"),
         Case("india_mobile", "My number is 98765 43210", "98765 43210", "in_mobile"),
@@ -169,7 +202,9 @@ def benign_cases() -> list[str]:
     rng = _rng()
     sha256 = "".join(rng.choice(HEX) for _ in range(64))
     sha512_b64 = base64.b64encode(bytes(rng.randrange(256) for _ in range(64))).decode()
-    png = base64.b64encode(bytes([137, 80, 78, 71]) + bytes(rng.randrange(256) for _ in range(3000))).decode()
+    png = base64.b64encode(
+        bytes([137, 80, 78, 71]) + bytes(rng.randrange(256) for _ in range(3000))
+    ).decode()
     return [
         f"uuid 3f2a9c1e-5b7d-4e8a-9c21-7d4e5f6a8b90 and commit {sha256[:40]}",
         f'[[package]]\nname = "attrs"\nversion = "26.1.0"\nhash = "sha256:{sha256}"',

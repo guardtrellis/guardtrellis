@@ -54,10 +54,15 @@ def formatted_policy(profile):
     if profile.startswith("run_"):
         action = Action(profile.removeprefix("run_pii_")) if profile != "run_pii" else Action.REDACT
         return Guard(
-            input_scanners=[PIIScanner(action=action, phone_mode="formatted")],
-            output_scanners=[PIIScanner(phone_mode="formatted")],
+            input_scanners=[
+                PIIScanner(action=action, phone_mode="formatted", profile="legacy-0.2")
+            ],
+            output_scanners=[PIIScanner(phone_mode="formatted", profile="legacy-0.2")],
         )
-    scanners = [SecretScanner(), PIIScanner(formats=["email", "phone"], phone_mode="formatted")]
+    scanners = [
+        SecretScanner(profile="legacy-0.2"),
+        PIIScanner(formats=["email", "phone"], phone_mode="formatted", profile="legacy-0.2"),
+    ]
     if profile == "tool_query_pii":
         return ToolGuard(
             {"search": legacy.QUERY_SCHEMA},

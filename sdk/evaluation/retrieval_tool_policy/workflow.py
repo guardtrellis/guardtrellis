@@ -100,7 +100,10 @@ def _initial_state():
 
 def _observe_state(case, mutation):
     state = _initial_state()
-    policy = Guard(retrieval_scanners=[SecretScanner(), PIIScanner()], max_chars=contract.MAX_CHARS)
+    policy = Guard(
+        retrieval_scanners=[SecretScanner(profile="legacy-0.2"), PIIScanner(profile="legacy-0.2")],
+        max_chars=contract.MAX_CHARS,
+    )
     tools = _tools()
     mode = case["callback_mode"]
 

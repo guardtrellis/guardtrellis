@@ -21,8 +21,11 @@ CANARY = "NeverIncludeThisPrivatePayload82"
 def guard(profile):
     return Guard(
         retrieval_scanners=[
-            SecretScanner(connection_strings=profile == "opt_in"),
-            PIIScanner(phone_mode="formatted" if profile == "opt_in" else "contiguous"),
+            SecretScanner(connection_strings=profile == "opt_in", profile="legacy-0.2"),
+            PIIScanner(
+                phone_mode="formatted" if profile == "opt_in" else "contiguous",
+                profile="legacy-0.2",
+            ),
         ],
         max_chars=contract.MAX_INPUT_CHARS,
     )

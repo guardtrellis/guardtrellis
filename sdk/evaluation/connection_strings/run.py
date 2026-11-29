@@ -15,7 +15,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
 import guardtrellis
-from guardtrellis import Action, Guard, Rejected, SecretScanner
+from guardtrellis import Action, Guard, LiteralScanner, PIIScanner, Rejected, SecretScanner
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -249,11 +249,17 @@ class RecordingGuard:
     def __init__(self, policy):
         if policy not in POLICIES:
             raise ValueError("Unknown policy")
-        self.delegate = (
-            Guard(retrieval_scanners=[SecretScanner()], max_chars=handoff.MAX_RETURN_CHARS)
-            if policy == "secret_only"
-            else handoff.RETURN_POLICY
-        )
+        # The shipped RETURN_POLICY's scanners, order and limit, pinned to the 0.2.1
+        # detectors (legacy-0.2) so this frozen evaluation keeps measuring what it measured.
+        scanners = [SecretScanner(profile="legacy-0.2")]
+        if policy != "secret_only":
+            scanners.extend(
+                [
+                    LiteralScanner(["internal-only"], action=Action.BLOCK),
+                    PIIScanner(profile="legacy-0.2"),
+                ]
+            )
+        self.delegate = Guard(retrieval_scanners=scanners, max_chars=handoff.MAX_RETURN_CHARS)
         self.result = None
         self.calls = 0
 

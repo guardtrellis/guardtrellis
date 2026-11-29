@@ -19,7 +19,10 @@ from guardtrellis import Guard, PIIScanner, SecretScanner
 
 def policy():
     return Guard(
-        input_scanners=[SecretScanner(), PIIScanner(formats=["phone"], phone_mode="formatted")]
+        input_scanners=[
+            SecretScanner(profile="legacy-0.2"),
+            PIIScanner(formats=["phone"], phone_mode="formatted", profile="legacy-0.2"),
+        ]
     )
 
 

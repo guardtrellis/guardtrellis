@@ -202,8 +202,8 @@ def main(argv=None):
     except ValueError as error:
         parser.error(str(error))
     guards = {
-        "pii": Guard(input_scanners=[PIIScanner()]),
-        "secrets": Guard(input_scanners=[SecretScanner()]),
+        "pii": Guard(input_scanners=[PIIScanner(profile="legacy-0.2")]),
+        "secrets": Guard(input_scanners=[SecretScanner(profile="legacy-0.2")]),
         "invisible": Guard(input_scanners=[InvisibleScanner()]),
         "literal": Guard(
             input_scanners=[LiteralScanner(["drop table", "internal-only"], case_sensitive=False)]
