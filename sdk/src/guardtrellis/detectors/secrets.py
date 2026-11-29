@@ -134,8 +134,9 @@ ASSIGNMENTS = {
     ),
 }
 
-# Lower-case fragments that every match of a pattern contains. A pattern runs only when
-# one occurs in the lower-cased text, which keeps cost flat on text with no candidates.
+# Fragments that every match of a pattern contains. A pattern runs only when one occurs,
+# which keeps cost flat on text with no candidates. Case-sensitive patterns are checked
+# against the text as written; the names in CASE_INSENSITIVE against the lower-cased text.
 HINTS: dict[str, tuple[str, ...]] = {
     "openai_api_key": ("sk-",),
     "anthropic_api_key": ("sk-ant-",),
@@ -144,17 +145,26 @@ HINTS: dict[str, tuple[str, ...]] = {
     "slack_webhook": ("hooks.slack.com/",),
     "gitlab_token": ("glpat-", "gldt-", "glptt-"),
     "npm_token": ("npm_",),
-    "pypi_token": ("pypi-ageichlwas5vcmc",),
-    "sendgrid_api_key": ("sg.",),
-    "telegram_bot_token": (":aa",),
+    "pypi_token": ("pypi-AgEIcHlwaS5vcmc",),
+    "sendgrid_api_key": ("SG.",),
+    "telegram_bot_token": (":AA",),
     "digitalocean_token": ("_v1_",),
     "shopify_token": ("shpat_", "shpss_", "shpca_", "shppa_"),
     "azure_storage_key": ("accountkey=",),
-    "twilio_api_key": ("sk",),
-    "google_api_key": ("aiza",),
-    "jwt": ("eyj",),
+    "twilio_api_key": ("SK",),
+    "google_api_key": ("AIza",),
+    "jwt": ("eyJ",),
     "aws_secret_access_key": ("aws",),
     "credential_assignment": ("pass", "pwd", "secret", "api", "token"),
     "bearer_token": ("bearer",),
-    "datadog_api_key": ("dd", "datadog"),
+    "datadog_api_key": ("api",),
 }
+CASE_INSENSITIVE = frozenset(
+    {
+        "azure_storage_key",
+        "aws_secret_access_key",
+        "credential_assignment",
+        "bearer_token",
+        "datadog_api_key",
+    }
+)

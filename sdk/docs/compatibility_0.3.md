@@ -92,6 +92,7 @@ Connection-string and Stripe detection still refuse input over 100,000 character
 ## Cost
 
 One scan of 100,000 characters of mixed ASCII and non-ASCII text through every secret
-family, every PII format and the invisible scanner takes about 35 ms on a developer
-machine (budget: 60 ms, `gates/thresholds.toml`). Adversarial input stays linear: 1 MB of
-interleaved zero-width characters, the worst case measured, takes about 1 s.
+family, the default PII formats and the invisible scanner takes about 30 ms on Python 3.13
+and 35 ms on Python 3.12 on a developer machine (budget: 60 ms, `gates/thresholds.toml`;
+`tests/test_readiness_detection.py::test_strict_scan_budget`). Adversarial input stays
+linear: 1 MB of interleaved zero-width characters, the worst case measured, takes about 1 s.

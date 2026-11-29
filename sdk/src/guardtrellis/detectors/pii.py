@@ -43,6 +43,8 @@ PATTERNS = {
         r"(?<![\w+\-.])[6-9][0-9]{4}[ \-]?[0-9]{5}(?![\w\-]|\.[0-9])", re.ASCII
     ),
 }
+# A character every match of a format contains; a format whose hint is absent is skipped.
+HINTS = {"email": "@", "phone": "+", "ssn": "-"}
 # Where an international phone number may start (formatted mode reads groups from here).
 PHONE_START = re.compile(r"(?<![\w+])\+[1-9]")
 # A bare digit run is a card number only with a payment word nearby; separated groups

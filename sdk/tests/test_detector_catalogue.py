@@ -252,3 +252,25 @@ def test_catalogue_document_lists_exactly_the_mapping():
 def test_guard_still_accepts_every_catalogued_code_as_a_finding_identifier():
     identifier = re.compile(r"[a-zA-Z][a-zA-Z0-9_]{0,63}\Z")
     assert all(identifier.fullmatch(code) for code in CLASS_BY_CODE)
+
+
+def test_every_pattern_match_contains_one_of_its_hints():
+    # Hints gate whether a pattern runs at all, so a hint that a match can lack would
+    # silently disable detection. Check every match on every corpus text and its view.
+    patterns = {
+        **secrets.PREFIXED,
+        **{name: pattern for name, (pattern, _) in secrets.CONTEXTUAL.items()},
+        **secrets.WEAK,
+        **secrets.ASSIGNMENTS,
+    }
+    assert set(patterns) == set(secrets.HINTS)
+    texts = _texts()
+    texts += [_secret_formats.normalized_view(text).text for text in texts]
+    matched = set()
+    for text in texts:
+        for name, pattern in patterns.items():
+            for match in pattern.finditer(text):
+                found = match.group().lower() if name in secrets.CASE_INSENSITIVE else match.group()
+                assert any(hint in found for hint in secrets.HINTS[name]), name
+                matched.add(name)
+    assert matched == set(patterns)

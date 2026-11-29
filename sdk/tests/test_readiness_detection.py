@@ -300,11 +300,13 @@ def _cost_text() -> str:
     return text
 
 
-def _full_guard() -> Guard:
+def _full_guard(pii_formats: list[str] | None = None) -> Guard:
+    # Every secret family, the PII formats a hook would run (the defaults unless given) and
+    # invisible characters: the widest scan the decision table's policies call for.
     return Guard(
         input_scanners=[
             SecretScanner(action=Action.BLOCK, **ALL_SECRET_FLAGS),
-            PIIScanner(formats=ALL_PII),
+            PIIScanner(formats=pii_formats),
             InvisibleScanner(),
         ]
     )
@@ -321,7 +323,7 @@ def _best_scan_ms(guard: Guard, text: str, runs: int = 7) -> float:
 
 
 def test_scan_of_100k_non_ascii_characters_stays_far_from_pathological():
-    assert _best_scan_ms(_full_guard(), _cost_text(), runs=3) < 500
+    assert _best_scan_ms(_full_guard(ALL_PII), _cost_text(), runs=3) < 500
 
 
 @pytest.mark.skipif(
