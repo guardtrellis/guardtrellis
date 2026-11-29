@@ -423,9 +423,38 @@ def test_malformed_requests_get_no_response(raw):
 # --- Deliberate differences from the 0.2.1 bridge ----------------------------------------
 
 
-def test_unknown_request_keys_are_ignored():
-    packet = {**vscode_request("dev@example.org"), "futureOption": {"x": 1}}
-    assert protocol.handle(stringify(packet)) == expected("redact", [("pii_email", 0, 15)], "[PII]")
+def test_an_unknown_request_key_is_an_error_that_names_it_and_never_the_text():
+    # A newer arm's safety option must not be dropped silently (the schema sets
+    # additionalProperties false on the request).
+    packet = {
+        **vscode_request("acme", profile="secrets", literals=["ACME"]),
+        "literalsCaseInsensitive": True,
+    }
+    response = protocol.handle(stringify(packet))
+    assert response == expected("error", [("unknown_request_key_literals_case_insensitive", 0, 0)])
+    assert b"acme" not in response.lower().replace(b"unknown_request_key", b"")
+    schema_validator("response").validate(json.loads(response))
+    stdout = io.BytesIO()
+    assert protocol.serve(io.BytesIO(stringify(packet)), stdout) == 0
+    assert stdout.getvalue() == response
+
+
+def test_unknown_keys_that_cannot_be_named_safely_are_reported_generically():
+    text = "my secret draft"
+    packet = {**vscode_request(text), text: 1, "zFuture": {}, "x" * 50: 2, "b-c": 3}
+    body = json.loads(protocol.handle(stringify(packet)))
+    assert body["action"] == "error" and "text" not in body
+    assert [item["code"] for item in body["findings"]] == [
+        "unknown_request_key",
+        "unknown_request_key_z_future",
+    ]
+    assert text not in json.dumps(body)
+
+
+def test_a_malformed_request_with_unknown_keys_still_gets_no_response():
+    packet = {**vscode_request("x", stage="unsupported"), "futureOption": 1}
+    with pytest.raises(protocol.ProtocolError):
+        protocol.handle(stringify(packet))
 
 
 def fake_result(monkeypatch, *findings: Finding, action: Action = Action.BLOCK) -> None:
