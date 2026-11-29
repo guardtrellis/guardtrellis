@@ -253,6 +253,22 @@ class NormalizedText:
         return view, self.position(limit)
 
 
+def _view_index(view: NormalizedText, original: int) -> int:
+    """The number of view characters that represent the first ``original`` characters."""
+    if original <= 0 or not view.text:
+        return 0
+    if view.position(len(view.text) - 1) < original:
+        return len(view.text)
+    low, high = 0, len(view.text) - 1
+    while low < high:  # the first view character from ``original`` onwards
+        middle = (low + high) // 2
+        if view.position(middle) < original:
+            low = middle + 1
+        else:
+            high = middle
+    return low
+
+
 def normalize(text: str) -> NormalizedText | None:
     """The normalised view of ``text``, or None when it would equal ``text``.
 
@@ -260,16 +276,17 @@ def normalize(text: str) -> NormalizedText | None:
     form is ASCII is replaced by it. Only those characters are visited one by one, and the
     view is at most four times as long as the text.
     """
-    return _normalize(text, None)
+    return _normalize(text, None)[0]
 
 
-def _normalize(text: str, limit: int | None) -> NormalizedText | None:
-    """``normalize``, stopping soon after the view passes ``limit`` characters (a caller
-    then cuts it with ``NormalizedText.cut``), so the work is bounded by the budget."""
+def _normalize(text: str, limit: int | None) -> tuple[NormalizedText | None, int]:
+    """``normalize``, stopping soon after the view passes ``limit`` characters, so the
+    work is bounded by the budget. Also returns how many characters of ``text`` the view
+    represents in full: the caller decides what was read from that, never from lengths."""
     if text.isascii() and _ASCII_CONTROL.search(text) is None:
-        return None
+        return None, len(text)
     if _CHANGES.search(text) is None:
-        return None
+        return None, len(text)
     pieces: list[str] = []
     starts: list[int] = []
     origins: list[int] = []
@@ -289,14 +306,17 @@ def _normalize(text: str, limit: int | None) -> NormalizedText | None:
     # No view is longer than four characters per source character.
     bound = 4 * len(text) + 1 if limit is None else limit
     stopped = False
+    consumed = 0  # every character before this one is fully in the view
     for match in _CHANGES.finditer(text):
         if match.start() > cursor:
             emit(text[cursor : match.start()], cursor)
+        consumed = match.start()
         if size > bound:
             stopped = True
             break
         cursor = match.end()
         if match.lastgroup == "drop":
+            consumed = cursor
             continue
         # Never fold more of a run than can still fit under the bound.
         run, base = match.group()[: bound - size + 1], match.start()
@@ -305,10 +325,12 @@ def _normalize(text: str, limit: int | None) -> NormalizedText | None:
         if len(folded) == len(run) and folded.isascii():
             # The common case, such as fullwidth letters: one ASCII character each.
             emit(folded, base)
+            consumed = base + len(run)
             if stopped:
                 break
             continue
         for offset, char in enumerate(run):
+            consumed = base + offset
             if size > bound:
                 stopped = True
                 break
@@ -322,14 +344,19 @@ def _normalize(text: str, limit: int | None) -> NormalizedText | None:
                 linear.append(False)
                 pieces.append(folded)
                 size += len(folded)
+        else:
+            consumed = base + len(run)
         if stopped:
             break
-    if not stopped and cursor < len(text):
-        emit(text[cursor:], cursor)
+    if not stopped:
+        if cursor < len(text):
+            emit(text[cursor:], cursor)
+        consumed = len(text)
     if not starts:
         # Everything was removed; keep one segment so positions stay defined.
         starts, origins, linear = [0], [0], [True]
-    return NormalizedText("".join(pieces), tuple(starts), tuple(origins), tuple(linear))
+    view = NormalizedText("".join(pieces), tuple(starts), tuple(origins), tuple(linear))
+    return view, consumed
 
 
 # --- Chunked detection ------------------------------------------------------------------
@@ -682,12 +709,13 @@ def _find(
     # The budget counts what is scanned: the text, and its view when that is longer. Both
     # passes read the same original prefix, which ends between two source characters.
     prefix = text[:scan_chars]
-    view = _normalize(prefix, scan_chars) if folded else None
-    end = len(prefix)
+    view, end = _normalize(prefix, scan_chars) if folded else (None, len(prefix))
     if view is not None:
+        # Trim the view to what it represents in full, then to the budget.
+        view, boundary = view.cut(_view_index(view, end))
         view, boundary = view.cut(scan_chars)
         if boundary >= 0:
-            end = boundary
+            end = min(end, boundary)
     prefix = prefix[:end]
     cut = end < len(text)
     _scan_view(

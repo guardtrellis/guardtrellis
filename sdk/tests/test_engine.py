@@ -786,3 +786,37 @@ def test_span_less_and_zero_width_findings_are_position_free():
         assert decision.action == DecisionAction.WARN
         assert decision.findings == (Finding("coverage_partial_encoded"),)
         assert "private" not in repr(decision) + repr(decision.diagnostics())
+
+
+@pytest.mark.parametrize("delta", [-1, 0, 1], ids=["under", "exact", "over"])
+@pytest.mark.parametrize("plain", ["", "abcd "], ids=["fold-edge", "plain-edge"])
+@pytest.mark.parametrize("fold", [chr(0xFF21), chr(0xFB00), chr(0x33C2)], ids=["1x", "2x", "4x"])
+def test_a_view_ending_at_the_budget_never_hides_what_follows(fold, plain, delta):
+    # The view of everything before the fullwidth token is `edge` characters: the budget
+    # lands one under, exactly on, or one over it, after a run of 1x, 2x or 4x folds or
+    # after plain text. The token is never read whole, so the rest must fail closed.
+    secret = token()
+    width = len(unicodedata.normalize("NFKC", fold))
+    head = fold * 30 + " " + plain
+    edge = 30 * width + 1 + len(plain)
+    text = head + fullwidth(secret) + " tail"
+    decision = run(text, kind="prompt", chunk_chars=200, overlap_chars=80, scan_chars=edge + delta)
+    unread = [item for item in decision.findings if item.code == UNREAD]
+    assert decision.action == DecisionAction.BLOCK
+    assert len(unread) == 1 and unread[0].start <= len(head)
+
+
+@pytest.mark.parametrize("delta", [-1, 0, 1], ids=["under", "exact", "over"])
+@pytest.mark.parametrize("fold", [chr(0xFB00), chr(0x33C2)], ids=["2x", "4x"])
+def test_a_budget_inside_a_run_of_expansions_never_hides_what_follows(fold, delta):
+    # The whole text fits the budget but its view does not, so the budget lands inside
+    # the run of folds: one under, exactly on, or one over a character's expansion.
+    secret = token()
+    width = len(unicodedata.normalize("NFKC", fold))
+    text = fold * 100 + " " + fullwidth(secret)
+    scan = width * -(-(len(text) + 10) // width) + delta
+    assert len(text) < scan < width * 100
+    decision = run(text, kind="prompt", chunk_chars=200, overlap_chars=80, scan_chars=scan)
+    unread = [item for item in decision.findings if item.code == UNREAD]
+    assert decision.action == DecisionAction.BLOCK
+    assert len(unread) == 1 and unread[0].start <= 100
