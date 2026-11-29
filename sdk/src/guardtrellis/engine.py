@@ -4,9 +4,12 @@ failing closed in blocking mode. Behaviour is defined by docs/spec/decision-tabl
 How ``decide`` works:
 
 1. **Normalise first.** Besides the text itself, the detectors read a normalised view
-   (invisible and default-ignorable characters removed, each other character folded with
-   NFKC) when it differs from the text, so a token split by a zero-width space or written
-   in fullwidth letters is still found. Spans always point back to the original text.
+   (invisible and default-ignorable characters removed, and each character whose NFKC
+   form is ASCII replaced by it) when it differs from the text, so a token split by a
+   zero-width space or written in fullwidth letters is still found. Spans always point
+   back to the original text. One call reads at most MAX_SCAN_CHARS of the text and of
+   the view; whatever lies past that is reported as ``coverage_partial`` for the decision
+   table to act on.
 2. **Scan in chunks.** Each view is read in windows of CHUNK_CHARS (100,000, the private
    budget of the URI and Stripe detectors) that overlap by OVERLAP_CHARS (16,400); neither
    is a public argument. A finding belongs to the one window whose owned range holds its
@@ -43,6 +46,7 @@ from .scanners import InvisibleScanner, PIIScanner, SecretScanner
 
 __all__ = [
     "CHUNK_CHARS",
+    "MAX_SCAN_CHARS",
     "OVERLAP_CHARS",
     "Detector",
     "Found",
@@ -57,6 +61,8 @@ __all__ = [
 
 CHUNK_CHARS = 100_000
 OVERLAP_CHARS = 16_400
+# The most characters one call reads; the rest is reported as coverage_partial.
+MAX_SCAN_CHARS = 1_000_000
 
 _SEVERITY = tuple(DecisionAction)
 _STAGES = {
@@ -70,8 +76,9 @@ _STAGES = {
 _PLACEHOLDERS = (("secret", "[SECRET]"), ("secret_weak", "[SECRET]"), ("pii", "[PII]"))
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 SCANNER_ERROR = "scanner_error"
+COVERAGE_PARTIAL = "coverage_partial"
 # Codes the engine itself reports, with their decision-table classes.
-_ENGINE_CLASSES = {SCANNER_ERROR: "scan_error"}
+_ENGINE_CLASSES = {SCANNER_ERROR: "scan_error", COVERAGE_PARTIAL: "coverage_partial"}
 
 
 # --- Decision table ---------------------------------------------------------------------
@@ -134,7 +141,45 @@ _INVISIBLE_CLASS = (
     "\U00013430-\U0001345f\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff"
 )
 _INVISIBLE = re.compile(f"[{_INVISIBLE_CLASS}]")
-_SPECIAL = re.compile(r"[^\t\n\r\x20-\x7e]+")
+# Characters whose NFKC form is ASCII (1,439 in Unicode 16, at most four characters each).
+# Every detector pattern is ASCII, so only these are folded; a test checks the set covers
+# the running Python's Unicode database. Older databases fold fewer, which is checked at
+# run time.
+_FOLD_CLASS = (
+    "\u00a0\u00aa\u00b2\u00b3\u00b9\u00ba\u0132\u0133\u017f\u01c7-\u01cc\u01f1-\u01f3"
+    "\u02b0\u02b2\u02b3\u02b7\u02b8\u02e1-\u02e3\u037e\u1d2c\u1d2e\u1d30\u1d31"
+    "\u1d33-\u1d3a\u1d3c\u1d3e-\u1d43\u1d47-\u1d49\u1d4d\u1d4f\u1d50\u1d52\u1d56-\u1d58"
+    "\u1d5b\u1d62-\u1d65\u1d9c\u1da0\u1dbb\u1fef\u2000-\u200a\u2024-\u2026\u202f\u203c"
+    "\u2047-\u2049\u205f\u2070\u2071\u2074-\u207a\u207c-\u208a\u208c-\u208e\u2090-\u2093"
+    "\u2095-\u209c\u20a8\u2100-\u2102\u2105\u2106\u210a-\u210e\u2110-\u2113\u2115\u2116"
+    "\u2119-\u211d\u2120-\u2122\u2124\u2128\u212a\u212c\u212d\u212f-\u2131\u2133\u2134"
+    "\u2139\u213b\u2145-\u2149\u2160-\u217f\u2460-\u24ea\u2a74-\u2a76\u2c7c\u2c7d\u3000"
+    "\u3250-\u325f\u32b1-\u32bf\u32cc-\u32cf\u3371-\u337a\u3380\u3381\u3383-\u338b"
+    "\u338e-\u3394\u3396-\u339a\u339c-\u33a6\u33a9-\u33ad\u33b0\u33b1\u33b3-\u33b5"
+    "\u33b7-\u33bb\u33bd-\u33bf\u33c2-\u33c5\u33c7-\u33dd\u33ff\ua7f2-\ua7f4\ufb00-\ufb06"
+    "\ufb29\ufe10\ufe13-\ufe16\ufe19\ufe30\ufe33-\ufe38\ufe47\ufe48\ufe4d-\ufe50\ufe52"
+    "\ufe54-\ufe57\ufe59-\ufe5c\ufe5f-\ufe66\ufe68-\ufe6b\uff01-\uff5e\U000107a5"
+    "\U0001ccd6-\U0001ccf9\U0001d400-\U0001d454\U0001d456-\U0001d49c\U0001d49e\U0001d49f"
+    "\U0001d4a2\U0001d4a5\U0001d4a6\U0001d4a9-\U0001d4ac\U0001d4ae-\U0001d4b9\U0001d4bb"
+    "\U0001d4bd-\U0001d4c3\U0001d4c5-\U0001d505\U0001d507-\U0001d50a\U0001d50d-\U0001d514"
+    "\U0001d516-\U0001d51c\U0001d51e-\U0001d539\U0001d53b-\U0001d53e\U0001d540-\U0001d544"
+    "\U0001d546\U0001d54a-\U0001d550\U0001d552-\U0001d6a3\U0001d7ce-\U0001d7ff"
+    "\U0001f100-\U0001f10a\U0001f110-\U0001f129\U0001f12b-\U0001f12e\U0001f130-\U0001f14f"
+    "\U0001f16a-\U0001f16c\U0001f190\U0001fbf0-\U0001fbf9"
+)
+_FOLD = re.compile(f"[{_FOLD_CLASS}]")
+_ASCII_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+@cache
+def _fold(char: str) -> str:
+    """The ASCII NFKC form of one character of the fold set, or the character itself when
+    this Python's Unicode database does not fold it to ASCII."""
+    folded = unicodedata.normalize("NFKC", char)
+    return folded if folded and folded.isascii() else char
+
+
+_CHANGES = re.compile(f"(?P<drop>[{_INVISIBLE_CLASS}]+)|(?P<fold>[{_FOLD_CLASS}]+)")
 
 
 @dataclass(frozen=True)
@@ -162,12 +207,28 @@ class NormalizedText:
             raise ValueError("Invalid view span")
         return self.position(start), self.position(end - 1) + 1
 
+    def cut(self, limit: int) -> tuple[NormalizedText, int]:
+        """The first ``limit`` view characters, and the original index from which the
+        text is no longer fully covered (a character cut inside its expansion is not)."""
+        if limit >= len(self.text):
+            return self, -1
+        keep = bisect.bisect_right(self._starts, limit - 1)
+        view = NormalizedText(
+            self.text[:limit], self._starts[:keep], self._origins[:keep], self._linear[:keep]
+        )
+        return view, self.position(limit)
+
 
 def normalize(text: str) -> NormalizedText | None:
-    """The normalised view of ``text``, or None when it would equal ``text``."""
-    if _INVISIBLE.search(text) is None and (
-        text.isascii() or unicodedata.is_normalized("NFKC", text)
-    ):
+    """The normalised view of ``text``, or None when it would equal ``text``.
+
+    Invisible and default-ignorable characters are removed, and each character whose NFKC
+    form is ASCII is replaced by it. Only those characters are visited one by one, and the
+    view is at most four times as long as the text.
+    """
+    if text.isascii() and _ASCII_CONTROL.search(text) is None:
+        return None
+    if _CHANGES.search(text) is None:
         return None
     pieces: list[str] = []
     starts: list[int] = []
@@ -185,22 +246,29 @@ def normalize(text: str) -> NormalizedText | None:
         size += len(piece)
 
     cursor = 0
-    for match in _SPECIAL.finditer(text):
+    for match in _CHANGES.finditer(text):
         if match.start() > cursor:
             emit(text[cursor : match.start()], cursor)
-        run, base = match.group(), match.start()
-        if _INVISIBLE.search(run) is None and unicodedata.is_normalized("NFKC", run):
-            emit(run, base)
-        else:
-            for offset, char in enumerate(run):
-                if _INVISIBLE.match(char):
-                    continue
-                folded = unicodedata.normalize("NFKC", char) if char > "\x7f" else char
-                if len(folded) == 1:
-                    emit(folded, base + offset)
-                elif folded:
-                    emit(folded, base + offset, expanded=True)
         cursor = match.end()
+        if match.lastgroup == "drop":
+            continue
+        run, base = match.group(), match.start()
+        folded = unicodedata.normalize("NFKC", run)
+        if len(folded) == len(run) and folded.isascii():
+            # The common case, such as fullwidth letters: one ASCII character each.
+            emit(folded, base)
+            continue
+        for offset, char in enumerate(run):
+            folded = _fold(char)
+            if len(folded) == 1:
+                emit(folded, base + offset)
+            else:
+                # An expansion is its own segment: every view character maps to the source.
+                starts.append(size)
+                origins.append(base + offset)
+                linear.append(False)
+                pieces.append(folded)
+                size += len(folded)
     if cursor < len(text):
         emit(text[cursor:], cursor)
     if not starts:
@@ -417,9 +485,16 @@ def _check_sizes(chunk_chars: int, overlap_chars: int) -> None:
 
 def find(text: str, detectors: Sequence[Detector], *, stage: Stage = Stage.INPUT) -> Found:
     """Run ``detectors`` over ``text`` and its normalised view, in windows of CHUNK_CHARS
-    overlapping by OVERLAP_CHARS. Window sizes are not a public choice: a smaller overlap
-    would miss secrets at window edges."""
-    return _find(text, detectors, stage=stage, chunk_chars=CHUNK_CHARS, overlap_chars=OVERLAP_CHARS)
+    overlapping by OVERLAP_CHARS, up to MAX_SCAN_CHARS. Window sizes are not a public
+    choice: a smaller overlap would miss secrets at window edges."""
+    return _find(
+        text,
+        detectors,
+        stage=stage,
+        chunk_chars=CHUNK_CHARS,
+        overlap_chars=OVERLAP_CHARS,
+        scan_chars=MAX_SCAN_CHARS,
+    )
 
 
 def _find(
@@ -429,15 +504,21 @@ def _find(
     stage: Stage = Stage.INPUT,
     chunk_chars: int,
     overlap_chars: int,
+    scan_chars: int = MAX_SCAN_CHARS,
 ) -> Found:
-    """``find`` with chosen window sizes, for tests only."""
+    """``find`` with chosen window sizes and scan budget, for tests only."""
     if not isinstance(text, str):
         raise TypeError("text must be a string")
     _check_sizes(chunk_chars, overlap_chars)
+    if type(scan_chars) is not int or scan_chars < 1:
+        raise ValueError("scan_chars must be a positive integer")
     found = Found([], [])
     built = [(detector, detector.scanner()) for detector in detectors]
+    scanned = text[:scan_chars]
+    # Past the budget nothing is read; past where the view stops, only the text was.
+    covered = len(scanned)
     _scan_view(
-        text,
+        scanned,
         lambda start, end: (start, end),
         built,
         stage=stage,
@@ -445,18 +526,24 @@ def _find(
         overlap=overlap_chars,
         found=found,
     )
-    view = normalize(text)
     folded = [(detector, scanner) for detector, scanner in built if detector.normalized]
-    if view is not None and view.text and folded:
-        _scan_view(
-            view.text,
-            view.span,
-            folded,
-            stage=stage,
-            chunk=chunk_chars,
-            overlap=overlap_chars,
-            found=found,
-        )
+    view = normalize(scanned) if folded else None
+    if view is not None:
+        view, stopped = view.cut(scan_chars)
+        if stopped >= 0:
+            covered = stopped
+        if view.text:
+            _scan_view(
+                view.text,
+                view.span,
+                folded,
+                stage=stage,
+                chunk=chunk_chars,
+                overlap=overlap_chars,
+                found=found,
+            )
+    if built and covered < len(text):
+        found.hits.append(Hit(Finding(COVERAGE_PARTIAL, covered, len(text)), "engine"))
     found.hits = _dedupe(found.hits)
     return found
 
@@ -600,8 +687,9 @@ def _decide(
     detectors: Sequence[Detector] | None = None,
     chunk_chars: int,
     overlap_chars: int,
+    scan_chars: int = MAX_SCAN_CHARS,
 ) -> Decision:
-    """``decide`` with chosen window sizes, for tests only."""
+    """``decide`` with chosen window sizes and scan budget, for tests only."""
     rules = policies.policy(policy)
     kind, can, spec = _event(host, event, kind)
     classify = classify or _default_classifier()
@@ -617,6 +705,7 @@ def _decide(
             stage=_STAGES[kind],
             chunk_chars=chunk_chars,
             overlap_chars=overlap_chars,
+            scan_chars=scan_chars,
         )
         if selected
         else Found([], [])
