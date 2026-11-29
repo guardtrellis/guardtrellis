@@ -252,13 +252,8 @@ def _cases():
     return out
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="WS1.2 implements guardtrellis.engine.resolve_action",
-    raises=(ImportError, AttributeError, NotImplementedError),
-)
 def test_engine_resolves_every_decision_table_case():
-    from guardtrellis.engine import resolve_action  # type: ignore[attr-defined]
+    from guardtrellis.engine import resolve_action
 
     mismatches = [
         (policy, host, event, cls, expected, got)
