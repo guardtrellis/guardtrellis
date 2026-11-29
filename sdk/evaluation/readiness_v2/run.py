@@ -9,7 +9,9 @@ The evidence holds codes, counts, case ids and file locations only, never matche
 Exit status: 0 when every expectation holds; 1 when a listed format or disguise regressed,
 a known miss is now caught (update known_misses.md), the benign corpus produced a finding,
 a real-file blocking finding is untriaged, or the rate is over its limit; 2 when the pinned
-real-file corpus does not match the installed packages. The evidence is written either way.
+real-file corpus does not match its manifest; 3 with --no-real-files. Evidence (--out) is
+written only on exit 0, and a stale file there is removed otherwise; --report always gets
+the diagnostics, in a shape a gate cannot score.
 
     uv run --frozen python evaluation/readiness_v2/run.py --out detection.json
     uv run --frozen python evaluation/readiness_v2/run.py --pin   # re-pin after a lock change
@@ -90,16 +92,24 @@ def _row(case_id: str, caught: bool, check: Check, **extra: Any) -> dict[str, An
     return {"id": case_id, "caught": caught, "action": check.action.value, "codes": codes, **extra}
 
 
+def _secret_caught(scanner: Any, case: corpus.Case) -> tuple[bool, Check]:
+    check = scanner.scan(case.text, stage=Stage.INPUT)
+    caught = check.action != Action.ALLOW and _covers(
+        check.findings, case.text, case.secret, SECRET_CLASSES
+    )
+    return caught, check
+
+
 def evaluate_formats() -> list[dict[str, Any]]:
-    """Each listed secret format under the profile it is documented in."""
+    """Each listed secret format, by the default SecretScanner() and under its own profile."""
     rows = []
     for case in corpus.secret_cases():
-        scanner = SecretScanner(**SECRET_PROFILES[case.profile])  # type: ignore[arg-type]
-        check = scanner.scan(case.text, stage=Stage.INPUT)
-        caught = check.action != Action.ALLOW and _covers(
-            check.findings, case.text, case.secret, SECRET_CLASSES
+        default, check = _secret_caught(SecretScanner(), case)
+        profile = SecretScanner(**SECRET_PROFILES[case.profile])  # type: ignore[arg-type]
+        under_profile, _ = _secret_caught(profile, case)
+        rows.append(
+            _row(case.id, default, check, profile=case.profile, caught_under_profile=under_profile)
         )
-        rows.append(_row(case.id, caught, check, profile=case.profile))
     return rows
 
 
@@ -134,18 +144,28 @@ def evaluate_disguises() -> list[dict[str, Any]]:
     return rows
 
 
+def _pii_caught(factory: Callable[[], Any], case: corpus.Case) -> tuple[bool, Check]:
+    check = factory().scan(case.text, stage=Stage.INPUT)
+    caught = _covers(check.findings, case.text, case.secret, frozenset({"pii"}))
+    return caught and _redaction_removes(factory, case.text, case.secret), check
+
+
 def evaluate_pii() -> list[dict[str, Any]]:
+    """Each PII case, by the default PIIScanner() and with its own format selected."""
     rows = []
     for case in corpus.pii_cases():
-        check = PIIScanner(formats=[case.profile]).scan(case.text, stage=Stage.INPUT)
-        caught = _covers(check.findings, case.text, case.secret, frozenset({"pii"}))
-        caught = caught and _redaction_removes(
-            lambda: PIIScanner(formats=[case.profile]),  # noqa: B023
-            case.text,
-            case.secret,
+        default, check = _pii_caught(PIIScanner, case)
+        selected, _ = _pii_caught(lambda: PIIScanner(formats=[case.profile]), case)  # noqa: B023
+        rows.append(
+            _row(
+                case.id,
+                default,
+                check,
+                format=case.profile,
+                default_format=case.profile in DEFAULT_PII,
+                caught_under_profile=selected,
+            )
         )
-        default = case.profile in DEFAULT_PII
-        rows.append(_row(case.id, caught, check, format=case.profile, default_format=default))
     return rows
 
 
@@ -325,7 +345,16 @@ def build(*, real_files: bool, limit: float) -> tuple[dict[str, Any], list[str]]
     disguises = evaluate_disguises()
     pii = evaluate_pii()
     benign = evaluate_benign()
-    problems = [f"format missed: {row['id']}" for row in formats if not row["caught"]]
+    problems = [
+        f"format missed under its profile: {row['id']}"
+        for row in formats
+        if not row["caught_under_profile"]
+    ]
+    problems += [
+        f"default format missed by default: {row['id']}"
+        for row in formats
+        if row["profile"] == "default" and not row["caught"]
+    ]
     for row in disguises:
         if row["expected"] == "caught" and not row["caught"]:
             problems.append(f"disguise regressed: {row['id']}")
@@ -334,10 +363,17 @@ def build(*, real_files: bool, limit: float) -> tuple[dict[str, Any], list[str]]
     listed = {row["id"] for row in disguises if row["expected"] == "known_miss"}
     if listed != known_miss_ids():
         problems.append("known_misses.md does not list exactly the known-miss cases")
-    problems += [f"PII case missed: {row['id']}" for row in pii if not row["caught"]]
+    problems += [
+        f"PII case missed: {row['id']}"
+        for row in pii
+        if not row["caught_under_profile"] or (row["default_format"] and not row["caught"])
+    ]
     if benign["findings"]:
         problems.append(f"benign corpus produced {benign['findings']} findings")
+    opt_in_formats = [row for row in formats if row["profile"] != "default"]
+    opt_in_pii = [row for row in pii if not row["default_format"]]
     metrics: dict[str, Any] = {
+        # Gated (scripts/readiness_score.py): the default profile only.
         "secret_formats_caught_default": sum(row["caught"] for row in formats),
         "secret_formats_total": len(formats),
         "disguises_caught_default": sum(row["caught"] for row in disguises),
@@ -345,14 +381,24 @@ def build(*, real_files: bool, limit: float) -> tuple[dict[str, Any], list[str]]
         "pii_cases_caught_default": sum(row["caught"] for row in pii),
         "pii_cases_total": len(pii),
         "benign_false_positives": benign["findings"],
+        # Reported, not gated: opt-in families under their own option.
+        "secret_formats_caught_opt_in": sum(row["caught_under_profile"] for row in opt_in_formats),
+        "secret_formats_opt_in_total": len(opt_in_formats),
+        "pii_cases_caught_opt_in": sum(row["caught_under_profile"] for row in opt_in_pii),
+        "pii_cases_opt_in_total": len(opt_in_pii),
     }
     details: dict[str, Any] = {
         "sdk_version": __version__,
         "detector_profile": "default",
         "definitions": {
             "secret_formats_caught_default": (
-                "listed formats caught, each under the profile it is documented in "
-                "(default, or its opt-in family)"
+                "listed formats (opt-in families included in the total) caught by the "
+                "default SecretScanner(); *_caught_opt_in counts the opt-in formats under "
+                "their own option, and each row has caught_under_profile"
+            ),
+            "pii_cases_caught_default": (
+                "PII cases caught by the default PIIScanner(); aadhaar, pan and in_mobile "
+                "are opt-in formats and count under pii_cases_caught_opt_in"
             ),
             "disguises_caught_default": (
                 "secret and PII disguises caught by the default SecretScanner/PIIScanner, "
@@ -370,7 +416,9 @@ def build(*, real_files: bool, limit: float) -> tuple[dict[str, Any], list[str]]
         "benign": benign,
     }
     status_drift = False
-    if real_files:
+    if not real_files:
+        problems.append("real-file corpus not evaluated (--no-real-files): no evidence written")
+    else:
         manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
         real = evaluate_real_files(manifest)
         details["real_files"] = real
@@ -391,7 +439,8 @@ def build(*, real_files: bool, limit: float) -> tuple[dict[str, Any], list[str]]
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--out", type=Path, help="where to write the evidence JSON")
+    parser.add_argument("--out", type=Path, help="evidence JSON, written only on a clean run")
+    parser.add_argument("--report", type=Path, help="diagnostics JSON, written on every run")
     parser.add_argument("--no-real-files", action="store_true", help="skip the real-file corpus")
     parser.add_argument("--pin", action="store_true", help="re-pin the real-file manifest")
     parser.add_argument("--measured-on", type=dt.date.fromisoformat, default=None)
@@ -400,21 +449,36 @@ def main(argv: list[str] | None = None) -> int:
     if args.pin:
         pin()
         return 0
-    if args.out is None:
-        parser.error("--out is required")
+    if args.out is None and args.report is None:
+        parser.error("give --out, --report or both")
     body, problems = build(
         real_files=not args.no_real_files, limit=args.max_blocking_per_100k_lines
     )
-    measured_on = args.measured_on or dt.datetime.now(dt.UTC).date()
-    evidence = {"measured_on": measured_on.isoformat(), "commit": _commit(), **body}
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    print(json.dumps(evidence["metrics"], sort_keys=True))
+    if body["details"]["drift"]:
+        status = 2
+    elif args.no_real_files:
+        status = 3
+    else:
+        status = 1 if problems else 0
+    if args.report is not None:
+        # Not shaped like evidence (no measured_on, no metrics): a gate fed this fails loudly.
+        report = {"exit_status": status, "problems": problems, "partial_metrics": body["metrics"]}
+        report["details"] = body["details"]
+        args.report.parent.mkdir(parents=True, exist_ok=True)
+        args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", "utf-8")
+    if args.out is not None:
+        if status == 0:
+            measured_on = args.measured_on or dt.datetime.now(dt.UTC).date()
+            evidence = {"measured_on": measured_on.isoformat(), "commit": _commit(), **body}
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n", "utf-8")
+        else:
+            # Never leave evidence a gate could score from a failed or partial run.
+            args.out.unlink(missing_ok=True)
+    print(json.dumps(body["metrics"], sort_keys=True))
     for problem in problems:
         print(f"readiness_v2: {problem}", file=sys.stderr)
-    if body["details"]["drift"]:
-        return 2
-    return 1 if problems else 0
+    return status
 
 
 if __name__ == "__main__":

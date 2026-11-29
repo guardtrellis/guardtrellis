@@ -32,11 +32,13 @@ def built():
 
 def test_every_expectation_holds_without_the_real_file_corpus(built):
     body, problems = built
-    assert problems == []
+    # The only problem: the real-file corpus was not evaluated, so no evidence is written.
+    assert len(problems) == 1 and problems[0].startswith("real-file corpus not evaluated")
     metrics = body["metrics"]
-    assert set(metrics) == REQUIRED_METRICS
-    assert metrics["secret_formats_caught_default"] == metrics["secret_formats_total"] > 30
-    assert metrics["pii_cases_caught_default"] == metrics["pii_cases_total"]
+    assert set(metrics) >= REQUIRED_METRICS
+    defaults = [case for case in corpus.secret_cases() if case.profile == "default"]
+    assert metrics["secret_formats_caught_default"] == len(defaults)
+    assert metrics["secret_formats_total"] > metrics["secret_formats_caught_default"]
     assert metrics["benign_false_positives"] == 0
     misses = len(corpus.known_miss_cases()) + len(corpus.pii_known_miss_cases())
     assert metrics["disguises_total"] - metrics["disguises_caught_default"] == misses
@@ -92,29 +94,26 @@ def test_evidence_scores_with_the_platform_formula(built):
     assert 7.0 <= score <= 10.0
 
 
-def test_cli_writes_fresh_evidence_to_a_path_with_spaces(tmp_path):
-    destination = tmp_path / "gate evidence" / "detection.json"
-    completed = subprocess.run(
-        [
-            sys.executable,
-            str(ROOT / "evaluation" / "readiness_v2" / "run.py"),
-            "--no-real-files",
-            "--measured-on",
-            "2026-11-29",
-            "--out",
-            str(destination),
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=300,
+def test_a_clean_run_writes_scorable_evidence_to_a_path_with_spaces(tmp_path, monkeypatch):
+    metrics = {key: 1 for key in REQUIRED_METRICS} | {"real_file_blocking_per_100k_lines": 0.0}
+    monkeypatch.setattr(
+        run, "build", lambda **_: ({"metrics": metrics, "details": {"drift": False}}, [])
     )
-    assert completed.returncode == 0, completed.stderr
-    evidence = json.loads(destination.read_text(encoding="utf-8"))
+    out = tmp_path / "gate evidence" / "detection.json"
+    assert run.main(["--out", str(out), "--measured-on", "2026-11-29"]) == 0
+    evidence = json.loads(out.read_text(encoding="utf-8"))
     assert evidence["measured_on"] == "2026-11-29"
     assert isinstance(evidence["commit"], str)
-    assert set(evidence["metrics"]) == REQUIRED_METRICS
-    assert json.loads(completed.stdout) == evidence["metrics"]
+    assert evidence["metrics"] == metrics
+
+
+def test_a_failed_run_removes_stale_evidence(tmp_path, monkeypatch):
+    out = tmp_path / "detection.json"
+    out.write_text("{}", encoding="utf-8")
+    body = {"metrics": {}, "details": {"drift": False}}
+    monkeypatch.setattr(run, "build", lambda **_: (body, ["format missed under its profile: x"]))
+    assert run.main(["--out", str(out)]) == 1
+    assert not out.exists()
 
 
 # --- The pinned real-file corpus ----------------------------------------------------------
@@ -172,3 +171,81 @@ def test_files_behind_the_triage_match_it(distribution, path):
     }
     assert run.scan_real_file(text, run._scanners(all_families=False)) == []
     assert set(run.scan_real_file(text, run._scanners(all_families=True))) == triaged
+
+
+# --- Review of #15, items 2 and 3: honest default metrics; no score from a failed run ----
+
+
+def _caught_by_default_secret(case):
+    from guardtrellis import Action, SecretScanner, Stage
+
+    check = SecretScanner().scan(case.text, stage=Stage.INPUT)
+    return check.action != Action.ALLOW and run._covers(
+        check.findings, case.text, case.secret, run.SECRET_CLASSES
+    )
+
+
+def test_default_metrics_count_default_profile_detection_only(built):
+    from guardtrellis import PIIScanner, Stage
+
+    metrics = built[0]["metrics"]
+    secret_cases = corpus.secret_cases()
+    default_secrets = sum(_caught_by_default_secret(case) for case in secret_cases)
+    assert metrics["secret_formats_caught_default"] == default_secrets
+    assert metrics["secret_formats_total"] == len(secret_cases)
+    opt_in = [case for case in secret_cases if case.profile != "default"]
+    assert metrics["secret_formats_opt_in_total"] == len(opt_in)
+    assert metrics["secret_formats_caught_opt_in"] == len(opt_in)
+    pii = corpus.pii_cases()
+    default_pii = sum(
+        run._covers(
+            PIIScanner().scan(case.text, stage=Stage.INPUT).findings,
+            case.text,
+            case.secret,
+            frozenset({"pii"}),
+        )
+        for case in pii
+    )
+    assert metrics["pii_cases_caught_default"] == default_pii < len(pii)
+    assert metrics["pii_cases_opt_in_total"] == metrics["pii_cases_caught_opt_in"] == 3
+
+
+def _run(tmp_path, *extra):
+    out = tmp_path / "evidence" / "detection.json"
+    report = tmp_path / "report.json"
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "evaluation" / "readiness_v2" / "run.py"),
+            "--out",
+            str(out),
+            "--report",
+            str(report),
+            *extra,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    return completed, out, report
+
+
+def test_a_run_without_real_files_writes_no_scorable_evidence(tmp_path):
+    completed, out, report = _run(tmp_path, "--no-real-files")
+    assert completed.returncode == 3, completed.stderr
+    assert not out.exists()
+    details = json.loads(report.read_text(encoding="utf-8"))
+    assert "real-file corpus not evaluated" in " ".join(details["problems"])
+
+
+def test_a_run_on_a_drifted_corpus_writes_no_scorable_evidence(tmp_path, monkeypatch):
+    manifest = json.loads(run.MANIFEST.read_text(encoding="utf-8"))
+    first = next(iter(manifest["held_out"]))
+    manifest["held_out"][first]["sha256"] = "0" * 64
+    drifted = tmp_path / "manifest.json"
+    drifted.write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(run, "MANIFEST", drifted)
+    out = tmp_path / "detection.json"
+    assert run.main(["--out", str(out)]) == 2
+    assert not out.exists()

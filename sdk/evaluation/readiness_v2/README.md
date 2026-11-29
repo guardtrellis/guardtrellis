@@ -12,12 +12,15 @@ uv run --frozen python evaluation/readiness_v2/run.py --no-real-files --out dete
 uv run --frozen python evaluation/readiness_v2/run.py --pin   # after a uv.lock change
 ```
 
-Exit 0: every expectation holds. Exit 1: a listed format or disguise regressed, a known miss
-is now caught, the benign corpus produced a finding, a real-file finding is untriaged, or
-the real-file rate is over the limit (`--max-blocking-per-100k-lines`, default 1.0, as in
-`gates/thresholds.toml`). Exit 2: the installed packages differ from the pinned real-file
-corpus. The evidence file is written in every case. It holds codes, counts, case ids and
-file locations, never matched text.
+| Exit | Meaning | `--out` (evidence) |
+| --- | --- | --- |
+| 0 | Every expectation holds | Written |
+| 1 | A listed format or disguise regressed, a known miss is now caught, the benign corpus produced a finding, a real-file finding is untriaged, or the real-file rate is over `--max-blocking-per-100k-lines` (default 1.0, as in `gates/thresholds.toml`) | Not written; a stale file is removed |
+| 2 | The real-file corpus does not match its manifest | Not written; a stale file is removed |
+| 3 | `--no-real-files`: a partial run | Not written; a stale file is removed |
+
+`--report` always gets the diagnostics, in a shape a gate cannot score. Evidence and
+report hold codes, counts, case ids and file locations, never matched text.
 
 ## What is measured
 
@@ -69,9 +72,13 @@ Linux / Python 3.12 job only (the pin is for that environment):
 ```yaml
 - name: Readiness evidence (detection)
   if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
-  run: uv run --frozen python evaluation/readiness_v2/run.py --out "${{ runner.temp }}/evidence/detection.json"
+  run: >-
+    uv run --frozen python evaluation/readiness_v2/run.py
+    --out "${{ runner.temp }}/evidence/detection.json"
+    --report "${{ runner.temp }}/readiness-report.json"
+# Only a clean run (exit 0) writes the evidence, and only then is it uploaded.
 - uses: actions/upload-artifact@v5
-  if: always() && matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+  if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
   with:
     name: evidence-detection
     path: ${{ runner.temp }}/evidence/detection.json
