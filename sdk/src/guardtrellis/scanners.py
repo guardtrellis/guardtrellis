@@ -206,6 +206,9 @@ class PIIScanner:
 
     def _direct(self, text: str) -> Iterable[Finding]:
         for name in self._formats:
+            hint = pii.HINTS.get(name)
+            if hint is not None and hint not in text:
+                continue
             if name == "phone" and self._phone_mode == "formatted":
                 for match in _PHONE_START.finditer(text):
                     end = _formatted_phone_end(text, match.start())

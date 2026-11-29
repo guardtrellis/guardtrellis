@@ -23,6 +23,7 @@ from .detectors.catalogue import CLASS_BY_CODE
 from .detectors.secrets import (
     ANY_PRIVATE_KEY_HEADER,
     ASSIGNMENTS,
+    CASE_INSENSITIVE,
     CONTEXT_AFTER,
     CONTEXT_BEFORE,
     CONTEXTUAL,
@@ -47,8 +48,20 @@ COVERAGE_PARTIAL_ENCODED = "coverage_partial_encoded"
 WEAK_CODES = frozenset(code for code, kind in CLASS_BY_CODE.items() if kind == "secret_weak")
 
 
-def _hinted(name: str, lowered: str) -> bool:
-    return any(fragment in lowered for fragment in HINTS[name])
+class _Hints:
+    """Answers "could this pattern match here?", lower-casing the text only if asked."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self._lowered: str | None = None
+
+    def __call__(self, name: str) -> bool:
+        haystack = self.text
+        if name in CASE_INSENSITIVE:
+            if self._lowered is None:
+                self._lowered = self.text.lower()
+            haystack = self._lowered
+        return any(fragment in haystack for fragment in HINTS[name])
 
 
 def _near(text: str, start: int, end: int, keyword: re.Pattern[str]) -> bool:
@@ -58,20 +71,20 @@ def _near(text: str, start: int, end: int, keyword: re.Pattern[str]) -> bool:
 
 def find_prefixed(text: str) -> Iterator[Finding]:
     """Strong and context-anchored vendor formats, then weak ones."""
-    lowered = text.lower()
+    hinted = _Hints(text)
     for name, pattern in PREFIXED.items():
-        if _hinted(name, lowered):
+        if hinted(name):
             for match in pattern.finditer(text):
                 if not documented_secret(match.group()):
                     yield Finding(f"secret_{name}", match.start(), match.end())
     for name, (pattern, keyword) in CONTEXTUAL.items():
-        if _hinted(name, lowered):
+        if hinted(name):
             for match in pattern.finditer(text):
                 if _near(text, match.start(), match.end(), keyword):
                     if not documented_secret(match.group()):
                         yield Finding(f"secret_{name}", match.start(), match.end())
     for name, pattern in WEAK.items():
-        if _hinted(name, lowered):
+        if hinted(name):
             for match in pattern.finditer(text):
                 if not documented_secret(match.group()):
                     yield Finding(f"secret_{name}", match.start(), match.end())
@@ -92,9 +105,9 @@ def secret_like(value: str) -> bool:
 
 
 def find_assignments(text: str) -> Iterator[Finding]:
-    lowered = text.lower()
+    hinted = _Hints(text)
     for name, pattern in ASSIGNMENTS.items():
-        if not _hinted(name, lowered):
+        if not hinted(name):
             continue
         for match in pattern.finditer(text):
             value = match.group("value")
@@ -128,6 +141,11 @@ _SPECIAL_ANY = re.compile(_ESCAPES + r"|(?P<wide>[^\x00-\x7f]+)")
 MAX_LISTED_WIDE = 256  # distinct non-ASCII characters to fold before matching all of them
 _TRIGGER = re.compile(r"[^\t\n\r\x20-\x7e]|\\[uUx]|%[0-7][0-9A-Fa-f]|&#")
 _STRIP = frozenset({"Cf", "Mn", "Me", "Cc"})
+# ASCII characters that can start something the view changes (an escape, a reference,
+# a terminal sequence or a control character).
+_ASCII_TRIGGERS = frozenset("\\%&") | frozenset(
+    map(chr, (*range(0x09), 0x0B, 0x0C, *range(0x0E, 0x20), 0x7F))
+)
 
 
 @lru_cache(maxsize=64)
@@ -237,7 +255,10 @@ def needs_view(text: str) -> bool:
 def normalized_view(text: str) -> View:
     # Only non-ASCII characters that fold or vanish need visiting; the rest (accents,
     # CJK, emoji) stay inside identity segments. set() runs at C speed.
-    changing = frozenset(c for c in set(text) if c > "\x7f" and _fold(c) != c)
+    chars = set(text)
+    changing = frozenset(c for c in chars if c > "\x7f" and _fold(c) != c)
+    if not changing and chars.isdisjoint(_ASCII_TRIGGERS):
+        return View(text, (0,), (0,), (len(text),), (True,))
     builder = _Builder()
     cursor = 0
     for match in _special_for(changing).finditer(text):
