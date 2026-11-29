@@ -510,3 +510,30 @@ def test_rewritten_pii_patterns_match_like_the_lookbehind_first_originals(name):
         assert [m.span() for m in rewritten.finditer(text)] == [
             m.span() for m in original.finditer(text)
         ], repr(text)
+
+
+# --- Review of #15, nits 2 and 3: the encoded pass ---------------------------------------
+
+
+def test_the_encoded_pass_ignores_a_private_key_marker_like_the_direct_pass():
+    marker = '_PKCS1_MARKER = ("-----BEGIN RSA PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----")'
+    assert _check(marker)[0] == Action.ALLOW
+    assert _check("blob: " + _b64(marker + "\n"))[0] == Action.ALLOW
+    real = (
+        "-----BEGIN RSA PRIVATE KEY-----\n"
+        + "\n".join("".join(_rng(n).choice(AN + "+/") for _ in range(64)) for n in range(4))
+        + "\n-----END RSA PRIVATE KEY-----\n"
+    )
+    assert _check("tls.key: " + _b64(real)) == (
+        Action.BLOCK,
+        [("secret_encoded_private_key", 9, 9 + len(_b64(real)))],
+    )
+
+
+@pytest.mark.parametrize("prefix", [b"\x00\x01\x02", b"\xff\xfe\x00\x89", bytes(range(30))])
+def test_a_short_binary_prefix_does_not_hide_an_encoded_token(prefix):
+    payload = prefix + ("export GITHUB_TOKEN=" + _token() + "\n").encode()
+    text = "blob: " + base64.b64encode(payload).decode()
+    action, findings = _check(text)
+    assert action == Action.BLOCK
+    assert findings[0][0] == "secret_encoded_github_classic"

@@ -215,6 +215,7 @@ def known_miss_cases() -> list[Case]:
     token = _token(rng)
     sentence = f"export GITHUB_TOKEN={token}\n"
     openai = "sk-proj-" + "".join(rng.choice(AN) for _ in range(60))
+    binary = bytes(rng.randrange(256) for _ in range(100))
     decoys = "\n".join(
         "note: " + _b64(f"release note {i:04d} " + "".join(rng.choice(AN) for _ in range(8)))
         for i in range(300)
@@ -240,6 +241,7 @@ def known_miss_cases() -> list[Case]:
         ("named_html_entity_github", token.replace("_", "&lowbar;")),
         ("base64_after_budget_decoys_github", decoys + "\nnote: " + _b64(sentence)),
         ("glued_prefix_openai", "EXAMPLE" + openai),
+        ("long_binary_prefix_base64_github", base64.b64encode(binary + sentence.encode()).decode()),
     ]
     return [Case(case_id, f"value {text} end", text, "default") for case_id, text in cases]
 

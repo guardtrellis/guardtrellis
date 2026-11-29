@@ -21,7 +21,7 @@ CORE = {
 PRIVATE_KEY_HEADER = re.compile(
     r"-----BEGIN ((?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY)-----"
 )
-ANY_PRIVATE_KEY_HEADER = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")
+ANY_PRIVATE_KEY_HEADER = re.compile(r"-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----")
 # A private-key envelope without its footer covers the base64 body that follows the
 # header, never the rest of the input. The footer is searched for this far.
 MAX_PEM_CHARS = 16_384

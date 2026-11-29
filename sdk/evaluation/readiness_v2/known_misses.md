@@ -28,6 +28,7 @@ UTF-16LE, PEM keys in Kubernetes secrets).
 | `double_percent_encoded_github` | `%255F` | One level of percent decoding | A second level, bounded |
 | `named_html_entity_github` | `&lowbar;` | Only numeric character references are decoded | A small table of named entities for ASCII punctuation |
 | `glued_prefix_openai` | A word glued in front of a token (`EXAMPLEsk-proj-...`) | A token must start after a non-identifier character, so slugs such as `task-proj-...` are not read as keys (GitHub has worked this way since 0.1) | A boundary exception for the longest vendor prefixes, if real traffic shows it |
+| `long_binary_prefix_base64_github` | 100 binary bytes, then a line with the token, in one base64 run | Long runs are sniffed: if their first 48 bytes show no printable stretch of 16 characters, the run is taken for an image or digest and skipped. A short binary prefix is read through | Decoding every long run in full, which costs time on every image |
 | `base64_after_budget_decoys_github` | An encoded token after 300 encoded decoys | The base64 pass stops at 256 text runs | Reported as `coverage_partial_encoded` (agent-default warns), not silent; raising the budget trades latency |
 
 ## PII
