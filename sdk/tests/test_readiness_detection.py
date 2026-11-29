@@ -8,6 +8,7 @@ defaults, or a benign input started to block.
 from __future__ import annotations
 
 import base64
+import hashlib
 import os
 import random
 import string
@@ -27,6 +28,7 @@ from _secret_corpus import (
 from guardtrellis import Action, Guard, InvisibleScanner, PIIScanner, SecretScanner, Stage
 from guardtrellis._pii_checksums import _D, _P, card_ok, iban_ok, luhn_ok
 from guardtrellis._secret_formats import WEAK_CODES
+from guardtrellis.detectors import allowlist
 
 SECRET_PROFILES = {
     "default": {},
@@ -330,3 +332,54 @@ def test_strict_scan_budget():
     budget = _scan_budget_ms()
     elapsed = _best_scan_ms(_full_guard(), _cost_text())
     assert elapsed <= budget, f"{elapsed:.1f} ms for 100,000 characters (budget {budget} ms)"
+
+
+# --- Documented examples ---------------------------------------------------------
+
+
+def _jwt_io_example() -> str:
+    return (
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
+        "eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ."
+        "SflKxwRJSMeKKF2QT4fwpMeJf36P" + "Ok6yJV_adQssw5c"
+    )
+
+
+def test_allowlisted_digests_are_the_examples_they_name():
+    stripe_docs = "sk_test_" + "4eC39HqLyjWDarjtT1zdp7dc"
+    for value in (_jwt_io_example(), stripe_docs):
+        assert hashlib.sha256(value.encode()).hexdigest() in allowlist.SECRET_EXAMPLE_DIGESTS
+        assert allowlist.documented_secret(value)
+    stripe = SecretScanner(stripe_keys=True)
+    assert stripe.scan(f"key={stripe_docs}", stage=Stage.INPUT).action == Action.ALLOW
+
+
+def test_documented_examples_pass_by_default_but_not_under_legacy():
+    aws_id = "AKIA" + "IOSFODNN7" + "EXAMPLE"
+    assert SecretScanner().scan(aws_id, stage=Stage.INPUT).action == Action.ALLOW
+    assert SecretScanner(profile="legacy-0.2").scan(aws_id, stage=Stage.INPUT).action == (
+        Action.BLOCK
+    )
+    assert SecretScanner().scan("ghp_" + "x" * 36, stage=Stage.INPUT).action == Action.ALLOW
+    assert SecretScanner().scan("ghp_" + "A" * 36, stage=Stage.INPUT).action == Action.BLOCK
+
+
+@pytest.mark.parametrize("number", sorted(allowlist.TEST_CARD_NUMBERS))
+def test_published_test_card_numbers_are_not_personal_data(number):
+    assert card_ok(number)
+    assert PIIScanner().scan(f"card {number}", stage=Stage.INPUT).action == Action.ALLOW
+
+
+@pytest.mark.parametrize("iban", sorted(allowlist.EXAMPLE_IBANS))
+def test_published_example_ibans_are_not_personal_data(iban):
+    assert iban_ok(iban)
+    assert PIIScanner().scan(f"IBAN {iban}", stage=Stage.INPUT).action == Action.ALLOW
+
+
+def test_a_key_header_split_from_its_body_by_string_concatenation_is_still_a_key():
+    rng = random.Random(15)
+    body = "".join(rng.choice(string.ascii_letters + string.digits) for _ in range(64))
+    marker = 'const char *k = "-----BEGIN RSA PRIVATE KEY-----"'
+    assert SecretScanner().scan(marker + ";", stage=Stage.INPUT).action == Action.ALLOW
+    key = marker + '\n    "' + body + '"\n    "' + body[::-1] + '";'
+    assert SecretScanner().scan(key, stage=Stage.INPUT).action == Action.BLOCK

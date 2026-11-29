@@ -125,6 +125,33 @@ def test_base64_wrapped_at_a_fixed_width_is_joined_before_decoding(width, indent
     assert redacted is not None and lines[-1] not in redacted and redacted.endswith("next: value")
 
 
+def _wrapped_payload(*, padded: bool) -> str:
+    # base64 pads exactly when the input length is not a multiple of three.
+    for suffix in ("", "x", "xy"):
+        payload = "config:\n  github: " + _token() + "\n" + "padding line " * 12 + suffix
+        encoded = _b64(payload)
+        if encoded.endswith("=") is padded and len(encoded) % 76:
+            return encoded
+    raise AssertionError("unreachable")
+
+
+def test_a_padded_last_line_joins_even_with_text_after_it_on_the_same_line():
+    encoded = _wrapped_payload(padded=True)
+    lines = [encoded[i : i + 76] for i in range(0, len(encoded), 76)]
+    text = "\n".join(lines) + " end of message"
+    redacted = _redacted(text)
+    assert redacted == "[SECRET] end of message"
+
+
+def test_an_unpadded_word_after_a_wrapped_block_is_not_joined():
+    encoded = _wrapped_payload(padded=False)
+    lines = [encoded[i : i + 76] for i in range(0, len(encoded), 76)]
+    text = "\n".join(lines[:-1]) + "\nThanks for reading"
+    action, findings = _check(text)
+    assert action == Action.BLOCK
+    assert text[findings[0][1] : findings[0][2]].endswith(lines[-2])
+
+
 def test_wrapped_base64_with_a_secret_only_on_a_later_line_is_still_found():
     # Each line decodes on its own to text without the token; only the joined block has it.
     payload = "x" * 50 + " " + _token() + " " + "y" * 50

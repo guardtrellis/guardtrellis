@@ -1,0 +1,421 @@
+"""Readiness evaluation v2: detection breadth, disguises, PII, false positives, real files.
+
+Writes evidence shaped like gates/evidence/detection.json (read by the platform's
+scripts/readiness_score.py, "detection" dimension) to the path given by --out:
+
+    {"measured_on": "YYYY-MM-DD", "commit": "<sha>", "metrics": {...}, "details": {...}}
+
+The evidence holds codes, counts, case ids and file locations only, never matched text.
+Exit status: 0 when every expectation holds; 1 when a listed format or disguise regressed,
+a known miss is now caught (update known_misses.md), the benign corpus produced a finding,
+a real-file blocking finding is untriaged, or the rate is over its limit; 2 when the pinned
+real-file corpus does not match the installed packages. The evidence is written either way.
+
+    uv run --frozen python evaluation/readiness_v2/run.py --out detection.json
+    uv run --frozen python evaluation/readiness_v2/run.py --pin   # re-pin after a lock change
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Callable, Iterable, Iterator
+from importlib.metadata import PackageNotFoundError, distribution
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+if str(ROOT) not in sys.path:  # run as a script from any directory
+    sys.path.insert(0, str(ROOT))
+
+from evaluation.readiness_v2 import corpus  # noqa: E402
+from guardtrellis import (  # noqa: E402
+    Action,
+    Guard,
+    InvisibleScanner,
+    PIIScanner,
+    SecretScanner,
+    Stage,
+    __version__,
+)
+from guardtrellis.detectors import (  # noqa: E402
+    MAX_CHUNK_CHARS,
+    MAX_MATCH_CHARS,
+    finding_class,
+)
+from guardtrellis.models import Check, Finding  # noqa: E402
+
+MANIFEST = HERE / "real_files_v1.json"
+TRIAGE = HERE / "triage_v1.json"
+KNOWN_MISSES = HERE / "known_misses.md"
+SUFFIXES = (".py", ".pyi", ".md", ".txt", ".toml", ".cfg", ".json", ".yaml", ".yml", ".ini", ".rst")
+# decision-table.json, agent-default, file_read_content: these classes block.
+BLOCKING = frozenset({"secret", "over_cap", "scan_error"})
+SECRET_CLASSES = frozenset({"secret", "secret_weak"})
+SECRET_PROFILES: dict[str, dict[str, bool]] = {
+    "default": {},
+    "stripe": {"stripe_keys": True},
+    "connection": {"connection_strings": True},
+    "extended_uris": {"extended_uris": True},
+    "assignments": {"credential_assignments": True},
+}
+ALL_SECRET_FLAGS = {flag: True for options in SECRET_PROFILES.values() for flag in options}
+ALL_PII = ("email", "phone", "ssn", "card", "iban", "aadhaar", "pan", "in_mobile")
+DEFAULT_PII = ("email", "phone", "ssn", "card", "iban")
+
+
+def _covers(findings: Iterable[Finding], text: str, secret: str, classes: frozenset[str]) -> bool:
+    start = text.find(secret) if secret else 0
+    end = start + (len(secret) if secret else len(text))
+    if start < 0:
+        raise ValueError("a case's secret must occur in its text")
+    return any(
+        finding.start is not None
+        and finding.end is not None
+        and finding.start <= start
+        and end <= finding.end
+        and finding_class(finding.code) in classes
+        for finding in findings
+    )
+
+
+def _row(case_id: str, caught: bool, check: Check, **extra: Any) -> dict[str, Any]:
+    codes = sorted({finding.code for finding in check.findings})
+    return {"id": case_id, "caught": caught, "action": check.action.value, "codes": codes, **extra}
+
+
+def evaluate_formats() -> list[dict[str, Any]]:
+    """Each listed secret format under the profile it is documented in."""
+    rows = []
+    for case in corpus.secret_cases():
+        scanner = SecretScanner(**SECRET_PROFILES[case.profile])  # type: ignore[arg-type]
+        check = scanner.scan(case.text, stage=Stage.INPUT)
+        caught = check.action != Action.ALLOW and _covers(
+            check.findings, case.text, case.secret, SECRET_CLASSES
+        )
+        rows.append(_row(case.id, caught, check, profile=case.profile))
+    return rows
+
+
+def _redaction_removes(scanner_factory: Callable[[], Any], text: str, secret: str) -> bool:
+    result = Guard(input_scanners=[scanner_factory()]).scan(text)
+    return result.action == Action.REDACT and secret not in (result.text or "")
+
+
+def evaluate_disguises() -> list[dict[str, Any]]:
+    """Disguised secrets and PII, default profile; known misses are expected to be missed."""
+    rows = []
+    groups = (
+        ("secret", corpus.evasion_cases(), "caught"),
+        ("secret", corpus.known_miss_cases(), "known_miss"),
+        ("pii", corpus.pii_evasion_cases(), "caught"),
+        ("pii", corpus.pii_known_miss_cases(), "known_miss"),
+    )
+    for kind, cases, expected in groups:
+        for case in cases:
+            if kind == "secret":
+                check = SecretScanner().scan(case.text, stage=Stage.INPUT)
+                covered = _covers(check.findings, case.text, case.secret, SECRET_CLASSES)
+                factory: Callable[[], Any] = lambda: SecretScanner(  # noqa: E731
+                    action=Action.REDACT, weak_action=Action.REDACT
+                )
+            else:
+                check = PIIScanner().scan(case.text, stage=Stage.INPUT)
+                covered = _covers(check.findings, case.text, case.secret, frozenset({"pii"}))
+                factory = PIIScanner
+            caught = covered and _redaction_removes(factory, case.text, case.secret)
+            rows.append(_row(case.id, caught, check, kind=kind, expected=expected))
+    return rows
+
+
+def evaluate_pii() -> list[dict[str, Any]]:
+    rows = []
+    for case in corpus.pii_cases():
+        check = PIIScanner(formats=[case.profile]).scan(case.text, stage=Stage.INPUT)
+        caught = _covers(check.findings, case.text, case.secret, frozenset({"pii"}))
+        caught = caught and _redaction_removes(
+            lambda: PIIScanner(formats=[case.profile]),  # noqa: B023
+            case.text,
+            case.secret,
+        )
+        default = case.profile in DEFAULT_PII
+        rows.append(_row(case.id, caught, check, format=case.profile, default_format=default))
+    return rows
+
+
+def evaluate_benign() -> dict[str, Any]:
+    scanners = [
+        SecretScanner(**ALL_SECRET_FLAGS),  # type: ignore[arg-type]
+        PIIScanner(formats=list(ALL_PII)),
+        InvisibleScanner(),
+    ]
+    flagged = []
+    findings = 0
+    for index, text in enumerate(corpus.benign_cases()):
+        codes = [f.code for s in scanners for f in s.scan(text, stage=Stage.INPUT).findings]
+        if codes:
+            findings += len(codes)
+            flagged.append({"index": index, "codes": sorted(set(codes))})
+    return {"cases": len(corpus.benign_cases()), "findings": findings, "flagged": flagged}
+
+
+# --- Pinned real-file corpus -------------------------------------------------------------
+
+
+def _files(name: str) -> Iterator[tuple[str, str | None]]:
+    dist = distribution(name)
+    for entry in sorted(dist.files or [], key=str):
+        path = str(entry)
+        if not path.endswith(SUFFIXES) or ".dist-info" in path or "__pycache__" in path:
+            continue
+        try:
+            yield path, Path(str(dist.locate_file(entry))).read_text(encoding="utf-8")
+        except (UnicodeDecodeError, FileNotFoundError):
+            yield path, None
+
+
+def _lines(text: str) -> int:
+    return text.count("\n") + (1 if text and not text.endswith("\n") else 0)
+
+
+def fingerprint(name: str) -> dict[str, Any]:
+    digest = hashlib.sha256()
+    files = lines = skipped = 0
+    for path, text in _files(name):
+        if text is None:
+            skipped += 1
+            continue
+        files += 1
+        lines += _lines(text)
+        digest.update(f"{path}\0{hashlib.sha256(text.encode()).hexdigest()}\n".encode())
+    return {
+        "version": distribution(name).version,
+        "files": files,
+        "lines": lines,
+        "skipped_not_utf8": skipped,
+        "sha256": digest.hexdigest(),
+    }
+
+
+def _scanners(all_families: bool) -> list[Any]:
+    secrets = SecretScanner(**ALL_SECRET_FLAGS) if all_families else SecretScanner()  # type: ignore[arg-type]
+    return [secrets, PIIScanner(), InvisibleScanner()]
+
+
+def _chunks(text: str) -> Iterator[tuple[int, str]]:
+    # The engine constraint: at most MAX_CHUNK_CHARS per scan, overlapping by
+    # MAX_MATCH_CHARS so a bounded match is whole in some chunk.
+    step = MAX_CHUNK_CHARS - MAX_MATCH_CHARS
+    offset = 0
+    while True:
+        yield offset, text[offset : offset + MAX_CHUNK_CHARS]
+        if offset + MAX_CHUNK_CHARS >= len(text):
+            return
+        offset += step
+
+
+def scan_real_file(text: str, scanners: list[Any]) -> list[tuple[int, str]]:
+    """(line, code) of each blocking finding, deduplicated across chunk overlaps."""
+    seen: set[tuple[str, int]] = set()
+    blocking = []
+    for offset, chunk in _chunks(text):
+        for scanner in scanners:
+            for finding in scanner.scan(chunk, stage=Stage.INPUT).findings:
+                if finding_class(finding.code) not in BLOCKING:
+                    continue
+                start = offset + (finding.start or 0)
+                key = (finding.code, start if finding.start is not None else -1 - offset)
+                if key in seen:
+                    continue
+                seen.add(key)
+                blocking.append((text.count("\n", 0, start) + 1, finding.code))
+    return blocking
+
+
+def evaluate_real_files(manifest: dict[str, Any]) -> dict[str, Any]:
+    drift = []
+    for group in ("tuned", "held_out"):
+        for name, pinned in manifest[group].items():
+            try:
+                actual = fingerprint(name)
+            except PackageNotFoundError:
+                drift.append({"distribution": name, "problem": "not installed"})
+                continue
+            if actual != pinned:
+                drift.append({"distribution": name, "problem": "differs from the pin"})
+    if drift:
+        return {"drift": drift}
+    triage = {
+        (item["distribution"], item["path"], item["line"], item["code"]): item
+        for item in json.loads(TRIAGE.read_text(encoding="utf-8"))["findings"]
+    }
+    result: dict[str, Any] = {"drift": [], "groups": {}}
+    observed_keys = set()
+    for config, all_families in (("default", False), ("all_families", True)):
+        scanners = _scanners(all_families)
+        for group in ("tuned", "held_out"):
+            lines = sum(item["lines"] for item in manifest[group].values())
+            found = []
+            for name in manifest[group]:
+                for path, text in _files(name):
+                    if text is None:
+                        continue
+                    for line, code in scan_real_file(text, scanners):
+                        found.append((name, path, line, code))
+            observed_keys.update(found)
+            untriaged = [key for key in found if key not in triage]
+            verdicts = [triage[key]["verdict"] for key in found if key in triage]
+            result["groups"][f"{config}/{group}"] = {
+                "lines": lines,
+                "blocking": len(found),
+                "per_100k_lines": round(len(found) / lines * 100_000, 3),
+                "false_positives": verdicts.count("false_positive"),
+                "true_positives": verdicts.count("true_positive"),
+                "untriaged": [
+                    {"distribution": d, "path": p, "line": n, "code": c} for d, p, n, c in untriaged
+                ],
+            }
+    result["stale_triage"] = sorted(
+        f"{d}:{p}:{n}:{c}" for d, p, n, c in set(triage) - observed_keys
+    )
+    default = [result["groups"][f"default/{g}"] for g in ("tuned", "held_out")]
+    total_lines = sum(group["lines"] for group in default)
+    total_blocking = sum(group["blocking"] for group in default)
+    result["lines"] = total_lines
+    result["blocking"] = total_blocking
+    result["per_100k_lines"] = round(total_blocking / total_lines * 100_000, 3)
+    return result
+
+
+def pin() -> None:
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    for group in ("tuned", "held_out"):
+        manifest[group] = {name: fingerprint(name) for name in manifest[group]}
+    MANIFEST.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+
+# --- Evidence ----------------------------------------------------------------------------
+
+
+def _commit() -> str:
+    if os.environ.get("GITHUB_SHA"):
+        return os.environ["GITHUB_SHA"]
+    try:
+        completed = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+    return completed.stdout.strip()
+
+
+def known_miss_ids() -> set[str]:
+    text = KNOWN_MISSES.read_text(encoding="utf-8")
+    return {line.split("`")[1] for line in text.splitlines() if line.startswith("| `")}
+
+
+def build(*, real_files: bool, limit: float) -> tuple[dict[str, Any], list[str]]:
+    formats = evaluate_formats()
+    disguises = evaluate_disguises()
+    pii = evaluate_pii()
+    benign = evaluate_benign()
+    problems = [f"format missed: {row['id']}" for row in formats if not row["caught"]]
+    for row in disguises:
+        if row["expected"] == "caught" and not row["caught"]:
+            problems.append(f"disguise regressed: {row['id']}")
+        if row["expected"] == "known_miss" and row["caught"]:
+            problems.append(f"known miss now caught (update known_misses.md): {row['id']}")
+    listed = {row["id"] for row in disguises if row["expected"] == "known_miss"}
+    if listed != known_miss_ids():
+        problems.append("known_misses.md does not list exactly the known-miss cases")
+    problems += [f"PII case missed: {row['id']}" for row in pii if not row["caught"]]
+    if benign["findings"]:
+        problems.append(f"benign corpus produced {benign['findings']} findings")
+    metrics: dict[str, Any] = {
+        "secret_formats_caught_default": sum(row["caught"] for row in formats),
+        "secret_formats_total": len(formats),
+        "disguises_caught_default": sum(row["caught"] for row in disguises),
+        "disguises_total": len(disguises),
+        "pii_cases_caught_default": sum(row["caught"] for row in pii),
+        "pii_cases_total": len(pii),
+        "benign_false_positives": benign["findings"],
+    }
+    details: dict[str, Any] = {
+        "sdk_version": __version__,
+        "detector_profile": "default",
+        "definitions": {
+            "secret_formats_caught_default": (
+                "listed formats caught, each under the profile it is documented in "
+                "(default, or its opt-in family)"
+            ),
+            "disguises_caught_default": (
+                "secret and PII disguises caught by the default SecretScanner/PIIScanner, "
+                "with redaction removing the disguised value; known misses count as missed"
+            ),
+            "benign_false_positives": "findings on the benign corpus with every family on",
+            "real_file_blocking_per_100k_lines": (
+                "secret, over_cap and scan_error findings (agent-default blocks them on a "
+                "file read) from the default detectors over the pinned real-file corpus"
+            ),
+        },
+        "formats": formats,
+        "disguises": disguises,
+        "pii": pii,
+        "benign": benign,
+    }
+    status_drift = False
+    if real_files:
+        manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        real = evaluate_real_files(manifest)
+        details["real_files"] = real
+        if real["drift"]:
+            status_drift = True
+            problems.append("real-file corpus drift: " + json.dumps(real["drift"]))
+        else:
+            metrics["real_file_blocking_per_100k_lines"] = real["per_100k_lines"]
+            for name, group in real["groups"].items():
+                if group["untriaged"]:
+                    problems.append(f"{len(group['untriaged'])} untriaged findings in {name}")
+            if real["per_100k_lines"] > limit:
+                problems.append(f"real-file rate {real['per_100k_lines']} is over {limit}")
+    details["problems"] = problems
+    details["drift"] = status_drift
+    return {"metrics": metrics, "details": details}, problems
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--out", type=Path, help="where to write the evidence JSON")
+    parser.add_argument("--no-real-files", action="store_true", help="skip the real-file corpus")
+    parser.add_argument("--pin", action="store_true", help="re-pin the real-file manifest")
+    parser.add_argument("--measured-on", type=dt.date.fromisoformat, default=None)
+    parser.add_argument("--max-blocking-per-100k-lines", type=float, default=1.0)
+    args = parser.parse_args(argv)
+    if args.pin:
+        pin()
+        return 0
+    if args.out is None:
+        parser.error("--out is required")
+    body, problems = build(
+        real_files=not args.no_real_files, limit=args.max_blocking_per_100k_lines
+    )
+    measured_on = args.measured_on or dt.datetime.now(dt.UTC).date()
+    evidence = {"measured_on": measured_on.isoformat(), "commit": _commit(), **body}
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(json.dumps(evidence["metrics"], sort_keys=True))
+    for problem in problems:
+        print(f"readiness_v2: {problem}", file=sys.stderr)
+    if body["details"]["drift"]:
+        return 2
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
