@@ -16,7 +16,7 @@ from ._secret_formats import (
     find_encoded,
     find_prefixed,
     needs_view,
-    normalized_view,
+    shared_view,
 )
 from ._stripe_keys import StripeKeyLimitError, find_stripe_keys
 from .detectors import pii, secrets
@@ -96,7 +96,7 @@ def _in_view(text: str, find: Callable[[str], Iterable[Finding]]) -> Iterable[Fi
     """Findings in the normalised view of text, mapped back to original offsets."""
     if not needs_view(text):
         return
-    view = normalized_view(text)
+    view = shared_view(text)
     if view.text == text:
         return
     for finding in find(view.text):
