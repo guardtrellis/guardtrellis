@@ -1,0 +1,158 @@
+name: sdk
+
+# Ported from the SDK's own CI (sdk/.github/workflows/ci.yml at e45c759) with the same steps,
+# run from sdk/. Which jobs run depends on the event, to keep private-repo minutes in budget
+# (docs/runbook.md, "CI and its cost").
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "30 20 * * *" # 02:00 IST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+      skip: ${{ steps.pick.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 50
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'full-matrix') }}
+        run: |
+          linux_one='{"include":[{"os":"ubuntu-latest","python":"3.12"}]}'
+          linux_all='{"include":[{"os":"ubuntu-latest","python":"3.11"},{"os":"ubuntu-latest","python":"3.12"},{"os":"ubuntu-latest","python":"3.13"},{"os":"ubuntu-latest","python":"3.14"}]}'
+          full='{"include":[{"os":"ubuntu-latest","python":"3.11"},{"os":"ubuntu-latest","python":"3.12"},{"os":"ubuntu-latest","python":"3.13"},{"os":"ubuntu-latest","python":"3.14"},{"os":"macos-26","python":"3.12"},{"os":"windows-2025","python":"3.12"}]}'
+          skip=false
+          case "$EVENT" in
+            pull_request) if [ "$FULL_LABEL" = "true" ]; then m="$full"; else m="$linux_one"; fi ;;
+            push) m="$linux_all" ;;
+            schedule)
+              m="$full"
+              if [ -z "$(git log -1 --since='25 hours ago' --format=%H)" ]; then skip=true; fi ;;
+            *) m="$full" ;;
+          esac
+          echo "matrix=$m" >> "$GITHUB_OUTPUT"
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: test (${{ matrix.os }}, ${{ matrix.python }})
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+        working-directory: sdk
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install uv
+        run: python -m pip install 'uv==0.8.17'
+      - name: Check release version agreement
+        run: python scripts/release_artifacts.py check
+      - name: Install locked dependencies and optional examples
+        run: uv sync --frozen --all-extras --group dev --group build --group observability --python '${{ matrix.python }}'
+      - name: Verify fresh disabled and constrained observability recipe profiles
+        run: |
+          uv run --frozen --group observability python scripts/check_observability_profile.py --profile disabled
+          uv run --frozen --group observability python scripts/check_observability_profile.py --profile minimum --regressions
+          uv run --frozen --group observability python scripts/check_observability_profile.py --profile locked --regressions
+      - name: Verify fresh constrained Gemini-only dependency profiles
+        run: |
+          uv run --frozen python scripts/check_gemini_profile.py --profile minimum
+          uv run --frozen python scripts/check_gemini_profile.py --profile locked
+      - name: Verify fresh constrained OpenAI and Azure dependency profiles
+        run: |
+          uv run --frozen python scripts/check_openai_profile.py --profile minimum --regressions
+          uv run --frozen python scripts/check_openai_profile.py --profile locked --regressions
+      - name: Verify declared Gemini minima with focused regressions
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.11'
+        run: uv run --frozen python scripts/check_gemini_profile.py --profile minimum --regressions
+      - name: Test behavior and runnable examples
+        run: uv run --frozen --group observability pytest
+      - name: Check lint, formatting, and types
+        run: |
+          uv run --frozen ruff check .
+          uv run --frozen ruff format --check .
+          uv run --frozen mypy
+          uv run --frozen mypy examples/retrieval_tools.py examples/policy_operations.py examples/decoded_query.py examples/decoded_contact.py examples/tool_result_handoff.py examples/cli_ci.py
+          uv run --frozen mypy examples/openai_app.py examples/azure_openai_app.py examples/gemini_app.py
+          uv run --frozen --group observability mypy examples/tool_result_metrics.py
+      - name: Reproduce frozen evaluations
+        run: |
+          set -euo pipefail
+          out='${{ runner.temp }}'
+          uv run --frozen python evaluation/run.py --report-dir "$out/eval-smoke"
+          uv run --frozen python evaluation/run.py --corpus evaluation/challenges/unicode_pii_v1.jsonl --report-dir "$out/eval-unicode-pii"
+          uv run --frozen python evaluation/policy_combinations/run.py --report-dir "$out/eval-policy-combinations"
+          uv run --frozen python evaluation/policy_combinations/run.py --corpus evaluation/policy_combinations/detection_coverage_v1.jsonl --report-dir "$out/eval-detection-coverage"
+          uv run --frozen python evaluation/decoded_contact/run.py --report-dir "$out/eval-decoded-contact"
+          uv run --frozen python evaluation/formatted_phone/run.py --resources --report-dir "$out/eval-formatted-phone"
+          uv run --frozen python evaluation/concurrency/run.py --smoke --report-dir "$out/eval-concurrency"
+          uv run --frozen python evaluation/scan_performance/run.py --smoke --report-dir "$out/eval-scan-performance"
+          uv run --frozen python evaluation/connection_strings/run.py --report-dir "$out/eval-connection-strings"
+          uv run --frozen python evaluation/connection_strings/run_supplement.py --report-dir "$out/eval-connection-contract"
+          uv run --frozen python evaluation/connection_strings/run_supplement.py --corpus evaluation/connection_strings/boundaries_v1.jsonl --report-dir "$out/eval-connection-boundaries"
+          uv run --frozen python evaluation/connection_strings/opt_in.py --resources --report-dir "$out/eval-connection-opt-in"
+          uv run --frozen python evaluation/detector_delivery/run.py --report-dir "$out/eval-detector-delivery"
+          uv run --frozen python evaluation/retrieval_tool_policy/run.py --report-dir "$out/eval-retrieval-tool-policy"
+          uv run --frozen python evaluation/stripe_keys/run.py --report-dir "$out/eval-stripe-keys"
+          uv run --frozen python evaluation/stripe_keys/run.py --compare --report-dir "$out/eval-stripe-comparison"
+      - name: Summarise frozen measurement and contract reports
+        # Printed, not asserted, exactly as the SDK's CI did; WS1.4a decides what to enforce.
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          out = Path(r'${{ runner.temp }}')
+          scan = json.loads((out / "eval-scan-performance" / "results.json").read_text())
+          print(json.dumps({
+              "measurement_checks_passed": scan["measurement_checks_passed"],
+              "cells": len(scan["summary"]),
+              "expected_samples": sum(row["expected_samples"] for row in scan["summary"]),
+              "observed_samples": sum(row["observed_samples"] for row in scan["summary"]),
+              "matching_samples": sum(row["matching_samples"] for row in scan["summary"]),
+              "all_children_reaped": all(row.get("child_reaped") for row in scan["runs"]),
+          }, sort_keys=True))
+          policy = json.loads((out / "eval-retrieval-tool-policy" / "results.json").read_text())
+          print(json.dumps({
+              "contract_checks_passed": policy["contract_checks_passed"],
+              "summary": policy["summary"],
+              "all_children_reaped": all(row["child_reaped"] for row in policy["runs"]),
+          }, sort_keys=True))
+          PY
+      - name: Build and install both distributions outside the checkout
+        run: |
+          uv build --offline --no-build-isolation
+          uv run --frozen python scripts/smoke_dist.py
+      - name: Verify both distributions with declared Gemini minima
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.11'
+        run: uv run --frozen python scripts/smoke_dist.py --gemini-only --gemini-profile minimum
+      - name: Verify both distributions with declared OpenAI minima
+        run: uv run --frozen python scripts/smoke_dist.py --openai-only --openai-profile minimum

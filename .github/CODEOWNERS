@@ -1,0 +1,17 @@
+# Protected paths. A pull request that changes any of these needs an approving review
+# from a listed owner on its head commit (enforced by scripts/check_protected_paths.py
+# and by branch protection). Everything else is reviewed by a reviewer agent.
+# See docs/runbook.md.
+
+/VERSION                         @OMKAR_GITHUB_HANDLE
+/.github/                        @OMKAR_GITHUB_HANDLE
+/gates/                          @OMKAR_GITHUB_HANDLE
+/scripts/readiness_score.py      @OMKAR_GITHUB_HANDLE
+/scripts/check_protected_paths.py @OMKAR_GITHUB_HANDLE
+/scripts/check_version.py        @OMKAR_GITHUB_HANDLE
+/docs/spec/                      @OMKAR_GITHUB_HANDLE
+/tests/fixtures/                 @OMKAR_GITHUB_HANDLE
+/sdk/tests/contracts/            @OMKAR_GITHUB_HANDLE
+/sdk/tests/_secret_corpus.py     @OMKAR_GITHUB_HANDLE
+/sdk/tests/quarantine.txt        @OMKAR_GITHUB_HANDLE
+/sdk/evaluation/                 @OMKAR_GITHUB_HANDLE

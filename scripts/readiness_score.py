@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""Compute the GuardTrellis readiness score and check a wave gate.
+
+The score is a weighted average of nine dimensions (weights in gates/thresholds.toml).
+Each dimension is scored by a formula in this file from metrics that CI jobs write to
+gates/evidence/<dimension>.json. A dimension with no fresh evidence falls back to the
+28 Nov baseline (gates/baseline.toml) and is reported as "baseline", not "measured".
+
+Usage:
+    python scripts/readiness_score.py                 # print the score table
+    python scripts/readiness_score.py --wave 1        # also check the Wave 1 gate; exit 1 if it fails
+    python scripts/readiness_score.py --format json   # machine-readable output
+    python scripts/readiness_score.py --format markdown --wave 2   # table for the gate issue
+
+This file is a protected path: its formulas are part of the gate, so a change needs
+approval from a code owner.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import sys
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+DIMENSIONS = (
+    "code_quality",
+    "detection",
+    "enforcement",
+    "robustness",
+    "platform",
+    "install",
+    "release_security",
+    "docs",
+    "distribution",
+)
+
+
+class EvidenceError(ValueError):
+    """Evidence exists but is malformed; the gate must not silently ignore it."""
+
+
+def _clamp(value: float) -> float:
+    return max(0.0, min(10.0, round(value, 2)))
+
+
+def _rate(metrics: dict[str, Any], hit: str, total: str) -> float:
+    denominator = metrics[total]
+    if denominator <= 0:
+        raise EvidenceError(f"{total} must be positive")
+    return metrics[hit] / denominator
+
+
+# --- Formulas. Each takes the evidence metrics and returns a 0-10 score. ---------------
+
+
+def score_code_quality(m: dict[str, Any], t: dict[str, Any]) -> float:
+    # Up to 8 without mutation testing, which arrives in Wave 3.
+    passing = 1.0 if m["tests_failed"] == 0 and m["tests_passed"] > 0 else 0.0
+    mutation = float(m.get("mutation_score", 0.0))
+    return _clamp(
+        10 * (0.5 * passing + 0.2 * bool(m["typecheck_ok"]) + 0.1 * bool(m["lint_ok"]) + 0.2 * mutation)
+    )
+
+
+def score_detection(m: dict[str, Any], t: dict[str, Any]) -> float:
+    secrets = _rate(m, "secret_formats_caught_default", "secret_formats_total")
+    disguises = _rate(m, "disguises_caught_default", "disguises_total")
+    pii = _rate(m, "pii_cases_caught_default", "pii_cases_total")
+    limit = t["detection"]["max_blocking_per_100k_lines"]
+    real_files = m.get("real_file_blocking_per_100k_lines")
+    clean = m["benign_false_positives"] == 0 and (real_files is None or real_files <= limit)
+    return _clamp(10 * (0.45 * secrets + 0.20 * disguises + 0.20 * pii + 0.15 * clean))
+
+
+ENFORCEMENT_CHANNELS = {"prompt": 0.25, "file_read": 0.25, "tool_args": 0.25, "tool_output": 0.25}
+ENFORCEMENT_TIERS = {"verified": 1.0, "contract-tested": 0.6, "experimental": 0.2, "none": 0.0}
+
+
+def score_enforcement(m: dict[str, Any], t: dict[str, Any]) -> float:
+    # m["matrix"] = {host: {channel: tier}}; a host without a channel counts as "none".
+    matrix: dict[str, dict[str, str]] = m["matrix"]
+    if not matrix:
+        raise EvidenceError("matrix is empty")
+    total = 0.0
+    for host, channels in matrix.items():
+        for channel, weight in ENFORCEMENT_CHANNELS.items():
+            tier = channels.get(channel, "none")
+            if tier not in ENFORCEMENT_TIERS:
+                raise EvidenceError(f"{host}.{channel}: unknown tier {tier!r}")
+            total += weight * ENFORCEMENT_TIERS[tier]
+    return _clamp(10 * total / len(matrix))
+
+
+def score_robustness(m: dict[str, Any], t: dict[str, Any]) -> float:
+    fail_closed = _rate(m, "hosts_fail_closed", "hosts_total")
+    return _clamp(
+        10
+        * (
+            0.30 * bool(m["large_input_ok"])
+            + 0.30 * fail_closed
+            + 0.20 * bool(m.get("fuzz_ok", False))
+            + 0.20 * bool(m["property_tests_ok"])
+        )
+    )
+
+
+def score_platform(m: dict[str, Any], t: dict[str, Any]) -> float:
+    return _clamp(10 * _rate(m, "cells_green", "cells_required"))
+
+
+def score_install(m: dict[str, Any], t: dict[str, Any]) -> float:
+    limit = t["install"]["max_seconds"]
+    seconds: dict[str, float] = m["install_to_block_seconds"]
+    within = sum(1 for os_name in ("linux", "macos", "windows") if seconds.get(os_name, limit + 1) <= limit)
+    return _clamp(7 * within / 3 + 3 * bool(m["no_python_required"]))
+
+
+RELEASE_CHECKS = (
+    "trusted_publishing",
+    "attestations",
+    "macos_signed",
+    "windows_signed",
+    "sbom",
+    "code_scanning",
+    "fuzzing",
+)
+
+
+def score_release_security(m: dict[str, Any], t: dict[str, Any]) -> float:
+    return _clamp(10 * sum(bool(m.get(k, False)) for k in RELEASE_CHECKS) / len(RELEASE_CHECKS))
+
+
+def score_docs(m: dict[str, Any], t: dict[str, Any]) -> float:
+    quickstarts = _rate(m, "quickstarts_tested", "hosts_supported")
+    return _clamp(10 * (0.7 * quickstarts + 0.3 * bool(m["security_model_page"])))
+
+
+def score_distribution(m: dict[str, Any], t: dict[str, Any]) -> float:
+    return _clamp(10 * _rate(m, "channels_published", "channels_planned"))
+
+
+FORMULAS = {
+    "code_quality": score_code_quality,
+    "detection": score_detection,
+    "enforcement": score_enforcement,
+    "robustness": score_robustness,
+    "platform": score_platform,
+    "install": score_install,
+    "release_security": score_release_security,
+    "docs": score_docs,
+    "distribution": score_distribution,
+}
+
+
+# --- Evidence, scoring and gates. ---------------------------------------------------
+
+
+@dataclass
+class Dimension:
+    name: str
+    weight: float
+    score: float
+    source: str  # "measured" or "baseline"
+    detail: str = ""
+
+
+@dataclass
+class Report:
+    total: float
+    dimensions: list[Dimension]
+    gate: str | None = None
+    gate_passed: bool | None = None
+    gate_failures: list[str] = field(default_factory=list)
+
+
+def load_toml(path: Path) -> dict[str, Any]:
+    with path.open("rb") as handle:
+        return tomllib.load(handle)
+
+
+def load_evidence(evidence_dir: Path, name: str, max_age_days: int, today: dt.date) -> dict[str, Any] | None:
+    path = evidence_dir / f"{name}.json"
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text())
+        measured_on = dt.date.fromisoformat(data["measured_on"])
+        metrics = data["metrics"]
+    except (KeyError, ValueError, TypeError) as error:
+        raise EvidenceError(f"{path.name}: {error}") from error
+    if not isinstance(metrics, dict):
+        raise EvidenceError(f"{path.name}: metrics must be an object")
+    if (today - measured_on).days > max_age_days:
+        return None
+    return {"metrics": metrics, "measured_on": measured_on.isoformat(), "commit": data.get("commit", "")}
+
+
+def compute(
+    thresholds: dict[str, Any],
+    baseline: dict[str, Any],
+    evidence_dir: Path,
+    today: dt.date,
+) -> Report:
+    weights: dict[str, float] = thresholds["score"]["weights"]
+    if set(weights) != set(DIMENSIONS):
+        raise EvidenceError("weights must name exactly the nine dimensions")
+    if abs(sum(weights.values()) - 1.0) > 1e-9:
+        raise EvidenceError("weights must sum to 1.0")
+    max_age = thresholds["evidence"]["max_age_days"]
+    dims: list[Dimension] = []
+    for name in DIMENSIONS:
+        evidence = load_evidence(evidence_dir, name, max_age, today)
+        if evidence is None:
+            dims.append(
+                Dimension(name, weights[name], float(baseline["scores"][name]), "baseline", baseline["assessed_on"])
+            )
+            continue
+        try:
+            score = FORMULAS[name](evidence["metrics"], thresholds)
+        except KeyError as missing:
+            raise EvidenceError(f"{name}.json: missing metric {missing}") from missing
+        dims.append(Dimension(name, weights[name], score, "measured", evidence["measured_on"]))
+    total = round(sum(d.weight * d.score for d in dims), 2)
+    return Report(total=total, dimensions=dims)
+
+
+def check_gate(report: Report, thresholds: dict[str, Any], wave: int) -> Report:
+    key = f"wave{wave}"
+    gate = thresholds["gates"].get(key)
+    if gate is None:
+        raise EvidenceError(f"no gate defined for {key}")
+    by_name = {d.name: d for d in report.dimensions}
+    failures: list[str] = []
+    for name in gate.get("must_measure", []):
+        if by_name[name].source != "measured":
+            failures.append(f"{name}: no fresh evidence (still on the baseline)")
+    for name, minimum in gate.get("min_dimension", {}).items():
+        if by_name[name].score < minimum:
+            failures.append(f"{name}: {by_name[name].score:.1f} is below {minimum:.1f}")
+    if "min_total" in gate and report.total < gate["min_total"]:
+        failures.append(f"total: {report.total:.1f} is below {gate['min_total']:.1f}")
+    report.gate = key
+    report.gate_failures = failures
+    report.gate_passed = not failures
+    return report
+
+
+def render_text(report: Report) -> str:
+    lines = [f"Readiness score: {report.total:.1f} / 10", ""]
+    lines.append(f"{'dimension':<18}{'weight':>8}{'score':>8}  source")
+    for d in report.dimensions:
+        lines.append(f"{d.name:<18}{d.weight:>8.2f}{d.score:>8.1f}  {d.source} ({d.detail})")
+    if report.gate:
+        lines.append("")
+        lines.append(f"Gate {report.gate}: {'PASS' if report.gate_passed else 'FAIL'}")
+        lines.extend(f"  - {failure}" for failure in report.gate_failures)
+    return "\n".join(lines)
+
+
+def render_markdown(report: Report) -> str:
+    lines = [f"**Readiness score: {report.total:.1f} / 10**", "", "| Dimension | Weight | Score | Source |", "| --- | --- | --- | --- |"]
+    for d in report.dimensions:
+        lines.append(f"| {d.name} | {d.weight:.2f} | {d.score:.1f} | {d.source} ({d.detail}) |")
+    if report.gate:
+        lines.append("")
+        lines.append(f"**Gate {report.gate}: {'PASS' if report.gate_passed else 'FAIL'}**")
+        lines.extend(f"- {failure}" for failure in report.gate_failures)
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--wave", type=int, choices=[1, 2, 3, 4])
+    parser.add_argument("--format", choices=["text", "json", "markdown"], default="text")
+    parser.add_argument("--thresholds", type=Path, default=ROOT / "gates" / "thresholds.toml")
+    parser.add_argument("--baseline", type=Path, default=ROOT / "gates" / "baseline.toml")
+    parser.add_argument("--evidence-dir", type=Path, default=ROOT / "gates" / "evidence")
+    parser.add_argument("--today", type=dt.date.fromisoformat, default=dt.date.today())
+    args = parser.parse_args(argv)
+    try:
+        thresholds = load_toml(args.thresholds)
+        report = compute(thresholds, load_toml(args.baseline), args.evidence_dir, args.today)
+        if args.wave:
+            check_gate(report, thresholds, args.wave)
+    except EvidenceError as error:
+        print(f"readiness_score: {error}", file=sys.stderr)
+        return 2
+    if args.format == "json":
+        payload = {
+            "total": report.total,
+            "dimensions": [d.__dict__ for d in report.dimensions],
+            "gate": report.gate,
+            "gate_passed": report.gate_passed,
+            "gate_failures": report.gate_failures,
+        }
+        print(json.dumps(payload, indent=2))
+    elif args.format == "markdown":
+        print(render_markdown(report))
+    else:
+        print(render_text(report))
+    return 1 if report.gate_passed is False else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
