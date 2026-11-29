@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+import re
 import string
 import unicodedata
 
@@ -413,14 +414,12 @@ def test_invisible_set_covers_every_control_and_format_character():
 # --- chunks ------------------------------------------------------------------------------
 
 
-def test_windows_tile_the_text_and_split_each_overlap():
+def test_windows_tile_the_text_and_overlap_by_exactly_the_overlap():
     for size in (1, 99, 100, 101, 250, 1_000):
         windows = engine._windows(size, 100, 40)
-        assert windows[0][2] == 0 and windows[-1][3] == size
-        pairs = zip(windows, windows[1:], strict=False)
-        for (_, end, _, owned_end), (start, _, owned_start, _) in pairs:
-            assert owned_end == owned_start and end - start == 40
-            assert owned_start - start == 20 and end - owned_start == 20
+        assert windows[0][0] == 0 and windows[-1][1] == size and windows[-1][2] is None
+        for (start, end, upcoming), (following, _, _) in zip(windows, windows[1:], strict=False):
+            assert upcoming == following == start + 60 and end - following == 40
 
 
 def test_window_sizes_cannot_be_chosen_through_public_arguments():
@@ -666,3 +665,74 @@ def test_detector_windows_respect_the_overlap():
         Detector("x", frozenset({"secret"}), Returns, window_chars=engine.OVERLAP_CHARS)
     with pytest.raises(ValueError):
         Detector("x", frozenset({"secret"}), Returns, window_chars=engine.CHUNK_CHARS + 1)
+
+
+class LongRuns:
+    """A stand-in for a format almost as long as the overlap: runs of exactly 59 'Z's."""
+
+    name = "long"
+    pattern = re.compile(r"(?<!Z)Z{59}(?!Z)")
+
+    def scan(self, text: str, *, stage: Stage) -> Check:
+        found = tuple(
+            Finding("secret_github_classic", match.start(), match.end())
+            for match in self.pattern.finditer(text)
+        )
+        return Check(Action.BLOCK, found) if found else Check()
+
+
+def test_a_match_one_shorter_than_the_overlap_is_found_once_at_every_offset():
+    # OVERLAP_CHARS is the one constant to set to the longest match: every match shorter
+    # than the overlap lies inside some window with a character of context on each side.
+    detectors = [Detector("long", frozenset({"secret"}), LongRuns)]
+    sizes = {"chunk_chars": 120, "overlap_chars": 60}
+    for offset in range(1, 300):
+        text = "." * offset + "Z" * 59 + "." * (360 - offset)
+        found = run(text, kind="prompt", detectors=detectors, **sizes).findings
+        assert [(item.start, item.end) for item in found] == [(offset, offset + 59)], offset
+        longer = "." * offset + "Z" * 60 + "." * (360 - offset)
+        assert run(longer, kind="prompt", detectors=detectors, **sizes).findings == (), offset
+
+
+def test_the_budget_edge_neither_makes_a_token_nor_hides_where_reading_stopped():
+    # Cutting 48 alphanumerics after the prefix at the budget, right after the 36th, must
+    # not make a token: the cut run is dropped and coverage_partial starts where it began.
+    text = "x " * 20 + "ghp_" + "A" * 48 + " tail" * 50
+    decision = run(text, kind="prompt", chunk_chars=200, overlap_chars=80, scan_chars=80)
+    assert decision.findings == (Finding("coverage_partial", 40, len(text)),)
+    assert decision.action == DecisionAction.WARN
+    # The budget exactly at the end of the text reads everything.
+    whole = run(text, kind="prompt", chunk_chars=200, overlap_chars=80, scan_chars=len(text))
+    assert whole.findings == ()
+
+
+def test_a_key_header_inside_the_budget_masks_through_the_end():
+    text = "intro " + pem(lines=20) + " outro" * 10
+    decision = run(text, kind="tool_output", chunk_chars=200, overlap_chars=80, scan_chars=106)
+    keys = [item for item in decision.findings if item.code == "secret_private_key"]
+    assert [(item.start, item.end) for item in keys] == [(6, len(text))]
+    assert decision.action == DecisionAction.REDACT and decision.text == "intro [SECRET]"
+
+
+def test_findings_are_classified_by_code_and_an_error_answer_still_fails_closed():
+    check = Check(Action.ERROR, (Finding("coverage_partial_encoded"),))
+    decision = run("abc", kind="prompt", detectors=returning(check))
+    assert {item.code for item in decision.findings} == {
+        "coverage_partial_encoded",
+        "scanner_error",
+    }
+    assert dict(decision.classes) == {"coverage_partial": 1, "scan_error": 1}
+    assert decision.action == DecisionAction.BLOCK
+    check = Check(Action.WARN, (Finding("connection_string_limit_exceeded"),))
+    decision = run("abc", kind="prompt", detectors=returning(check))
+    assert decision.action == DecisionAction.BLOCK
+    assert dict(decision.classes) == {"scan_error": 1}
+
+
+def test_span_less_and_zero_width_findings_are_position_free():
+    for finding in (Finding("coverage_partial_encoded"), Finding("coverage_partial_encoded", 2, 2)):
+        check = Check(Action.WARN, (finding,))
+        decision = run("private draft", kind="prompt", detectors=returning(check))
+        assert decision.action == DecisionAction.WARN
+        assert decision.findings == (Finding("coverage_partial_encoded"),)
+        assert "private" not in repr(decision) + repr(decision.diagnostics())
