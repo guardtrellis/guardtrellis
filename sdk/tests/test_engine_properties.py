@@ -30,6 +30,10 @@ EXAMPLES: int = _GATE["min_examples"]
 
 CHUNK, OVERLAP = 160, 96  # half the overlap (48) exceeds every inline secret used here
 INVISIBLES = "\u200b\u200c\u200d\u2060\ufeff\u00ad\u202e\u2066\U000e0041\x00\x7f"
+# Characters the view folds: ligature fi, SQUARE AM ("a.m."), PARENTHESIZED ONE ("(1)"),
+# fullwidth A and NBSP. In the filler they shift every later view position, so spans after
+# them are only right if expansions map back exactly.
+FOLDING = "\ufb01\u33c2\u2474\uff21\u00a0"
 FILLER = "abcdefgh ijk.,;\n"
 ALNUM = string.ascii_letters + string.digits
 UPPER = string.ascii_uppercase + string.digits
@@ -82,13 +86,16 @@ def pem_block(lines: list[str]) -> str:
     return "-----BEGIN PRIVATE KEY-----\n" + "\n".join(lines) + "\n-----END PRIVATE KEY-----"
 
 
-SECRETS = st.one_of(
+INLINE = st.one_of(
     st.text(ALNUM, min_size=36, max_size=36).map(
         lambda body: ("secret_github_classic", "ghp_" + body)
     ),
     st.text(UPPER, min_size=16, max_size=16).map(
         lambda body: ("secret_aws_access_key_id", "AKIA" + body)
     ),
+)
+SECRETS = st.one_of(
+    INLINE,
     st.lists(st.text(ALNUM, min_size=1, max_size=64), min_size=1, max_size=8).map(
         lambda lines: ("secret_private_key", pem_block(lines))
     ),
@@ -106,6 +113,23 @@ def filler(size: int, invisible: list[tuple[int, str]]) -> str:
 INSERTS = st.lists(
     st.tuples(st.integers(0, 10_000), st.sampled_from(INVISIBLES)), min_size=0, max_size=4
 )
+AROUND = st.lists(
+    st.tuples(st.integers(0, 10_000), st.sampled_from(INVISIBLES + FOLDING)),
+    min_size=0,
+    max_size=6,
+)
+PEM_DISGUISE = st.tuples(st.booleans(), st.sampled_from(["", *INVISIBLES]))
+
+
+def disguise_pem(block: str, fullwidth: bool, invisible: str) -> str:
+    """Fullwidth hyphens (which fold to "-") and an invisible character inside the header's
+    and footer's labels: the block is then a key only in the normalised view."""
+    if fullwidth:
+        block = block.replace("-----", "\uff0d" * 5)
+    if invisible:
+        block = block.replace("BEGIN PRIVATE", "BEGIN PRI" + invisible + "VATE", 1)
+        block = block.replace("END PRIVATE", "END PRIV" + invisible + "ATE", 1)
+    return block
 
 
 def check_spans(text: str, decision: Decision) -> None:
@@ -124,25 +148,17 @@ def check_spans(text: str, decision: Decision) -> None:
     left=st.integers(0, 3 * CHUNK),
     right=st.integers(0, CHUNK),
     inside=INSERTS,
-    around=INSERTS,
-    glued=st.sampled_from(["", "left", "right", "both"]),
+    around=AROUND,
+    pem=PEM_DISGUISE,
 )
 def test_a_secret_at_any_offset_is_found_once_and_never_leaks(
-    secret, left, right, inside, around, glued
+    secret, left, right, inside, around, pem
 ):
     code, value = secret
-    inline = code != "secret_private_key"
-    disguised = disguise(value, inside) if inline else value
-    if glued and inline:
-        # A word character against it: not a token in the whole text, so no window edge
-        # (with no context beyond it) may make one of it.
-        before = "x" if glued in ("left", "both") else " "
-        after = "x " if glued in ("right", "both") else " "
-        text = filler(left, around) + before + disguised + after + filler(right, around)
-        decision = run(text)
-        assert [item for item in decision.findings if item.code == code] == []
-        check_spans(text, decision)
-        return
+    if code == "secret_private_key":
+        disguised = disguise_pem(value, *pem)
+    else:
+        disguised = disguise(value, inside)
     prefix = filler(left, around) + " "
     text = prefix + disguised + " " + filler(right, around)
     decision = run(text)
@@ -152,7 +168,32 @@ def test_a_secret_at_any_offset_is_found_once_and_never_leaks(
         (len(prefix), len(prefix) + len(disguised))
     ]
     assert decision.text is not None
-    assert value not in strip_invisible(decision.text)
+    assert value not in strip_invisible(decision.text) and disguised not in decision.text
+    check_spans(text, decision)
+
+
+@seed(SEED)
+@PROPERTY
+@given(
+    secret=INLINE,
+    left=st.integers(0, 3 * CHUNK),
+    right=st.integers(0, CHUNK),
+    inside=INSERTS,
+    around=AROUND,
+    glued=st.sampled_from(["left", "right", "both"]),
+)
+def test_a_word_character_against_a_token_never_lets_a_window_edge_make_one(
+    secret, left, right, inside, around, glued
+):
+    # Not a token in the whole text, so no window edge (with no context beyond it) may
+    # make one of it.
+    code, value = secret
+    disguised = disguise(value, inside)
+    before = "x" if glued in ("left", "both") else " "
+    after = "x " if glued in ("right", "both") else " "
+    text = filler(left, around) + before + disguised + after + filler(right, around)
+    decision = run(text)
+    assert [item for item in decision.findings if item.code == code] == []
     check_spans(text, decision)
 
 
