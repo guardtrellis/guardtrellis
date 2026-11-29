@@ -10,7 +10,9 @@ name: protected-paths
 
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
+    # `edited` covers a change of base branch: a pull request first opened against another
+    # branch must be judged again by main's rules when it is retargeted.
+    types: [opened, synchronize, reopened, ready_for_review, edited]
 
 permissions:
   contents: read
