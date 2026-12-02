@@ -35,11 +35,9 @@ Where the time goes (median of 30 process starts):
   runners, `guardtrellis hook` becomes a thin client to a per-user helper process that stays
   loaded, started on first use and stopped after idle time. It costs a second moving part and
   a socket to secure, so it is only built if the measurements say so.
-- **Next measurement.** `.github/workflows/latency.yml` measures on Linux, macOS and
-  Windows runners once the repo is on GitHub; WS1.4b turns it into a gate. (Done:
-  `binaries.yml` times the frozen binary of every target on every build and fails over
-  budget. `latency.yml` is superseded; it is left for the integrator to remove once
-  WS1.4a's changes to it have merged.)
+- **Measurement on GitHub runners.** `binaries.yml` times the frozen binary of every
+  target on every build and fails over budget. (It replaced the earlier `latency.yml`.)
+  GitHub's runners have not been measured yet; the first push gives the numbers.
 
 ## Linux, 2 Dec 2026 (WS1.4b)
 

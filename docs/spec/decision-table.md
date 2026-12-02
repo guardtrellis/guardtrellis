@@ -69,7 +69,7 @@ these plainly.
 | Copilot | Prompts are not checked | Config-file hooks' output on `userPromptSubmitted` is dropped |
 | Copilot | A secret in a failed tool's error text reaches the model | `postToolUseFailure` can only add guidance |
 | Copilot | A hook timeout lets the tool call through | Timeouts fail open on every event |
-| Cursor | Shell output is not redacted | Only MCP output can be replaced |
+| Cursor | Shell and other non-MCP tool output is not redacted; the model is told the finding codes (`additional_context`) | Only MCP output can be replaced |
 | Cursor | A secret in a failed tool's error text reaches the model | `postToolUseFailure` cannot change the error |
 | Cursor | A denied file read may still happen | Open bug in Cursor's `beforeReadFile` deny |
 | Cursor | An agent can edit hook config with Cursor's own edit tool | No protocol-1 hook runs before it; `guardtrellis doctor` detects the change |

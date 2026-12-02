@@ -52,7 +52,7 @@ Source: [Copilot hooks reference](https://docs.github.com/en/copilot/reference/h
 | --- | --- | --- | --- | --- |
 | `userPromptSubmitted` | `prompt` | Nothing: config-file command hooks have their output dropped | Proceeds | docs |
 | `preToolUse` | `toolName`, `toolArgs` (camelCase) or `tool_name`, `tool_input` (snake_case variant) | Deny (`permissionDecision: "deny"` with a reason, or exit 2); rewrite with `modifiedArgs`; on the cloud agent `ask` counts as deny | A crash or non-zero exit denies the call; a timeout lets it through | docs |
-| `postToolUse` | `toolResult` with `resultType` and `textResultForLlm` (snake_case: `tool_result`, `result_type`, `text_result_for_llm`) | Replace the result with `modifiedResult` (`resultType`, `textResultForLlm`) | Proceeds | docs |
+| `postToolUse` | `toolResult` with `resultType` and `textResultForLlm` (snake_case: `tool_result`, `result_type`, `text_result_for_llm`) | Replace the result with `modifiedResult` (`resultType: "success"`, `textResultForLlm`); a `modifiedResult` with any other `resultType` replaces nothing (`"failure"` routes it to `postToolUseFailure`). Add `additionalContext`, which the model sees after the tool output | Proceeds | docs |
 
 Config lives in `.github/hooks/*.json` in the repo (`version: 1`, `bash`/`powershell`
 commands, `timeoutSec` default 30), which every collaborator and the cloud agent load; the
@@ -73,7 +73,7 @@ Source: [Cursor hooks](https://cursor.com/docs/agent/hooks).
 | `beforeTabFileRead` | `file_path`, `content` | Deny | As above | docs |
 | `beforeShellExecution` | `command`, `cwd`, `sandbox` | Deny, ask, or allow, with `user_message` and `agent_message` | As above | docs |
 | `beforeMCPExecution` | `tool_name`, `tool_input` (JSON string), `mcp_server_name` | Deny, ask, or allow | As above | docs |
-| `postToolUse` | `tool_name`, `tool_input`, `tool_output` (JSON string) | Replace MCP output with `updated_mcp_tool_output`; nothing for other tools | Proceeds | docs |
+| `postToolUse` | `tool_name`, `tool_input`, `tool_output` (JSON string) | Replace MCP output with `updated_mcp_tool_output`; other tools' output cannot be replaced. For every tool, add `additional_context` for the model | Proceeds | docs |
 | `afterShellExecution` | `command`, `output` | Nothing: no output fields | — | docs |
 | Agent edits with Cursor's own edit tool | Nothing: no protocol-1 event runs before it (the generic `preToolUse` is documented but not captured, and not in `decision-table.json`) | Cannot deny. Self-protection covers `beforeShellExecution` and `beforeMCPExecution` only; `guardtrellis doctor` detects changed or removed GuardTrellis entries | — | docs |
 
@@ -92,7 +92,7 @@ and ask beats allow.
 | Prompt | Block | Block | Not protected | Block |
 | File read | Redact after reading; deny sensitive paths before | Only reads done through shell commands | Redact after the tool runs | Deny with content in hand (pending the bug) |
 | Tool arguments | Deny | Deny (Bash, `apply_patch`, MCP) | Deny | Deny (shell, MCP) |
-| Tool output | Redact, or replace the whole output | Block with a redacted reason | Redact, or replace the whole output | Redact or replace MCP output; shell output not protected |
+| Tool output | Redact, or replace the whole output | Block with a redacted reason | Redact, or replace the whole output | Redact or replace MCP output; other tools' output (shell included) is not protected, and the finding codes go in `additional_context` |
 | Tool error text | Not protected (warn only) | Not hooked | Not protected | Not protected |
 | Hook failure | Blocks with `onFailure` (2.1.295+) | Proceeds | Crash denies, timeout proceeds | Blocks with `failClosed` |
 
