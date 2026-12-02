@@ -307,6 +307,21 @@ def lock_closure(
 
     root_pkg = find(root, None)
     seen: dict[str, Locked] = {}
+    extras_done: dict[str, set[str]] = {}
+
+    def add_deps(node: Locked, deps: Iterable[dict[str, Any]]) -> None:
+        for dep in deps:
+            dep_marker = dep.get("marker")
+            if dep_marker and env is not None:
+                try:
+                    if not evaluate_marker(dep_marker, env):
+                        continue
+                    dep_marker = None
+                except MarkerError:
+                    pass  # keep it, and say why in the SBOM
+            child = visit(find(dep["name"], dep.get("version")), dep_marker, dep.get("extra", []))
+            if child.ref not in node.depends_on:
+                node.depends_on.append(child.ref)
 
     def visit(package: dict[str, Any], marker: str | None, wanted_extras: Iterable[str]) -> Locked:
         key = f"{package['name']}@{package.get('version')}"
@@ -322,25 +337,15 @@ def lock_closure(
                 sdist=package.get("sdist"),
             )
             seen[key] = node
-            deps = list(package.get("dependencies", []))
-            for extra in wanted_extras:
-                deps += package.get("optional-dependencies", {}).get(extra, [])
-            for dep in deps:
-                dep_marker = dep.get("marker")
-                if dep_marker and env is not None:
-                    try:
-                        if not evaluate_marker(dep_marker, env):
-                            continue
-                        dep_marker = None
-                    except MarkerError:
-                        pass  # keep it, and say why in the SBOM
-                child = visit(
-                    find(dep["name"], dep.get("version")), dep_marker, dep.get("extra", [])
-                )
-                if child.ref not in node.depends_on:
-                    node.depends_on.append(child.ref)
+            extras_done[key] = set()
+            add_deps(node, package.get("dependencies", []))
         elif marker is None:
             node.marker = None
+        # Extras are tracked per package: one reached first plainly and later as pkg[x]
+        # still gains x's dependencies.
+        for extra in sorted(set(wanted_extras) - extras_done[key]):
+            extras_done[key].add(extra)
+            add_deps(node, package.get("optional-dependencies", {}).get(extra, []))
         return node
 
     top = visit(root_pkg, None, extras)
@@ -430,12 +435,14 @@ def python_sbom(
     target: str | None = None,
     python: str = "3.12",
     pyinstaller: bool = False,
+    extras: Iterable[str] = (),
 ) -> dict[str, Any]:
-    """SBOM for a binary archive (target given, pyinstaller=True) or the wheel/sdist."""
+    """SBOM for a binary archive (target given, pyinstaller=True) or the wheel/sdist, with
+    the root package's `extras` when the artifact bundles them."""
     gt_targets.check_version(version)
     config = gt_targets.load()
     project = config.section("project")
-    top, nodes = lock_closure(lock, str(project["name"]), target, python)
+    top, nodes = lock_closure(lock, str(project["name"]), target, python, extras)
     artifact_sha = gt_targets.sha256_file(artifact)
     main_ref = f"{project['name']}@{version}"
     main: dict[str, Any] = {
@@ -566,6 +573,12 @@ def main(argv: list[str] | None = None) -> int:
         if kind in ("binary", "python"):
             p.add_argument("--lock", type=Path, required=True)
             p.add_argument("--python", default="3.12", help="CPython version of the build")
+            p.add_argument(
+                "--extra",
+                action="append",
+                default=[],
+                help="an extra of the root package to include",
+            )
         if kind in ("binary", "vsix"):
             p.add_argument("--target", required=True)
         if kind == "vsix":
@@ -583,9 +596,12 @@ def main(argv: list[str] | None = None) -> int:
                 target=args.target,
                 python=args.python,
                 pyinstaller=True,
+                extras=args.extra,
             )
         elif args.kind == "python":
-            doc = python_sbom(args.lock, args.artifact, args.version, python=args.python)
+            doc = python_sbom(
+                args.lock, args.artifact, args.version, python=args.python, extras=args.extra
+            )
         else:
             npm = json.loads(args.npm_sbom.read_text(encoding="utf-8"))
             embedded = (
