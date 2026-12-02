@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Fail a pull request that changes a protected path without a code owner's approval.
 
-Every rule in .github/CODEOWNERS marks a protected path. A pull request that touches
+Every rule in .github/CODEOWNERS except the catch-all `*` marks a protected path. The
+catch-all names the default owners, who are asked to review; it protects nothing on its own.
+A pull request that touches
 one passes only when, for each protected file, one of that rule's owners has an
 APPROVED review on the pull request's current head commit. Approvals on older commits
 do not count, so a change pushed after approval needs a fresh one.
 
-All coding agents share one GitHub identity, so GitHub cannot tell an author agent from
+All coding agents act as one GitHub identity, so GitHub cannot tell an author agent from
 a reviewer agent. Protected paths therefore require a human code owner.
 
 Usage (in CI, .github/workflows/protected-paths.yml):
@@ -81,11 +83,16 @@ def parse_codeowners(text: str) -> list[Rule]:
     return rules
 
 
+# Default ownership: requests review, protects nothing. Keep it as the first rule, so every
+# protected path after it wins in GitHub's last-match order too.
+CATCH_ALL = "*"
+
+
 def owning_rule(rules: list[Rule], path: str) -> Rule | None:
-    # As in GitHub's CODEOWNERS, the last matching rule wins.
+    # As in GitHub's CODEOWNERS, the last matching rule wins; the catch-all never protects.
     match = None
     for rule in rules:
-        if rule.matches(path):
+        if rule.pattern != CATCH_ALL and rule.matches(path):
             match = rule
     return match
 
