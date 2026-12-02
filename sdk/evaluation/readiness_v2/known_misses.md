@@ -47,6 +47,23 @@ UTF-16LE, PEM keys in Kubernetes secrets).
 - Opt-in credential assignments skip values that read as code (`(`, `[`, `{`, `<`, `${`,
   paths, URLs) or as a whole-value placeholder (`${VAR}`, `<your-key>`, `changeme`). A real
   value written with such decoration around it (`password=<value>()`) is skipped too.
+- Opt-in credential assignments report a passphrase such as
+  `correct-horse-battery-staple`, but skip a real one in these shapes:
+  - a word in it is placeholder or credential vocabulary (`purple-key-monkey-river`,
+    `local-river-stone-lamp`): such phrases are almost always test values;
+  - two or three plain words, lower case or capitalised (`purple-monkey-dishwasher`); four
+    or more words, or a word in mixed case (`AbcDef-GhiJkl-MnoPqr`), are reported;
+  - words joined by `.` (`correct.horse.battery.staple`, read as a dotted path), upper-case
+    words joined by `_` (`CORRECT_HORSE_BATTERY_STAPLE`, a constant name) and camelCase
+    (`correctHorseBatteryStaple`, a variable name);
+  - lower-case words joined by `_` and not quoted (`DB_PASSWORD=correct_horse_battery_staple`,
+    a variable in code); quoted, they are reported;
+  - not quoted and followed by more words on the line (`password: correct-horse-battery-staple
+    for now`), read as prose.
+- A placeholder word at either end of a value is set aside and the rest must read as a
+  secret on its own, so a short real value behind one is skipped when what is left has
+  under 8 characters or low entropy (`the` or `test` followed by 8 characters with a
+  repeat).
 
 - A secret split across two scans (two chunks, two tool calls) is seen by neither unless
   the engine overlaps chunks by `guardtrellis.detectors.MAX_MATCH_CHARS`.

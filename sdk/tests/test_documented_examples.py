@@ -302,6 +302,9 @@ def test_a_real_value_inside_placeholder_words_is_still_found(template):
         'secret = "correct_horse_battery_staple"',
         "password: correct-horse-battery-staple",
         'api_key = "AbcDef-GhiJkl-MnoPqr"',
+        'password = "Correct-Horse-Battery-Staple"',
+        'password = "CORRECT-HORSE-BATTERY-STAPLE"',
+        'password = "Tr0ub4dor-horse"',
         "Authorization: Bearer AbcDefGhiJ-KlmNopQrsT-UvwXyzAbc",
     ],
 )
@@ -330,6 +333,13 @@ def test_real_passwords_and_passphrases_are_reported(text):
         "password = POSTGRES_PASSWORD_2",
         "secret = clientSecretValue",
         "password = get_password(user)",
+        # Two or three plain words are a test value or prose, not a passphrase; an
+        # unquoted phrase with more words after it is prose (all seen on the corpus).
+        '"api_key": "should-not-propagate",',
+        'headers = {"Authorization": "Bearer intentional-override"}',
+        'secret = "new_value"',
+        "    api_key: Explicitly-provided API key, or None if not set by the caller.",
+        "password: generated-by-the-server and stored in the vault",
         # Unquoted snake_case is a variable name in code (seen on the pinned corpus).
         "    api_key=async_provider,",
         "mod.verify_password = cached_func",

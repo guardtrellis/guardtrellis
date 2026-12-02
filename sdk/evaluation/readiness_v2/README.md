@@ -41,7 +41,7 @@ Opt-in coverage is reported next to them under its own keys.
 | `real_file_non_blocking_per_100k_lines` | no, held under ceilings | As above | Default detectors; every finding agent-default does not block (`secret_weak`, `pii`, `invisible`, `coverage_partial`, `sensitive_path`: they warn or redact) |
 | `real_file_all_families_non_blocking_per_100k_lines` | no, held under ceilings | As above | The same classes with every opt-in secret family and every PII format on |
 | `real_file_controls_off_per_100k_lines` | no | As above | Default detectors with the false-positive controls off (documented examples, private-key markers, Twilio and card context; JWTs and Google keys counted as blocking) |
-| `scan_ms_per_100k` | no | `corpus.cost_text()`, 100k characters that reach the normalised view | Every secret family, every PII format, invisible characters, through a plain `Guard`; best of 11, measured before the corpus scan (the 60 ms budget is WS1.4b's, #8). `details.scan_cost.ms_per_100k_with_shared_views` is the same scan inside `shared_views()`, and `ratio_to_normalize_false` the ratio the SDK suite bounds at 3.5 |
+| `scan_ms_per_100k` | no | `corpus.cost_text()`, 100k characters that reach the normalised view | Every secret family, every PII format, invisible characters, through a plain `Guard`; best of 15, measured before the corpus scan (the 60 ms budget is WS1.4b's, #8). `details.scan_cost.ms_per_100k_with_shared_views` is the same scan inside `shared_views()`; `view_to_raw` and `full_to_reference` are the ratios the SDK suite bounds (0.55 and 1.5), timed in turns |
 
 Every credential-shaped value is generated at run time from a fixed seed; no file here
 holds one, and invisible or escape characters are built with `chr()`.
@@ -90,10 +90,10 @@ regression in a weak detector shows up even though it never blocks:
 | Configuration | Non-blocking per 100k lines | Findings | By class |
 | --- | --- | --- | --- |
 | Default detectors | 48.07 | 1,550 | `pii` 1,352 (1,314 email addresses), `invisible` 172, `secret_weak` 26 (JWTs) |
-| Every opt-in on | 53.46 | 1,724 | `pii` 1,409, `invisible` 172, `secret_weak` 143 (103 credential assignments, 14 bearer tokens, 26 JWTs) |
+| Every opt-in on | 53.18 | 1,715 | `pii` 1,409, `invisible` 172, `secret_weak` 134 (98 credential assignments, 10 bearer tokens, 26 JWTs) |
 
-`ceilings_v2.json` holds each count plus 5%, rounded up: 1,628 and 1,811 findings, and
-`secret_weak` 28 and 151. A run over any ceiling fails (exit 1), and
+`ceilings_v2.json` holds each count plus 5%, rounded up: 1,628 and 1,801 findings, and
+`secret_weak` 28 and 141. A run over any ceiling fails (exit 1), and
 `tests/test_readiness_v2.py` checks the same ceilings when the corpus is in
 `GT_READINESS_CACHE` (or with `GT_READINESS_FETCH=1`). Lower a ceiling when a fix lowers
 its count; raise one only with the reason in the commit. Before the placeholder fix in the
@@ -103,6 +103,9 @@ placeholders such as `test-api-key` and `password123`. Reporting passphrases (a 
 phrase with no placeholder or credential word in it, such as
 `correct-horse-battery-staple`) added 10, all false positives on inspection: test values
 such as `should-not-propagate` and `Bearer intentional-override`, and one docstring word.
+Requiring four words, or a word in mixed case, and reading an unquoted phrase followed
+by more words as prose, removed 9 of them again; `certificate-subject-never-visible`
+remains. The limits this leaves are in [known_misses.md](known_misses.md).
 
 ## CI hook-up (for the integrator)
 
