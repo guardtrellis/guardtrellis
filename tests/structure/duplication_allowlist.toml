@@ -1,10 +1,14 @@
 # Reviewed exceptions to scripts/check_duplication.py ("no detection logic outside sdk/").
 #
-# Only test fixtures (and, if unavoidable, documentation) belong here: files under arms/
-# or examples/ that must carry an SDK secret-format signature or a detector-shaped regex,
-# for example the fake tokens an arm's tests send to the SDK binary. Each entry names one
-# exact file, the checks it may fail ("signature", "detector_regex") and why. The
-# "python" check cannot be allowlisted: arms hold no Python outside their tests.
+# Each [[allow]] entry names one exact file, the checks it may fail, a reason, and
+# optionally `max`, the most findings it may hold:
+#   - "signature", "detector_regex": test fixtures only (a path under tests/, test/,
+#     __tests__/ or fixtures/), for example the fake tokens an arm's tests send to the SDK
+#     binary to see them blocked;
+#   - "python": a named file in an arm (arms otherwise hold no Python, tests included);
+#   - "finding_code": only a generated file ("@generated" in its first lines), such as an
+#     arm's generated protocol types. Hand-written tests and conformance fixtures cannot
+#     carry real SDK finding codes: use invented codes, or generate the fixtures.
 #
 # The guard fails on an entry whose file is gone or that no longer needs it, so this list
 # only shrinks truthfully. Protected path (/tests/): a change needs a code owner's approval.
@@ -15,3 +19,4 @@
 #   path = "arms/vscode/test/fixtures/tokens.ts"
 #   checks = ["signature"]
 #   reason = "Fake tokens the arm's tests send through the SDK binary to see them blocked"
+#   max = 4
