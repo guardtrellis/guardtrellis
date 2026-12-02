@@ -160,7 +160,11 @@ def test_doctor_is_read_only_and_exits_1_on_a_warning(env, tmp_path):
     proc = gt("doctor", "--host", "codex", "--json")
     assert proc.returncode == 1
     body = json.loads(proc.stdout)
-    assert body["ok"] is False and body["binary"] is None
+    assert body["ok"] is False
+    # WS1.5's delivery module reports the running binary; nothing was attested here.
+    binary = body["binary"]
+    assert binary["version"] and binary["frozen"] is False
+    assert binary["attestation"]["state"] != "verified"
     warned = [c for c in body["checks"] if not c["ok"] and not c["info"]]
     assert warned and all(c["fix"] for c in warned)
     assert gt("doctor", "--host", "notepad").returncode == 2

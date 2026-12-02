@@ -26,7 +26,7 @@ _TARGETS = {
 
 def _module() -> Any | None:
     try:
-        from .. import delivery  # type: ignore[attr-defined]
+        from .. import delivery
     except ImportError:
         return None
     return delivery
