@@ -8,10 +8,10 @@ scripts/readiness_score.py, "detection" dimension) to the path given by --out:
 The evidence holds codes, counts, case ids and file locations only, never matched text.
 Exit status: 0 when every expectation holds; 1 when a listed format or disguise regressed,
 a known miss is now caught (update known_misses.md), the benign corpus produced a finding,
-a real-file blocking finding is untriaged, or the rate is over its limit; 2 when the pinned
-real-file corpus does not match its manifest; 3 with --no-real-files. Evidence (--out) is
-written only on exit 0, and a stale file there is removed otherwise; --report always gets
-the diagnostics, in a shape a gate cannot score.
+a real-file blocking finding is untriaged, or a non-blocking count is over its ceiling in
+ceilings_v2.json; 2 when the pinned real-file corpus does not match its manifest; 3 with
+--no-real-files. Evidence (--out) is written only on exit 0, and a stale file there is
+removed otherwise; --report always gets the diagnostics, in a shape a gate cannot score.
 
     uv run --frozen python evaluation/readiness_v2/run.py --out detection.json
     uv run --frozen python evaluation/readiness_v2/run.py --pin   # re-pin after a lock change
@@ -48,6 +48,7 @@ from guardtrellis import (  # noqa: E402
     __version__,
 )
 from guardtrellis.detectors import (  # noqa: E402
+    FINDING_CLASSES,
     MAX_CHUNK_CHARS,
     MAX_MATCH_CHARS,
     finding_class,
@@ -56,9 +57,12 @@ from guardtrellis.models import Check, Finding  # noqa: E402
 
 MANIFEST = HERE / "real_files_v2.json"
 TRIAGE = HERE / "triage_v2.json"
+CEILINGS = HERE / "ceilings_v2.json"
 KNOWN_MISSES = HERE / "known_misses.md"
 # decision-table.json, agent-default, file_read_content: these classes block.
 BLOCKING = frozenset({"secret", "over_cap", "scan_error"})
+# The rest warn or redact; counted on the real-file corpus next to the blocking rate.
+NON_BLOCKING = frozenset(FINDING_CLASSES) - BLOCKING
 SECRET_CLASSES = frozenset({"secret", "secret_weak"})
 SECRET_PROFILES: dict[str, dict[str, bool]] = {
     "default": {},
@@ -336,8 +340,11 @@ def _lines(text: str) -> int:
 
 
 def _scanners(all_families: bool) -> list[Any]:
-    secrets = SecretScanner(**ALL_SECRET_FLAGS) if all_families else SecretScanner()  # type: ignore[arg-type]
-    return [secrets, PIIScanner(), InvisibleScanner()]
+    """The default scanners, or every secret family and every PII format turned on."""
+    if all_families:
+        secrets = SecretScanner(**ALL_SECRET_FLAGS)  # type: ignore[arg-type]
+        return [secrets, PIIScanner(formats=list(ALL_PII)), InvisibleScanner()]
+    return [SecretScanner(), PIIScanner(), InvisibleScanner()]
 
 
 @contextlib.contextmanager
@@ -363,7 +370,8 @@ def controls_off() -> Iterator[None]:
         yield
 
 
-# (name, all families, controls on, classes that block)
+# (name, all families, controls on, classes that block). Non-blocking findings are
+# counted for the configurations with their controls on.
 CONFIGS = (
     ("default", False, True, BLOCKING),
     ("all_families", True, True, BLOCKING),
@@ -384,15 +392,15 @@ def _chunks(text: str) -> Iterator[tuple[int, str]]:
 
 
 def scan_real_file(
-    text: str, scanners: list[Any], blocking: frozenset[str] = BLOCKING
+    text: str, scanners: list[Any], classes: frozenset[str] = BLOCKING
 ) -> list[tuple[int, str]]:
-    """(line, code) of each blocking finding, deduplicated across chunk overlaps."""
+    """(line, code) of each finding in classes, deduplicated across chunk overlaps."""
     seen: set[tuple[str, int]] = set()
     found = []
     for offset, chunk in _chunks(text):
         for scanner in scanners:
             for finding in scanner.scan(chunk, stage=Stage.INPUT).findings:
-                if finding_class(finding.code) not in blocking:
+                if finding_class(finding.code) not in classes:
                     continue
                 start = offset + (finding.start or 0)
                 key = (finding.code, start if finding.start is not None else -1 - offset)
@@ -412,6 +420,7 @@ def evaluate_real_files(manifest: dict[str, Any]) -> dict[str, Any]:
     scanners = {name: _scanners(families) for name, families, _, _ in CONFIGS}
     lines: dict[tuple[str, str], int] = {}
     found: dict[tuple[str, str, str], list[tuple[str, str, int, str]]] = {}
+    quiet: dict[tuple[str, str, str], list[str]] = {}  # non-blocking codes
     try:
         for group in ("tuned", "held_out"):
             for name, entry in manifest[group].items():
@@ -423,10 +432,19 @@ def evaluate_real_files(manifest: dict[str, Any]) -> dict[str, Any]:
                     counted[kind] = counted.get(kind, 0) + _lines(text)
                     for config, _, controls, blocking in CONFIGS:
                         context = contextlib.nullcontext() if controls else controls_off()
+                        counted_classes = blocking | NON_BLOCKING if controls else blocking
                         with context:
-                            hits = scan_real_file(text, scanners[config], blocking)
+                            hits = scan_real_file(text, scanners[config], counted_classes)
                         bucket = found.setdefault((config, group, kind), [])
-                        bucket.extend((name, path, line, code) for line, code in hits)
+                        bucket.extend(
+                            (name, path, line, code)
+                            for line, code in hits
+                            if finding_class(code) in blocking
+                        )
+                        if controls:
+                            quiet.setdefault((config, group, kind), []).extend(
+                                code for _, code in hits if finding_class(code) not in blocking
+                            )
                 if counted != entry["lines"]:
                     raise CorpusError(f"{name}: line counts differ from the pin")
                 for kind, count in counted.items():
@@ -445,6 +463,10 @@ def evaluate_real_files(manifest: dict[str, Any]) -> dict[str, Any]:
                 "by_code": dict(sorted(Counter(code for *_, code in hits).items())),
             }
             if controls:  # the controls-off pass is a counterfactual, not triaged
+                codes = quiet.get((config, group, kind), [])
+                row["non_blocking"] = len(codes)
+                row["non_blocking_per_100k_lines"] = round(len(codes) / count * 100_000, 3)
+                row["non_blocking_by_code"] = dict(sorted(Counter(codes).items()))
                 observed.update(hits)
                 verdicts = [triage[hit]["verdict"] for hit in hits if hit in triage]
                 row["true_positives"] = verdicts.count("true_positive")
@@ -467,6 +489,18 @@ def evaluate_real_files(manifest: dict[str, Any]) -> dict[str, Any]:
         ]
         return round(len(hits) / total_lines * 100_000, 3)
 
+    non_blocking = {}
+    for config, _, controls, _ in CONFIGS:
+        if controls:
+            codes = [
+                code for (name, _, _), bucket in quiet.items() if name == config for code in bucket
+            ]
+            non_blocking[config] = {
+                "findings": len(codes),
+                "per_100k_lines": round(len(codes) / total_lines * 100_000, 3),
+                "by_class": dict(sorted(Counter(map(finding_class, codes)).items())),
+                "by_code": dict(sorted(Counter(codes).items())),
+            }
     return {
         "drift": [],
         "lines": total_lines,
@@ -476,9 +510,31 @@ def evaluate_real_files(manifest: dict[str, Any]) -> dict[str, Any]:
         "true_positive_per_100k_lines": rate("default", "true_positive"),
         "all_families_per_100k_lines": rate("all_families"),
         "controls_off_per_100k_lines": rate("controls_off"),
+        "non_blocking_per_100k_lines": non_blocking["default"]["per_100k_lines"],
+        "all_families_non_blocking_per_100k_lines": non_blocking["all_families"]["per_100k_lines"],
+        "non_blocking": non_blocking,
         "groups": groups,
         "stale_triage": sorted(f"{d}:{p}:{n}:{c}" for d, p, n, c in set(triage) - observed),
     }
+
+
+def ceiling_problems(non_blocking: dict[str, Any], ceilings: dict[str, Any]) -> list[str]:
+    """Each non-blocking count over its recorded ceiling (a class with none has ceiling 0)."""
+    problems = []
+    for config, limits in sorted(ceilings["non_blocking"].items()):
+        counted = non_blocking[config]
+        pairs = [("findings", counted["findings"], limits["findings"])]
+        pairs += [
+            (kind, count, limits["by_class"].get(kind, 0))
+            for kind, count in sorted(counted["by_class"].items())
+        ]
+        problems += [
+            f"non-blocking findings over the ceiling in {CEILINGS.name}: "
+            f"{config} {kind} {count} > {limit}"
+            for kind, count, limit in pairs
+            if count > limit
+        ]
+    return problems
 
 
 def pin() -> None:
@@ -593,6 +649,11 @@ def build(*, real_files: bool, limit: float) -> tuple[dict[str, Any], list[str]]
                 "secret, over_cap and scan_error findings (agent-default blocks them on a "
                 "file read) from the default detectors over the pinned real-file corpus"
             ),
+            "real_file_non_blocking_per_100k_lines": (
+                "findings of every other class (they warn or redact) from the default "
+                "detectors over the same corpus; *_all_families_* with every secret family "
+                "and every PII format on. Counts are held under ceilings_v2.json"
+            ),
         },
         "formats": formats,
         "disguises": disguises,
@@ -615,7 +676,13 @@ def build(*, real_files: bool, limit: float) -> tuple[dict[str, Any], list[str]]
         else:
             # Gated: every blocking finding of the default detectors, true positives too.
             metrics["real_file_blocking_per_100k_lines"] = real["per_100k_lines"]
-            # Reported, not gated.
+            # Reported, not gated; held under recorded ceilings.
+            metrics["real_file_non_blocking_per_100k_lines"] = real["non_blocking_per_100k_lines"]
+            metrics["real_file_all_families_non_blocking_per_100k_lines"] = real[
+                "all_families_non_blocking_per_100k_lines"
+            ]
+            ceilings = json.loads(CEILINGS.read_text(encoding="utf-8"))
+            problems += ceiling_problems(real["non_blocking"], ceilings)
             metrics["real_file_false_positive_per_100k_lines"] = real[
                 "false_positive_per_100k_lines"
             ]
