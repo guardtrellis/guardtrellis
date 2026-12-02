@@ -627,10 +627,13 @@ def test_project_roots_stop_at_home_and_filesystem_boundaries(tmp_path, monkeypa
     monkeypatch.setattr(_locations, "_home", lambda system=None: None)
     assert find_project_root(home / "work") == tmp_path.resolve()
     real_stat = os.stat
+    # Resolved before os.stat is patched: on Python 3.12 Path.resolve() calls os.stat, so
+    # resolving inside the stub recursed until pytest's traceback filled the memory.
+    boundary = tmp_path.resolve()
 
     def other_device(path, *args, **kwargs):
         info = real_stat(path, *args, **kwargs)
-        if Path(path) == tmp_path.resolve():
+        if Path(path) == boundary:
             values = list(info)
             values[2] = info.st_dev + 1  # st_dev
             return os.stat_result(values)
