@@ -202,9 +202,13 @@ def test_copilot_output_warnings_never_resend_the_original_text():
         )
 
     ctx = _base.Context("copilot", "postToolUse", "audit", warn, str)
-    response, verdict = copilot.handle(ctx, base("copilot/postToolUse.json"))
-    # Review 1 (N9): nothing is shown, so the audit records what happened: log.
-    assert verdict.action == "log" and response == {}
+    event = base("copilot/postToolUse.json")
+    response, verdict = copilot.handle(ctx, event)
+    # Copilot appends additionalContext after the tool output (GitHub's CLI hooks reference,
+    # "postToolUse"), so the warning is delivered, naming codes only (e2e E3).
+    assert verdict.action == "warn" and list(response) == ["additionalContext"]
+    assert response["additionalContext"].startswith("GuardTrellis warning:")
+    assert event["toolResult"]["textResultForLlm"] not in response["additionalContext"]
 
 
 # --- Cursor -----------------------------------------------------------------------------
@@ -234,12 +238,14 @@ def test_cursor_decides_every_output_as_mcp_output_but_not_shell_output(run_hook
     token = secret()
     mcp = base("cursor/postToolUse__mcp.json", tool_output=json.dumps({"content": token, "n": 1}))
     out = clean(run_hook("cursor", mcp), token)
-    assert out == {"updated_mcp_tool_output": {"content": "[SECRET]", "n": 1}}
+    assert out["updated_mcp_tool_output"] == {"content": "[SECRET]", "n": 1}
+    assert "secret_github_classic" in out["additional_context"]  # e2e E3
     # Review 1 (S3): MCP-ness is not documented, so a built-in tool's output is redacted
     # too; Cursor ignores the replacement for its own tools.
     shell = base("cursor/postToolUse.json", tool_output=json.dumps({"stdout": token}))
     out = clean(run_hook("cursor", shell), token)
-    assert out == {"updated_mcp_tool_output": {"stdout": "[SECRET]"}}
+    assert out["updated_mcp_tool_output"] == {"stdout": "[SECRET]"}
+    assert "secret_github_classic" in out["additional_context"]  # e2e E3
     after = base("cursor/afterShellExecution.json", output=f"{token}\n")
     assert clean(run_hook("cursor", after), token) == {}
 
@@ -248,7 +254,8 @@ def test_cursor_mcp_output_that_is_not_json_is_redacted_as_text(run_hook):
     token = secret()
     mcp = base("cursor/postToolUse__mcp.json", tool_output=f"plain {token}")
     out = clean(run_hook("cursor", mcp), token)
-    assert out == {"updated_mcp_tool_output": "plain [SECRET]"}
+    assert out["updated_mcp_tool_output"] == "plain [SECRET]"
+    assert "secret_github_classic" in out["additional_context"]  # e2e E3
 
 
 @pytest.mark.parametrize("tool", ["mcp__fs__read", "MCP:read", "read_file"])
@@ -256,4 +263,69 @@ def test_cursor_output_is_mcp_output_whatever_the_tool_name(run_hook, tool):
     token = secret()
     event = base("cursor/postToolUse__mcp.json", tool_name=tool, tool_output=json.dumps([token]))
     out = clean(run_hook("cursor", event), token)
-    assert out == {"updated_mcp_tool_output": ["[SECRET]"]}
+    assert out["updated_mcp_tool_output"] == ["[SECRET]"]
+    assert "secret_github_classic" in out["additional_context"]  # e2e E3
+
+
+@pytest.mark.parametrize("tool", ["Shell", "MCP:read_file"])
+@pytest.mark.parametrize("policy", ["agent-default", "audit"])
+def test_cursor_tool_output_findings_always_reach_the_agent(run_hook, tool, policy):
+    # e2e E3: for Cursor's own tools updated_mcp_tool_output is ignored, so every output
+    # answer with a finding also carries additional_context (codes only, never the text).
+    token = secret()
+    event = base(
+        "cursor/postToolUse.json",
+        tool_name=tool,
+        tool_output=json.dumps({"stdout": f"TOKEN={token}"}),
+    )
+    out = clean(run_hook("cursor", event, "--policy", policy), token)
+    assert "secret_github_classic" in out["additional_context"]
+    if policy == "agent-default":
+        assert out["updated_mcp_tool_output"] == {"stdout": "TOKEN=[SECRET]"}
+    else:
+        assert "updated_mcp_tool_output" not in out
+
+
+# --- Patches: added lines are read without their "+" (e2e E5) ---------------------------
+
+
+def _wrapped_b64(text: str, width: int) -> str:
+    import base64
+
+    encoded = base64.b64encode(text.encode()).decode()
+    return "\n".join(encoded[i : i + width] for i in range(0, len(encoded), width))
+
+
+@pytest.mark.parametrize("width", [64, 76])
+def test_codex_apply_patch_with_a_wrapped_base64_secret_is_denied(run_hook, width):
+    # Each added line starts with "+", a base64 character too, so the encoded pass read
+    # every line one character off and the token inside went unseen.
+    token = secret()
+    body = _wrapped_b64(f"config:\n  github: {token}\n" + "padding line for wrapping\n" * 6, width)
+    added = "\n".join("+" + line for line in body.split("\n"))
+    patch = f"*** Begin Patch\n*** Add File: notes.txt\n{added}\n*** End Patch\n"
+    event = base("codex/PreToolUse.json", tool_name="apply_patch", tool_input={"command": patch})
+    out = clean(run_hook("codex", event), token)
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert (
+        "secret_encoded_github_classic (1)" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    )
+
+
+def test_a_plain_secret_on_an_added_line_is_counted_once(run_hook):
+    token = secret()
+    patch = f"*** Begin Patch\n*** Add File: a.env\n+TOKEN={token}\n*** End Patch\n"
+    event = base("codex/PreToolUse.json", tool_name="apply_patch", tool_input={"command": patch})
+    out = clean(run_hook("codex", event), token)
+    assert "secret_github_classic (1)" in out["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+def test_a_unified_diff_in_a_prompt_is_read_without_its_markers(run_hook):
+    token = secret()
+    body = _wrapped_b64(f"github: {token}\n" + "more padding for the wrap\n" * 5, 64)
+    diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +1,9 @@\n" + "\n".join(
+        "+" + line for line in body.split("\n")
+    )
+    event = base("claude-code/UserPromptSubmit.json", prompt=f"apply this:\n{diff}\n")
+    out = clean(run_hook("claude-code", event), token)
+    assert out["decision"] == "block"

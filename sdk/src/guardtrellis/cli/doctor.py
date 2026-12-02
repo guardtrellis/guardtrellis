@@ -19,7 +19,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
@@ -36,9 +35,44 @@ _EXECUTABLES = {"claude-code": "claude", "codex": "codex", "copilot": "copilot",
 _USAGE = "usage: guardtrellis doctor [--host HOST] [--json] [--verify-attestation]\n"
 
 
+def _absolute(path: str) -> bool:
+    if sys.platform == "win32":
+        # Not "\\foo" or "C:foo": those are relative to the current drive or directory.
+        return bool(re.match(r"^([A-Za-z]:[\\/]|\\\\)", path))
+    return path.startswith("/")
+
+
+def _same_place(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+def clean_path() -> list[str]:
+    """PATH without empty, "." or other relative entries, or the current directory itself:
+    a repository (the usual current directory) must not choose what doctor runs."""
+    separator = ";" if sys.platform == "win32" else os.pathsep
+    here = os.getcwd()
+    raw = os.environ.get("PATH", "")
+    return [d for d in raw.split(separator) if d and _absolute(d) and not _same_place(d, here)]
+
+
+def find_executable(name: str) -> str | None:
+    """The absolute path of host CLI ``name`` on the cleaned PATH (as WS1.5's delivery
+    finds its tools). ``shutil.which`` is not used: it searches relative entries, and on
+    Windows the current directory first, so a repository holding claude.cmd would be run.
+    On Windows ``name.exe``, then ``name.cmd`` (npm's shims), from absolute entries only."""
+    names = [f"{name}.exe", f"{name}.cmd"] if sys.platform == "win32" else [name]
+    for directory in clean_path():
+        for filename in names:
+            candidate = os.path.join(directory, filename)
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+    return None
+
+
 def run_version(argv: Sequence[str]) -> str | None:
-    """The first line ``argv`` prints, or None when it cannot run."""
-    found = shutil.which(argv[0])
+    """The first line ``argv`` prints, or None when it cannot run. The program is looked up
+    on the cleaned PATH only (``find_executable``)."""
+    found = find_executable(argv[0])
     if found is None:
         return None
     try:

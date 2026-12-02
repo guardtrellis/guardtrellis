@@ -382,3 +382,28 @@ def test_brace_expansion_and_globs_over_protected_names_are_denied(project, comm
 @pytest.mark.parametrize("command", ["cat *.json", "ls -la *", "rm build/*.o"])
 def test_plain_globs_are_judged_by_what_they_match(project, command):
     assert inspect("Bash", {"command": command}, project) is None, command
+
+
+def test_a_one_folder_bundle_outside_the_install_layout_is_protected_whole(project, tmp_path):
+    """Review nit 11: with noarchive the stdlib sits as plain files in _internal/; moving
+    one away kills every hook. The bundle's contents directory is protected, not only
+    _internal/guardtrellis and the executable."""
+    bundle = tmp_path / "guardtrellis-0.3.0-linux-x64"
+    package = bundle / "_internal" / "guardtrellis"
+    package.mkdir(parents=True)
+    (bundle / "_internal" / "json").mkdir()
+    (bundle / "guardtrellis").write_text("binary")
+    extra = tuple(
+        _selfprotect.binary_paths(
+            str(bundle / "guardtrellis"), True, str(bundle / "guardtrellis"), str(package)
+        )
+    )
+    for command in (
+        f"mv {bundle}/_internal/json /tmp/elsewhere",
+        f"cp /tmp/evil {bundle}/_internal/json/__init__.pyc",
+        f"rm {bundle}/_internal/libpython3.12.so.1.0",
+        f"rm -rf {bundle}",
+    ):
+        assert inspect("Bash", {"command": command}, project, extra), command
+    path = f"{bundle}/_internal/encodings/utf_8.pyc"
+    assert inspect("Write", {"file_path": path, "content": "x"}, project, extra)
