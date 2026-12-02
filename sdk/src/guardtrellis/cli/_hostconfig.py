@@ -1,0 +1,363 @@
+"""Where each host reads hook config, per scope, and the entries GuardTrellis owns there.
+
+One route per host:
+
+- **Claude Code**: ``settings.json`` (``~/.claude``, the project's ``.claude``, or the
+  managed-settings file); one matcher group per event, each handler with ``timeout`` 30 and
+  ``onFailure: "block"`` (Claude Code 2.1.295+) on the events that can block.
+- **Codex**: ``hooks.json`` (``~/.codex``, the project's ``.codex``, or ``/etc/codex``).
+  The command never changes between upgrades of a binary at the same path, because Codex
+  trusts hooks by their hash.
+- **Copilot**: a file of its own, ``guardtrellis.json``, in ``~/.copilot/hooks`` or the
+  project's ``.github/hooks``, with ``bash`` and ``powershell`` commands, ``--event`` and an
+  explicit ``timeoutSec``. No managed location is documented, so ``managed`` is refused.
+- **Cursor**: ``hooks.json`` (``~/.cursor``, the project's ``.cursor``, or the enterprise
+  location), each entry with ``failClosed: true``; for a project, sensitive files are also
+  listed in ``.cursorignore``, because Cursor's file-read deny is not reliably enforced.
+
+An entry is GuardTrellis's when its command runs ``guardtrellis`` (by file name, or
+``-m guardtrellis``) with ``hook <host>``. Nothing else is ever changed.
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+import subprocess
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+HOSTS = ("claude-code", "codex", "copilot", "cursor")
+SCOPES = ("user", "project", "managed")
+TIMEOUT_SECONDS = 30  # Above the hook's own 20 s deadline (cli/hook.py).
+MIN_VERSIONS = {"claude-code": (2, 1, 295)}  # onFailure: "block"
+
+EVENTS = {
+    "claude-code": ("UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure"),
+    "codex": ("UserPromptSubmit", "PreToolUse", "PostToolUse"),
+    "copilot": ("userPromptSubmitted", "preToolUse", "postToolUse"),
+    "cursor": (
+        "beforeSubmitPrompt",
+        "beforeReadFile",
+        "beforeTabFileRead",
+        "beforeShellExecution",
+        "beforeMCPExecution",
+        "postToolUse",
+        "afterShellExecution",
+    ),
+}
+# Claude Code events where a failed hook should block (it can only add context elsewhere).
+_BLOCK_ON_FAILURE = ("UserPromptSubmit", "PreToolUse", "PostToolUse")
+# Events that take no matcher.
+_NO_MATCHER = ("UserPromptSubmit",)
+
+# .cursorignore lines (gitignore syntax) for the files the sensitive-path rules name.
+CURSOR_IGNORE = (
+    ".env",
+    ".env.*",
+    "!.env.example",
+    "!.env.sample",
+    "!.env.template",
+    "*.env",
+    ".envrc",
+    "*.p8",
+    "credentials",
+    ".pgpass",
+    ".vault-token",
+    ".config/gh/hosts.yml",
+    ".config/gcloud/credentials.db",
+    ".config/gcloud/access_tokens.db",
+    ".config/gcloud/application_default_credentials.json",
+    ".config/gcloud/legacy_credentials/",
+    ".gem/credentials",
+    ".cargo/credentials*",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "*.jks",
+    "*.keystore",
+    "*.ppk",
+    "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ed25519",
+    ".ssh/",
+    ".aws/credentials",
+    ".azure/",
+    ".kube/config",
+    ".docker/config.json",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
+    "credentials.json",
+    "*.tfvars",
+    "terraform.tfstate*",
+    ".gnupg/",
+    "*.kdbx",
+)
+IGNORE_BEGIN = "# >>> guardtrellis: sensitive files (guardtrellis install cursor) >>>"
+IGNORE_END = "# <<< guardtrellis <<<"
+
+
+@dataclass(frozen=True)
+class Locations:
+    """Where to look: the user's home, the project, and (for tests) a directory standing in
+    for the filesystem root of managed locations."""
+
+    home: Path
+    project: Path
+    platform: str = sys.platform
+    managed_root: Path | None = None
+    # Who must own managed locations: root (tests use their own uid).
+    admin_uid: int = 0
+
+    @classmethod
+    def default(cls, cwd: Path | None = None) -> Locations:
+        here = Path(cwd or os.getcwd()).absolute()
+        return cls(home=Path.home(), project=project_root(here))
+
+    def system(self, path: str) -> Path:
+        if self.managed_root is None:
+            return Path(path)
+        return self.managed_root / path.lstrip("/").replace(":", "")
+
+
+def project_root(start: Path) -> Path:
+    """The nearest directory holding ``.git``, or ``start`` itself."""
+    for directory in (start, *start.parents):
+        if (directory / ".git").exists():
+            return directory
+    return start
+
+
+@dataclass(frozen=True)
+class Target:
+    """One config file GuardTrellis writes for a host and scope. ``root`` is the directory
+    the file must stay inside (symlinks may not lead elsewhere); ``kind`` is ``merge`` (a
+    shared JSON file), ``own`` (a file only GuardTrellis writes) or ``ignore`` (a block in
+    ``.cursorignore``)."""
+
+    host: str
+    scope: str
+    path: Path
+    root: Path
+    kind: str = "merge"
+
+
+class Refused(Exception):
+    """Install cannot proceed; the message says why and what to do."""
+
+
+def _managed(host: str, loc: Locations) -> Path | None:
+    windows = loc.platform.startswith(("win", "cygwin"))
+    mac = loc.platform == "darwin"
+    if host == "claude-code":
+        if windows:
+            return loc.system("C:/Program Files/ClaudeCode/managed-settings.json")
+        if mac:
+            return loc.system("/Library/Application Support/ClaudeCode/managed-settings.json")
+        return loc.system("/etc/claude-code/managed-settings.json")
+    if host == "codex" and not windows:
+        return loc.system("/etc/codex/hooks.json")
+    if host == "cursor":
+        if windows:
+            return loc.system("C:/ProgramData/Cursor/hooks.json")
+        if mac:
+            return loc.system("/Library/Application Support/Cursor/hooks.json")
+        return loc.system("/etc/cursor/hooks.json")
+    return None
+
+
+def targets(host: str, scope: str, loc: Locations) -> list[Target]:
+    """The files ``install host --scope scope`` writes. Refused for an unknown pair."""
+    if host not in HOSTS:
+        raise Refused(f"unknown host {host!r}; hosts: {', '.join(HOSTS)}")
+    if scope not in SCOPES:
+        raise Refused(f"unknown scope {scope!r}; scopes: {', '.join(SCOPES)}")
+    home, project = loc.home, loc.project
+    if scope == "managed":
+        path = _managed(host, loc)
+        if path is None:
+            raise Refused(
+                f"{host} has no documented managed hook location on this platform; deploy "
+                "the user or project config with your device management instead"
+            )
+        return [Target(host, scope, path, path.parent)]
+    if host == "claude-code":
+        base = home / ".claude" if scope == "user" else project / ".claude"
+        return [Target(host, scope, base / "settings.json", home if scope == "user" else project)]
+    if host == "codex":
+        base = home / ".codex" if scope == "user" else project / ".codex"
+        return [Target(host, scope, base / "hooks.json", home if scope == "user" else project)]
+    if host == "copilot":
+        if scope == "user":
+            return [
+                Target(host, scope, home / ".copilot" / "hooks" / "guardtrellis.json", home, "own")
+            ]
+        path = project / ".github" / "hooks" / "guardtrellis.json"
+        return [Target(host, scope, path, project, "own")]
+    base = home / ".cursor" if scope == "user" else project / ".cursor"
+    found = [Target(host, scope, base / "hooks.json", home if scope == "user" else project)]
+    if scope == "project":
+        found.append(Target(host, scope, project / ".cursorignore", project, "ignore"))
+    return found
+
+
+# --- Commands -----------------------------------------------------------------------------
+
+
+def binary_argv() -> list[str]:
+    """How a hook should run this GuardTrellis: the frozen binary, the console script, or
+    this interpreter with ``-m guardtrellis`` isolated (``_isolation``) so a project's own
+    files, environment and user site-packages cannot shadow the package. Paths are
+    absolute but not resolved, so a stable link (``<prefix>/bin/guardtrellis``) survives
+    upgrades."""
+    if getattr(sys, "frozen", False):
+        return [os.path.abspath(sys.executable)]
+    argv0 = sys.argv[0] if sys.argv else ""
+    name = os.path.basename(argv0).casefold()
+    if name in ("guardtrellis", "guardtrellis.exe") and os.path.isfile(argv0):
+        return [os.path.abspath(argv0)]
+    return [os.path.abspath(sys.executable), *_isolation(), "-m", "guardtrellis"]
+
+
+def _isolation() -> list[str]:
+    """``-I`` (no user site-packages, no PYTHON* variables, no current directory on the
+    path), unless the package itself lives in user site-packages, where ``-I`` could not
+    import it: then ``-P -E``."""
+    import site
+
+    package = os.path.dirname(os.path.abspath(__file__))
+    try:
+        user = os.path.abspath(site.getusersitepackages())
+    except (AttributeError, OSError):
+        user = ""
+    if user and (package + os.sep).startswith(user + os.sep):
+        return ["-P", "-E"]
+    return ["-I"]
+
+
+def _quote(argv: Sequence[str], windows: bool) -> str:
+    return subprocess.list2cmdline(list(argv)) if windows else shlex.join(argv)
+
+
+def _powershell(argv: Sequence[str]) -> str:
+    quoted = ["'" + item.replace("'", "''") + "'" for item in argv]
+    return "& " + " ".join(quoted)
+
+
+def hook_argv(
+    host: str, binary: Sequence[str], event: str | None, policy: str | None = None
+) -> list[str]:
+    argv = [*binary, "hook", host, "--protocol", "1"]
+    if policy is not None:
+        argv += ["--policy", policy]
+    if event is not None:
+        argv += ["--event", event]
+    return argv
+
+
+def command(
+    host: str, binary: Sequence[str], event: str | None, windows: bool, policy: str | None = None
+) -> str:
+    return _quote(hook_argv(host, binary, event, policy), windows)
+
+
+def entries(
+    host: str, binary: Sequence[str], platform: str, policy: str | None = None
+) -> dict[str, Any]:
+    """The event -> entry GuardTrellis adds for ``host`` (a matcher group for Claude Code and
+    Codex, a hook object for Copilot and Cursor). Every command names its event with
+    ``--event``, so the hook knows it even when the event on stdin cannot be read."""
+    windows = platform.startswith(("win", "cygwin"))
+    out: dict[str, Any] = {}
+    for event in EVENTS[host]:
+        if host in ("claude-code", "codex"):
+            handler: dict[str, Any] = {
+                "type": "command",
+                "command": command(host, binary, event, windows, policy),
+                "timeout": TIMEOUT_SECONDS,
+            }
+            if host == "claude-code" and event in _BLOCK_ON_FAILURE:
+                handler["onFailure"] = "block"
+            group: dict[str, Any] = {} if event in _NO_MATCHER else {"matcher": "*"}
+            group["hooks"] = [handler]
+            out[event] = group
+        elif host == "copilot":
+            argv = hook_argv(host, binary, event, policy)
+            out[event] = {
+                "type": "command",
+                "bash": shlex.join(argv),
+                "powershell": _powershell(argv),
+                "timeoutSec": TIMEOUT_SECONDS,
+            }
+        else:
+            out[event] = {
+                "command": command(host, binary, event, windows, policy),
+                "failClosed": True,
+            }
+    return out
+
+
+def copilot_document(
+    binary: Sequence[str], platform: str, policy: str | None = None
+) -> dict[str, Any]:
+    found = entries("copilot", binary, platform, policy)
+    return {"version": 1, "hooks": {event: [entry] for event, entry in found.items()}}
+
+
+def policy_of(handler: object) -> str | None:
+    """The ``--policy`` a GuardTrellis hook entry was given, if any."""
+    for text in handler_commands(handler):
+        if isinstance(text, str):
+            words = _tokens(text.replace("\\", "/"))
+            if "--policy" in words and words.index("--policy") + 1 < len(words):
+                return words[words.index("--policy") + 1].strip("'\"")
+    return None
+
+
+def _tokens(text: str) -> list[str]:
+    try:
+        return shlex.split(text, posix=True)
+    except ValueError:
+        return text.split()
+
+
+def runs_guardtrellis(text: object, host: str | None = None) -> bool:
+    """Whether a hook command runs GuardTrellis's hook (for ``host``, when given)."""
+    if not isinstance(text, str):
+        return False
+    words = [word.strip("'\"&") for word in _tokens(text.replace("\\", "/"))]
+    names = [os.path.basename(word).casefold() for word in words]
+    ours = any(name in ("guardtrellis", "guardtrellis.exe") for name in names) or any(
+        words[index] == "-m" and words[index + 1] == "guardtrellis"
+        for index in range(len(words) - 1)
+    )
+    if not ours or "hook" not in words:
+        return False
+    at = words.index("hook")
+    return host is None or (at + 1 < len(words) and words[at + 1] == host)
+
+
+def handler_commands(handler: object) -> list[object]:
+    """The command strings of one hook object (any host's shape)."""
+    if not isinstance(handler, dict):
+        return []
+    return [handler.get(key) for key in ("command", "bash", "powershell") if key in handler]
+
+
+def is_ours(handler: object, host: str) -> bool:
+    commands = handler_commands(handler)
+    return bool(commands) and all(runs_guardtrellis(item, host) for item in commands)
+
+
+def mentions_guardtrellis(handler: object) -> bool:
+    return any(
+        isinstance(item, str) and "guardtrellis" in item.casefold()
+        for item in handler_commands(handler)
+    )

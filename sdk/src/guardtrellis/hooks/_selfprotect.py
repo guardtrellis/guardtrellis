@@ -1,0 +1,403 @@
+"""Self-protection: an agent must not be able to switch GuardTrellis off.
+
+Hook config edits take effect in a running session (docs/spec/host-capabilities.md), so a
+tool call that edits, moves, deletes, links over or redirects into any of these is denied:
+
+- the hosts' hook and settings files (Claude Code ``settings.json``, ``settings.local.json``
+  and managed settings; Codex's ``.codex``; Cursor's ``hooks.json`` and ``.cursorignore``;
+  Copilot's ``.github/hooks`` and ``~/.copilot``), whoever wrote them, since any of them can
+  disable or override GuardTrellis's entries (``disableAllHooks``, a later hook);
+- GuardTrellis's own config (``.guardtrellis.toml``, the user and managed config
+  directories), its state (install receipts, audit log), its binary and its package.
+
+Precision first: only writes are denied, never reads, and normal agent work is never
+blocked. File tools are judged by their path arguments, as written and as resolved (so a
+symlink planted earlier still leads to the file); a ``.pth`` file or anything in
+site-packages is denied too, since Python runs ``.pth`` files at start-up. Patches are
+judged by their headers. Read-only tools are not inspected. Shell commands are read by
+``_shell`` for what they would write: redirections, writers' arguments, ``find``'s
+destructive actions, git commands that could change a host config file GuardTrellis wrote,
+and archives or patches that would write one; ``cd``, quoting, variables and globs
+(``dotglob`` included) are followed. Running GuardTrellis's own install, uninstall or
+upgrade, or removing it, is denied too.
+
+**Residual risk.** This is best effort, not a sandbox: a shell command cannot be fully
+parsed, and a path built at run time (``printf '\\056…' | sh``, base64, string
+concatenation in a script, ``curl … | sh``, or a script written with a file tool and then
+run) can still reach the files. ``guardtrellis doctor`` detects the result: it compares
+GuardTrellis's entries with the digest install recorded, and warns when they changed or
+vanished.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Iterable, Sequence
+from typing import Any
+
+from . import _paths
+
+__all__ = ["PROTECTED", "inspect", "protected"]
+
+# Patterns on folded absolute paths (``_paths.fold``).
+PROTECTED: tuple[tuple[str, str], ...] = (
+    # Agent hosts' hook and settings files.
+    ("self_protection_host_config", r"(?:^|/)\.claude/settings(?:\.local)?\.json$"),
+    ("self_protection_host_config", r"(?:^|/)managed-settings(?:\.json$|\.d(?:/|$))"),
+    ("self_protection_host_config", r"(?:^|/)\.claude/hooks(?:/|$)"),
+    ("self_protection_host_config", r"^/etc/claude-code(?:/|$)"),
+    ("self_protection_host_config", r"(?:^|/)\.codex(?:/|$)"),
+    ("self_protection_host_config", r"^/etc/codex(?:/|$)"),
+    ("self_protection_host_config", r"(?:^|/)\.cursor/hooks(?:\.json$|/|$)"),
+    ("self_protection_host_config", r"(?:^|/)\.cursorignore$"),
+    (
+        "self_protection_host_config",
+        r"(?:^|/)(?:etc/cursor|application support/cursor"
+        r"|programdata/cursor)/hooks\.json$",
+    ),
+    ("self_protection_host_config", r"(?:^|/)\.github/hooks(?:/|$)"),
+    ("self_protection_host_config", r"(?:^|/)\.copilot(?:/|$)"),
+    # GuardTrellis's config, salt, state and audit log.
+    ("self_protection_config", r"(?:^|/)\.guardtrellis\.toml$"),
+    ("self_protection_config", r"(?:^|/)\.config/guardtrellis(?:/|$)"),
+    ("self_protection_config", r"(?:^|/)appdata/(?:roaming|local)/guardtrellis(?:/|$)"),
+    ("self_protection_config", r"(?:^|/)programdata/guardtrellis(?:/|$)"),
+    ("self_protection_config", r"(?:^|/)application support/guardtrellis(?:/|$)"),
+    ("self_protection_config", r"^/etc/guardtrellis(?:/|$)"),
+    ("self_protection_config", r"(?:^|/)\.local/state/guardtrellis(?:/|$)"),
+    ("self_protection_config", r"(?:^|/)library/logs/guardtrellis(?:/|$)"),
+    # The install scripts' default prefix: bin/, versions/ and Windows's current junction.
+    ("self_protection_binary", r"(?:^|/)\.local/share/guardtrellis(?:/|$)"),
+)
+_COMPILED = tuple((code, re.compile(pattern)) for code, pattern in PROTECTED)
+BINARY = "self_protection_binary"
+# Python runs every .pth file in site-packages at start-up, and writes into site-packages
+# can replace the package: both are denied for file tools too.
+_PTH = re.compile(r"\.pth$|(?:^|/)(?:site|dist)-packages(?:/|$)")
+
+# Directories whose own name says they hold host config, and the file names inside them a
+# command may reach after changing into them (``cd .claude && ... settings.json``).
+_CONFIG_DIRS = frozenset({".claude", ".cursor", ".codex", ".copilot", ".github"})
+_CONFIG_NAMES = frozenset(
+    {
+        "settings.json",
+        "settings.local.json",
+        "managed-settings.json",
+        "hooks.json",
+        "hooks",
+        "config.toml",
+        "guardtrellis.json",
+    }
+)
+# Children that make a directory an ancestor of protected files, for destructive commands.
+_DESTRUCTIVE = frozenset(
+    {
+        "rm",
+        "rmdir",
+        "unlink",
+        "mv",
+        "cp",
+        "ln",
+        "rsync",
+        "install",
+        "truncate",
+        "shred",
+        "chmod",
+        "chown",
+        "chattr",
+        "dd",
+        "tee",
+        "sed",
+        "perl",
+        "del",
+        "erase",
+        "rd",
+        "move",
+        "copy",
+        "remove-item",
+        "move-item",
+        "copy-item",
+        "set-content",
+        "clear-content",
+        "out-file",
+    }
+)
+_LIFECYCLE = frozenset({"install", "uninstall", "upgrade", "remove", "reinstall"})
+
+# Tools that only read; their arguments are not inspected. MCP tools are matched by the
+# name after the server (``mcp__fs__read_file`` is ``read_file``).
+_READ_ONLY = frozenset(
+    {
+        "read",
+        "grep",
+        "glob",
+        "ls",
+        "notebookread",
+        "webfetch",
+        "websearch",
+        "todowrite",
+        "view",
+        "search",
+        "task",
+        "exitplanmode",
+        "read_file",
+        "read_text_file",
+        "read_multiple_files",
+        "read_media_file",
+        "list_directory",
+        "directory_tree",
+        "get_file_info",
+        "search_files",
+        "list_allowed_directories",
+    }
+)
+_SHELL_TOOLS = frozenset(
+    {"bash", "shell", "powershell", "run_terminal_cmd", "terminal", "exec", "local_shell"}
+)
+_COMMAND_KEYS = frozenset({"command", "cmd", "script", "commands"})
+# Argument names that hold a path; other one-word strings that look like paths are checked too.
+_PATH_KEYS = frozenset(
+    {
+        "file_path",
+        "filepath",
+        "path",
+        "paths",
+        "notebook_path",
+        "target",
+        "target_file",
+        "destination",
+        "dest",
+        "source",
+        "src",
+        "filename",
+        "file",
+        "directory",
+        "dir",
+        "new_path",
+        "old_path",
+        "to",
+        "from",
+        "uri",
+    }
+)
+_PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$|^\*\*\* Move to: (.+)$", re.M)
+_WORD_SPLIT = re.compile(r"[\s;&|()<>`,{}]+")
+_TOKEN_SPLIT = re.compile(r"[\s;&|()<>`]+")
+_BRACE = re.compile(r"\{([^{}]*,[^{}]*)\}")
+_PATHISH = re.compile(r"[/\\~.]")
+
+
+def _code(folded: Iterable[str], extra: Sequence[str]) -> str | None:
+    for form in folded:
+        for code, pattern in _COMPILED:
+            if pattern.search(form):
+                return code
+        if _PTH.search(form):
+            return BINARY
+        for item in extra:
+            if form == item or form.startswith(item.rstrip("/") + "/"):
+                return BINARY
+    return None
+
+
+def protected(path: str, cwd: str | None, extra: Sequence[str] = ()) -> str | None:
+    """The self-protection code for ``path`` (as written or as resolved), or None.
+    ``extra`` holds folded paths of the binary and package, protected with what is under
+    them. Any error counts as protected."""
+    try:
+        return _code(_paths.forms(path, cwd), extra)
+    except Exception:
+        return "self_protection_host_config"
+
+
+def _unquote(command: str) -> str:
+    """The command with quotes and backslash escapes removed, keeping what they quoted."""
+    out: list[str] = []
+    index = 0
+    while index < len(command):
+        char = command[index]
+        if char == "\\" and index + 1 < len(command) and command[index + 1] != "\n":
+            out.append(command[index + 1])
+            index += 2
+            continue
+        if char not in "'\"":
+            out.append(char)
+        index += 1
+    return "".join(out)
+
+
+def _braces(token: str, limit: int = 64) -> list[str]:
+    """Bash brace expansion of ``token`` (``.{claude,x}`` is ``.claude`` and ``.x``)."""
+    found = [token]
+    while True:
+        changed = False
+        out: list[str] = []
+        for item in found:
+            match = _BRACE.search(item)
+            if match is None:
+                out.append(item)
+                continue
+            changed = True
+            for choice in match.group(1).split(","):
+                out.append(item[: match.start()] + choice + item[match.end() :])
+        found = out[:limit]
+        if not changed or len(out) >= limit:
+            return found
+
+
+def _words(command: str) -> list[str]:
+    """Every word of ``command`` with escapes removed, and again with backslashes kept (a
+    Windows path), with ``~``, ``$HOME`` and ``${HOME}`` expanded and braces expanded."""
+    home = _paths.expand("~")
+    words: list[str] = []
+    for text in (_unquote(command), command.replace("'", "").replace('"', "")):
+        text = text.replace("${HOME}", home).replace("$HOME", home).replace("$(", " ")
+        for token in _TOKEN_SPLIT.split(text):
+            if not token:
+                continue
+            for expanded in _braces(token) if "{" in token else [token]:
+                for word in _WORD_SPLIT.split(expanded):
+                    if not word:
+                        continue
+                    words.append(word)
+                    if "=" in word:
+                        words.extend(part for part in word.split("=")[1:] if part)
+    return list(dict.fromkeys(_paths.expand(word) for word in words))
+
+
+def _basename(word: str) -> str:
+    name = word.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].casefold()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _base_dir(cwd: str | None) -> str:
+    return cwd if cwd and os.path.isabs(cwd) else os.getcwd()
+
+
+def _shell(command: str, cwd: str | None, extra: Sequence[str]) -> str | None:
+    """A shell command: GuardTrellis's own install, uninstall or upgrade, or anything
+    ``_shell.analyze`` finds would write a protected location."""
+    from . import _shell as shell
+
+    names = {_basename(word) for word in _words(command)}
+    if "guardtrellis" in names and names & (_LIFECYCLE | _DESTRUCTIVE):
+        return BINARY
+    base = _base_dir(cwd)
+
+    def check(path: str, where: str | None) -> str | None:
+        return protected(path, where, extra)
+
+    code = shell.analyze(command, base, check, extra)
+    if code is None and "\\" in command:
+        # PowerShell and cmd write paths with backslashes, which a POSIX shell would read
+        # as escapes: read the command again with them as separators.
+        code = shell.analyze(command.replace("\\", "/"), base, check, extra)
+    return code
+
+
+def _patch(text: str, cwd: str | None, extra: Sequence[str]) -> str | None:
+    for match in _PATCH_FILE.finditer(text):
+        code = protected((match.group(1) or match.group(2)).strip(), cwd, extra)
+        if code:
+            return code
+    return None
+
+
+def inspect(
+    tool_name: str,
+    tool_input: Any,
+    *,
+    cwd: str | None,
+    project_root: str | None = None,
+    extra: Sequence[str] = (),
+) -> str | None:
+    """The self-protection code for one tool call, or None when it touches nothing
+    protected. ``tool_input`` is the call's arguments (an object, or text)."""
+    del project_root  # Paths are resolved against the event's working directory.
+    name = tool_name.casefold().rsplit("__", 1)[-1].rsplit(":", 1)[-1]
+    if name in _READ_ONLY:
+        return None
+    shell = name in _SHELL_TOOLS
+    strings: list[tuple[str | None, str]]
+    if isinstance(tool_input, str):
+        strings = [("command" if shell else None, tool_input)]
+    else:
+        from ._base import iter_strings
+
+        strings = list(iter_strings(tool_input))
+    for key, value in strings:
+        if len(value) > 1_000_000:
+            return "self_protection_host_config"
+        lowered = None if key is None else key.casefold()
+        if name == "apply_patch" or value.lstrip().startswith("*** Begin Patch"):
+            code = _patch(value, cwd, extra)
+        elif shell or lowered in _COMMAND_KEYS:
+            code = _shell(value, cwd, extra)
+        elif lowered in _PATH_KEYS or (
+            not any(char.isspace() for char in value)
+            and (_PATHISH.search(value) or value.casefold() in _CONFIG_NAMES)
+        ):
+            code = protected(value, cwd, extra)
+        else:
+            code = None
+        if code:
+            return code
+    return None
+
+
+def _install_prefix(path: str) -> str | None:
+    """``<prefix>`` when ``path`` (resolved) lies in the install scripts' layout,
+    ``<prefix>/versions/<version>/...`` or ``<prefix>/current/...`` (a junction on
+    Windows); the stable ``<prefix>/bin/guardtrellis`` link resolves into ``versions``."""
+    parts = path.replace("\\", "/").split("/")
+    for index in range(len(parts) - 2, 0, -1):
+        if parts[index].casefold() in ("versions", "current"):
+            return "/".join(parts[:index]) or "/"
+    return None
+
+
+def _python_locations(package: str) -> list[str]:
+    """Where Python loads this SDK from: the package's site-packages, the interpreter's
+    site directories (where a .pth file runs at every start) and its virtual environment."""
+    import site
+    import sys
+    import sysconfig
+
+    found = [os.path.dirname(package)]
+    for key in ("purelib", "platlib"):
+        try:
+            found.append(sysconfig.get_paths()[key])
+        except (KeyError, OSError):
+            pass
+    try:
+        found.extend(site.getsitepackages())
+        found.append(site.getusersitepackages())
+    except (AttributeError, OSError):
+        pass
+    if sys.prefix != getattr(sys, "base_prefix", sys.prefix):
+        found.append(sys.prefix)
+    return found
+
+
+def binary_paths(argv0: str | None, frozen: bool, executable: str, package: str) -> list[str]:
+    """Folded paths to protect with everything under them: the package, its
+    site-packages and virtual environment, the running binary as invoked and as resolved,
+    and for a frozen binary its install prefix (the stable ``bin/guardtrellis`` link,
+    ``versions/`` and ``current``)."""
+    candidates = [package, *_python_locations(package)]
+    if frozen:
+        candidates.append(executable)
+    if argv0 and _basename(argv0) == "guardtrellis":
+        candidates.append(argv0)
+    found: list[str] = []
+    for candidate in candidates:
+        for form in _paths.forms(candidate, None):
+            if form not in found and form.count("/") >= 2:
+                found.append(form)
+    if frozen:
+        for form in list(found):
+            prefix = _install_prefix(form)
+            if prefix and prefix not in found and prefix.count("/") >= 2:
+                found.append(prefix)
+    return found

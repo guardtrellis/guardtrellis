@@ -75,6 +75,7 @@ Source: [Cursor hooks](https://cursor.com/docs/agent/hooks).
 | `beforeMCPExecution` | `tool_name`, `tool_input` (JSON string), `mcp_server_name` | Deny, ask, or allow | As above | docs |
 | `postToolUse` | `tool_name`, `tool_input`, `tool_output` (JSON string) | Replace MCP output with `updated_mcp_tool_output`; nothing for other tools | Proceeds | docs |
 | `afterShellExecution` | `command`, `output` | Nothing: no output fields | — | docs |
+| Agent edits with Cursor's own edit tool | Nothing: no protocol-1 event runs before it (the generic `preToolUse` is documented but not captured, and not in `decision-table.json`) | Cannot deny. Self-protection covers `beforeShellExecution` and `beforeMCPExecution` only; `guardtrellis doctor` detects changed or removed GuardTrellis entries | — | docs |
 
 Also documented and not used in protocol 1: a generic `preToolUse` for every tool (deny and
 `updated_input`), `postToolUseFailure` (cannot change the error) and `afterMCPExecution` (no
@@ -94,3 +95,5 @@ and ask beats allow.
 | Tool output | Redact, or replace the whole output | Block with a redacted reason | Redact, or replace the whole output | Redact or replace MCP output; shell output not protected |
 | Tool error text | Not protected (warn only) | Not hooked | Not protected | Not protected |
 | Hook failure | Blocks with `onFailure` (2.1.295+) | Proceeds | Crash denies, timeout proceeds | Blocks with `failClosed` |
+
+- Text inside images is not scanned: image pixel data is passed through unread (no OCR).

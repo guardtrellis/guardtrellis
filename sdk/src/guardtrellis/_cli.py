@@ -1,4 +1,9 @@
-"""Bounded local policy checks. Reports deliberately never serialize checked text."""
+"""Bounded local policy checks. Reports deliberately never serialize checked text.
+
+This is ``guardtrellis check`` exactly as in 0.2.1 (``check_main``). ``main`` is the console
+script's entry until it points at ``guardtrellis.cli:main``; it delegates there, and the
+dispatcher sends every argument list that is not a newer command back to ``check_main``.
+"""
 
 from __future__ import annotations
 
@@ -33,6 +38,23 @@ Example: guardtrellis check --stdin --stage retrieval --policy privacy --format 
 Exit: 0 accepted/help/version, 1 blocked, 2 invalid configuration/input, 3 failure, 130 interrupted.
 Consume checked stdout only after exit 0. Never redirect either stream to the input file.
 """
+_OVERVIEW = (
+    b"""Usage: guardtrellis COMMAND [OPTIONS]
+
+  check        Check one local fixture (below), or serve the editor protocol: check --protocol 1
+  hook         Answer one agent host hook event: hook HOST --protocol 1
+  install      Add GuardTrellis's hooks to a host's config: install HOST [--scope SCOPE]
+  uninstall    Remove exactly what install added: uninstall HOST [--scope SCOPE]
+  upgrade      Point installed hooks at this binary again
+  doctor       Read-only checks, one line each with a fix
+  version      Show the version; --json for arms
+  fingerprint  Print the allowlist fingerprint of a value read from stdin
+
+Hosts: claude-code, codex, copilot, cursor. Scopes: user (default), project, managed.
+
+"""
+    + _HELP
+)
 
 
 class _Failure(Exception):
@@ -57,7 +79,9 @@ class _Config:
 
 
 def _parse(argv: Sequence[str]) -> _Config | bytes:
-    if list(argv) in (["--help"], ["-h"], ["check", "--help"], ["check", "-h"]):
+    if list(argv) in (["--help"], ["-h"]):
+        return _OVERVIEW
+    if list(argv) in (["check", "--help"], ["check", "-h"]):
         return _HELP
     if list(argv) in (["--version"], ["check", "--version"]):
         return f"guardtrellis {__version__}\n".encode("ascii")
@@ -288,7 +312,14 @@ def _prepare(config: _Config) -> tuple[bytes, bytes | None, int]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Return a handled CLI status; both launchers use this entry boundary."""
+    """The console script's entry: every command, through ``guardtrellis.cli.main``."""
+    from .cli import main as dispatch
+
+    return dispatch(argv)
+
+
+def check_main(argv: Sequence[str] | None = None) -> int:
+    """Return a handled CLI status for ``check`` (0.2.1); both launchers reach it."""
     output = _Output()
     try:
         config = _parse(sys.argv[1:] if argv is None else argv)
