@@ -117,10 +117,10 @@ def _yaml_scalar(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8", newline="\n")
-    return path
+def _write(base: Path, path: Path, text: str, mode: int = 0o644) -> Path:
+    """Write `path` (under `base`) refusing links at base or below (no writes through links)."""
+    directory = gt_targets.ensure_dir(base, *path.parent.relative_to(base).parts)
+    return gt_targets.write_file(directory / path.name, text, mode)
 
 
 # --- install scripts -------------------------------------------------------------------------
@@ -143,10 +143,7 @@ def render_install_scripts(version: str, sha256sums: Path, out: Path) -> list[Pa
     for kind in ("install.sh", "install.ps1"):
         source = (REPO / "install" / kind).read_text(encoding="utf-8")
         text = pin_install_script(source, kind, release.version, release.sums_sha256)
-        path = _write(out / kind, text)
-        if kind == "install.sh":
-            path.chmod(0o755)
-        written.append(path)
+        written.append(_write(out, out / kind, text, 0o755 if kind == "install.sh" else 0o644))
     return written
 
 
@@ -181,7 +178,7 @@ def render_homebrew(release: Release, out: Path) -> Path:
     values["CLASS"] = str(release.config.section("homebrew")["class"])
     values["PLATFORM_BLOCKS"] = homebrew_blocks(release)
     formula = str(release.config.section("homebrew")["formula"])
-    return _write(out / "homebrew" / f"{formula}.rb", _fill(template, values))
+    return _write(out, out / "homebrew" / f"{formula}.rb", _fill(template, values))
 
 
 # --- Scoop ------------------------------------------------------------------------------------
@@ -206,7 +203,7 @@ def render_scoop(release: Release) -> dict[str, object]:
 
 def write_scoop(release: Release, out: Path) -> Path:
     name = str(release.config.section("scoop")["manifest"])
-    return _write(out / "scoop" / name, json.dumps(render_scoop(release), indent=4) + "\n")
+    return _write(out, out / "scoop" / name, json.dumps(render_scoop(release), indent=4) + "\n")
 
 
 # --- winget -----------------------------------------------------------------------------------
@@ -256,7 +253,7 @@ def render_winget(release: Release, out: Path) -> list[Path]:
             else:
                 rendered_lines.append(_fill(line, values, _yaml_scalar))
         path = directory / f"{identifier}{suffix}.yaml"
-        written.append(_write(path, "\n".join(rendered_lines) + "\n"))
+        written.append(_write(out, path, "\n".join(rendered_lines) + "\n"))
     return written
 
 
@@ -277,6 +274,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         release = Release(args.version, args.sha256sums, base_url=args.base_url)
+        gt_targets.ensure_dir(args.out)
         written: list[Path] = []
         if args.kind in ("all", "install"):
             written += render_install_scripts(args.version, args.sha256sums, args.out / "install")
