@@ -1,0 +1,175 @@
+// Finding the binary: the bundled one first, then an absolute path from User Settings, else a
+// clear error. Never PATH, never the workspace, never a relative path.
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+const { fakeSpawn } = require('./helpers/load.cjs');
+const binary = require('../../out/binary.js');
+const { CheckError } = require('../../out/process.js');
+
+const posixOnly = { skip: process.platform === 'win32' ? 'executable bits and links are POSIX' : false };
+const name = process.platform === 'win32' ? 'guardtrellis.exe' : 'guardtrellis';
+
+function scratch(t) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-vscode-binary-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+function executable(file, mode = 0o755) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, 'fictional binary\n', { mode });
+  return file;
+}
+
+function code(expected) {
+  return error => error instanceof CheckError && error.code === expected;
+}
+
+function setup(t) {
+  const root = scratch(t);
+  const extension = path.join(root, 'extension');
+  const workspace = path.join(root, 'workspace');
+  fs.mkdirSync(extension);
+  fs.mkdirSync(workspace);
+  return { root, extension, workspace };
+}
+
+test('the bundled binary comes first, at <extension>/bin/guardtrellis/', async t => {
+  const { root, extension, workspace } = setup(t);
+  const bundled = executable(path.join(extension, 'bin', 'guardtrellis', name));
+  const configured = executable(path.join(root, 'elsewhere', name));
+  assert.equal(binary.bundledBinaryPath(extension), bundled);
+  assert.deepEqual(
+    await binary.resolveBinary({ extensionPath: extension, configuredPath: configured, workspaceFolders: [workspace] }),
+    { path: bundled, source: 'bundled' },
+  );
+});
+
+test('without a bundled binary, the absolute path from User Settings is used', async t => {
+  const { root, extension, workspace } = setup(t);
+  const configured = executable(path.join(root, 'tools', name));
+  assert.deepEqual(
+    await binary.resolveBinary({ extensionPath: extension, configuredPath: configured, workspaceFolders: [workspace] }),
+    { path: configured, source: 'configured' },
+  );
+});
+
+test('with neither, the error says the binary is missing; PATH and the workspace are never searched', async t => {
+  const { root, extension, workspace } = setup(t);
+  const onPath = path.join(root, 'on-path');
+  executable(path.join(onPath, name));
+  executable(path.join(workspace, name));
+  executable(path.join(workspace, 'bin', 'guardtrellis', name));
+  const savedPath = process.env.PATH;
+  process.env.PATH = `${onPath}${path.delimiter}${savedPath}`;
+  t.after(() => { process.env.PATH = savedPath; });
+  for (const configuredPath of [undefined, null, '']) {
+    await assert.rejects(
+      binary.resolveBinary({ extensionPath: extension, configuredPath, workspaceFolders: [workspace] }),
+      code('binary-missing'),
+    );
+  }
+});
+
+test('relative, padded or non-string paths are refused', async t => {
+  const { extension, workspace } = setup(t);
+  for (const configuredPath of [name, `./${name}`, `bin/${name}`, ` /opt/${name}`, 42, ['x'], '/opt/a\0b']) {
+    await assert.rejects(
+      binary.resolveBinary({ extensionPath: extension, configuredPath, workspaceFolders: [workspace] }),
+      code('invalid-binary-path'),
+    );
+  }
+});
+
+test('a configured binary inside an open workspace folder is refused', async t => {
+  const { extension, workspace } = setup(t);
+  const planted = executable(path.join(workspace, 'tools', name));
+  await assert.rejects(
+    binary.resolveBinary({ extensionPath: extension, configuredPath: planted, workspaceFolders: [workspace] }),
+    code('invalid-binary-path'),
+  );
+});
+
+test('a configured link that leads into the workspace is refused', posixOnly, async t => {
+  const { root, extension, workspace } = setup(t);
+  const planted = executable(path.join(workspace, name));
+  const link = path.join(root, 'link-dir', name);
+  fs.mkdirSync(path.dirname(link));
+  fs.symlinkSync(planted, link);
+  await assert.rejects(
+    binary.resolveBinary({ extensionPath: extension, configuredPath: link, workspaceFolders: [workspace] }),
+    code('invalid-binary-path'),
+  );
+});
+
+test('missing, non-executable or non-file binaries are unavailable', posixOnly, async t => {
+  const { root, extension, workspace } = setup(t);
+  const plain = executable(path.join(root, 'plain', name), 0o644);
+  const folder = path.join(root, 'folder', name);
+  fs.mkdirSync(folder, { recursive: true });
+  for (const configuredPath of [plain, folder, path.join(root, 'absent', name)]) {
+    await assert.rejects(
+      binary.resolveBinary({ extensionPath: extension, configuredPath, workspaceFolders: [workspace] }),
+      code('binary-unavailable'),
+    );
+  }
+});
+
+test('a bundled binary that is a link or not executable is refused, not skipped', posixOnly, async t => {
+  const { root, extension, workspace } = setup(t);
+  const configured = executable(path.join(root, 'tools', name));
+  const bundled = path.join(extension, 'bin', 'guardtrellis', name);
+  executable(bundled, 0o644);
+  await assert.rejects(
+    binary.resolveBinary({ extensionPath: extension, configuredPath: configured, workspaceFolders: [workspace] }),
+    code('binary-unavailable'),
+  );
+  fs.rmSync(bundled);
+  fs.symlinkSync(configured, bundled);
+  await assert.rejects(
+    binary.resolveBinary({ extensionPath: extension, configuredPath: configured, workspaceFolders: [workspace] }),
+    code('binary-unavailable'),
+  );
+});
+
+test('Windows paths: drive-letter absolute only, the .exe name, case-insensitive containment', () => {
+  assert.equal(binary.acceptablePath('C:\\Tools\\guardtrellis.exe', 'win32'), true);
+  assert.equal(binary.acceptablePath('d:/tools/guardtrellis.exe', 'win32'), true);
+  for (const value of ['\\\\server\\share\\guardtrellis.exe', '\\\\?\\C:\\guardtrellis.exe', 'guardtrellis.exe', '/usr/bin/guardtrellis', 'C:guardtrellis.exe']) {
+    assert.equal(binary.acceptablePath(value, 'win32'), false, value);
+  }
+  assert.equal(binary.bundledBinaryPath('C:\\ext', 'win32'), 'C:\\ext\\bin\\guardtrellis\\guardtrellis.exe');
+  assert.equal(binary.bundledBinaryPath('/ext', 'linux'), '/ext/bin/guardtrellis/guardtrellis');
+  assert.equal(binary.bundledBinaryPath('/ext', 'darwin'), '/ext/bin/guardtrellis/guardtrellis');
+  assert.equal(binary.containsPath('C:\\Work\\Repo', 'c:\\work\\repo\\tools\\x.exe', 'win32'), true);
+  assert.equal(binary.containsPath('C:\\Work\\Repo', 'C:\\Work\\Repo2\\x.exe', 'win32'), false);
+  assert.equal(binary.containsPath('/work/repo', '/work/repo/x', 'linux'), true);
+  assert.equal(binary.containsPath('/work/repo', '/work/repository/x', 'linux'), false);
+});
+
+test('version --json must list protocol 1', async t => {
+  const answers = [];
+  fakeSpawn(t, (_command, args, child) => {
+    assert.deepEqual(args, ['version', '--json']);
+    const [exit, stdout] = answers.shift();
+    child.finish(exit, stdout);
+  });
+  const signal = new AbortController().signal;
+  answers.push([0, { version: '0.2.1', protocols: [1], hosts: [] }]);
+  assert.equal(await binary.probeVersion('/opt/fictional/guardtrellis', os.tmpdir(), signal), '0.2.1');
+  for (const answer of [
+    [0, { version: '9.0.0', protocols: [2] }],
+    [0, { version: '0.2.1' }],
+    [0, { version: 'fictional text that is not a version', protocols: [1] }],
+    [0, 'not json\n'],
+    [2, { version: '0.2.1', protocols: [1] }],
+  ]) {
+    answers.push(answer);
+    await assert.rejects(binary.probeVersion('/opt/fictional/guardtrellis', os.tmpdir(), signal), code('incompatible-binary'));
+  }
+});

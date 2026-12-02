@@ -1,47 +1,75 @@
 # Develop and release GuardTrellis for VS Code
 
+The extension lives in `arms/vscode/` of the GuardTrellis repository. It is a thin client: every
+detection and policy decision is made by the `guardtrellis` binary (the SDK in `sdk/`), reached
+through editor protocol 1 (`docs/spec/protocol-v1.schema.json`). No detection logic, finding
+codes or Python belong here; `scripts/check_duplication.py` at the repository root checks this.
+
 ## Local development
 
-Use Node.js 22 or later and CPython 3.12. From the repository root, create the dedicated Python virtual environment from [the setup guide](README.md#set-up-python) and install `requirements/runtime.txt` with that interpreter. Set `GUARDTRELLIS_TEST_PYTHON` to the interpreter's absolute path before running VS Code tests.
-
-```sh
-export GUARDTRELLIS_TEST_PYTHON="$HOME/.guardtrellis/runtime/bin/python"
-```
-
-```powershell
-$env:GUARDTRELLIS_TEST_PYTHON = "$env:LOCALAPPDATA\GuardTrellis\runtime\Scripts\python.exe"
-```
-
-Run the build and tests from the repository root.
+Use Node.js 22. From `arms/vscode/`:
 
 ```sh
 npm ci --ignore-scripts
 npm run lint
-npm run build
 npm test
-npm run test:host
-npm run test:restricted
 ```
 
-The desktop tests use `@vscode/test-electron` with isolated profiles. Set `VSCODE_VERSION` to a specific build or set `VSCODE_EXECUTABLE` to the absolute path to an existing VS Code desktop executable when downloads are unavailable. Run the host tests under `xvfb-run -a` on headless Linux. Exercise the minimum VS Code version in `engines.vscode` and the current Stable build on the platforms you intend to support. To debug interactively, open the folder in desktop VS Code and launch the Extension Development Host from Run and Debug.
-
-Use fictional examples in tests, listing screenshots, and support material.
-
-## Build and review the VSIX
-
-For a review build, run `npm run package:review`. For the release candidate under the `SahilMathur` Marketplace publisher, run these commands after the source and release metadata are approved.
+`npm test` compiles `src/` to `out/` and runs the unit tests in `test/unit/` with Node's test
+runner and a mocked `vscode` module. Tests that need a real binary run when
+`GUARDTRELLIS_TEST_BINARY` names one, for example the SDK's development environment:
 
 ```sh
-npm run package:release -- --publisher SahilMathur
-npm run test:package -- dist/guardtrellis-vscode-0.1.0.vsix
+(cd ../../sdk && uv sync --frozen --all-extras --group dev)
+export GUARDTRELLIS_TEST_BINARY="$PWD/../../sdk/.venv/bin/guardtrellis"
+npm test
+GT_CONFORMANCE_PYTHON="$PWD/../../sdk/.venv/bin/python" npm run test:conformance
 ```
 
-The release command produces a pre-release VSIX. Open the archive and confirm the publisher and version in the manifest. Check that it includes the extension entry point, runtime requirements, listing and support docs, license, and original PNG icon. Check the file list for unexpected development files and private data. Record the SHA-256, source revision, tested builds and platforms, and results for the exact package. Use `sha256sum` on Linux, `shasum -a 256` on macOS, or `Get-FileHash -Algorithm SHA256` on Windows.
+`npm run test:conformance` runs the protocol cases of the conformance suite
+(`tests/conformance/run.py`) through the extension's own protocol client.
 
-Install the candidate in a clean VS Code profile through **Extensions: Install from VSIX...** or `code --install-extension dist/guardtrellis-vscode-0.1.0.vsix`. Run **GuardTrellis: Check Setup**, then use the README's fictional email and phone selection. Confirm you can review, copy, and discard a draft. Check a selection and an active file using the policy commands, inspect the latest findings, and exercise the README's JSON Validation and Tool Validation examples. Confirm a failing check withholds the draft and that Restricted Mode behaves as documented. Keep the public compatibility claims within the tested platforms and builds.
+### Protocol types
 
-## Marketplace upload
+`src/protocol.generated.ts` is generated from the schema. After a schema change, run
+`npm run generate`; `npm run build` fails while the file is out of date, and a unit test checks
+the generated constants against the schema.
 
-1. Review the release candidate, license, and the exact Marketplace listing copy. The docs list the existing public GuardTrellis support email. `assets/screenshot.png` shows a fictional example captured in desktop VS Code. Use a publicly reachable HTTPS URL if you add the screenshot to the Marketplace README.
-2. Sign in to the publisher dashboard, select **SahilMathur**, and upload the same VSIX you installed and tested. [Marketplace publisher dashboard](https://marketplace.visualstudio.com/manage)
-3. Wait for Microsoft to process the submission. Once the pre-release is available, install it from the listing and reproduce the setup and fictional draft flow. [VS Code publishing guide](https://code.visualstudio.com/api/working-with-extensions/publishing-extension)
+### Desktop tests
+
+The desktop tests use `@vscode/test-electron` with isolated profiles. They download VS Code
+from `update.code.visualstudio.com`, or use `VSCODE_EXECUTABLE` when downloads are unavailable.
+Run them under `xvfb-run -a` on headless Linux.
+
+```sh
+npm run test:host          # this folder as the development extension; needs GUARDTRELLIS_TEST_BINARY
+npm run test:restricted    # Restricted Mode leaves the extension inactive
+npm run test:package -- /absolute/path/to/guardtrellis-vscode-linux-x64-0.2.1.vsix
+```
+
+`test:package` installs a VSIX into a clean profile through VS Code's own `out/cli.js`, run as
+Node by the VS Code executable, which also works on Windows (`scripts/vscode-cli.cjs`).
+
+## Build the platform VSIX
+
+Each platform VSIX carries the one-folder `guardtrellis` binary at `bin/guardtrellis/`. Build
+the binary with `packaging/binary/build.py`, compile the extension, check what would ship, and
+package it with the repository's builder, which pins `vsce`:
+
+```sh
+npm ci --ignore-scripts && npm run build && npm run check:inventory
+cd ../..
+python3 packaging/vsix/build_platform_vsix.py --extension arms/vscode --out dist/vsix \
+  --version "$(cat VERSION)" --no-dependencies --pre-release --binary linux-x64=dist/guardtrellis
+```
+
+`.github/workflows/vscode.yml` does this for Linux, macOS and Windows, installs each VSIX in
+VS Code and runs the desktop tests against it.
+
+## Release
+
+Publishing waits for the owner's decisions: the Marketplace publisher ID replaces the single
+placeholder in `package.json` (`publisher`), and the Marketplace and Open VSX tokens belong to
+the publisher accounts. Upload the exact VSIX files CI built and tested, one per platform, and
+record their SHA-256 digests. Use fictional examples in tests, listing screenshots, and support
+material.

@@ -1,7 +1,6 @@
 node_modules/
 out/
 dist/
+bin/
 .vscode-test/
-.venv/
 *.vsix
-__pycache__/

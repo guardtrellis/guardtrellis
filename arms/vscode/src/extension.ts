@@ -1,23 +1,29 @@
 import { randomUUID } from 'node:crypto';
-import { realpath } from 'node:fs/promises';
-import { dirname, isAbsolute, relative, sep } from 'node:path';
 import * as vscode from 'vscode';
-import { checkPolicy, type PolicyRequest, type PolicyResult } from './policy';
-import { CheckError } from './runtime';
+import { AutoChecker, DEFAULT_MAX_FILE_SIZE, type AutoCheckPolicy, type AutoCheckSettings } from './autocheck';
+import { resolveBinary } from './binary';
+import { GuardTrellisClient } from './client';
+import * as copilot from './copilot';
+import { CheckError, type CheckResult as PolicyResult, type Request as PolicyRequest } from './protocol';
 
 const previewScheme = 'guardtrellis-preview';
+const setupScheme = 'guardtrellis-setup';
 const setupFixture = 'GuardTrellis setup check.';
-const runtimeErrorMessages: Record<string, string> = {
-  'invalid-runtime-path': 'Set guardtrellis.pythonPath to the absolute path of a trusted Python environment outside this workspace.',
-  'runtime-unavailable': 'The configured GuardTrellis Python environment could not be started. Check the path and installed SDK.',
-  'incompatible-runtime': 'The configured Python environment has an incompatible GuardTrellis SDK. See the extension setup instructions.',
-  'invalid-input': 'The selected text could not be processed as valid UTF-8.',
+const installHint = 'Install the GuardTrellis extension built for your platform, which includes the binary, '
+  + 'or install the guardtrellis command and set guardtrellis.binaryPath in User Settings to its absolute path.';
+const errorMessages: Record<string, string> = {
+  'binary-missing': `GuardTrellis could not find its binary. ${installHint}`,
+  'invalid-binary-path': 'Set guardtrellis.binaryPath in User Settings to the absolute path of a guardtrellis executable outside this workspace.',
+  'binary-unavailable': 'The GuardTrellis binary could not be started. Check that it exists and is executable, or reinstall the extension.',
+  'incompatible-binary': 'The GuardTrellis binary does not speak editor protocol 1. Install the GuardTrellis version that matches this extension.',
+  'invalid-input': 'The selected text could not be processed as valid Unicode.',
   'input-too-large': 'The selected text exceeds the GuardTrellis input limit. Select a smaller draft.',
-  timeout: 'The GuardTrellis check timed out. Try again with a smaller draft or check the Python setup.',
-  'invalid-response': 'The GuardTrellis runtime returned an invalid response. Check the Python setup.',
-  'runtime-failure': 'The GuardTrellis runtime could not complete the check. Run GuardTrellis: Check Setup.',
+  timeout: 'The GuardTrellis check timed out. Try again with a smaller draft, or run GuardTrellis: Check Setup.',
+  'invalid-response': 'The GuardTrellis binary returned an invalid response. Run GuardTrellis: Check Setup.',
+  'binary-failure': 'The GuardTrellis binary could not complete the check. Run GuardTrellis: Check Setup.',
   'invalid-policy-configuration': 'The selected policy settings are invalid. Check the GuardTrellis User Settings.',
 };
+const settingsErrors: ReadonlySet<string> = new Set(['binary-missing', 'invalid-binary-path', 'binary-unavailable', 'incompatible-binary']);
 
 type PolicyOptions = Omit<PolicyRequest, 'text'>;
 type Source = { document: vscode.TextDocument; version: number; range?: vscode.Range };
@@ -78,8 +84,16 @@ function notifyError(error: unknown): void {
   if (error instanceof CheckError && error.code === 'cancelled') {
     return;
   }
-  const message = error instanceof CheckError ? runtimeErrorMessages[error.code] : undefined;
-  void vscode.window.showErrorMessage(message ?? 'GuardTrellis could not complete the operation.');
+  const message = error instanceof CheckError ? errorMessages[error.code] : undefined;
+  const fixable = error instanceof CheckError && settingsErrors.has(error.code);
+  void (fixable
+    ? vscode.window.showErrorMessage(message ?? '', 'Open User Settings')
+    : vscode.window.showErrorMessage(message ?? 'GuardTrellis could not complete the operation.')
+  ).then(choice => {
+    if (choice === 'Open User Settings') {
+      void vscode.commands.executeCommand('workbench.action.openSettings', 'guardtrellis.binaryPath');
+    }
+  });
 }
 
 function supportedWindow(): boolean {
@@ -89,51 +103,38 @@ function supportedWindow(): boolean {
     return false;
   }
   if (!vscode.workspace.isTrusted) {
-    void vscode.window.showWarningMessage('GuardTrellis requires a trusted workspace to run Python.');
+    void vscode.window.showWarningMessage('GuardTrellis requires a trusted workspace.');
     return false;
   }
   return true;
-}
-
-function containsPath(directory: string, candidate: string): boolean {
-  const child = relative(directory, candidate);
-  return child === '' || (child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child));
 }
 
 function normalizeLineEndings(text: string): string {
   return text.replace(/\r\n?/g, '\n');
 }
 
-async function pythonPath(): Promise<string> {
-  const configured = vscode.workspace.getConfiguration('guardtrellis').get<string>('pythonPath');
-  if (!configured || !isAbsolute(configured) || configured.includes('\0')) {
-    throw new CheckError('invalid-runtime-path');
-  }
-
-  let runtimePaths: string[];
-  try {
-    runtimePaths = await Promise.all([realpath(configured), realpath(dirname(configured))]);
-  } catch {
-    throw new CheckError('runtime-unavailable');
-  }
-
-  for (const folder of vscode.workspace.workspaceFolders ?? []) {
-    const workspacePath = folder.uri.fsPath;
-    const canonicalWorkspace = await realpath(workspacePath).catch(() => workspacePath);
-    if (containsPath(workspacePath, configured) || runtimePaths.some(path => containsPath(canonicalWorkspace, path))) {
-      throw new CheckError('invalid-runtime-path');
-    }
-  }
-
-  // Invoking the configured link preserves Python's virtual environment discovery.
-  return configured;
-}
-
+// Settings are read from User Settings only: a workspace cannot point the extension at
+// another binary, or weaken its checks.
 function userSetting(name: string): unknown {
   return vscode.workspace.getConfiguration('guardtrellis').inspect(name)?.globalValue;
 }
 
-function schemaSetting(name: string): object | undefined {
+function autoCheckSettings(): AutoCheckSettings {
+  const enabled = userSetting('autoCheck.enabled');
+  const policy = userSetting('autoCheck.policy');
+  const size = userSetting('autoCheck.maxFileSize');
+  return {
+    enabled: typeof enabled === 'boolean' ? enabled : true,
+    policy: policy === 'privacy' ? 'privacy' : 'secrets' satisfies AutoCheckPolicy,
+    maxFileSize: typeof size === 'number' && Number.isSafeInteger(size) && size >= 0 ? size : DEFAULT_MAX_FILE_SIZE,
+  };
+}
+
+function localFolders(): string[] {
+  return (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath);
+}
+
+function schemaSetting(name: string): Record<string, unknown> | undefined {
   const schema = userSetting(name);
   if (schema === undefined || schema === null) {
     return undefined;
@@ -141,7 +142,7 @@ function schemaSetting(name: string): object | undefined {
   if (typeof schema !== 'object' || Array.isArray(schema)) {
     throw new CheckError('invalid-policy-configuration');
   }
-  return schema;
+  return schema as Record<string, unknown>;
 }
 
 function parseLiterals(input: string): string[] | undefined {
@@ -245,8 +246,7 @@ async function choosePolicy(token: vscode.CancellationToken): Promise<PolicyOpti
   };
 }
 
-async function checkWithProgress(title: string, bridgePath: string, request: PolicyRequest, controller: AbortController) {
-  const interpreter = await pythonPath();
+async function checkWithProgress(title: string, client: GuardTrellisClient, request: PolicyRequest, controller: AbortController) {
   return vscode.window.withProgress(
     { location: vscode.ProgressLocation.Notification, title, cancellable: true },
     async (_progress, token) => {
@@ -255,7 +255,7 @@ async function checkWithProgress(title: string, bridgePath: string, request: Pol
       }
       const cancellation = token.onCancellationRequested(() => controller.abort());
       try {
-        return await checkPolicy(interpreter, bridgePath, request, controller.signal);
+        return await client.check(request, controller.signal);
       } finally {
         cancellation.dispose();
       }
@@ -264,8 +264,14 @@ async function checkWithProgress(title: string, bridgePath: string, request: Pol
 }
 
 export function activate(context: vscode.ExtensionContext): void {
-  const bridgePath = context.asAbsolutePath('runtime/policy.py');
+  const client = new GuardTrellisClient(() => resolveBinary({
+    extensionPath: context.extensionPath,
+    configuredPath: userSetting('binaryPath'),
+    workspaceFolders: localFolders(),
+  }));
   const changes = new vscode.EventEmitter<vscode.Uri>();
+  const setupPreviews = new Map<string, string>();
+  const setupChanges = new vscode.EventEmitter<vscode.Uri>();
   let draft: Draft | undefined;
   let pending: PendingDraft | undefined;
   let latest: FindingsReport | undefined;
@@ -393,7 +399,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const text = source.document.getText(source.range);
       const offset = source.range ? source.document.offsetAt(source.range.start) : 0;
       const title = mode === 'file' ? 'GuardTrellis: Checking active file' : 'GuardTrellis: Checking selected text';
-      const result = await checkWithProgress(title, bridgePath, { ...options, text }, controller);
+      const result = await checkWithProgress(title, client, { ...options, text }, controller);
       if (pending?.controller !== controller || controller.signal.aborted) {
         return;
       }
@@ -511,14 +517,115 @@ export function activate(context: vscode.ExtensionContext): void {
     const controller = new AbortController();
     checks.add(controller);
     try {
-      const result = await checkWithProgress('GuardTrellis: Checking Python setup', bridgePath, {
+      const result = await checkWithProgress('GuardTrellis: Checking setup', client, {
         ...defaultPolicy, text: setupFixture,
       }, controller);
+      const binary = await client.binary(controller.signal);
       if (!controller.signal.aborted) {
         if (result.action !== 'allow' || result.text !== setupFixture) {
           throw new CheckError('invalid-response');
         }
-        void vscode.window.showInformationMessage('GuardTrellis checked a sample draft successfully.');
+        const where = binary.source === 'bundled' ? 'the bundled binary' : 'the binary set in guardtrellis.binaryPath';
+        void vscode.window.showInformationMessage(
+          `GuardTrellis ${binary.version} (${where}) checked a sample draft successfully.`,
+        );
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        notifyError(error);
+      }
+    } finally {
+      checks.delete(controller);
+    }
+  }
+
+  const diagnostics = vscode.languages.createDiagnosticCollection('guardtrellis');
+  let pausedNotice = false;
+  const autoCheck = new AutoChecker(diagnostics, {
+    check: (request, signal) => client.check(request, signal),
+    settings: autoCheckSettings,
+    unavailable: error => {
+      // Said once until the settings change; the checks pause meanwhile.
+      if (!pausedNotice) {
+        pausedNotice = true;
+        notifyError(error);
+      }
+    },
+  });
+
+  function checkOpenDocuments(): void {
+    if (!vscode.workspace.isTrusted) {
+      return;
+    }
+    for (const document of vscode.workspace.textDocuments) {
+      autoCheck.schedule(document);
+    }
+  }
+
+  async function setupCopilot(): Promise<void> {
+    if (!supportedWindow()) {
+      return;
+    }
+    const folders = (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file');
+    const folder = folders.length > 1
+      ? await vscode.window.showWorkspaceFolderPick({ placeHolder: 'Choose the project to set up GitHub Copilot hooks in' })
+      : folders[0];
+    if (!folder) {
+      if (folders.length === 0) {
+        void vscode.window.showInformationMessage('Open a local folder to set up GitHub Copilot hooks for it.');
+      }
+      return;
+    }
+    const controller = new AbortController();
+    checks.add(controller);
+    const run: copilot.Runner = (args, cwd, signal) => client.run(args, {
+      cwd, signal, timeoutMs: copilot.INSTALL_TIMEOUT_MS, limits: copilot.INSTALL_LIMITS,
+    });
+    const cwd = folder.uri.fsPath;
+    try {
+      const planned = await copilot.plan(run, cwd, controller.signal);
+      if (planned.kind === 'refused') {
+        void vscode.window.showErrorMessage(planned.message
+          ? `GuardTrellis did not set up GitHub Copilot hooks: ${planned.message}`
+          : 'GuardTrellis did not set up GitHub Copilot hooks.');
+        return;
+      }
+      if (planned.kind === 'unchanged') {
+        void vscode.window.showInformationMessage('GitHub Copilot hooks for GuardTrellis are already set up in this project.');
+        return;
+      }
+      const uri = vscode.Uri.from({ scheme: setupScheme, path: '/GitHub Copilot hooks (dry run).txt', query: randomUUID() });
+      setupPreviews.set(uri.toString(), planned.preview);
+      try {
+        const document = await vscode.workspace.openTextDocument(uri);
+        await vscode.window.showTextDocument(document, { preview: true, viewColumn: vscode.ViewColumn.Beside });
+        const choice = await vscode.window.showWarningMessage(
+          'Apply the GitHub Copilot hook changes shown?',
+          {
+            modal: true,
+            detail: 'GuardTrellis writes .github/hooks/guardtrellis.json in this project. It names this '
+              + 'computer\'s GuardTrellis binary by absolute path. Commit the file only if your '
+              + 'collaborators use the same path.',
+          },
+          'Apply',
+        );
+        if (choice !== 'Apply' || controller.signal.aborted) {
+          return;
+        }
+        const applied = await copilot.apply(run, cwd, planned.preview, controller.signal);
+        if (applied.ok) {
+          void vscode.window.showInformationMessage('GuardTrellis set up GitHub Copilot hooks in .github/hooks/guardtrellis.json.');
+        } else if (applied.changed) {
+          void vscode.window.showWarningMessage('The project changed after the dry run. Run the setup again to review the new changes.');
+        } else {
+          void vscode.window.showErrorMessage(applied.message
+            ? `GuardTrellis did not set up GitHub Copilot hooks: ${applied.message}`
+            : 'GuardTrellis did not set up GitHub Copilot hooks.');
+        }
+      } finally {
+        setupPreviews.delete(uri.toString());
+        setupChanges.fire(uri);
+        await closePreview(uri);
       }
     } catch (error) {
       if (!controller.signal.aborted) {
@@ -531,7 +638,24 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     changes,
+    setupChanges,
+    diagnostics,
+    autoCheck,
     { dispose: () => { checks.forEach(check => check.abort()); draft = undefined; latest = undefined; } },
+    vscode.workspace.registerTextDocumentContentProvider(setupScheme, {
+      onDidChange: setupChanges.event,
+      provideTextDocumentContent: uri => setupPreviews.get(uri.toString()) ?? '',
+    }),
+    vscode.workspace.onDidOpenTextDocument(document => autoCheck.schedule(document)),
+    vscode.workspace.onDidSaveTextDocument(document => autoCheck.schedule(document)),
+    vscode.workspace.onDidChangeConfiguration(event => {
+      if (event.affectsConfiguration('guardtrellis')) {
+        pausedNotice = false;
+        autoCheck.reset();
+        checkOpenDocuments();
+      }
+    }),
+    vscode.workspace.onDidGrantWorkspaceTrust(checkOpenDocuments),
     vscode.workspace.registerTextDocumentContentProvider(previewScheme, {
       onDidChange: changes.event,
       provideTextDocumentContent: uri => draft?.uri.toString() === uri.toString() ? draft.text : '',
@@ -548,6 +672,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (event.contentChanges.length === 0) {
         return;
       }
+      autoCheck.schedule(event.document);
       const sourceChanged = pending?.sourceUri === changed || latest?.source.document === event.document;
       const previewChanged = draft?.uri.toString() === changed &&
         normalizeLineEndings(event.document.getText()) !== normalizeLineEndings(draft.text);
@@ -556,6 +681,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
     vscode.workspace.onDidCloseTextDocument(document => {
+      autoCheck.forget(document.uri);
       const closedUri = document.uri.toString();
       if (draft?.uri.toString() === closedUri || pending?.sourceUri === closedUri || latest?.source.document === document) {
         void discardDraft().catch(notifyError);
@@ -568,6 +694,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('guardtrellis.copyDraft', copyDraft),
     vscode.commands.registerCommand('guardtrellis.discardDraft', discardDraft),
     vscode.commands.registerCommand('guardtrellis.checkSetup', checkSetup),
+    vscode.commands.registerCommand('guardtrellis.setupCopilot', setupCopilot),
   );
   updateContext();
+  checkOpenDocuments();
 }

@@ -2,32 +2,29 @@
 
 Check a selection or the active file locally before sharing it. GuardTrellis can mask supported personal details, block selected secret signatures, flag invisible characters, and validate JSON or named tool arguments. Prepare a read-only checked draft for review, or run a specific policy and inspect the findings. You choose when to copy a draft and where to share it.
 
-This pre-release is tested on **Linux x64** and requires **desktop VS Code, a trusted local workspace, and Python 3.12**. The check runs locally after setup and needs no account, provider key, or network connection. See the [GuardTrellis SDK](https://github.com/guardtrellis/guardtrellis/tree/v0.2.1) for the underlying checks.
+This pre-release runs in **desktop VS Code in a trusted local workspace**. Every check runs on your computer in the `guardtrellis` binary, which the platform-specific extension carries inside it; it needs no account, provider key, Python or network connection. See the [GuardTrellis SDK](https://github.com/guardtrellis/guardtrellis/tree/v0.2.1) for the underlying checks.
 
-## Set up Python
+## Install
 
-1. Install [Python 3.12](https://www.python.org/downloads/) and install GuardTrellis for VS Code.
-2. Open your VS Code extensions folder in your file manager. Its default location is `~/.vscode/extensions` on Linux and macOS and `%USERPROFILE%\.vscode\extensions` on Windows. Find the folder named `SahilMathur.guardtrellis-vscode-0.1.0` (folder casing can vary), then copy the absolute path to its `requirements/runtime.txt`. From a source checkout, use the copy of that file in the checkout.
-3. Create a dedicated virtual environment outside your workspace and install the pinned wheels. Replace the absolute path in the commands below with the path you copied in step 2. If `python3.12` is unavailable, use `"/absolute/path/to/python3.12"` in the first command. In PowerShell, replace `py -3.12` with `& "C:\absolute\path\to\python.exe"` for your installed Python 3.12. The macOS and Windows instructions are included for testing.
+Install the GuardTrellis extension built for your platform (Linux x64 or Arm64, macOS Apple silicon or Intel, Windows x64). It includes the `guardtrellis` binary and works without further setup. Run **GuardTrellis: Check Setup** from the Command Palette: it checks a fixed fictional draft and names the binary and version it used.
 
-   **Linux and macOS**
+If your installation has no bundled binary (a build from source, or a platform without a build), install the `guardtrellis` command separately, then set `guardtrellis.binaryPath` in your **User** Settings to the absolute path of the executable, such as `/home/alex/.local/share/guardtrellis/bin/guardtrellis` or `C:\Users\Alex\AppData\Local\Programs\GuardTrellis\current\guardtrellis.exe`. The extension never looks for the binary on `PATH` or in your workspace, and refuses a configured path inside an open workspace folder, so a repository cannot substitute its own program. The binary must speak editor protocol 1: `guardtrellis version --json` lists it under `protocols`.
 
-   ```sh
-   python3.12 -m venv "$HOME/.guardtrellis/runtime"
-   "$HOME/.guardtrellis/runtime/bin/python" -m pip install -r "/absolute/path/to/requirements/runtime.txt"
-   ```
+## Automatic checks
 
-   **Windows PowerShell**
+While you edit, GuardTrellis checks open files about half a second after you stop typing and when you save. Findings appear in the **Problems** panel by finding code and location, never with the matched text. Automatic checks report supported secrets by default.
 
-   ```powershell
-   py -3.12 -m venv "$env:LOCALAPPDATA\GuardTrellis\runtime"
-   & "$env:LOCALAPPDATA\GuardTrellis\runtime\Scripts\python.exe" -m pip install -r "C:\absolute\path\to\requirements\runtime.txt"
-   ```
+| User setting | Default | Effect |
+| --- | --- | --- |
+| `guardtrellis.autoCheck.enabled` | `true` | Turn automatic checks on or off. |
+| `guardtrellis.autoCheck.policy` | `secrets` | `privacy` also reports supported personal details. |
+| `guardtrellis.autoCheck.maxFileSize` | `1000000` | Files larger than this many UTF-8 bytes are skipped. |
 
-4. In VS Code **User** Settings, search for `guardtrellis.pythonPath`. Enter the full path to your virtual environment's Python executable, such as `/home/alex/.guardtrellis/runtime/bin/python` or `C:\Users\Alex\AppData\Local\GuardTrellis\runtime\Scripts\python.exe`. Expand any home directory or environment-variable shorthand and omit surrounding quotes. Use a Python installation you control.
-5. Run **GuardTrellis: Check Setup** from the Command Palette. It runs a fixed fictional check and will tell you whether the configured runtime works.
+Only local files and untitled editors are checked. A newer edit cancels a check that is still running, and at most two checks run at once. These settings, like the binary path, are read from User Settings only, so a workspace cannot turn the checks off or point them elsewhere.
 
-The first installation contacts PyPI to download the pinned packages. Keep the virtual environment outside your project so the same User setting works across workspaces. To remove the Python runtime after uninstalling the extension, delete the dedicated environment you created and clear `guardtrellis.pythonPath`.
+## Set up GitHub Copilot hooks
+
+Run **GuardTrellis: Set Up GitHub Copilot Hooks** in a project folder. GuardTrellis first shows what `guardtrellis install copilot --scope project` would write to `.github/hooks/guardtrellis.json`, without other values from your configuration, and applies it only after you confirm. If the project changes between the preview and your confirmation, nothing is written and you can review again. The hook file names this computer's `guardtrellis` binary by its absolute path, so commit it only if your collaborators use the same path.
 
 ## Prepare and review a draft
 
@@ -85,11 +82,12 @@ The SDK accepts local fragment references, such as `#/$defs/summary`, and constr
 
 - The default secret checks cover selected GitHub token, AWS access-key ID, and PEM private-key signatures. The connection-URI and Stripe options add specific patterns when enabled. Passwords, generic bearer tokens, and many vendor-specific formats can still pass. Privacy masks supported shapes and can miss names, addresses, obfuscated text, and unsupported phone formats. Secret and literal checks inspect the text as written, including in JSON, so escapes or encodings can hide a match. [SDK limitations](https://github.com/guardtrellis/guardtrellis/blob/v0.2.1/docs/limitations.md)
 - Invisible-character warnings can flag characters needed for legitimate writing or emoji. A schema-valid payload can still contain unsafe values or requests. Review content in context and apply the permissions required by the destination.
-- Checks cover the editor text you submit. Chat, completions, attachments, terminal input, and other extensions operate independently. GuardTrellis runs only when you invoke its commands.
-- This release is tested with local desktop VS Code on Linux x64 using glibc. macOS and Windows validation is pending. Browser VS Code, Restricted Mode, and remote workspaces such as SSH, WSL, and Dev Containers are outside this release's support.
+- Automatic checks cover open local files; the draft commands cover the editor text you submit. Chat, completions, attachments, terminal input, and other extensions operate independently unless you set up agent hooks, such as the GitHub Copilot hooks above.
+- The draft and policy commands check up to 100,000 Unicode code points and 400,000 UTF-8 bytes at a time. Automatic checks split larger files, up to their size limit, into overlapping parts.
+- Browser VS Code, Restricted Mode, and remote workspaces such as SSH, WSL, and Dev Containers are outside this release's support.
 
 ## Privacy and support
 
-The checked text, transient literals, and findings stay on your computer during the check. Other extensions may be able to read a draft while its preview is open. After copying, the draft is subject to your system clipboard history and sync. The extension includes `PRIVACY.md` and `SUPPORT.md` in its installation folder.
+The checked text, transient literals, and findings stay on your computer: the extension passes them to the local `guardtrellis` binary on standard input and makes no network connection. Other extensions may be able to read a draft while its preview is open. After copying, the draft is subject to your system clipboard history and sync. The extension includes `PRIVACY.md` and `SUPPORT.md` in its installation folder.
 
 Report problems using a fictional selection and the message from **GuardTrellis: Check Setup** or the failed command. [Email GuardTrellis support](mailto:sahil.mathur2504@gmail.com?subject=GuardTrellis%20for%20VS%20Code%20support)
