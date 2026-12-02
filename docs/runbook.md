@@ -84,14 +84,47 @@ public, spending money) always waits for a person.
 ## CI and its cost
 
 This repo is public, so standard GitHub-hosted runners cost nothing, macOS and Windows
-included. The schedule below still keeps pull requests fast.
+included. Pull requests stay on one fast cell; everything that reaches the trunk gets the full
+three-OS, four-Python matrix.
 
 | When | What runs |
 | --- | --- |
-| Every pull request | Linux, Python 3.12: SDK suite, lint, types; platform script tests; protected-path check |
-| Push to the trunk | Linux, Python 3.11 to 3.14 |
-| Nightly, only if the trunk changed in the last 30 hours | Linux 3.11 to 3.14, macOS and Windows on 3.12 |
-| Run the `sdk` workflow by hand on a branch | The nightly matrix, on demand |
+| Every pull request | Linux, Python 3.12: SDK suite, lint, types (`sdk`); the guards (`scripts`); protected-path check |
+| Push to the trunk (`feat/platform`, and `main`) | Linux, macOS and Windows on Python 3.11 to 3.14 (`sdk`, 12 cells); the guards (`scripts`) |
+| Nightly, only if the trunk's tip is less than 30 hours old | The trunk on the same 12 cells |
+| Run the `sdk` workflow by hand on a branch | The same 12 cells, on demand |
+
+The `sdk` workflow's steps live in the repo: `scripts/ci_plan.sh` picks the matrix and
+`scripts/ci_full.sh` runs a cell. GitHub starts scheduled runs only from the default branch's
+copy of a workflow, so **the nightly activates only once `sdk.yml` is on `main`**. It then
+checks out the trunk (`TRUNK` in `sdk.yml`) and runs the trunk's own scripts, so `main`'s copy
+cannot drift from the trunk's steps. Until then the nightly does not run: run the `sdk`
+workflow by hand on `feat/platform` (Actions > sdk > Run workflow) when a full-matrix result is
+needed, for example for a wave gate. The weekly `latency` run also measures the trunk.
+
+The `scripts` job (`platform.yml`, Linux, Python 3.12) runs every guard, each of which fails
+on a planted violation in `tests/structure/`:
+
+- `scripts/check_workflows.py`: actionlint and shellcheck, pinned by version and SHA-256, on
+  every workflow; every `uses:` must name a commit SHA (Dependabot keeps them current).
+- `lint-imports` from `sdk/`: the ordered layers in `sdk/.importlinter`. A new top-level
+  module must be placed in a layer.
+- `scripts/check_duplication.py`: no detection logic under `arms/`, `examples/`, `install/`
+  or `packaging/`: no SDK token prefixes or formats, no detector-shaped regexes (secrets,
+  JWTs, connection strings, email, SSN, phone, cards), no Python in an arm, and no SDK
+  finding codes in an arm outside generated protocol types. Exceptions go in
+  `tests/structure/duplication_allowlist.toml` with a reason. It is a tripwire for honest
+  duplication: string-building (`"gh" + "p_"`, `"\x67hp_"`, `String.fromCharCode`) defeats
+  any text guard, so review stays the control.
+- `scripts/check_version.py`: every artifact, arms' manifests and lockfiles included,
+  carries `VERSION`.
+- `scripts/check_test_counts.py`: each suite's collected tests, and how many are skipped or
+  xfailed at collection, must equal `gates/test_counts.json` exactly. Adding tests means
+  raising the count in the same change. Removing or skipping tests needs the baseline moved
+  with a new `reason` for that suite, judged from the merge base (a pull request) or the
+  commit before the push, so a later commit cannot hide it. Locally, the integrator runs
+  `uv run --frozen --project sdk python scripts/check_test_counts.py`, which measures from
+  `git merge-base HEAD feat/platform`.
 
 A wave gate needs a green nightly run on the gate commit. During the local phase, the
 integrator runs the same steps locally and records the result in the gate issue draft.
