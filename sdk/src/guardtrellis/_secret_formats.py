@@ -33,6 +33,7 @@ from .detectors.secrets import (
     HINTS,
     MAX_PEM_CHARS,
     MIN_ASSIGNMENT_ENTROPY,
+    MIN_PASSPHRASE_WORDS,
     PEM_BODY,
     PREFIXED,
     WEAK,
@@ -43,6 +44,8 @@ from .detectors.secrets import PLACEHOLDER_PREFIX as _PLACEHOLDER_PREFIX
 from .detectors.secrets import PLACEHOLDER_SUFFIX as _PLACEHOLDER_SUFFIX
 from .detectors.secrets import PLACEHOLDER_VALUE as _PLACEHOLDER
 from .detectors.secrets import PLACEHOLDER_WORD as _PLACEHOLDER_WORD
+from .detectors.secrets import PLAIN_WORD as _PLAIN_WORD
+from .detectors.secrets import PROSE_AFTER as _PROSE_AFTER
 from .detectors.secrets import UNQUOTED_NAME as _UNQUOTED_NAME
 from .detectors.secrets import VALUE_TAIL as _VALUE_TAIL
 from .detectors.secrets import WORD_PHRASE as _WORD_PHRASE
@@ -109,13 +112,23 @@ def _entropy(value: str) -> float:
 MIN_ASSIGNMENT_CHARS = 8  # the shortest value the assignment patterns capture
 
 
+def _passphrase(phrase: str) -> bool:
+    """A word phrase that may be a passphrase: no placeholder or credential word, and
+    four or more words or a word in mixed case."""
+    if _PLACEHOLDER_WORD.search(phrase):
+        return False
+    words = re.split(r"[-_.]", phrase)
+    plain = all(_PLAIN_WORD.fullmatch(word) for word in words)
+    return len(words) >= MIN_PASSPHRASE_WORDS or not plain
+
+
 def secret_like(value: str) -> bool:
     """A keyword-anchored value that reads as a literal secret, not code or prose.
 
     Length and entropy are judged on the value as written, so Summer2024! keeps its !.
     Then, without string escapes or a trailing "." or ":", whole-value rules: a
-    placeholder, code, a code reference, or a word phrase with placeholder or credential
-    vocabulary in it (a phrase without, such as a passphrase, is reported). Last, a
+    placeholder, code, a code reference, or a word phrase that is not a passphrase
+    (_passphrase: correct-horse-battery-staple is one, should-not-propagate not). Last, a
     placeholder word at either end is set aside and the rest must still read as a secret
     on its own: fakehashedsecret2 and password123 do not, while a real value with
     EXAMPLE or a run of x attached does.
@@ -128,7 +141,7 @@ def secret_like(value: str) -> bool:
     core = value if tail is None else value[: tail.start()]
     if _PLACEHOLDER.fullmatch(core) or _CODE.search(core) or _IDENTIFIER.fullmatch(core):
         return False
-    if _WORD_PHRASE.fullmatch(core) and _PLACEHOLDER_WORD.search(core):
+    if _WORD_PHRASE.fullmatch(core) and not _passphrase(core):
         return False
     rest = core
     prefix = _PLACEHOLDER_PREFIX.match(rest)
@@ -150,6 +163,8 @@ def find_assignments(text: str) -> Iterator[Finding]:
             start = match.start("value")
             if start == 0 or text[start - 1] not in "\"'":
                 if _UNQUOTED_NAME.fullmatch(value):
+                    continue
+                if _WORD_PHRASE.fullmatch(value) and _PROSE_AFTER.match(text, match.end()):
                     continue
             if secret_like(value) and not documented_secret(value):
                 yield Finding(f"secret_{name}", start, match.end("value"))
