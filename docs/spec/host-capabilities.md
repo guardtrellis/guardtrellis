@@ -95,3 +95,5 @@ and ask beats allow.
 | Tool output | Redact, or replace the whole output | Block with a redacted reason | Redact, or replace the whole output | Redact or replace MCP output; shell output not protected |
 | Tool error text | Not protected (warn only) | Not hooked | Not protected | Not protected |
 | Hook failure | Blocks with `onFailure` (2.1.295+) | Proceeds | Crash denies, timeout proceeds | Blocks with `failClosed` |
+
+- Text inside images is not scanned: image pixel data is passed through unread (no OCR).
