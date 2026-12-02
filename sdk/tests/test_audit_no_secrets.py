@@ -26,7 +26,7 @@ import html
 import importlib
 import json
 import re
-import time
+import sys
 import unicodedata
 import urllib.parse
 import warnings
@@ -236,9 +236,14 @@ def _allowed_codes() -> set[str]:
     }
 
 
-def _vocabulary_problems(raw: bytes) -> list[str]:
-    """Lines that do not parse, or hold a string outside the closed vocabulary. The
-    problems name fields and line numbers, never values."""
+Expected = list[tuple[dict[str, int], float]]
+
+
+def _vocabulary_problems(raw: bytes, expected: Expected) -> list[str]:
+    """Lines that do not parse, hold a string outside the closed vocabulary, or a number
+    other than the one the writer was given: ``expected`` holds, in order, each line's codes
+    (the decision's own counts) and duration. The problems name fields and line numbers,
+    never values."""
     hosts: Mapping[str, Mapping[str, Any]] = policies.load_table()["host_events"]
     allowed = {
         "kind": set(policies.EVENT_KINDS),
@@ -247,8 +252,13 @@ def _vocabulary_problems(raw: bytes) -> list[str]:
         "outcome": set(audit.OUTCOMES),
     }
     codes = _allowed_codes()
+    lines = raw.split(b"\n")[:-1]
     problems: list[str] = []
-    for number, line in enumerate(raw.split(b"\n")[:-1], 1):
+    if len(lines) != len(expected):
+        problems.append(f"{len(lines)} lines for {len(expected)} records")
+    for number, (line, (want_codes, want_duration)) in enumerate(
+        zip(lines, expected, strict=False), 1
+    ):
         try:
             record = json.loads(line)
         except ValueError:
@@ -258,16 +268,19 @@ def _vocabulary_problems(raw: bytes) -> list[str]:
             problems.append(f"line {number}: fields")
             continue
         events = hosts.get(record["host"], {})
+        written = record["codes"]
         checks = {
-            "schema": record["schema"] == audit.SCHEMA_VERSION,
+            "schema": type(record["schema"]) is int and record["schema"] == audit.SCHEMA_VERSION,
             "time": record["time"] == _record.format_time(FROZEN_NOW),
             "sdk_version": record["sdk_version"] == guardtrellis.__version__,
             "host": record["host"] in hosts or record["host"] == "unknown",
             "event": record["event"] in events or record["event"] == "unknown",
-            "codes": isinstance(record["codes"], dict)
-            and set(record["codes"]) <= codes
-            and all(type(count) is int for count in record["codes"].values()),
-            "duration_ms": type(record["duration_ms"]) is float,
+            "codes": isinstance(written, dict)
+            and set(written) <= codes
+            and all(type(count) is int for count in written.values())
+            and written == want_codes,
+            "duration_ms": type(record["duration_ms"]) is float
+            and record["duration_ms"] == want_duration,
         }
         for name, values in allowed.items():
             checks[name] = record[name] in values or record[name] == "unknown"
@@ -299,10 +312,15 @@ def _combinations() -> list[tuple[str, str]]:
     ]
 
 
+# Durations are given, not measured, so the check can hold every number to its value.
+DURATIONS = (0.5, 1.5, 2.5, 3.5)
+
+
 def _drive(
     texts: list[str], log: Path, on_text: Callable[[str], None] | None = None
-) -> tuple[int, int]:
-    """Decide and record every text; returns (record calls, records written)."""
+) -> tuple[int, int, Expected]:
+    """Decide and record every text; returns (record calls, records written, what each
+    line must hold)."""
     combos = _combinations()
     names = policies.policy_names()
     outcomes = sorted(audit.OUTCOMES)
@@ -311,6 +329,11 @@ def _drive(
     ]
     settings: dict[str, Any] = {"path": log, "max_bytes": 256 * 1024, "backups": 100}
     calls = written = 0
+    expected: Expected = []
+
+    def duration() -> float:
+        return DURATIONS[len(expected) % len(DURATIONS)]
+
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(_record, "_now", lambda: FROZEN_NOW)
         for index, text in enumerate(texts):
@@ -320,19 +343,19 @@ def _drive(
             policy = names[(index // len(combos)) % len(names)]
             runs = [(host, event, policy), ("claude-code", "UserPromptSubmit", "privacy")]
             for run_host, run_event, run_policy in runs:
-                started = time.perf_counter()
                 decision = engine.decide(text, host=run_host, event=run_event, policy=run_policy)
-                duration = (time.perf_counter() - started) * 1000
                 calls += 1
+                given = duration()
                 written += audit.record(
                     decision,
                     host=run_host,
                     event=run_event,
                     policy=run_policy,
-                    duration_ms=duration,
+                    duration_ms=given,
                     outcome=outcomes[index % len(outcomes)],
                     **settings,
                 )
+                expected.append((decision.counts(), given))
             # A careless caller: the text itself in every caller-controlled field.
             calls += 1
             written += audit.record(
@@ -345,26 +368,32 @@ def _drive(
                 action=text,
                 **settings,
             )
+            expected.append((decision.counts(), -1.0))
             # Path rules decide pre-read events without a scan.
             pre_host, pre_event = pre_read[index % len(pre_read)]
             calls += 1
+            given = duration()
             written += audit.record(
                 None,
                 host=pre_host,
                 event=pre_event,
                 policy=policy,
-                duration_ms=0.5,
+                duration_ms=given,
                 action="block",
                 **settings,
             )
-    return calls, written
+            expected.append(({}, given))
+    return calls, written, expected
+
+
+Driven = tuple[Path, int, int, Expected]
 
 
 @pytest.fixture(scope="module")
-def driven(corpus: list[str], tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, int, int]:
+def driven(corpus: list[str], tmp_path_factory: pytest.TempPathFactory) -> Driven:
     log = tmp_path_factory.mktemp("audit") / "logs" / "audit.jsonl"
-    calls, written = _drive(corpus, log)
-    return log, calls, written
+    calls, written, expected = _drive(corpus, log)
+    return log, calls, written, expected
 
 
 @pytest.fixture(scope="module")
@@ -373,7 +402,14 @@ def needles(corpus: list[str]) -> set[str]:
 
 
 def _log_bytes(log: Path) -> tuple[bytes, int]:
-    files = sorted(item for item in log.parent.iterdir() if not item.name.endswith(".lock"))
+    """Every log file, oldest first (the highest-numbered rotated file to the current one)."""
+    files = [item for item in log.parent.iterdir() if not item.name.endswith(".lock")]
+
+    def age(item: Path) -> int:
+        suffix = item.name.removeprefix(log.name).lstrip(".")
+        return int(suffix) if suffix else 0
+
+    files.sort(key=age, reverse=True)
     return b"".join(item.read_bytes() for item in files), len(files)
 
 
@@ -391,8 +427,8 @@ def test_the_corpus_is_the_whole_corpus(corpus: list[str], needles: set[str]) ->
             assert case.text in corpus
 
 
-def test_every_record_was_written_and_rotation_kept_them(driven: tuple[Path, int, int]) -> None:
-    log, calls, written = driven
+def test_every_record_was_written_and_rotation_kept_them(driven: Driven) -> None:
+    log, calls, written, _ = driven
     assert written == calls
     raw, files = _log_bytes(log)
     assert files > 2  # the checks cover rotated files as well as the current one
@@ -400,13 +436,13 @@ def test_every_record_was_written_and_rotation_kept_them(driven: tuple[Path, int
     assert sum(audit.counts_by_action(path=log).values()) == calls
 
 
-def test_every_line_is_from_the_closed_vocabulary(driven: tuple[Path, int, int]) -> None:
+def test_every_line_holds_only_the_vocabulary_and_the_given_numbers(driven: Driven) -> None:
     raw, _ = _log_bytes(driven[0])
-    assert _vocabulary_problems(raw) == []
+    assert _vocabulary_problems(raw, driven[3]) == []
 
 
 def test_no_8_character_window_of_any_value_reaches_any_log(
-    driven: tuple[Path, int, int], needles: set[str], capsys: pytest.CaptureFixture[str]
+    driven: Driven, needles: set[str], capsys: pytest.CaptureFixture[str]
 ) -> None:
     raw, _ = _log_bytes(driven[0])
     vocabulary = _vocabulary()
@@ -416,65 +452,103 @@ def test_no_8_character_window_of_any_value_reaches_any_log(
     assert not _leaked_windows(stderr, needles, vocabulary)
 
 
-@pytest.mark.parametrize("field", ["event", "codes"])
-def test_a_partial_leak_through_the_writer_fails_both_checks(
+@pytest.mark.parametrize("field", ["event", "codes", "duration_ms"])
+def test_a_partial_leak_through_the_writer_fails_the_checks(
     corpus: list[str],
     needles: set[str],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     field: str,
 ) -> None:
-    """Mutation: the writer appends the last 8 characters of the secret it saw to a field,
-    in a shape the record type accepts."""
+    """Mutation: the writer puts the end of the secret it saw into a field, in a shape the
+    record type accepts: 8 characters into a string, 7 digits into the duration."""
     current = {"text": ""}
     planted: set[str] = set()
     real_build = _record.build
 
     def leaky_build(decision: Any, **arguments: Any) -> tuple[audit.AuditRecord, bytes]:
         record, line = real_build(decision, **arguments)
-        tokens = re.findall(r"[A-Za-z0-9]{8,}", current["text"])
-        if decision is None or not decision.findings or not tokens:
+        if decision is None or not decision.findings:
             return record, line
-        tail = max(tokens, key=len)[-MIN_NEEDLE:]
-        if field == "event":
-            record = dataclasses.replace(record, event=f"{record.event}:{tail}")
+        if field == "duration_ms":
+            numbers = re.findall(r"[0-9]{7,}", current["text"])
+            if not numbers:
+                return record, line
+            tail = max(numbers, key=len)[-7:]
+            record = dataclasses.replace(record, duration_ms=float(int(tail)))
         else:
-            record = dataclasses.replace(record, codes=(*record.codes, ("x" + tail.lower(), 1)))
+            tokens = re.findall(r"[A-Za-z0-9]{8,}", current["text"])
+            if not tokens:
+                return record, line
+            tail = max(tokens, key=len)[-MIN_NEEDLE:]
+            if field == "event":
+                record = dataclasses.replace(record, event=f"{record.event}:{tail}")
+            else:
+                leaked = ("x" + tail.lower(), 1)
+                record = dataclasses.replace(record, codes=(*record.codes, leaked))
         planted.add(tail.lower())
         return record, _record.encode(record)
 
     monkeypatch.setattr(_record, "build", leaky_build)
     log = tmp_path / "logs" / "audit.jsonl"
-    calls, written = _drive(corpus[:300], log, on_text=lambda text: current.update(text=text))
-    assert written == calls and len(planted) > 20
+    calls, written, expected = _drive(
+        corpus[:300], log, on_text=lambda text: current.update(text=text)
+    )
+    assert written == calls and len(planted) > 5
     raw, _ = _log_bytes(log)
-    assert _vocabulary_problems(raw), "the closed-vocabulary check missed the leak"
-    vocabulary = _vocabulary()
-    leaked = _leaked_windows(raw, needles, vocabulary)
-    expected = {tail for tail in planted if tail not in vocabulary}
-    assert expected and expected <= leaked, "the window search missed a planted tail"
+    problems = _vocabulary_problems(raw, expected)
+    assert len(problems) >= len(planted), "the closed-vocabulary check missed the leak"
+    if field != "duration_ms":  # 7 digits are below the 8-character window
+        vocabulary = _vocabulary()
+        leaked = _leaked_windows(raw, needles, vocabulary)
+        expected_tails = {tail for tail in planted if tail not in vocabulary}
+        assert expected_tails and expected_tails <= leaked, "the window search missed a tail"
 
 
+def _fragment(form: str, vocabulary: str) -> str | None:
+    """The last 8 characters of a word of ``form`` that are not in the vocabulary: a
+    fragment the window search must find, whatever words the catalogue's codes use."""
+    for word in re.findall(r"[A-Za-z0-9]{8,}", form):
+        for end in range(len(word), MIN_NEEDLE - 1, -1):
+            fragment = word[end - MIN_NEEDLE : end]
+            if fragment.lower() not in vocabulary:
+                return fragment
+    return None
+
+
+@pytest.mark.parametrize("hostile", [False, True], ids=["catalogue", "hostile-catalogue"])
 def test_the_window_search_finds_planted_forms(
-    corpus: list[str], driven: tuple[Path, int, int]
+    corpus: list[str], driven: Driven, monkeypatch: pytest.MonkeyPatch, hostile: bool
 ) -> None:
     raw, _ = _log_bytes(driven[0])
-    vocabulary = _vocabulary()
     disguised = [text for text in corpus if engine.normalize(text) is not None]
     assert disguised, "the corpus has disguised forms"
-    planted_any = 0
-    for text in [*corpus[:50], *disguised[:50]]:
+    sample = [*corpus[:50], *disguised[:50]]
+    forms = []
+    for text in sample:
         view = engine.normalize(text)
-        for form in (
-            json.dumps({"x": text}),  # JSON-escaped, as a careless field would carry it
-            text.upper(),
-            view.text if view else text,
-        ):
-            core = re.findall(r"[A-Za-z0-9]{8,}", form)
-            if not core or core[0].lower() in vocabulary:
-                continue
-            # A fragment, at the end of real log lines, as a leak would be.
-            planted = core[0][-MIN_NEEDLE:].encode()
-            assert _leaked_windows(raw[-4096:] + planted, _needles([text]), vocabulary)
-            planted_any += 1
+        # JSON-escaped (as a careless field would carry it), upper-cased, and normalised.
+        forms += [(text, form) for form in (json.dumps({"x": text}), text.upper(), text)]
+        if view is not None:
+            forms.append((text, view.text))
+    if hostile:
+        # A catalogue whose code names hold ordinary words, as WS1.1's do ("credential",
+        # "configuration"): here, the very fragments a naive choice would plant.
+        words = {
+            word[-MIN_NEEDLE:].lower()
+            for _, form in forms
+            for word in re.findall(r"[A-Za-z0-9]{8,}", form)
+        }
+        codes = _allowed_codes() | {f"secret_{word}" for word in words}
+        monkeypatch.setattr(sys.modules[__name__], "_allowed_codes", lambda: codes)
+    vocabulary = _vocabulary()
+    planted_any = 0
+    for text, form in forms:
+        fragment = _fragment(form, vocabulary)
+        if fragment is None:
+            continue
+        # A fragment, at the end of real log lines, as a leak would be.
+        found = _leaked_windows(raw[-4096:] + fragment.encode(), _needles([text]), vocabulary)
+        assert fragment.lower() in found, "a planted fragment went unseen"
+        planted_any += 1
     assert planted_any > 50
