@@ -193,6 +193,17 @@ def merge_evidence(
     return data
 
 
+def _program(argv: list[str]) -> list[str]:
+    """The runs start in a temporary HOME, so a relative program path (dist/guardtrellis/
+    guardtrellis, as binaries.yml passes it) is made absolute here, against the directory
+    this script was started in. A bare name is still looked up on PATH."""
+    if argv and not os.path.isabs(argv[0]):
+        separators = [os.sep] + ([os.altsep] if os.altsep else [])
+        if any(separator in argv[0] for separator in separators):
+            return [os.path.abspath(argv[0]), *argv[1:]]
+    return argv
+
+
 def main(argv: list[str] | None = None) -> int:
     with (ROOT / "gates" / "thresholds.toml").open("rb") as handle:
         latency = tomllib.load(handle)["latency"]
@@ -211,7 +222,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--evidence", type=Path, help="merge into this latency.json")
     parser.add_argument("--check", action="store_true", help="exit 1 when over budget")
     args = parser.parse_args(argv)
-    argv_hook = shlex.split(args.cmd) + ["hook", "claude-code", "--protocol", "1"]
+    argv_hook = _program(shlex.split(args.cmd)) + ["hook", "claude-code", "--protocol", "1"]
     payload = event_text(latency["event_bytes"])
     sets = []
     with tempfile.TemporaryDirectory(prefix="gt-latency-") as home:
