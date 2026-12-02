@@ -248,7 +248,7 @@ def driven(corpus: list[str], tmp_path_factory: pytest.TempPathFactory) -> tuple
                 host=text,
                 event=text,
                 policy=text,
-                duration_ms=text,  # type: ignore[arg-type]
+                duration_ms=text,
                 outcome=text,
                 action=text,
                 **settings,

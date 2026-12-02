@@ -45,9 +45,8 @@ TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z")
 _RNG = random.Random(20261202)
 TOKEN = "ghp_" + "".join(_RNG.choice(string.ascii_letters + string.digits) for _ in range(36))
 SECRET_TEXT = f"export GITHUB_TOKEN={TOKEN}\n"
-HEX_SECRET = "".join(_RNG.choice("abcdef") for _ in range(1)) + "".join(
-    _RNG.choice("0123456789abcdef") for _ in range(31)
-)
+# Lowercase hex starting with a letter: shaped like a finding code, so only a vocabulary stops it.
+HEX_SECRET = _RNG.choice("abcdef") + "".join(_RNG.choice("0123456789abcdef") for _ in range(31))
 
 
 @pytest.fixture(autouse=True)
@@ -73,7 +72,7 @@ def _record(log: Path, decision: Decision | None = None, **overrides: object) ->
         "path": log,
     }
     arguments.update(overrides)
-    return audit.record(_decision() if decision is None else decision, **arguments)  # type: ignore[arg-type]
+    return audit.record(_decision() if decision is None else decision, **arguments)
 
 
 def _lines(path: Path) -> list[dict[str, object]]:
@@ -82,6 +81,13 @@ def _lines(path: Path) -> list[dict[str, object]]:
 
 def _all_log_bytes(log: Path) -> bytes:
     return b"".join(item.read_bytes() for item in sorted(log.parent.glob(log.name + "*")))
+
+
+def _symlink(link: Path, target: Path, target_is_directory: bool = False) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=target_is_directory)
+    except (OSError, NotImplementedError):
+        pytest.skip("this platform or account cannot create symlinks")
 
 
 # --- Record contents ---------------------------------------------------------------------
@@ -154,7 +160,7 @@ def test_no_matched_text_or_positions(log: Path) -> None:
     assert TOKEN.encode() not in raw
     line = _lines(log)[0]
     # The only numbers are the schema, the counts and the duration.
-    assert all(isinstance(count, int) and count > 0 for count in line["codes"].values())  # type: ignore[attr-defined]
+    assert all(isinstance(count, int) and count > 0 for count in line["codes"].values())
     numbers = {key for key, value in line.items() if isinstance(value, int | float)}
     assert numbers == {"schema", "duration_ms"}
 
@@ -327,7 +333,7 @@ def test_record_never_changes_the_decision(log: Path) -> None:
     decision = _decision()
     before = (decision.action, decision.text, decision.masked, decision.findings)
     log.parent.mkdir(parents=True)
-    log.symlink_to(log.parent / "elsewhere")
+    _symlink(log, log.parent / "elsewhere")
     assert not _record(log, decision)
     assert (decision.action, decision.text, decision.masked, decision.findings) == before
 
@@ -342,14 +348,14 @@ class _Broken:
 def test_record_never_raises(
     log: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert not audit.record(_Broken(), host="x", event="y", policy="z", duration_ms=1, path=log)  # type: ignore[arg-type]
+    assert not audit.record(_Broken(), host="x", event="y", policy="z", duration_ms=1, path=log)
     assert not audit.record(
         _decision(),
         host=1,
         event=None,
         policy=[],
         duration_ms="x",
-        path=object(),  # type: ignore[arg-type]
+        path=object(),
     )
     monkeypatch.setattr(_store, "default_path", _raise_runtime)
     assert not audit.record(
@@ -450,7 +456,7 @@ def test_a_symlinked_log_file_is_refused(log: Path, capsys: pytest.CaptureFixtur
     log.parent.mkdir(parents=True)
     target = log.parent / "target.txt"
     target.write_bytes(b"precious\n")
-    log.symlink_to(target)
+    _symlink(log, target)
     assert not _record(log)
     assert target.read_bytes() == b"precious\n"
     assert log.is_symlink()
@@ -461,7 +467,7 @@ def test_a_symlinked_log_file_is_refused(log: Path, capsys: pytest.CaptureFixtur
 
 def test_a_dangling_symlink_is_refused(log: Path) -> None:
     log.parent.mkdir(parents=True)
-    log.symlink_to(log.parent / "created-through-the-link")
+    _symlink(log, log.parent / "created-through-the-link")
     assert not _record(log)
     assert not (log.parent / "created-through-the-link").exists()
 
@@ -470,7 +476,7 @@ def test_a_symlinked_log_directory_is_refused(tmp_path: Path) -> None:
     real = tmp_path / "real"
     real.mkdir(mode=0o700)
     link = tmp_path / "link"
-    link.symlink_to(real, target_is_directory=True)
+    _symlink(link, real, target_is_directory=True)
     assert not _record(link / "audit.jsonl")
     assert list(real.iterdir()) == []
 
@@ -479,7 +485,7 @@ def test_a_symlinked_backup_is_never_written_through(log: Path) -> None:
     log.parent.mkdir(parents=True, mode=0o700)
     target = log.parent / "target.txt"
     target.write_bytes(b"precious\n")
-    (log.parent / "audit.jsonl.1").symlink_to(target)
+    _symlink(log.parent / "audit.jsonl.1", target)
     for _ in range(40):
         assert _record(log, max_bytes=4096)
     assert target.read_bytes() == b"precious\n"
@@ -521,7 +527,7 @@ def test_rotation_by_size_keeps_every_record_within_the_backups(log: Path) -> No
         if POSIX:
             assert stat.S_IMODE(item.stat().st_mode) == 0o600
     durations = [line["duration_ms"] for line in _read_all(log)]
-    assert sorted(durations) == [float(index) for index in range(200)]  # type: ignore[type-var]
+    assert sorted(durations) == [float(index) for index in range(200)]
 
 
 def _read_all(log: Path) -> list[dict[str, object]]:
@@ -537,7 +543,7 @@ def test_rotation_drops_the_oldest_file_only(log: Path) -> None:
         assert _record(log, duration_ms=index, max_bytes=4096, backups=2)
     names = sorted(item.name for item in log.parent.iterdir())
     assert names == ["audit.jsonl", "audit.jsonl.1", "audit.jsonl.2", "audit.jsonl.lock"]
-    durations = sorted(float(line["duration_ms"]) for line in _read_all(log))  # type: ignore[arg-type]
+    durations = sorted(float(line["duration_ms"]) for line in _read_all(log))
     # The newest records are all there, in one unbroken run up to the last.
     assert durations == [float(index) for index in range(300 - len(durations), 300)]
 
@@ -578,8 +584,9 @@ def test_a_torn_tail_does_not_swallow_the_next_record(log: Path) -> None:
     with log.open("ab") as handle:
         handle.write(b'{"schema":1,"time":"20')  # a short write from a full disk
     assert _record(log, duration_ms=77)
-    lines = log.read_bytes().split(b"\n")
-    assert json.loads(lines[-2])["duration_ms"] == 77.0
+    if hasattr(os, "pread"):  # where the tail can be read in place, it is closed off
+        lines = log.read_bytes().split(b"\n")
+        assert json.loads(lines[-2])["duration_ms"] == 77.0
     assert [record.duration_ms for record in audit.last_records(5, path=log)] == [12.3, 77.0]
 
 
@@ -725,7 +732,7 @@ def test_a_read_only_directory_still_takes_appends_but_does_not_rotate(log: Path
 def test_a_symlinked_log_in_a_fresh_process_warns_once(log: Path) -> None:
     log.parent.mkdir(parents=True)
     (log.parent / "target").write_bytes(b"")
-    log.symlink_to(log.parent / "target")
+    _symlink(log, log.parent / "target")
     result = _run(_script(_CHILD.format(log=str(log), text=SECRET_TEXT)))
     assert result.stdout.strip() == "[False, False, False]"
     assert result.stderr.count("\n") == 1 and "symlink" in result.stderr
@@ -781,7 +788,7 @@ def test_the_reader_refuses_a_symlinked_log(log: Path) -> None:
     assert _record(log)
     real = log.with_name("real.jsonl")
     log.rename(real)
-    log.symlink_to(real)
+    _symlink(log, real)
     with pytest.raises(OSError):
         audit.last_records(5, path=log)
     with pytest.raises(OSError):
