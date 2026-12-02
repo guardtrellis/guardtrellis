@@ -518,6 +518,15 @@ def warning(verdict: Verdict, subject: str) -> str:
     )
 
 
+def unchecked_warning(verdict: Verdict, subject: str) -> str:
+    """The notice attached when ``subject`` could not be read or parsed (a scan error) and
+    the policy lets it through (``audit``)."""
+    return (
+        f"GuardTrellis warning: it could not check {subject} ({codes_text(verdict)}), and "
+        "the policy in force lets it through unchecked."
+    )
+
+
 def notice(verdict: Verdict) -> str:
     """What the model sees instead of tool output GuardTrellis withheld."""
     return f"[GuardTrellis withheld this tool output: {codes_text(verdict)}]"

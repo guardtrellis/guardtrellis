@@ -6,7 +6,15 @@ format, and nothing else on stdout. Exit 0 whenever a decision was written. When
 decision can be made (unreadable or oversized stdin, invalid JSON, a wrong shape, an
 unknown host, event or policy, an unsupported protocol, an internal error or the internal
 deadline) the host's block or deny response is written where the event allows one, and the
-exit status is 2, so hosts that act on exit codes block too. The exception is an answer
+exit status is 2, so hosts that act on exit codes block too.
+
+An event that was not read (over 16 MiB) or not parsed (not valid JSON, or nested deeper
+than ``hooks._json.MAX_DEPTH``) is a ``scan_error`` with its own code (``event_too_large``,
+``event_invalid_json``, ``event_too_deep``), decided by the policy like any scan error:
+every blocking policy fails closed as above, and ``audit``, which never blocks, answers
+the host's warning for an event named by ``--event`` (its plain allow where the event
+cannot warn, or when it is not named) with exit 0. Nothing of such a payload is read to
+decide it. The exception is an answer
 that replaces tool output (``updatedToolOutput``, ``modifiedResult``,
 ``updated_mcp_tool_output``, Codex's post-tool block): hosts read stdout only on exit 0,
 and after a tool ran exit 2 does not block, so that answer exits 0. Diagnostics go to
@@ -189,11 +197,20 @@ def _stderr(message: str) -> None:
 
 class _Unread(_Failure):
     """The event could not be read or parsed; ``head`` is what was read of it, for
-    working out which tool it was about (never echoed)."""
+    working out which tool it was about (never echoed). ``code`` is the scan-error code
+    when the event was too large, not JSON or too deep (decided by the policy), and None
+    when nothing could be read at all (always fails closed)."""
 
-    def __init__(self, outcome: str, message: str | None = None, head: bytes = b""):
+    def __init__(
+        self,
+        outcome: str,
+        message: str | None = None,
+        head: bytes = b"",
+        code: str | None = None,
+    ):
         super().__init__(outcome, message)
         self.head = head
+        self.code = code
 
 
 def _read() -> bytes:
@@ -210,7 +227,10 @@ def _read() -> bytes:
         raise _Unread("bad_event")
     if len(raw) > MAX_EVENT_BYTES:
         raise _Unread(
-            "too_large", "GuardTrellis did not read this event: it is over 16 MiB", raw[:_SNIFF]
+            "too_large",
+            "GuardTrellis did not read this event: it is over 16 MiB",
+            raw[:_SNIFF],
+            code="event_too_large",
         )
     return raw
 
@@ -220,11 +240,29 @@ def _load(raw: bytes) -> dict[str, Any]:
 
     try:
         payload = _json.loads(raw.removeprefix(_BOM).decode("utf-8"))
+    except _json.JSONTooDeep:
+        message = (
+            f"GuardTrellis could not check this event: it is nested more than "
+            f"{_json.MAX_DEPTH} levels deep"
+        )
+        raise _Unread("scan_error", message, raw[:_SNIFF], code="event_too_deep") from None
     except (ValueError, UnicodeDecodeError):
-        raise _Unread("bad_event", head=raw[:_SNIFF]) from None
+        raise _Unread("bad_event", head=raw[:_SNIFF], code="event_invalid_json") from None
     if not isinstance(payload, dict):
         raise _Unread("bad_event", head=raw[:_SNIFF])
     return payload
+
+
+def _finding(code: str) -> Any:
+    """The finding for an event's scan-error code, for the audit record."""
+    from ..models import Finding
+
+    findings = {
+        "event_too_large": Finding("event_too_large"),
+        "event_invalid_json": Finding("event_invalid_json"),
+        "event_too_deep": Finding("event_too_deep"),
+    }
+    return findings[code]
 
 
 _SNIFF = 1 << 20
@@ -356,20 +394,113 @@ class _Run:
 
     def fail(self, failure: _Failure) -> int:
         """Answer an event that could not be decided with the host's block."""
+        code = failure.code if isinstance(failure, _Unread) else None
+        decision = self.unread_decision(code, "block") if code is not None else None
+        what = failure.outcome if code is None else f"{failure.outcome} {code}"
         if isinstance(failure, _Unread) and self.payload is None:
             self.payload = _sniff(failure.head) or None
         either = getattr(self.module, "fail_closed_either", None)
         if either is not None and self.args.event is not None and self.known() is None:
             # The payload contradicts --event: answer so that exit 0 is right either way.
-            _stderr(f"{failure.outcome}; failing closed")
+            _stderr(f"{what}; failing closed")
             written, _ = self.answer(either(failure.message, self.payload))
-            self.audit(None, failure.outcome, "block")
+            self.audit(decision, failure.outcome, "block")
             return 0 if written else self.unwritten(written)
         response = self.placeholder(failure.message)
-        _stderr(f"{failure.outcome}; failing closed")
+        _stderr(f"{what}; failing closed")
         written, _ = self.answer(response)
-        self.audit(None, failure.outcome, "block")
+        self.audit(decision, failure.outcome, "block")
         return self.status(self.last) if written else self.unwritten(written)
+
+    def unread(self, failure: _Unread) -> int:
+        """An event not read or not parsed (``failure.code``): a scan error. Where the
+        policy in force blocks a scan error on this event, or that cannot be told, it fails
+        closed (``fail``). Where it does not (``audit``), the host gets its warning for the
+        event named by --event, or its plain allow when the event cannot warn or is not
+        named, and the exit status is 0. Nothing is sniffed from the payload."""
+        code = failure.code
+        assert code is not None and self.module is not None
+        action = self.unread_action()
+        if action is None or action in ("block", "redact"):  # The policy blocks scan errors.
+            return self.fail(failure)
+        from ..hooks._base import Verdict
+
+        verdict = Verdict(action, action, ((code, 1),), classes=(("scan_error", 1),))
+        try:
+            response = self.module.unchecked(self.known(), verdict)
+        except Exception:
+            return self.fail(failure)
+        _stderr(f"scan_error {code}; the {self.policy} policy does not block it")
+        written, fallback = self.answer(response)
+        if written is None:
+            return self.unwritten(written)  # The deadline answered first.
+        if fallback:
+            self.audit(None, "error", "block")
+            return self.status(self.last) if written else self.unwritten(written)
+        self.audit(self.unread_decision(code, action), "scan_error", None)
+        if not written:
+            _stderr("output_io_error")
+            return 2
+        return 0
+
+    def unread_action(self) -> str | None:
+        """What the policy in force does with a scan error on this event: None when it
+        wants it blocked (every policy but ``audit``) or that cannot be told, else its
+        action fitted to the host (``warn`` or ``log``). For an event not named, None
+        unless no event of the host blocks one. The policy is --policy (or the configured
+        one) with the managed, user and project config, the project being the directory
+        the host started the hook in, since the payload's own cwd was not read."""
+        from .. import policies
+        from . import _config
+
+        host = self.args.host
+        assert host is not None
+        try:
+            try:
+                cwd: str | None = os.getcwd()
+            except OSError:
+                cwd = None
+            settings = _config.load(cwd, self.args.policy)
+            self.policy = settings.policy
+            self.audit_enabled = settings.audit_enabled
+            rules = (
+                settings.config.policy
+                if settings.config is not None
+                else policies.policy(settings.policy)
+            )
+            table = policies.load_table()["host_events"][host]
+            known = self.known()
+            events = [known] if known is not None else list(table)
+            if any(
+                rules.wanted(table[event]["kind"], "scan_error") in ("block", "redact")
+                for event in events
+            ):
+                return None
+            actions = [settings.resolve(["scan_error"], host=host, event=e) for e in events]
+            return max(actions, key=lambda action: policies.SEVERITY[action])
+        except Exception:
+            return None
+
+    def unread_decision(self, code: str, action: str) -> Any:
+        """The audit record's decision for an event's scan error: its code, nothing else."""
+        from .. import policies
+        from ..models import Decision, DecisionAction
+
+        known = self.known()
+        try:
+            kind = policies.host_event(self.args.host or "", known or "").kind
+        except ValueError:
+            kind = "unknown"
+        return Decision(
+            action=DecisionAction(action),
+            wanted=DecisionAction(action),
+            policy=self.policy,
+            kind=kind,
+            findings=(_finding(code),),
+            classes=(("scan_error", 1),),
+            host=self.args.host,
+            event=known,
+        )
 
     def unwritten(self, written: bool | None) -> int:
         """Exit status when this thread's answer did not go out: the deadline answered
@@ -490,6 +621,10 @@ def _decide(run: _Run) -> int:
         run.event = module.identify(run.payload, run.args.event)
     except BadEvent as error:
         return run.fail(_Failure(error.outcome))
+    except _Unread as failure:
+        if failure.code is not None:
+            return run.unread(failure)
+        return run.fail(failure)
     except _Failure as failure:
         return run.fail(failure)
 

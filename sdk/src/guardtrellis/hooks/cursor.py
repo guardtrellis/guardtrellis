@@ -76,6 +76,32 @@ def hint(payload: Mapping[str, Any] | None, flag: str | None) -> str | None:
     return _key(name) if isinstance(name, str) else None
 
 
+def unchecked(event: str | None, verdict: Verdict) -> dict[str, Any]:
+    """Cursor's answer for an event that could not be read or parsed and that the policy
+    does not block (``audit``): the event's allow, with the warning where it takes one;
+    for an event not named, the allow of both prompt and permission hooks."""
+    from ._base import unchecked_warning
+
+    warn = verdict.action == "warn"
+    if event == "beforeSubmitPrompt":
+        return {"continue": True}
+    if event in ("beforeReadFile", "beforeTabFileRead"):
+        return {"permission": "allow"}
+    if event in ("beforeShellExecution", "beforeMCPExecution"):
+        if not warn:
+            return {"permission": "allow"}
+        subject = "this command" if event == "beforeShellExecution" else "this tool call"
+        text = unchecked_warning(verdict, subject)
+        return {"permission": "allow", "user_message": text, "agent_message": text}
+    if event in (MCP_OUTPUT, "postToolUse"):
+        if not warn:
+            return {}
+        return {"additional_context": unchecked_warning(verdict, "this tool output")}
+    if event == "afterShellExecution":
+        return {}
+    return {"continue": True, "permission": "allow"}
+
+
 def _deny(text: str) -> dict[str, Any]:
     return {"permission": "deny", "user_message": text, "agent_message": text}
 
