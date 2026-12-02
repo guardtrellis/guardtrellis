@@ -1,0 +1,228 @@
+"""The binary under test, how to run it, and which of its commands exist yet.
+
+``--binary`` takes a path to a frozen binary or release candidate, or a command line. With
+none, the suite uses ``uv run --project sdk guardtrellis``. A ``uv run ... guardtrellis``
+command line is resolved once, before any test, to the console script it would run, so
+each hook call costs one process and ``install`` sees a real absolute path, as it would
+for an installed binary.
+
+Feature probes run each command once in a throwaway sandbox. A test of a command that is
+not there yet is marked xfail ("awaiting WS1.x"); a command that is there is held to the
+spec, so a failure shows as a failure, never as an expected one.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from . import REPO_ROOT
+from .sandbox import Sandbox, make_sandbox, remove_sandbox
+
+DEFAULT_BINARY = f"uv run --project {REPO_ROOT / 'sdk'} guardtrellis"
+_WHICH = "import shutil, sys; sys.stdout.write(shutil.which('guardtrellis') or '')"
+HOSTS = ("claude-code", "codex", "copilot", "cursor")
+# Which workstream each command waits for, for xfail reasons.
+OWNER = {
+    "version": "WS1.3",
+    "check_protocol": "WS1.3",
+    "hook": "WS1.3",
+    "install": "WS1.3",
+    "uninstall": "WS1.3",
+    "upgrade": "WS1.3",
+    "doctor": "WS1.3",
+    "fingerprint": "WS1.3/WS1.6",
+    "audit": "WS1.7",
+    "config": "WS1.6",
+    "delivery": "WS1.5",
+}
+
+
+@dataclass
+class Result:
+    argv: list[str]
+    returncode: int | None
+    stdout: bytes = field(repr=False)
+    stderr: bytes = field(repr=False)
+    timed_out: bool = False
+    duration_ms: float = 0.0
+    spawn_error: str | None = None
+
+    @property
+    def text(self) -> str:
+        return self.stdout.decode("utf-8", errors="replace")
+
+    @property
+    def err(self) -> str:
+        return self.stderr.decode("utf-8", errors="replace")
+
+    def json(self) -> Any:
+        return json.loads(self.stdout.decode("utf-8"))
+
+    def json_object(self) -> dict[str, Any] | None:
+        """stdout as exactly one JSON object, or None."""
+        try:
+            value = json.loads(self.stdout.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return None
+        return value if isinstance(value, dict) else None
+
+
+def spawn(
+    argv: Sequence[str] | str,
+    *,
+    env: Mapping[str, str],
+    cwd: Path,
+    stdin: bytes = b"",
+    timeout: float = 60.0,
+    shell: bool = False,
+) -> Result:
+    """Run one process the way a host does: stdin written then closed, both streams
+    captured, a hard timeout that kills it. A host that stops reading early (the event
+    was too big) gets a broken pipe, which is ignored as hosts ignore it."""
+    start = time.perf_counter()
+    args = argv if isinstance(argv, str) else list(argv)
+    try:
+        proc = subprocess.Popen(
+            args,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=dict(env),
+            cwd=cwd,
+            shell=shell,
+        )
+    except OSError as error:
+        return Result(
+            [str(a) for a in ([args] if isinstance(args, str) else args)],
+            None,
+            b"",
+            b"",
+            False,
+            0.0,
+            type(error).__name__,
+        )
+    try:
+        out, err = proc.communicate(stdin, timeout=timeout)
+        timed_out = False
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, err = proc.communicate()
+        timed_out = True
+    except BrokenPipeError:
+        out, err = proc.communicate()
+        timed_out = False
+    duration = (time.perf_counter() - start) * 1000
+    shown = [args] if isinstance(args, str) else [str(a) for a in args]
+    return Result(shown, None if timed_out else proc.returncode, out, err, timed_out, duration)
+
+
+@dataclass
+class Binary:
+    argv: list[str]
+    label: str
+    features: dict[str, bool] = field(default_factory=dict)
+    version_info: dict[str, Any] | None = None
+
+    @classmethod
+    def resolve(cls, spec: str | None) -> Binary:
+        text = spec or DEFAULT_BINARY
+        parts = shlex.split(text, posix=os.name != "nt")
+        if len(parts) == 1:
+            path = Path(parts[0])
+            found = path if path.exists() else (Path(shutil.which(parts[0]) or parts[0]))
+            return cls([str(found.resolve()) if found.exists() else parts[0]], text)
+        if Path(parts[0]).name in ("uv", "uv.exe") and "run" in parts and parts[-1] == "guardtrellis":
+            probe = [*parts[:-1], "python", "-c", _WHICH]
+            proc = subprocess.run(probe, capture_output=True, text=True, timeout=900, check=False)
+            script = proc.stdout.strip()
+            if proc.returncode != 0 or not script:
+                raise RuntimeError(f"could not resolve {text!r}: {proc.stderr.strip()[-400:]}")
+            return cls([script], text)
+        return cls(parts, text)
+
+    def run(
+        self,
+        args: Sequence[str],
+        sandbox: Sandbox,
+        *,
+        stdin: bytes = b"",
+        cwd: Path | None = None,
+        timeout: float = 120.0,
+        env: Mapping[str, str] | None = None,
+    ) -> Result:
+        return spawn(
+            [*self.argv, *args],
+            env=env if env is not None else sandbox.env(),
+            cwd=cwd or sandbox.project,
+            stdin=stdin,
+            timeout=timeout,
+        )
+
+    def command_line(self, args: Sequence[str]) -> str:
+        """A shell command line, as a host config holds it."""
+        return shlex.join([*self.argv, *args]) if os.name != "nt" else subprocess.list2cmdline([*self.argv, *args])
+
+    # --- Feature probes -----------------------------------------------------------------
+
+    def probe(self, parent: Path) -> dict[str, bool]:
+        from . import payloads
+
+        sandbox = make_sandbox(parent)
+        try:
+            found: dict[str, bool] = {}
+            version = self.run(["version", "--json"], sandbox, timeout=60)
+            info = version.json_object() if version.returncode == 0 else None
+            found["version"] = bool(info and isinstance(info.get("protocols"), list))
+            self.version_info = info
+            request = {
+                "text": "hello",
+                "stage": "input",
+                "profile": "secrets",
+                "formattedPhones": False,
+                "connectionStrings": False,
+                "stripeKeys": False,
+                "literals": [],
+            }
+            check = self.run(["check", "--protocol", "1"], sandbox, stdin=json.dumps(request).encode())
+            answer = check.json_object() if check.returncode == 0 else None
+            found["check_protocol"] = bool(answer and answer.get("version") == 1)
+            for host in HOSTS:
+                event, payload = payloads.benign_probe(host, sandbox)
+                args = ["hook", host, "--protocol", "1", *(["--event", event] if host == "copilot" else [])]
+                result = self.run(args, sandbox, stdin=json.dumps(payload).encode())
+                found[f"hook:{host}"] = result.returncode == 0 and result.json_object() is not None
+                dry = self.run(["install", host, "--scope", "project", "--dry-run"], sandbox)
+                found[f"install:{host}"] = dry.returncode == 0
+            found["uninstall"] = (
+                self.run(["uninstall", "claude-code", "--scope", "project", "--dry-run"], sandbox).returncode == 0
+            )
+            found["upgrade"] = self.run(["upgrade", "--dry-run"], sandbox).returncode == 0
+            doctor = self.run(["doctor", "--json"], sandbox)
+            found["doctor"] = doctor.returncode in (0, 1) and doctor.json_object() is not None
+            helped = self.run(["fingerprint", "--help"], sandbox)
+            found["fingerprint"] = helped.returncode == 0 and b"fingerprint" in helped.stdout
+            self.features = found
+            return found
+        finally:
+            remove_sandbox(sandbox)
+
+    def has(self, feature: str) -> bool:
+        return self.features.get(feature, False)
+
+
+def owner(feature: str) -> str:
+    return OWNER.get(feature.split(":")[0], "WS1.x")
+
+
+def python_for_scripts() -> str:
+    return sys.executable
