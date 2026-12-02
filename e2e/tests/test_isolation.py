@@ -99,3 +99,18 @@ def test_importing_the_sdk_fails_inside_the_suite() -> None:
     with pytest.raises(ImportError, match="black-box"):
         __import__("guardtrellis")
     assert "guardtrellis" not in sys.modules
+
+
+def test_safe_install_refuses_a_dry_run_that_names_the_real_home(tmp_path: Path) -> None:
+    from harness import lifecycle
+    from harness.binary import Binary
+
+    box = make_sandbox(tmp_path)
+    home = real_homes()[0]
+    script = tmp_path / "fake-gt"
+    script.write_text(f"#!/bin/sh\necho 'would write {home}/.claude/settings.json'\n")
+    script.chmod(0o755)
+    if sys.platform == "win32":
+        pytest.skip("POSIX shell script")
+    with pytest.raises(lifecycle.UnsafeInstall):
+        lifecycle.safe_install(Binary([str(script)], "fake"), box, "install", "claude-code", "--scope", "user")
