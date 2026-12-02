@@ -321,9 +321,38 @@ def _put(value: Any, path: Path, new: str) -> Any:
 # --- Checks ------------------------------------------------------------------------------
 
 
+# A patch: Codex's apply_patch envelope (anywhere: flattened arguments put "command: "
+# before it), or a unified diff's header or hunk at the start of a line.
+_PATCH = re.compile(r"\*\*\* Begin Patch|^diff --git |^@@ ", re.MULTILINE)
+
+
+def added_lines(text: str) -> str | None:
+    """The lines a patch adds, without their "+", or None when ``text`` is no patch.
+
+    With the marker in place, a base64 block wrapped over added lines reads as different
+    base64 (the "+" is a base64 character too, and makes each line one longer), so the
+    secret inside it went unseen (e2e E5)."""
+    if not _PATCH.search(text):
+        return None
+    lines = [
+        line[1:]
+        for line in text.splitlines()
+        if line.startswith("+") and not line.startswith("+++ ")
+    ]
+    return "\n".join(lines) if lines else None
+
+
 def check_text(ctx: Context, text: str, *, file_path: str | None = None) -> Verdict:
-    """One piece of text (a prompt, tool arguments, file content or error text)."""
-    return _from_decision(ctx.decide(text, file_path=file_path))
+    """One piece of text (a prompt, tool arguments, file content or error text). A patch is
+    also read as the text it adds; the more severe of the two decisions counts, so a
+    finding seen in both is not counted twice."""
+    first = ctx.decide(text, file_path=file_path)
+    added = added_lines(text)
+    if added is not None:
+        second = ctx.decide(added, file_path=file_path)
+        if _SEVERITY[second.action.value] > _SEVERITY[first.action.value]:
+            return _from_decision(second)
+    return _from_decision(first)
 
 
 def _redacted(ctx: Context, decision: Decision) -> str | None:
