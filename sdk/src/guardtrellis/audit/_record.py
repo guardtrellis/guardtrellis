@@ -161,11 +161,10 @@ def _pick(value: object, allowed: Collection[str]) -> str:
 
 
 def _engine_knows(code: str) -> bool:
-    """The engine's own check: its codes and the detector catalogue. The only call into an
-    engine private; the integrator swaps it for the public engine.known_code()."""
+    """The engine's own check: its codes and the detector catalogue."""
     from .. import engine
 
-    return engine._known_code(code)
+    return engine.known_code(code)
 
 
 def _known_code(code: str) -> bool:

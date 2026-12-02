@@ -80,6 +80,7 @@ __all__ = [
     "decide",
     "default_detectors",
     "find",
+    "known_code",
     "normalize",
     "resolve_action",
 ]
@@ -816,8 +817,13 @@ def _default_classifier() -> Callable[[str], str]:
     return _catalogue()[1]
 
 
-def _known_code(code: str) -> bool:
+def known_code(code: str) -> bool:
+    """Whether the SDK can emit ``code``: in the detector catalogue, or one of the engine's
+    own codes. Anything else may carry arbitrary text and is never echoed."""
     return code in _ENGINE_CLASSES or code in _catalogue()[0]
+
+
+_known_code = known_code  # the engine's own call sites
 
 
 # --- Decisions --------------------------------------------------------------------------
