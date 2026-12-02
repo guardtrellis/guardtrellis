@@ -1,0 +1,230 @@
+"""Allowlist fingerprints (WS1.6): HMAC-SHA256 with a per-install 0600 salt; config keeps
+fingerprints, never values."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import io
+import os
+import random
+import re
+import stat
+import string
+
+import pytest
+
+from guardtrellis.config import FingerprintError, fingerprint, read_value
+from guardtrellis.config import fingerprints as fp
+from tests.config_layers import Layers
+
+
+def token() -> str:
+    alphabet = string.ascii_letters + string.digits
+    return "ghp_" + "".join(random.SystemRandom().choice(alphabet) for _ in range(36))
+
+
+@pytest.fixture
+def layers(tmp_path):
+    return Layers(tmp_path)
+
+
+def test_fingerprint_is_an_hmac_of_the_value_under_a_new_0600_salt(tmp_path):
+    user_dir = tmp_path / "u"
+    value = token()
+    first = fingerprint(value, user_dir=user_dir)
+    assert re.fullmatch(r"gt1:[0-9a-f]{64}", first)
+    salt_file = user_dir / "fingerprint-salt"
+    if os.name == "posix":
+        assert stat.S_IMODE(salt_file.stat().st_mode) == 0o600
+        assert stat.S_IMODE(user_dir.stat().st_mode) == 0o700
+    salt = bytes.fromhex(salt_file.read_text().strip())
+    assert len(salt) == 32
+    expected = hmac.new(salt, value.encode(), hashlib.sha256).hexdigest()
+    assert first == "gt1:" + expected
+    assert fingerprint(value, user_dir=user_dir) == first
+    assert value not in first and value not in salt_file.read_text()
+    assert list(user_dir.iterdir()) == [salt_file]
+
+
+def test_each_install_has_its_own_salt(tmp_path):
+    value = token()
+    assert fingerprint(value, user_dir=tmp_path / "a") != fingerprint(
+        value, user_dir=tmp_path / "b"
+    )
+
+
+def test_the_value_is_normalised_first(tmp_path):
+    value = token()
+    same = [
+        value,
+        f"  {value}\n",
+        value[:10] + "\u200b" + value[10:],
+        "".join(chr(ord(c) + 0xFEE0) for c in value),  # fullwidth
+    ]
+    prints = {fingerprint(v, user_dir=tmp_path) for v in same}
+    assert len(prints) == 1
+    block = "-----BEGIN KEY-----\nabc\n-----END KEY-----"
+    assert fingerprint(block, user_dir=tmp_path) == fingerprint(
+        block.replace("\n", "\r\n"), user_dir=tmp_path
+    )
+    assert fingerprint(value.lower(), user_dir=tmp_path) not in prints
+
+
+@pytest.mark.parametrize("value", ["", "   ", "\u200b\n"])
+def test_an_empty_value_has_no_fingerprint(tmp_path, value):
+    with pytest.raises(FingerprintError):
+        fingerprint(value, user_dir=tmp_path)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX modes")
+def test_a_salt_others_can_read_is_refused(tmp_path):
+    fingerprint(token(), user_dir=tmp_path)
+    salt_file = tmp_path / "fingerprint-salt"
+    salt_file.chmod(0o644)
+    with pytest.raises(FingerprintError, match="owner only"):
+        fingerprint(token(), user_dir=tmp_path)
+
+
+def test_a_linked_or_garbled_salt_is_refused(tmp_path):
+    other = tmp_path / "known"
+    other.write_text("0" * 64 + "\n")
+    other.chmod(0o600)
+    user_dir = tmp_path / "u"
+    user_dir.mkdir()
+    (user_dir / "fingerprint-salt").symlink_to(other)
+    with pytest.raises(FingerprintError, match="not a link"):
+        fingerprint(token(), user_dir=user_dir)
+    (user_dir / "fingerprint-salt").unlink()
+    (user_dir / "fingerprint-salt").write_text("not a salt")
+    (user_dir / "fingerprint-salt").chmod(0o600)
+    with pytest.raises(FingerprintError, match="does not hold a salt"):
+        fingerprint(token(), user_dir=user_dir)
+
+
+def test_concurrent_first_use_keeps_one_salt(tmp_path, monkeypatch):
+    # Another process wins the race between our check and our link: its salt stays.
+    value = token()
+    real_create = fp._create_salt
+
+    def racing(user_dir):
+        other = tmp_path / "other"
+        real_create(other)
+        user_dir.mkdir(parents=True, exist_ok=True)
+        os.link(other / "fingerprint-salt", user_dir / "fingerprint-salt")
+        real_create(user_dir)
+
+    monkeypatch.setattr(fp, "_create_salt", racing)
+    first = fingerprint(value, user_dir=tmp_path / "u")
+    monkeypatch.undo()
+    assert first == fingerprint(value, user_dir=tmp_path / "other")
+    assert sorted(p.name for p in (tmp_path / "u").iterdir()) == ["fingerprint-salt"]
+
+
+def test_read_value_from_a_pipe_drops_one_line_break():
+    assert read_value(io.StringIO("s3cr3t\n")) == "s3cr3t"
+    assert read_value(io.StringIO("s3cr3t\r\n")) == "s3cr3t"
+    assert read_value(io.StringIO("a\nb\n")) == "a\nb"
+    with pytest.raises(FingerprintError):
+        read_value(io.StringIO("\n"))
+
+
+def test_read_value_from_a_terminal_does_not_echo(monkeypatch, capsys):
+    class Terminal(io.StringIO):
+        def isatty(self):
+            return True
+
+    asked = []
+
+    def getpass(prompt):
+        asked.append(prompt)
+        return "typed-value"
+
+    import getpass as module
+
+    monkeypatch.setattr(module, "getpass", getpass)
+    assert read_value(Terminal("ignored")) == "typed-value"
+    assert asked and "not shown" in asked[0]
+    out, err = capsys.readouterr()
+    assert "typed-value" not in out + err
+
+
+def test_errors_never_carry_the_value(tmp_path):
+    value = token()
+    with pytest.raises(FingerprintError) as error:
+        read_value(io.StringIO(value * 30_000))
+    assert value not in str(error.value)
+
+
+# --- The allowlist in the effective config -------------------------------------------------
+
+
+def test_allowlisted_values_match_in_constant_time_for_permitted_classes(layers, monkeypatch):
+    value, other = token(), token()
+    layers.spec("user", {"fingerprints": [fingerprint(value, user_dir=layers.user_dir)]})
+    config = layers.load()
+    assert config.allowlist_size == 1 and not config.issues
+    assert config.is_allowlisted(value, "secret")
+    assert config.is_allowlisted(f" {value}\u200b", "pii")
+    assert not config.is_allowlisted(other, "secret")
+    for cls in ("invisible", "scan_error", "over_cap", "coverage_partial", "sensitive_path"):
+        assert not config.is_allowlisted(value, cls)
+    compared = []
+    real = hmac.compare_digest
+
+    def counting(a, b):
+        compared.append((a, b))
+        return real(a, b)
+
+    monkeypatch.setattr(hmac, "compare_digest", counting)
+    layers.spec(
+        "user",
+        {"fingerprints": [fingerprint(v, user_dir=layers.user_dir) for v in (value, other, "x")]},
+    )
+    config = layers.load()
+    compared.clear()
+    assert config.is_allowlisted(value, "secret")
+    assert len(compared) == 3  # every entry, even after the match
+
+
+def test_the_managed_config_chooses_which_classes_may_be_allowlisted(layers):
+    value = token()
+    layers.spec("user", {"fingerprints": [fingerprint(value, user_dir=layers.user_dir)]})
+    layers.write("managed", "[managed]\nallowlist_classes = ['pii']\n")
+    config = layers.load()
+    assert not config.is_allowlisted(value, "secret")
+    assert config.is_allowlisted(value, "pii")
+    layers.write("managed", "[managed]\nallowlist_classes = []\n")
+    assert not layers.load().is_allowlisted(value, "pii")
+
+
+def test_a_managed_lock_ignores_user_and_project_fingerprints(layers):
+    mine, theirs = token(), token()
+    layers.spec("user", {"fingerprints": [fingerprint(mine, user_dir=layers.user_dir)]})
+    layers.spec(
+        "managed",
+        {"fingerprints": [fingerprint(theirs, user_dir=layers.user_dir)], "lock": ["allowlist"]},
+    )
+    config = layers.load()
+    assert config.is_allowlisted(theirs, "secret") and not config.is_allowlisted(mine, "secret")
+
+
+def test_without_a_usable_salt_the_allowlist_is_off_and_says_why(layers):
+    layers.spec("user", {"fingerprints": ["gt1:" + "a" * 64]})
+    config = layers.load()
+    assert config.allowlist_size == 0 and not config.failed_closed
+    assert "no fingerprint salt" in config.issues[0]
+    assert not list(layers.user_dir.glob("fingerprint-salt"))  # loading never makes one
+    if os.name == "posix":
+        fingerprint("x", user_dir=layers.user_dir)
+        (layers.user_dir / "fingerprint-salt").chmod(0o640)
+        config = layers.load()
+        assert config.allowlist_size == 0 and "owner only" in config.issues[0]
+
+
+def test_a_repository_cannot_ship_a_fingerprint_that_matches_here(layers, tmp_path):
+    value = token()
+    elsewhere = fingerprint(value, user_dir=tmp_path / "attacker")
+    fingerprint("make a salt", user_dir=layers.user_dir)
+    layers.spec("project", {"fingerprints": [elsewhere]})
+    assert not layers.load().is_allowlisted(value, "secret")
