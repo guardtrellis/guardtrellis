@@ -195,7 +195,8 @@ def test_copilot_output_warnings_never_resend_the_original_text():
 
     ctx = _base.Context("copilot", "postToolUse", "audit", warn, str)
     response, verdict = copilot.handle(ctx, base("copilot/postToolUse.json"))
-    assert verdict.action == "warn" and response == {}
+    # Review 1 (N9): nothing is shown, so the audit records what happened: log.
+    assert verdict.action == "log" and response == {}
 
 
 # --- Cursor -----------------------------------------------------------------------------

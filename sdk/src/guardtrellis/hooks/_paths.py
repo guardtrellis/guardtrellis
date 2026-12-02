@@ -28,6 +28,7 @@ RULES: tuple[tuple[str, str], ...] = (
         r"(?:^|/)(?:\.env|[^/]+\.env)"
         r"(?:\.(?!(?:example|sample|template|dist|defaults|schema|tpl)$)[^/.]+)*$",
     ),
+    ("sensitive_path_env_file", r"(?:^|/)\.envrc$"),
     ("sensitive_path_private_key", r"\.(?:pem|key|p12|pfx|jks|keystore|ppk|p8)$"),
     ("sensitive_path_private_key", r"(?:^|/)id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?$"),
     (
@@ -48,6 +49,9 @@ RULES: tuple[tuple[str, str], ...] = (
         r"(?:^|/)(?:\.netrc|_netrc|\.npmrc|\.pypirc|\.git-credentials)$",
     ),
     ("sensitive_path_registry_credentials", r"(?:^|/)\.(?:gem|cargo)/credentials(?:\.toml)?$"),
+    ("sensitive_path_registry_credentials", r"(?:^|/)\.pgpass$"),
+    ("sensitive_path_registry_credentials", r"(?:^|/)\.config/gh/hosts\.yml$"),
+    ("sensitive_path_cloud_credentials", r"(?:^|/)\.vault-token$"),
     ("sensitive_path_credentials_file", r"(?:^|/)credentials(?:\.json)?$"),
     ("sensitive_path_terraform", r"\.tfvars(?:\.json)?$"),
     ("sensitive_path_terraform", r"(?:^|/)terraform\.tfstate(?:\.backup)?$"),

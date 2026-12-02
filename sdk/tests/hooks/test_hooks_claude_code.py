@@ -277,3 +277,29 @@ def test_blocked_shapes_drop_keys_that_could_hold_a_finding():
     assert _shapes.blocked(original, None, "N") == {"fine": "N"}
     kept = _shapes.blocked(original, None, "N", keep=lambda key: key != token)
     assert kept == {"snake_case": "N", "fine": ""}
+
+
+@pytest.mark.parametrize(
+    "path,code",
+    [
+        (".envrc", "sensitive_path_env_file"),
+        ("/home/u/.pgpass", "sensitive_path_registry_credentials"),
+        ("/home/u/.config/gh/hosts.yml", "sensitive_path_registry_credentials"),
+        ("/home/u/.vault-token", "sensitive_path_cloud_credentials"),
+    ],
+)
+def test_review_n11_more_credential_files_are_sensitive(path, code):
+    from guardtrellis.hooks import _paths
+
+    assert code in _paths.sensitive(path, "/p")
+
+
+def test_review_n11_cursorignore_covers_every_sensitive_rule():
+    import fnmatch
+
+    from guardtrellis.cli import _hostconfig as hc
+
+    samples = [".env", ".envrc", "a.p8", "credentials", ".pgpass", ".vault-token", "x.kdbx"]
+    patterns = [line for line in hc.CURSOR_IGNORE if not line.startswith("!")]
+    for name in samples:
+        assert any(fnmatch.fnmatch(name, pattern) for pattern in patterns), name

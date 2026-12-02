@@ -22,6 +22,7 @@ the hook's internal deadline answers before the ``timeoutSec`` that install writ
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 from ._base import (
@@ -142,7 +143,10 @@ def handle(ctx: Context, payload: Mapping[str, Any]) -> tuple[dict[str, Any], Ve
         if verdict.replaced:
             return _modified(result_type, notice(verdict)), verdict
         # A warning would have to resend the original text, findings included, as
-        # modifiedResult (Copilot has no separate context channel), so it is only recorded.
+        # modifiedResult (Copilot has no separate context channel), so it is only recorded,
+        # and recorded as what it is: a log.
+        if verdict.action == "warn":
+            verdict = replace(verdict, action="log")
         return {}, verdict
 
     raise BadEvent("unknown_event")
