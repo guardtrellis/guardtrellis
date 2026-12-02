@@ -448,11 +448,6 @@ def test_an_untrusted_managed_file_still_tightens(layers):
     assert not config.is_excluded(app)
 
 
-def test_an_untrusted_but_broken_managed_file_still_fails_closed(layers):
-    layers.write("managed", "[nonsense]\n")
-    assert_strictest(layers.load(managed_check=untrusted))
-
-
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
 def test_posix_managed_files_must_be_roots_and_unwritable_by_others(tmp_path):
     from guardtrellis.config._locations import _posix_problem, managed_problem
@@ -678,3 +673,112 @@ def test_a_project_file_another_user_owns_is_ignored(layers, monkeypatch):
     assert not config.failed_closed
     source = next(s for s in config.sources if s.layer == "project")
     assert source.status == "ignored" and "another user owns it" in source.problem
+
+
+# --- Review 2 ---------------------------------------------------------------------------------
+
+
+class _Info:
+    def __init__(self, uid, mode, gid=0):
+        self.st_uid, self.st_mode, self.st_gid = uid, mode, gid
+
+
+def test_posix_managed_trust_checks_where_a_link_leads(monkeypatch):
+    # The path as written is root's all the way, but it is a link into a directory others
+    # can write: the resolved chain decides.
+    from guardtrellis.config import _locations
+
+    root_dir, root_file = _Info(0, 0o040755), _Info(0, 0o100644)
+    table = {
+        "/": root_dir,
+        "/etc": root_dir,
+        "/etc/gt": root_dir,
+        "/etc/gt/c.toml": _Info(0, 0o120777),  # a root-owned symbolic link
+        "/opt": root_dir,
+        "/opt/co": root_dir,
+        "/opt/co/c.toml": root_file,
+    }
+    real_realpath = _locations.os.path.realpath
+
+    def realpath(path, *args, **kwargs):
+        if str(path) == "/etc/gt/c.toml":
+            return "/opt/co/c.toml"
+        return real_realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(_locations.os.path, "realpath", realpath)
+    path = Path("/etc/gt/c.toml")
+    look = lambda changes: lambda entry: {**table, **changes}[str(entry)]  # noqa: E731
+    assert _locations._posix_problem(path, look({})) is None
+    for entry, info, problem in [
+        ("/opt/co", _Info(0, 0o040775, gid=50), "/opt/co can be written"),
+        ("/opt/co/c.toml", _Info(1000, 0o100644), "/opt/co/c.toml is not owned by root"),
+        ("/opt", _Info(0, 0o041777), "/opt can be written"),
+    ]:
+        assert problem in _locations._posix_problem(path, look({entry: info}))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_posix_managed_trust_follows_a_real_link_into_a_shared_directory(tmp_path):
+    from guardtrellis.config import _locations
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o1777)
+    real = shared / "config.toml"
+    real.write_text("schema_version = 1\n")
+    etc = tmp_path / "etc"
+    etc.mkdir()
+    link = etc / "config.toml"
+    link.symlink_to(real)
+    # Pretend the directories holding the link are root's and closed, as /etc is.
+    clean = {etc, *etc.parents}
+
+    def lstat(entry):
+        return _Info(0, 0o040755) if Path(entry) in clean else os.lstat(entry)
+
+    problem = _locations._posix_problem(link, lstat)
+    assert problem is not None and f"{shared} can be written" in problem
+
+
+def test_an_unverified_managed_file_that_will_not_parse_is_ignored(layers):
+    # Anyone can plant garbage where Windows looks for the managed file; it cannot be the
+    # administrator's, so it must not force the strictest policy on every account.
+    layers.write("managed", "[nonsense]\n")
+    layers.spec("user", {"name": "secrets"})
+    config = layers.load(managed_check=untrusted)
+    assert not config.failed_closed
+    assert config.policy == policies.policy("secrets")
+    source = next(s for s in config.sources if s.layer == "managed")
+    assert source.status == "ignored" and "someone else could have written it" in source.problem
+    assert any("is ignored" in issue for issue in config.issues)
+    layers.managed.unlink()
+    layers.managed.mkdir()  # not even a file
+    assert not layers.load(managed_check=untrusted).failed_closed
+
+
+def test_a_verified_managed_file_that_will_not_parse_still_fails_closed(layers):
+    layers.write("managed", "[nonsense]\n")
+    assert_strictest(layers.load())
+
+
+def test_doctor_text_escapes_control_characters_from_paths(tmp_path):
+    from guardtrellis.config import load_effective
+
+    project = tmp_path / "repo\x1b[31m\u202e\x07"
+    project.mkdir()
+    (project / ".guardtrellis.toml").write_text("schema_version = 1\n[nonsense]\n")
+    config = load_effective(
+        project,
+        managed_file=tmp_path / "m.toml",
+        user_dir=tmp_path / "u",
+        managed_check=lambda p: None,
+    )
+    shown = " ".join(config.issues) + json.dumps(config.explain(), ensure_ascii=False)
+    assert not any(ch in shown for ch in ("\x1b", "\u202e", "\x07"))
+    assert "\\x1b[31m\\u202e\\x07" in config.issues[0]
+
+
+def test_doctor_text_truncates_long_key_names(layers):
+    layers.write("project", "A" * 60 + "_x = 1\n")
+    issue = layers.load().issues[0]
+    assert "'" + "A" * 40 + "...'" in issue and "A" * 41 not in issue

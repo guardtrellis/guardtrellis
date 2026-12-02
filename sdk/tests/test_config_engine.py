@@ -505,6 +505,7 @@ def test_only_the_managed_config_can_let_excludes_cover_credentials(layers):
     assert decision.action == "allow" and decision.excluded == "user"
     item = next(i for i in config.explanation if i.key == "excludes.paths")
     assert "excluded reads are still scanned for nothing" in item.notes
+    assert any("can pass a credential file's content unscanned" in note for note in item.notes)
 
 
 def test_protected_files_are_scanned_even_under_an_exclude(layers):

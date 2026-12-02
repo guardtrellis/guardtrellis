@@ -63,7 +63,8 @@ _MANAGED_KEYS = (
 # Statuses of a config file that make the effective config fail closed.
 _FAILING = "invalid"
 # Compiled on first use (re caches them): only a file with a problem needs them.
-_SHOWABLE_KEY = r"[A-Za-z_][A-Za-z_-]{0,39}"
+_SHOWABLE_KEY = r"[A-Za-z_][A-Za-z_-]*"
+_SHOWN_KEY_CHARS = 40
 _TOML_POSITION = r"\(at line (\d+), column (\d+)\)"
 
 
@@ -77,9 +78,56 @@ def _rank(action: str) -> int:
 
 
 def _show(key: object) -> str:
-    """A key name as it may appear in a message: config keys are short words, so anything
-    else (which could be a pasted secret) is withheld."""
-    return key if isinstance(key, str) and re.fullmatch(_SHOWABLE_KEY, key) else "<withheld>"
+    """A key name as it may appear in a message: config keys are words of letters, ``_``
+    and ``-``, so anything else (which could be a pasted secret) is withheld, and a long
+    one is cut to 40 characters. Doctor shows it as quoted data."""
+    if not isinstance(key, str) or not re.fullmatch(_SHOWABLE_KEY, key):
+        return "<withheld>"
+    return key if len(key) <= _SHOWN_KEY_CHARS else key[:_SHOWN_KEY_CHARS] + "..."
+
+
+def _printable(text: str) -> str:
+    """``text`` with every character that is not printable (control, format and bidi
+    characters, line and paragraph separators) escaped, so a directory name cannot move
+    the cursor, recolour or reorder what doctor prints."""
+    if text.isprintable():
+        return text
+    out = []
+    for char in text:
+        if char.isprintable():
+            out.append(char)
+        elif ord(char) < 0x100:
+            out.append(f"\\x{ord(char):02x}")
+        elif ord(char) < 0x10000:
+            out.append(f"\\u{ord(char):04x}")
+        else:
+            out.append(f"\\U{ord(char):08x}")
+    return "".join(out)
+
+
+def _printable_config(config: EffectiveConfig) -> EffectiveConfig:
+    """``config`` with every text doctor shows (issues, file paths, notes) printable."""
+    from dataclasses import replace
+
+    def text(value: str | None) -> str | None:
+        return None if value is None else _printable(value)
+
+    return replace(
+        config,
+        issues=tuple(_printable(issue) for issue in config.issues),
+        sources=tuple(
+            replace(source, path=_printable(source.path), problem=text(source.problem))
+            for source in config.sources
+        ),
+        explanation=tuple(
+            replace(
+                item,
+                path=text(item.path),
+                notes=tuple(_printable(note) for note in item.notes),
+            )
+            for item in config.explanation
+        ),
+    )
 
 
 # --- One file -----------------------------------------------------------------------------
@@ -323,7 +371,8 @@ class ConfigSource:
     layer: str
     path: str
     # "absent", "loaded", "invalid" (fails closed), "untrusted" (managed: may only tighten),
-    # "ignored" (a project file another user owns) or "unavailable" (no user directory).
+    # "ignored" (a project file another user owns, or a managed file that is unusable and
+    # not provably an administrator's) or "unavailable" (no user directory).
     status: str
     problem: str | None = None
 
@@ -798,6 +847,14 @@ def _merge(
     secret_on_hooks = merge.managed_only("suppressions.secret_on_hooks", "secret_on_hooks")
     cover_secrets = merge.managed_only("excludes.cover_secrets", "excludes_cover_secrets")
     scanned = "secret and secret_weak" if not cover_secrets else "nothing"
+    race = (
+        (
+            "excludes_cover_secrets: a link swapped for a plain file between the host's read "
+            "and this check can pass a credential file's content unscanned",
+        )
+        if cover_secrets
+        else ()
+    )
     excludes = merge.listed(
         "excludes.paths",
         "excludes",
@@ -806,6 +863,7 @@ def _merge(
         project=False,
         notes=(
             f"excluded reads are still scanned for {scanned}",
+            *race,
             "a file that is missing, linked (including hard links, as under pnpm's "
             "node_modules) or not a regular file is never excluded",
         ),
@@ -881,8 +939,10 @@ def load_effective(
     schema, too deep, unreadable) makes the result fail closed (``failed_closed``, every
     action block) rather than fall back to something weaker; so does any error while
     merging. A managed file someone other than an administrator could have written only
-    tightens. Without an account entry no user config is read. Only an unknown ``policy``
-    raises (ValueError).
+    tightens, and is ignored (with an issue for doctor) when it cannot be used, since anyone
+    could have planted it; an administrator's unusable managed file fails closed. Without
+    an account entry no user config is read. Only an unknown ``policy`` raises
+    (ValueError).
     """
     if policy is not None and policy not in policies.policy_names():
         raise ValueError("Unknown policy")
@@ -895,12 +955,21 @@ def load_effective(
             managed_path = _locations.managed_config_file()
         managed, managed_source = _read("managed", managed_path)
         managed_problem: str | None = None
-        if managed is not None:
+        if managed_source.status != "absent":
             check = managed_check or _locations.managed_problem
             managed_problem = check(managed_path)
-            if managed_problem is not None:
-                problem = f"{managed_path}: is not trusted to loosen protection ({managed_problem})"
-                managed_source = ConfigSource("managed", str(managed_path), "untrusted", problem)
+        if managed_problem is not None and managed is None:
+            # Unusable and not provably an administrator's: anyone may have planted it, so it
+            # must not force the strictest policy on every account. Ignore it.
+            problem = (
+                f"{managed_path}: is ignored: it cannot be used ({managed_source.problem}) and "
+                f"is not provably an administrator's ({managed_problem})"
+            )
+            managed_source = ConfigSource("managed", str(managed_path), "ignored", problem)
+            managed_problem = None
+        elif managed_problem is not None:
+            problem = f"{managed_path}: is not trusted to loosen protection ({managed_problem})"
+            managed_source = ConfigSource("managed", str(managed_path), "untrusted", problem)
         sources.append(managed_source)
         user = None
         if user_path is None:
@@ -915,10 +984,10 @@ def load_effective(
             sources.append(project_source)
         failures = tuple(s.problem for s in sources if s.status == _FAILING and s.problem)
         if failures:
-            return _strictest(root, tuple(sources), failures)
-        return _merge(
-            root, user_path, policy, managed, user, project, tuple(sources), managed_problem
+            return _printable_config(_strictest(root, tuple(sources), failures))
+        return _printable_config(
+            _merge(root, user_path, policy, managed, user, project, tuple(sources), managed_problem)
         )
     except Exception:
         problem = "the config could not be merged (internal error), so it fails closed"
-        return _strictest(root, tuple(sources), (problem,))
+        return _printable_config(_strictest(root, tuple(sources), (problem,)))

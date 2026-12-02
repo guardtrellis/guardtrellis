@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import sys
 import unicodedata
 from pathlib import Path
@@ -72,8 +73,6 @@ def digest(salt: bytes, value: str) -> bytes:
 
 
 def _check_owner_only(path: Path) -> None:
-    import stat
-
     info = os.lstat(path)
     if not stat.S_ISREG(info.st_mode):
         raise FingerprintError(f"{path}: the salt must be a regular file, not a link")
@@ -131,12 +130,46 @@ def _missing_parents(directory: Path) -> None:
 
 
 _NO_FOLLOW_DIRECTORY = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+_NO_FOLLOW_READ = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+
+
+def _link_acceptable(link: os.stat_result, target: os.stat_result, uid: int) -> bool:
+    """Whether a symbolic link may be followed to a config directory: the user's own link
+    to the user's own directory, which only the user can write (dotfile managers link
+    ``~/.config`` this way). Never for root: root owns the system's files, so ownership
+    cannot show that a link leads to root's own config rather than into the system."""
+    return (
+        uid != 0
+        and link.st_uid == uid
+        and stat.S_ISDIR(target.st_mode)
+        and target.st_uid == uid
+        and not target.st_mode & 0o022
+    )
+
+
+def _open_directory(name: str | Path, at: int | None, shown: Path) -> int:
+    """A descriptor on a directory, following a symbolic link only when
+    ``_link_acceptable`` allows it."""
+    refusal = f"{shown}: refusing to write the salt through a link or into something else"
+    where = {"dir_fd": at} if at is not None else {}
+    try:
+        info = os.lstat(name, **where)
+        if not stat.S_ISLNK(info.st_mode):
+            return os.open(name, _NO_FOLLOW_DIRECTORY, **where)
+        descriptor = os.open(name, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0), **where)
+    except OSError:
+        raise FingerprintError(refusal) from None
+    if not _link_acceptable(info, os.fstat(descriptor), os.getuid()):
+        os.close(descriptor)
+        raise FingerprintError(refusal)
+    return descriptor
 
 
 def _open_salt_directory(user_dir: Path) -> int:
     """A descriptor on the salt directory, made 0700 if missing. Neither it nor its parent
-    may be a symbolic link (GuardTrellis writes through no link it did not create), and
-    it must belong to the current user. FingerprintError otherwise."""
+    may be a symbolic link, unless it is the user's own link to the user's own private
+    directory (GuardTrellis writes through no other link). The directory must belong to the
+    current user and be writable by no one else. FingerprintError otherwise."""
     refusal = f"{user_dir}: refusing to write the salt through a link or into something else"
     if not (os.mkdir in os.supports_dir_fd and os.open in os.supports_dir_fd):
         # Windows: no directory descriptors, so check each name before using it.
@@ -154,76 +187,112 @@ def _open_salt_directory(user_dir: Path) -> int:
             raise FingerprintError(refusal)
         return -1
     _missing_parents(user_dir.parent)
-    try:
-        parent = os.open(user_dir.parent, _NO_FOLLOW_DIRECTORY)
-    except OSError:
-        raise FingerprintError(refusal) from None
+    parent = _open_directory(user_dir.parent, None, user_dir.parent)
     try:
         try:
             os.mkdir(user_dir.name, 0o700, dir_fd=parent)
         except FileExistsError:
             pass
-        try:
-            descriptor = os.open(user_dir.name, _NO_FOLLOW_DIRECTORY, dir_fd=parent)
-        except OSError:
-            raise FingerprintError(refusal) from None
+        descriptor = _open_directory(user_dir.name, parent, user_dir)
     finally:
         os.close(parent)
-    if os.name == "posix" and os.fstat(descriptor).st_uid != os.getuid():
+    info = os.fstat(descriptor)
+    problem = None
+    if info.st_uid != os.getuid():
+        problem = f"{user_dir}: the salt directory must belong to the current user"
+    elif info.st_mode & 0o022:
+        problem = f"{user_dir}: other users can write to the salt directory; make it 0700"
+    if problem is not None:
         os.close(descriptor)
-        raise FingerprintError(f"{user_dir}: the salt directory must belong to the current user")
+        raise FingerprintError(problem)
     return descriptor
+
+
+def _identity(info: os.stat_result) -> tuple[int, int]:
+    return info.st_dev, info.st_ino
 
 
 def _create_salt(user_dir: Path) -> None:
     """Write a new salt: a temporary file made exclusively (never through a link) in the
-    salt directory, then linked into place, which never replaces an existing name, so a
-    concurrent first use keeps one salt and a planted link is never written through."""
+    salt directory, then hard-linked into place without following links, which never
+    replaces an existing name, so a concurrent first use keeps one salt. What was placed is
+    then checked to be that same regular file of the user's; anything else is removed again
+    and the salt is not created."""
     import secrets
 
     directory = _open_salt_directory(user_dir)
-    at = {"dir_fd": directory} if directory >= 0 else {}
+    at: dict[str, int] = {"dir_fd": directory} if directory >= 0 else {}
     base = user_dir if directory < 0 else Path()
-    temporary = f".{_locations.SALT_FILE}.{os.getpid()}.{secrets.token_hex(4)}"
+    temporary = base / f".{_locations.SALT_FILE}.{os.getpid()}.{secrets.token_hex(4)}"
+    final = base / _locations.SALT_FILE
+    content = (secrets.token_bytes(32).hex() + "\n").encode("ascii")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    mine: tuple[int, int] | None = None
     try:
-        descriptor = os.open(base / temporary, flags, 0o600, **at)
+        descriptor = os.open(temporary, flags, 0o600, **at)
+        with os.fdopen(descriptor, "wb") as handle:
+            mine = _identity(os.fstat(handle.fileno()))
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        placed: tuple[int, int] | None = None
         try:
-            with os.fdopen(descriptor, "wb") as handle:
-                handle.write((secrets.token_bytes(32).hex() + "\n").encode("ascii"))
-                handle.flush()
-                os.fsync(handle.fileno())
+            _link(temporary, final, directory)
+            placed = mine
+        except FileExistsError:
+            pass  # another first use won: read_salt checks its salt
+        except OSError:
+            # No hard links on this filesystem: exclusive create, born 0600, instead.
             try:
-                if directory >= 0:
-                    os.link(
-                        temporary, _locations.SALT_FILE, src_dir_fd=directory, dst_dir_fd=directory
-                    )
-                else:
-                    os.link(base / temporary, base / _locations.SALT_FILE)
+                created = os.open(final, flags, 0o600, **at)
             except FileExistsError:
                 pass
-            except OSError:
-                # No hard links on this filesystem: exclusive create, born 0600, instead.
-                try:
-                    created = os.open(base / _locations.SALT_FILE, flags, 0o600, **at)
-                except FileExistsError:
-                    pass
-                else:
-                    source = os.open(
-                        base / temporary, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), **at
-                    )
-                    with os.fdopen(created, "wb") as handle, os.fdopen(source, "rb") as reader:
-                        handle.write(reader.read())
-                        handle.flush()
-                        os.fsync(handle.fileno())
-        finally:
+            else:
+                with os.fdopen(created, "wb") as handle:
+                    placed = _identity(os.fstat(handle.fileno()))
+                    handle.write(content)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+        if placed is not None and not _is_ours(final, placed, at):
             try:
-                os.unlink(base / temporary, **at)
+                os.unlink(final, **at)  # the name this call just made
             except OSError:
                 pass
+            raise FingerprintError("the salt could not be created safely; try again")
     finally:
+        if mine is not None and _is_ours(temporary, mine, at):
+            try:
+                os.unlink(temporary, **at)
+            except OSError:
+                pass
         if directory >= 0:
             os.close(directory)
+
+
+def _link(source: Path, target: Path, directory: int) -> None:
+    """Hard-link ``source`` to ``target`` in the salt directory, never following a link
+    that replaced ``source``."""
+    options: dict[str, object] = {}
+    if directory >= 0:
+        options.update(src_dir_fd=directory, dst_dir_fd=directory)
+    if os.link in os.supports_follow_symlinks:
+        options["follow_symlinks"] = False
+    os.link(source, target, **options)  # type: ignore[arg-type]
+
+
+def _is_ours(name: Path, identity: tuple[int, int], at: dict[str, int]) -> bool:
+    """Whether ``name`` is, without following a link, the regular file ``identity`` names
+    and belongs to the current user."""
+    try:
+        descriptor = os.open(name, _NO_FOLLOW_READ, **at)
+    except OSError:
+        return False
+    try:
+        info = os.fstat(descriptor)
+    finally:
+        os.close(descriptor)
+    owner_ok = os.name != "posix" or info.st_uid == os.getuid()
+    return _identity(info) == identity and stat.S_ISREG(info.st_mode) and owner_ok
 
 
 def fingerprint(value: str, *, user_dir: Path | None = None) -> str:
