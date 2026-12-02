@@ -23,10 +23,11 @@ skipif and xfail conditions, quarantine entries, and marks a conftest adds).
 
 Counts come from pytest itself, never from its printed output: a small plugin, loaded into
 a separate `python -m pytest --collect-only` process, writes every collected node id and its
-skip state to a file this script creates, tagged with a random nonce. A test module that
-prints a summary line or registers an atexit hook cannot change the count; one that
-tampers with the file makes it unreadable, which fails closed. A test that calls
-pytest.skip() in its body is only visible when tests run; review catches that.
+skip state to a file this script creates, tagged with a random nonce. Printed output,
+a fake summary line included, cannot change the count, and clumsy tampering with the file
+fails closed. Code running in the same process can still rewrite the file deliberately,
+and a test that calls pytest.skip() at run time is only visible when tests run: review,
+and the protected conftest and pytest configuration files, are the control there.
 
 Suites (each arm adds its own count command here when it lands):
   sdk        the SDK suite, collected from sdk/ with its own pytest configuration
@@ -49,7 +50,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -110,6 +111,9 @@ class Entry:
     count: int
     skipped: int
     reason: str | None
+    # Tests whose skip state depends on the machine (root, a local corpus, an environment
+    # variable), node id -> why. Counted in `count`, left out of `skipped`.
+    varies: Mapping[str, str] = field(default_factory=dict)
 
 
 def _whole(value: object) -> bool:
@@ -128,16 +132,26 @@ def parse_baseline(text: str, where: str) -> dict[str, Entry]:
         raise GuardError(f"{where} has unknown keys: {sorted(unknown)}")
     entries: dict[str, Entry] = {}
     for name, entry in data["suites"].items():
-        if not isinstance(entry, dict) or set(entry) - {"reason"} != {"count", "skipped"}:
+        if not isinstance(entry, dict) or set(entry) - {"reason", "varies"} != {"count", "skipped"}:
             raise GuardError(
-                f"{where}: suites.{name} must have count and skipped, and may have a reason"
+                f"{where}: suites.{name} must have count and skipped, and may have a reason "
+                f"and varies"
             )
         count, skipped, reason = entry["count"], entry["skipped"], entry.get("reason")
         if not _whole(count) or not _whole(skipped) or skipped > count:
             raise GuardError(f"{where}: suites.{name}: count and skipped must be whole numbers")
         if reason is not None and (not isinstance(reason, str) or not reason.strip()):
             raise GuardError(f"{where}: suites.{name}.reason must be a non-empty string")
-        entries[name] = Entry(count, skipped, reason.strip() if reason else None)
+        varies = entry.get("varies", {})
+        if not isinstance(varies, dict) or not all(
+            isinstance(node, str) and node.strip() and isinstance(why, str) and why.strip()
+            for node, why in varies.items()
+        ):
+            raise GuardError(
+                f"{where}: suites.{name}.varies must map test node ids to why their skip "
+                f"depends on the machine"
+            )
+        entries[name] = Entry(count, skipped, reason.strip() if reason else None, dict(varies))
     return entries
 
 
@@ -205,7 +219,7 @@ def read_base_baseline(root: Path, base: str) -> dict[str, Entry] | None:
 # --- collecting --------------------------------------------------------------------------------
 
 
-def collect(root: Path, name: str, python: str) -> Counts:
+def collect(root: Path, name: str, python: str) -> list[tuple[str, str]]:
     suite = SUITES[name]
     with tempfile.TemporaryDirectory(prefix="gt-count-") as scratch:
         plugin_dir = Path(scratch) / "plugin"
@@ -231,14 +245,21 @@ def collect(root: Path, name: str, python: str) -> Counts:
             data = json.loads(out.read_text(encoding="utf-8"))
             if data["nonce"] != nonce:
                 raise ValueError("nonce")
-            states = [state for _node, state in data["items"]]
+            items = [(str(node), str(state)) for node, state in data["items"]]
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise GuardError(
                 f"collecting {name}: the count file is unreadable ({error!r})"
             ) from error
-    if any(state not in ("run", "skip", "xfail") for state in states):
+    if any(state not in ("run", "skip", "xfail") for _node, state in items):
         raise GuardError(f"collecting {name}: unknown item state")
-    return Counts(len(states), sum(state != "run" for state in states))
+    return items
+
+
+def tally(items: list[tuple[str, str]], varies: Mapping[str, str]) -> Counts:
+    """Every collected test counts; skipped ones count unless their skip depends on the
+    machine (listed under varies)."""
+    skipped = sum(state != "run" and node not in varies for node, state in items)
+    return Counts(len(items), skipped)
 
 
 # --- comparing ---------------------------------------------------------------------------------
@@ -278,6 +299,12 @@ def compare(
                     f"{name}: baseline lowered from {previous.count} to {entry.count} without "
                     f"a new reason; set suites.{name}.reason in {where} to say why tests were "
                     f"removed"
+                )
+            gained = sorted(set(entry.varies) - set(previous.varies))
+            if gained:
+                failures.append(
+                    f"{name}: varies gained {len(gained)} test(s) without a new reason; set "
+                    f"suites.{name}.reason in {where} to say why their skips depend on the machine"
                 )
             if entry.skipped > previous.skipped:
                 failures.append(
@@ -355,15 +382,34 @@ def main(argv: list[str] | None = None) -> int:
         else:
             base = _merge_base(root, _first_ref(root, args.trunk, f"origin/{args.trunk}"))
         base_entries = read_base_baseline(root, base)
+        stale: list[str] = []
         if args.counts:
             collected = _read_counts(args.counts)
         else:
-            collected = {name: collect(root, name, args.python) for name in SUITES}
+            collected = {}
+            for name in SUITES:
+                items = collect(root, name, args.python)
+                varies = baseline[name].varies if name in baseline else {}
+                nodes = {node for node, _state in items}
+                stale += [
+                    f"{name}: {node} is listed under varies but not collected; remove it"
+                    for node in sorted(set(varies) - nodes)
+                ]
+                collected[name] = tally(items, varies)
     except (GuardError, OSError, json.JSONDecodeError) as error:
         print(_annotate("error", f"check_test_counts: cannot run: {error}"), file=sys.stderr)
         return 2
     outcome = compare(collected, baseline, base_entries)
+    outcome.failures.extend(stale)
     print(f"Measured from {base[:12]}.")
+    if base_entries is None:
+        print(
+            _annotate(
+                "warning",
+                f"{base[:12]} has no {BASELINE.as_posix()}, so lowering was not checked; "
+                f"measure from a revision that has one (--trunk or --base)",
+            )
+        )
     for note in outcome.notes:
         print(note)
     for failure in outcome.failures:
