@@ -27,11 +27,31 @@ history follows with `git log --follow`.
 Arms come from other repos. Those are imported squashed, each as one commit from a pinned
 source commit, so no private history becomes public; nothing is pushed back to a source repo.
 
+## `arms/vscode/`: guardtrellis-VScode, imported squashed
+
+- **Source:** guardtrellis/guardtrellis-vscode (private), branch `codex/guardtrellis-vscode-preview`,
+  commit `b9e0d2c2a44ac50023abf852241b8651b378f27a` ("Fix Windows EOL assertion in active-file host
+  test"). **Licence:** Apache-2.0 (`arms/vscode/LICENSE.txt`).
+- **Import:** commit "Import guardtrellis-VScode at b9e0d2c (squashed)" copies that commit's tree
+  unchanged; only `.git` was left out. Its history stays in the source repo.
+- **Windows VSIX fix** (`fix/windows-vsix-cli-path`): b9e0d2c carries it in code, not in its
+  changelog. `scripts/test-host.cjs` installs a VSIX by running VS Code's executable as Node on
+  `resources/app/out/cli.js` instead of `bin/code.cmd`, which Node will not spawn without a shell,
+  and `scripts/package.cjs` compared vsce's file list with `/` separators. Both are kept
+  (`scripts/vscode-cli.cjs`, `scripts/check-inventory.cjs`) and tested
+  (`test/unit/windows-vsix.test.cjs`). The clone used was shallow and had no
+  `fix/windows-vsix-cli-path` ref, so the branch's own commits could not be compared.
+- **Left out by the commits after the import** (WS2.5): the Python bridge `runtime/policy.py` and
+  `requirements/runtime.txt`, replaced by `guardtrellis check --protocol 1`; `src/policy.ts` and
+  `src/runtime.ts`, replaced by the protocol client; `test/policy_test.py` and
+  `test/policy.test.cjs`, replaced by `test/unit/`; `scripts/package.cjs`, replaced by
+  `packaging/vsix/build_platform_vsix.py`; and `.github/workflows/checks.yml`, replaced by the
+  root `.github/workflows/vscode.yml` (GitHub runs only root workflows).
+
 ## Pending imports
 
 | Path | Source | Blocked on | Wave |
 | --- | --- | --- | --- |
-| `arms/vscode/` | guardtrellis-VScode (private, Apache-2.0) | Pin commit, including `fix/windows-vsix-cli-path` | 2 |
 | `arms/cursor/` | guardtrellis-cursor (public, Apache-2.0) | Pin commit | 2 |
 | `arms/claude-code/`, `arms/codex/` | guardtrellis-agent-plugins (private, "All rights reserved") | Sahil's relicensing comment | 2 |
 | `examples/demo/` | guardtrellis-demo (private, Apache-2.0) | Pin commit | 2 |
