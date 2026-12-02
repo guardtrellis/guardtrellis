@@ -26,8 +26,10 @@ Two tests in `sdk/tests/test_privacy.py` check it on every build:
   - those names, and the modules above, when written as strings and looked up through
     `getattr` or `sys.modules`.
 
-  The one allowed use is listed in the test with its reason: the engine imports its own
-  detector catalogue by its fixed name.
+  The one allowed use is listed in the test with its reason. On Windows, the configuration
+  loader uses `ctypes` to ask the operating system for known-folder paths and for a managed
+  config file's owner and permissions, so a file an ordinary user planted cannot loosen
+  policy. It makes no network or process calls.
 - **A run-time test** runs, under Python's audit hooks, the engine on every host event and
   policy, the audit log, the JSON check, the editor protocol, the `check` command, and the
   library's `Guard` and `ToolGuard`, both synchronous and asynchronous. It fails if any of
