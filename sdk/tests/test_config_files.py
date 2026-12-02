@@ -352,6 +352,50 @@ def test_deeply_nested_files_fail_closed(layers, layer, shape):
     assert config.issues[0].startswith(str(layers.path(layer)))
 
 
+def test_a_dotted_key_with_too_many_parts_is_refused_before_parsing(tmp_path):
+    """Python 3.12's tomllib keeps every prefix of a dotted key, so its memory grows with
+    the square of the parts: 8,000 parts took 260 MB, and the 50,000-part file above (100 KB)
+    ran pytest out of 6 GB. A project config planted in a repository could so kill every
+    hook. Keys are capped at MAX_KEY_PARTS parts before tomllib sees the file."""
+    from guardtrellis.config import _effective
+
+    over = _effective.MAX_KEY_PARTS + 1
+    path = tmp_path / ".guardtrellis.toml"
+    for key in (
+        ".".join(["a"] * over) + " = 1",
+        " . ".join(['"a"'] * over) + " = 1",
+        "x = {" + ".".join(["b"] * over) + " = 1}",
+        "[" + ".".join(["t"] * over) + "]",
+        "[[" + ".".join(["t"] * over) + "]]",
+    ):
+        text = f"schema_version = 1\n{key}\n"
+        with pytest.raises(_effective.ConfigError, match="more than"):
+            _effective.parse("project", path, text.encode())
+
+
+DOTS_ELSEWHERE = {
+    "comment": "# " + "." * 5000,
+    "literal string": "x = '" + "a." * 3000 + "'",
+    "basic string": 'x = "' + '\\".' * 2000 + '"',
+    "multi-line basic": 'x = """' + '"".\n' * 2000 + '"""',
+    "multi-line literal": "x = '''" + "x.''\n" * 2000 + "'''",
+    "floats": "x = [" + ", ".join(["1.5"] * 2000) + "]",
+    "times": "x = [" + ", ".join(["07:32:00.999"] * 2000) + "]",
+}
+
+
+@pytest.mark.parametrize("shape", sorted(DOTS_ELSEWHERE))
+def test_dots_in_strings_comments_and_values_are_not_key_parts(tmp_path, shape):
+    from guardtrellis.config import _effective
+
+    path = tmp_path / ".guardtrellis.toml"
+    text = f"schema_version = 1\n{DOTS_ELSEWHERE[shape]}\n"
+    try:
+        _effective.parse("project", path, text.encode())  # "x" is not a config key
+    except _effective.ConfigError as error:
+        assert "more than" not in str(error)
+
+
 @pytest.mark.parametrize(
     "error", [RecursionError("deep"), MemoryError(), KeyError("x"), RuntimeError("parser bug")]
 )
