@@ -11,7 +11,9 @@
   ``permission: "allow"`` with the notice in both.
 - **Tool output**: only MCP output can be replaced (``updated_mcp_tool_output``). Which
   ``postToolUse`` is MCP output is not documented, so every one is decided as MCP output;
-  Cursor ignores the replacement for its own tools. Shell output is only recorded.
+  Cursor ignores the replacement for its own tools, so every answer that replaces or
+  withholds output also names the findings in ``additional_context``, which reaches the
+  agent whatever the tool. Shell output (``afterShellExecution``) is only recorded.
 
 Only documented response fields are written: for permission hooks Cursor treats a schema
 mismatch as a block. ``failClosed: true`` in the hook config makes a crash or a timeout
@@ -35,6 +37,7 @@ from ._base import (
     flatten,
     parse_json_text,
     reason,
+    redaction_note,
     require,
     warning,
 )
@@ -122,7 +125,13 @@ def handle(ctx: Context, payload: Mapping[str, Any]) -> tuple[dict[str, Any], Ve
         output = parse_json_text(require(payload, "tool_output", str))
         verdict = check_output(ctx, output, tool_name=tool)
         if verdict.replaced:
-            return {"updated_mcp_tool_output": verdict.replacement}, verdict
+            note = (
+                redaction_note(verdict) if verdict.redacted else reason(verdict, "this tool output")
+            )
+            return {
+                "updated_mcp_tool_output": verdict.replacement,
+                "additional_context": note,
+            }, verdict
         if verdict.action == "warn":
             return {"additional_context": warning(verdict, "this tool output")}, verdict
         return {}, verdict
@@ -149,7 +158,10 @@ def fail_closed(
         text = f"[GuardTrellis withheld this tool output: {message}]"
         output = (payload or {}).get("tool_output")
         value = parse_json_text(output) if isinstance(output, str) else None
-        return {"updated_mcp_tool_output": _shapes.blocked(value, None, text)}
+        return {
+            "updated_mcp_tool_output": _shapes.blocked(value, None, text),
+            "additional_context": message,
+        }
     if event in ("postToolUse", "afterShellExecution"):
         return {}
     return {"continue": False, "permission": "deny", "user_message": message}

@@ -66,9 +66,10 @@ def run() -> NoReturn:
     """The process entry: ``python -m guardtrellis`` and the frozen binary.
 
     A ``hook`` process ends with ``os._exit`` once its answer is out: interpreter teardown
-    would cost every agent event about 10 ms and has nothing left to do (the response is
-    flushed when written, the audit record goes out in one ``os.write``, and the deadline
-    timer is a daemon thread). Every other command exits normally.
+    would cost every agent event about 10 ms and has nothing left to do (the response goes
+    out whole through ``os.write``, or the hook returns 2; the audit record goes out in one
+    ``os.write``; the deadline timer is a daemon thread, waited for once it has answered).
+    Every other command exits normally.
     """
     args = sys.argv[1:]
     status = main(args)
@@ -77,6 +78,6 @@ def run() -> NoReturn:
             try:
                 stream.flush()
             except Exception:
-                pass  # the response was flushed and checked when it was written
+                pass  # the response was written whole, and checked, when it was sent
         os._exit(status)
     sys.exit(status)

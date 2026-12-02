@@ -36,7 +36,10 @@ Where the time goes (median of 30 process starts):
   loaded, started on first use and stopped after idle time. It costs a second moving part and
   a socket to secure, so it is only built if the measurements say so.
 - **Next measurement.** `.github/workflows/latency.yml` measures on Linux, macOS and
-  Windows runners once the repo is on GitHub; WS1.4b turns it into a gate.
+  Windows runners once the repo is on GitHub; WS1.4b turns it into a gate. (Done:
+  `binaries.yml` times the frozen binary of every target on every build and fails over
+  budget. `latency.yml` is superseded; it is left for the integrator to remove once
+  WS1.4a's changes to it have merged.)
 
 ## Linux, 2 Dec 2026 (WS1.4b)
 
@@ -73,26 +76,70 @@ quarter of them compiling the detectors' regular expressions. The helper-process
 above is not needed on Linux; the binaries workflow measures macOS and Windows on every
 build and fails over budget.
 
+## Linux, 3 Dec 2026: re-measured on the integrated branch
+
+The review of WS1.4b could not reproduce the figures above: at load average 2 to 3, with
+three other agents' test suites on the same 2 cores, it measured a best p95 of 167 ms
+(frozen) and 183 ms (interpreter) over three interleaved rounds.
+
+Re-measured on the integrated branch (`feat/ws1-int-fix1`) with nothing else running: load
+average 0.15 before the first run, and 1.2 to 1.3 during the runs, which is the
+measurement itself. The event is the gate's event from this round on: 10 KB, as UTF-8, its
+Bash output partly non-ASCII, so the scan builds its normalised view as well. Five
+interleaved rounds of 50 runs after 3 warm-ups. The frozen build is python-build-standalone
+3.12.11, built by `packaging/binary/build-manylinux.sh` as an unprivileged user; the
+interpreter is CPython 3.12.13.
+
+| Build | p50 range | p95 per round | Best p95 | Median p95 | Child CPU p50 |
+| --- | --- | --- | --- | --- | --- |
+| Frozen one-folder | 100 to 119 ms | 164, 163, 155, 122, 117 ms | 117 ms | 155 ms | 98 to 115 ms |
+| Interpreter | 91 to 116 ms | 127, 148, 130, 114, 123 ms | 114 ms | 127 ms | 90 to 115 ms |
+
+- **The idle p95 is within 150 ms** (best of five: 117 ms frozen, 114 ms interpreter), so
+  start-up was not tuned further.
+- **This machine's speed varies.** The child's CPU time, which waiting does not inflate,
+  moved by up to 25 ms between rounds with nothing else running. An interleaved A/B
+  between WS1.4b's head (808a944) and this branch, on the old ASCII event, gave p95
+  183, 142, 129 ms and 176, 170, 127 ms, round by round. The integration did not make
+  the hook slower; the 103 ms above came from a faster spell of the same machine.
+- **The gate is stricter now** (review nit 6): it reports the median set of three, not
+  the best, on the non-ASCII event. Here the frozen build's median p95 was 152 to 155 ms,
+  over the budget, while its best was 117 to 139 ms. GitHub's runners have not been
+  measured. If the Linux job fails the gate there, the helper process above is the
+  remedy, not a looser gate.
+
 ## Scan cost, 2 Dec 2026 (WS1.4b)
 
 `[latency] scan_ms_per_100k` is 60 ms. Measured as `evaluation/readiness_v2` does: every
 secret family, every PII format and invisible characters through one `Guard`, on
 `corpus.cost_text()` (100,000 characters of code-like text dense with escapes, references
-and characters NFKC changes), best of 15. The hook engine's widest case (`privacy`, every
-detector, the text and its normalised view) is shown too.
+and characters NFKC changes), best of 15. The gate measures a `Guard`, but hooks run the
+engine, so the engine's figures for the hook policies are shown too (review nit 7).
 
 | | 3.12 before | 3.12 after | 3.13 before | 3.13 after |
 | --- | --- | --- | --- | --- |
 | Widest `Guard` (the gate) | 105 ms | 45 ms | 66 ms | 48 ms |
 | Engine, `privacy` | 180 ms | 89 ms | 100 ms | 84 ms |
+| Engine, `agent-default`, prompt | 182 ms | 86 ms | 99 ms | 85 ms |
+| Engine, `agent-default`, tool output | 105 ms | 44 ms | 56 ms | 40 ms |
+
+The first two rows are against 8743877 (2 Dec). The last two were measured on 3 Dec
+against a407091, the integrated code just before the speed-up, which also gave Guard
+107/45 ms and privacy 180/87 ms on 3.12. The hook's prompt and `privacy` decisions stay
+over 60 ms per 100,000 characters. On a 10 KB event that is about 9 ms, and the
+start-up measured above dominates.
 
 The speed-up changes no result: `sdk/tests/test_scan_differential.py` holds a digest of
 every result of 25 configurations on the readiness corpus, every string of the frozen
-evaluations and 300 seeded random texts, recorded from 8743877 for Python 3.11 to 3.14.
+evaluations, 300 seeded random texts and every format's value beside every edge character
+(4,128 texts, added on 3 Dec), for Python 3.11 to 3.14. The digests were recorded with
+`--reference` from the code before the speed-up: first 8743877, then a407091 once
+integrated. The larger random comparisons (3,000 texts, 155,675 results) are live
+`--reference` runs and are not in the record.
 
 - Patterns that started with a lookbehind made Python 3.12's regex engine try it at every
   position; starting with the literal and checking the boundary behind it lets the engine
-  skip ahead (22 patterns; a test compares each with its old source).
+  skip ahead (20 patterns; a test compares each with its old source).
 - The normalised view tried an 11-way alternation at every position; it now jumps between
   the characters a special span can start with.
 - A `Guard` builds one normalised view per run for its secret and PII scanners.

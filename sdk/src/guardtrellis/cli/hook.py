@@ -89,12 +89,83 @@ def _parse(args: Sequence[str]) -> _Args:
     )
 
 
-class _Responder:
-    """Writes exactly one response, from the main thread or the deadline timer."""
+# How long past the internal deadline the answer may take to drain into a slow pipe; still
+# well inside every host timeout guardtrellis install writes (30 s).
+WRITE_GRACE_SECONDS = 3.0
 
-    def __init__(self) -> None:
+
+def _wait_writable(fd: int, timeout: float) -> None:
+    try:
+        import select
+
+        select.select([], [fd], [], max(0.0, min(timeout, 1.0)))
+    except (OSError, ValueError):
+        time.sleep(min(timeout, 0.01))  # Windows: select() takes sockets only
+
+
+def _write_fd(fd: int, data: bytes, deadline: float) -> bool:
+    """Write all of ``data`` to ``fd`` or report failure: partial writes and a full
+    non-blocking pipe (EAGAIN) are waited out until ``deadline`` (time.monotonic())."""
+    view = memoryview(data)
+    while view:
+        try:
+            count = os.write(fd, view)
+        except InterruptedError:
+            continue
+        except BlockingIOError:
+            count = 0
+        except OSError:
+            return False  # EPIPE and the like: the reader is gone
+        if count:
+            view = view[count:]
+            continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        _wait_writable(fd, remaining)
+    return True
+
+
+def _write_stream(stream: Any, data: bytes, deadline: float) -> bool:
+    """For a stdout without a file descriptor (embedding, tests): its buffer's own write,
+    every byte of it, then a flush."""
+    buffer = stream.buffer
+    view = memoryview(data)
+    while view:
+        count = buffer.write(view)
+        if count is None:
+            count = 0  # a non-blocking raw stream with no room
+        if type(count) is not int or count < 0:
+            return False
+        view = view[count:]
+        if not count:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.01)
+    buffer.flush()
+    return True
+
+
+def _write_answer(data: bytes, deadline: float) -> bool:
+    stream = sys.stdout
+    if stream is None:
+        return False
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        return _write_stream(stream, data, deadline)
+    stream.flush()  # keep order with anything written before (normally nothing)
+    return _write_fd(fd, data, deadline)
+
+
+class _Responder:
+    """Writes exactly one response, from the main thread or the deadline timer, whole or
+    not at all as far as the result says: a short write is a failed write."""
+
+    def __init__(self, deadline: float) -> None:
         self.lock = threading.Lock()
         self.sent = False
+        self.deadline = deadline
 
     def send(self, line: str) -> bool | None:
         """True when written, False when writing failed, None when already answered."""
@@ -103,12 +174,9 @@ class _Responder:
                 return None
             self.sent = True
             try:
-                stdout = sys.stdout.buffer
-                stdout.write((line + "\n").encode("ascii"))
-                stdout.flush()
+                return _write_answer((line + "\n").encode("ascii"), self.deadline)
             except Exception:
                 return False
-            return True
 
 
 def _stderr(message: str) -> None:
@@ -201,7 +269,11 @@ class _Run:
     def __init__(self, args: _Args) -> None:
         self.args = args
         self.started = time.perf_counter()
-        self.responder = _Responder()
+        self.responder = _Responder(time.monotonic() + DEADLINE_SECONDS + WRITE_GRACE_SECONDS)
+        # Set by the deadline timer once its answer is written and audited, so the main
+        # thread never ends the process under it (review nit 4), and exits with its status.
+        self.timer_done = threading.Event()
+        self.timer_status = 2
         self.module: ModuleType | None = None
         self.payload: dict[str, Any] | None = None
         self.event: str | None = None
@@ -290,14 +362,25 @@ class _Run:
         if either is not None and self.args.event is not None and self.known() is None:
             # The payload contradicts --event: answer so that exit 0 is right either way.
             _stderr(f"{failure.outcome}; failing closed")
-            self.answer(either(failure.message, self.payload))
+            written, _ = self.answer(either(failure.message, self.payload))
             self.audit(None, failure.outcome, "block")
-            return 0
+            return 0 if written else self.unwritten(written)
         response = self.placeholder(failure.message)
         _stderr(f"{failure.outcome}; failing closed")
-        self.answer(response)
+        written, _ = self.answer(response)
         self.audit(None, failure.outcome, "block")
-        return self.status(self.last)
+        return self.status(self.last) if written else self.unwritten(written)
+
+    def unwritten(self, written: bool | None) -> int:
+        """Exit status when this thread's answer did not go out: the deadline answered
+        first (None: wait for it to finish its audit, then take its status) or the write
+        failed (False: 2, as hosts read a partial answer on exit 0 as the decision)."""
+        if written is None:
+            if self.timer_done.wait(WRITE_GRACE_SECONDS + 2.0):
+                return self.timer_status  # the same status the timer exits with
+            return 2
+        _stderr("output_io_error")
+        return 2
 
     def audit(self, decision: Any, outcome: str, action: str | None) -> None:
         from . import _audit
@@ -338,7 +421,11 @@ def _deadline(run: _Run, seconds: float, exit: Callable[[int], Any]) -> threadin
             return
         _stderr("timeout; failing closed")
         run.audit(None, "timeout", "block")
-        exit(run.status(run.last))
+        if not written:
+            _stderr("output_io_error")
+        run.timer_status = run.status(run.last) if written else 2
+        run.timer_done.set()
+        exit(run.timer_status)
 
     timer = threading.Timer(seconds, expire)
     timer.daemon = True
@@ -369,14 +456,17 @@ def _main(run: _Run) -> int:
         from .. import __version__
 
         wanted = args.protocol or "none"
-        return run.fail(
-            _Failure(
-                "unsupported_protocol",
-                f"GuardTrellis {__version__} speaks hook protocol 1, not {wanted}. Install the "
-                f"GuardTrellis version this hook was written for, then run "
-                f"`guardtrellis install {args.host}`.",
-            )
+        if not re.fullmatch(r"[0-9A-Za-z._-]{1,16}", wanted):
+            wanted = "another one"  # the flag's value comes from a hook config: never echo it
+        message = (
+            f"GuardTrellis {__version__} speaks hook protocol 1, not {wanted}. Install the "
+            f"GuardTrellis version this hook was written for, then run "
+            f"`guardtrellis install {args.host}`."
         )
+        # Some answers have no room for a message (Copilot's prompt event drops output), so
+        # the version to install is always on stderr too (e2e E4).
+        _stderr(message)
+        return run.fail(_Failure("unsupported_protocol", message))
     if args.policy is not None:
         from .. import policies
 
@@ -433,11 +523,11 @@ def _decide(run: _Run) -> int:
         return run.fail(_Failure(error.outcome))
     written, fallback = run.answer(response)
     if written is None:
-        return 2  # The deadline answered first.
+        return run.unwritten(written)  # The deadline answered first.
     if fallback:
         _stderr("error; failing closed")
         run.audit(None, "error", "block")
-        return run.status(run.last)
+        return run.status(run.last) if written else run.unwritten(written)
     decision = verdict.decision
     enforced = None
     if decision is None or decision.action.value != verdict.action:

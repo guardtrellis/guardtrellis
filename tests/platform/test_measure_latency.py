@@ -99,8 +99,46 @@ def test_over_budget_fails_the_check_and_a_wrong_answer_fails_the_run(tmp_path, 
     assert ml.main([*wrong, "--runs", "1", "--warmup", "0"]) == 2
 
 
-def test_sets_keep_the_lowest_p95_and_list_every_set(tmp_path, capsys):
+def test_sets_keep_the_median_p95_and_list_every_set(tmp_path, capsys):
+    """Review nit 6: the best of three sets flattered the gate; the median set counts."""
     argv = ["--cmd", _fake(tmp_path, "{}\n"), "--label", "x", "--runs", "3", "--warmup", "0"]
     assert ml.main([*argv, "--sets", "3"]) == 0
     record = _record(capsys.readouterr().out)
-    assert len(record["sets_p95_ms"]) == 3 and record["p95_ms"] == min(record["sets_p95_ms"])
+    assert len(record["sets_p95_ms"]) == 3
+    assert record["p95_ms"] == sorted(record["sets_p95_ms"])[1]
+
+
+def test_the_event_carries_non_ascii_text_so_the_scan_builds_its_normalised_view():
+    """Review nit 6: ASCII-only output skipped the normalised view, the costlier path."""
+    stdout = json.loads(ml.event_text(10240))["tool_response"]["stdout"]
+    assert any(ord(character) > 127 for character in stdout)
+    assert sum(ord(character) > 127 for character in stdout) >= 100
+
+
+def test_a_relative_program_path_is_the_callers_not_the_temporary_homes(tmp_path, monkeypatch):
+    """binaries.yml passes dist/guardtrellis/guardtrellis; the runs start in a temporary
+    HOME, so the path is resolved against the directory the script was started in."""
+    program = tmp_path / "dist" / "fake_cli"
+    program.parent.mkdir()
+    program.write_text(f"#!{sys.executable}\nimport sys\nsys.stdin.buffer.read()\nprint('{{}}')\n")
+    program.chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    argv = ["--cmd", "dist/fake_cli", "--label", "x", "--runs", "1", "--warmup", "0"]
+    assert ml.main(argv) == 0
+
+
+def test_out_appends_by_rename_and_never_through_a_planted_link(tmp_path, capsys):
+    """Review nit 5: --out appended with open("a"), which follows a link."""
+    argv = ["--cmd", _fake(tmp_path, "{}\n"), "--label", "x", "--runs", "1", "--warmup", "0"]
+    out = tmp_path / "latency.jsonl"
+    out.write_text('{"earlier": 1}\n', encoding="utf-8")
+    assert ml.main([*argv, "--out", str(out)]) == 0
+    lines = out.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == '{"earlier": 1}' and json.loads(lines[1])["label"] == "x"
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+    link = tmp_path / "linked.jsonl"
+    link.symlink_to(victim)
+    with pytest.raises(OSError, match="symbolic link"):
+        ml.main([*argv, "--out", str(link)])
+    assert victim.read_text(encoding="utf-8") == "keep" and link.is_symlink()
