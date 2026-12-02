@@ -1,0 +1,161 @@
+# The one place that names GuardTrellis release artifacts (WS1.5).
+#
+# Read by packaging/gt_targets.py (renderers, pkg, VSIX and SBOM builders), the release
+# workflow (Wave 4) and the arms. Copies that cannot read this file at run time (the install
+# scripts, which are downloaded on their own, and guardtrellis.delivery inside the frozen
+# binary) embed the values they need; tests/delivery/test_targets.py and
+# sdk/tests/test_delivery.py fail when a copy drifts from this file.
+#
+# Placeholders: {version} is VERSION without a leading "v"; {target} is a key of [targets].
+
+schema = 1
+
+[project]
+name = "guardtrellis"
+repo = "guardtrellis/guardtrellis"
+homepage = "https://github.com/guardtrellis/guardtrellis"
+license = "Apache-2.0"
+publisher = "GuardTrellis"
+description = "Keeps secrets and personal data out of what AI coding agents read and send"
+download_base = "https://github.com/guardtrellis/guardtrellis/releases/download/v{version}"
+
+[archive]
+# One-folder PyInstaller build (packaging/binary/, WS1.4b), archived per target.
+name = "guardtrellis-{version}-{target}{ext}"
+# Every archive holds exactly one top-level directory with this name; the executable sits
+# directly inside it, next to PyInstaller's _internal/ folder.
+root = "guardtrellis-{version}-{target}"
+checksums = "SHA256SUMS"
+# CycloneDX JSON SBOM published next to each artifact: <artifact><sbom_suffix>.
+sbom_suffix = ".cdx.json"
+
+[attestation]
+# Every artifact, every executable inside an archive, and SHA256SUMS are attested by the
+# release workflow. Files named <file><suffix> sit next to what they cover: as release assets
+# for archives, and inside the archive next to the executable for the executable itself.
+repo = "guardtrellis/guardtrellis"
+signer_workflow = "guardtrellis/guardtrellis/.github/workflows/release.yml"
+oidc_issuer = "https://token.actions.githubusercontent.com"
+# Every check is bound to one release: this workflow, run for the tag v{version} on a
+# GitHub-hosted runner (`gh ... --source-ref --deny-self-hosted-runners`, cosign's exact
+# `--certificate-identity`). An attestation made on another branch or tag does not count.
+certificate_identity = "https://github.com/guardtrellis/guardtrellis/.github/workflows/release.yml@refs/tags/v{version}"
+source_ref = "refs/tags/v{version}"
+# GitHub build-provenance attestation bundle (`gh attestation verify --bundle`).
+attestation_suffix = ".intoto.jsonl"
+# Sigstore keyless signature bundle (`cosign sign-blob --bundle`, `cosign verify-blob`).
+signature_suffix = ".sigstore.json"
+# Sigstore trusted root (`gh attestation trusted-root`), published with each release for
+# verification without network. The install scripts use it only when its SHA-256 matches the
+# hash pinned in their release copy, or when the user passes it explicitly; a file of this
+# name next to the artifacts is otherwise ignored. Online, gh and cosign use their own root.
+trusted_root = "trusted_root.jsonl"
+
+[install]
+# Written by the install scripts next to the installed executable; read by
+# guardtrellis.delivery. A record of what was checked at install time, never proof.
+receipt = "install-receipt.json"
+# Default install roots. The scripts install into <root>/versions/<version>/ and point a
+# stable path at the current version, which is the path to use in hook configs.
+posix_root = "${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis"
+posix_stable = "bin/guardtrellis"
+windows_root = "%LOCALAPPDATA%\\Programs\\GuardTrellis"
+windows_stable = "current\\guardtrellis.exe"
+
+[vsix]
+# Where each platform VSIX carries the one-folder binary, relative to the extension root.
+binary_dir = "bin/guardtrellis"
+name = "{extension}-{vscode_target}-{version}.vsix"
+vsce_version = "4.1.1"
+
+[homebrew]
+formula = "guardtrellis"
+class = "Guardtrellis"
+
+[scoop]
+manifest = "guardtrellis.json"
+
+[winget]
+package_identifier = "GuardTrellis.GuardTrellis"
+manifest_version = "1.6.0"
+
+[macos_pkg]
+# Same layout as install.sh, under a system prefix: <prefix>/versions/<version>/ and the
+# stable hook path <prefix>/bin/guardtrellis. /etc/paths.d puts <prefix>/bin on PATH without
+# touching /usr/local/bin, which Homebrew owns on Intel Macs.
+identifier = "dev.guardtrellis.cli"
+name = "guardtrellis-{version}-{target}.pkg"
+prefix = "/usr/local/guardtrellis"
+paths_d = "/etc/paths.d/guardtrellis"
+minimum_os = "12.0"
+
+# One table per binary target. Keys:
+#   os, arch          the two halves of the target name
+#   ext               archive extension
+#   executable        file name of the executable inside the archive root
+#   vscode_target     `vsce package --target` value for the platform VSIX
+#   uname             `uname -s`/`uname -m` pairs install.sh maps to this target
+#   windows_arch      PROCESSOR_ARCHITECTURE / OSArchitecture names install.ps1 maps here
+#   scoop_arch        Scoop `architecture` key; winget_arch: winget `Architecture` value
+#   homebrew          [os block, cpu block] in the formula
+#   pkg_arch          productbuild hostArchitectures value
+#   markers           PEP 508 environment used to pick locked dependencies for the SBOM
+#   wheel_platforms   wheel platform tags, best first, that the build installs on this target
+
+[targets.darwin-arm64]
+os = "darwin"
+arch = "arm64"
+ext = ".tar.gz"
+executable = "guardtrellis"
+vscode_target = "darwin-arm64"
+uname = ["Darwin/arm64"]
+homebrew = ["on_macos", "on_arm"]
+pkg_arch = "arm64"
+markers = { sys_platform = "darwin", platform_system = "Darwin", platform_machine = "arm64", os_name = "posix" }
+wheel_platforms = ["macosx_*_arm64", "macosx_*_universal2"]
+
+[targets.darwin-x64]
+os = "darwin"
+arch = "x64"
+ext = ".tar.gz"
+executable = "guardtrellis"
+vscode_target = "darwin-x64"
+uname = ["Darwin/x86_64"]
+homebrew = ["on_macos", "on_intel"]
+pkg_arch = "x86_64"
+markers = { sys_platform = "darwin", platform_system = "Darwin", platform_machine = "x86_64", os_name = "posix" }
+wheel_platforms = ["macosx_*_x86_64", "macosx_*_universal2"]
+
+[targets.linux-x64]
+os = "linux"
+arch = "x64"
+ext = ".tar.gz"
+executable = "guardtrellis"
+vscode_target = "linux-x64"
+uname = ["Linux/x86_64", "Linux/amd64"]
+homebrew = ["on_linux", "on_intel"]
+markers = { sys_platform = "linux", platform_system = "Linux", platform_machine = "x86_64", os_name = "posix" }
+wheel_platforms = ["manylinux*_x86_64"]
+
+[targets.linux-arm64]
+os = "linux"
+arch = "arm64"
+ext = ".tar.gz"
+executable = "guardtrellis"
+vscode_target = "linux-arm64"
+uname = ["Linux/aarch64", "Linux/arm64"]
+homebrew = ["on_linux", "on_arm"]
+markers = { sys_platform = "linux", platform_system = "Linux", platform_machine = "aarch64", os_name = "posix" }
+wheel_platforms = ["manylinux*_aarch64"]
+
+[targets.windows-x64]
+os = "windows"
+arch = "x64"
+ext = ".zip"
+executable = "guardtrellis.exe"
+vscode_target = "win32-x64"
+windows_arch = ["AMD64", "X64"]
+scoop_arch = "64bit"
+winget_arch = "x64"
+markers = { sys_platform = "win32", platform_system = "Windows", platform_machine = "AMD64", os_name = "nt" }
+wheel_platforms = ["win_amd64"]
