@@ -9,7 +9,10 @@ import pytest
 
 from guardtrellis.config import PROTECTED, protected_path
 from guardtrellis.config._paths import PatternError, check_pattern, compile_pattern
-from tests.config_layers import Layers
+from tests.config_layers import (
+    Layers,
+    home_in_tmp,  # noqa: F401 (autouse: HOME and XDG_* in tmp)
+)
 
 
 @pytest.fixture
@@ -142,18 +145,20 @@ def test_the_protected_list_names_the_files_the_brief_requires():
 
 
 def test_excludes_cover_matching_files_inside_the_root(layers):
-    layers.spec("project", {"excludes": ["tests/fixtures/**", "*.snap"]})
+    layers.spec("user", {"excludes": ["tests/fixtures/**", "*.snap"]})
     config = layers.load()
     inside = touch(layers.project / "tests" / "fixtures" / "keys.json")
     assert config.is_excluded(inside)
-    assert config.is_excluded("tests/fixtures/keys.json")
+    assert config.exclusion(inside).layer == "user"
+    # Relative paths are never excluded: the host's working directory is unknown here.
+    assert not config.is_excluded("tests/fixtures/keys.json")
     assert config.is_excluded(touch(layers.project / "a.snap"))
     assert not config.is_excluded(touch(layers.project / "src" / "a.snap"))
     assert not config.is_excluded(touch(layers.project / "src" / "app.py"))
 
 
 def test_excludes_never_cover_protected_files(layers):
-    layers.spec("project", {"excludes": ["**"]})
+    layers.spec("user", {"excludes": ["**"]})
     config = layers.load()
     for name in (
         ".env",
@@ -169,7 +174,7 @@ def test_excludes_never_cover_protected_files(layers):
 
 
 def test_dot_dot_cannot_escape_the_root_or_a_pattern(layers, tmp_path):
-    layers.spec("project", {"excludes": ["tests/**"]})
+    layers.spec("user", {"excludes": ["tests/**"]})
     config = layers.load()
     outside = touch(tmp_path / "outside.txt")
     touch(layers.project / "src" / "app.py")
@@ -181,7 +186,7 @@ def test_dot_dot_cannot_escape_the_root_or_a_pattern(layers, tmp_path):
 
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="symlinks")
 def test_symlinks_cannot_escape_a_pattern_or_dodge_protection(layers, tmp_path):
-    layers.spec("project", {"excludes": ["tests/**"]})
+    layers.spec("user", {"excludes": ["tests/**"]})
     config = layers.load()
     secret_outside = touch(tmp_path / "home" / ".ssh" / "id_rsa")
     plain_outside = touch(tmp_path / "elsewhere" / "notes.txt")
@@ -207,8 +212,26 @@ def test_symlinks_cannot_escape_a_pattern_or_dodge_protection(layers, tmp_path):
     assert not config.is_excluded(fixtures / "dir" / "notes.txt")
 
 
+def test_a_file_swapped_after_resolving_is_never_excluded(layers, monkeypatch):
+    # Between resolving the path and checking it, the name came to lead to another file.
+    from guardtrellis.config import _paths
+
+    layers.spec("user", {"excludes": ["tests/**"]})
+    config = layers.load()
+    read = touch(layers.project / "tests" / "read.txt")
+    other = touch(layers.project / "tests" / "other.txt")
+    assert config.is_excluded(read)
+    real = _paths.os.path.realpath
+
+    def swapped(path, *args, **kwargs):
+        return str(other) if str(path) == str(read) else real(path, *args, **kwargs)
+
+    monkeypatch.setattr(_paths.os.path, "realpath", swapped)
+    assert not config.is_excluded(read)
+
+
 def test_hard_links_are_never_excluded(layers):
-    layers.spec("project", {"excludes": ["tests/**"]})
+    layers.spec("user", {"excludes": ["tests/**"]})
     config = layers.load()
     env = touch(layers.project / ".env", "SECRET=1")
     linked = layers.project / "tests" / "fixture.txt"
@@ -218,17 +241,41 @@ def test_hard_links_are_never_excluded(layers):
 
 
 def test_excludes_are_case_exact_so_tricks_only_scan_more(layers):
-    layers.spec("project", {"excludes": ["tests/**"]})
+    layers.spec("user", {"excludes": ["tests/**"]})
     config = layers.load()
     assert not config.is_excluded(touch(layers.project / "TESTS" / "a.txt"))
 
 
 def test_bad_paths_are_scanned(layers):
-    layers.spec("project", {"excludes": ["**"]})
+    layers.spec("user", {"excludes": ["**"]})
     config = layers.load()
     assert not config.is_excluded("a\x00b")
     assert not config.is_excluded(b"bytes")  # type: ignore[arg-type]
     assert not config.is_excluded(layers.project / "missing" / ".." / ".." / "..")
+    assert not config.is_excluded(layers.project / "src")  # a directory
+
+
+def test_a_missing_path_is_never_excluded(layers):
+    layers.spec("user", {"excludes": ["tests/**"]})
+    config = layers.load()
+    assert not config.is_excluded(layers.project / "tests" / "gone.txt")
+    assert not config.is_excluded(layers.project / "tests" / "no" / "such" / "dir" / "x")
+
+
+def test_a_link_removed_or_swapped_before_the_check_is_never_excluded(layers, tmp_path):
+    # The host read a link to a credential file; by the time the hook checks, a parallel
+    # tool call removed the link or put a plain file in its place.
+    layers.spec("user", {"excludes": ["tests/**"]})
+    config = layers.load()
+    secret = touch(tmp_path / "home" / ".aws" / "credentials")
+    link = layers.project / "tests" / "x.txt"
+    link.parent.mkdir()
+    os.link(secret, link)
+    assert not config.is_excluded(link)
+    link.unlink()
+    assert not config.is_excluded(link)
+    link.symlink_to(secret)
+    assert not config.is_excluded(link)
 
 
 def test_without_a_project_root_nothing_is_excluded(layers):
@@ -240,7 +287,7 @@ def test_without_a_project_root_nothing_is_excluded(layers):
 
 
 def test_managed_unprotect_lifts_protection_for_named_paths_only(layers):
-    layers.spec("project", {"excludes": ["config/**"]})
+    layers.spec("user", {"excludes": ["config/**"]})
     example = touch(layers.project / "config" / ".env.example")
     real = touch(layers.project / "config" / ".env")
     assert not layers.load().is_excluded(example)
@@ -251,7 +298,7 @@ def test_managed_unprotect_lifts_protection_for_named_paths_only(layers):
 
 
 def test_managed_never_exclude_ignores_case(layers):
-    layers.spec("project", {"excludes": ["**"]})
+    layers.spec("user", {"excludes": ["**"]})
     layers.spec("managed", {"never_exclude": ["src/**"]})
     config = layers.load()
     assert not config.is_excluded(touch(layers.project / "src" / "a.py"))

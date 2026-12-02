@@ -84,10 +84,18 @@ def _check_owner_only(path: Path) -> None:
             raise FingerprintError(f"{path}: the salt must belong to the current user")
 
 
+def _user_dir(user_dir: Path | None) -> Path:
+    directory = user_dir or _locations.user_config_dir()
+    if directory is None:
+        raise FingerprintError("the account has no home directory entry to keep a salt in")
+    return directory
+
+
 def read_salt(user_dir: Path | None = None) -> bytes | None:
     """The install's salt, or None when none has been made yet. FingerprintError when the
-    file is not a 0600 regular file of the current user or does not hold a salt."""
-    path = (user_dir or _locations.user_config_dir()) / _locations.SALT_FILE
+    file is not a 0600 regular file of the current user or does not hold a salt, or when
+    there is no user config directory."""
+    path = _user_dir(user_dir) / _locations.SALT_FILE
     try:
         _check_owner_only(path)
     except FileNotFoundError:
@@ -107,37 +115,115 @@ def read_salt(user_dir: Path | None = None) -> bytes | None:
     return bytes.fromhex(text)
 
 
-def _create_salt(user_dir: Path) -> None:
-    import secrets
-
-    user_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    final = user_dir / _locations.SALT_FILE
-    temporary = user_dir / f".{_locations.SALT_FILE}.{os.getpid()}.{secrets.token_hex(4)}"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    descriptor = os.open(temporary, flags, 0o600)
-    try:
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write((secrets.token_bytes(32).hex() + "\n").encode("ascii"))
-            handle.flush()
-            os.fsync(handle.fileno())
+def _missing_parents(directory: Path) -> None:
+    """Create the missing directories above ``directory`` (0700), never through a link:
+    each is made by ``mkdir``, which does not follow one."""
+    missing = []
+    probe = directory
+    while not os.path.lexists(probe) and probe != probe.parent:
+        missing.append(probe)
+        probe = probe.parent
+    for path in reversed(missing):
         try:
-            # Atomic and never overwrites: a concurrent first use keeps one salt.
-            os.link(temporary, final)
+            os.mkdir(path, 0o700)
         except FileExistsError:
             pass
+
+
+_NO_FOLLOW_DIRECTORY = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+
+
+def _open_salt_directory(user_dir: Path) -> int:
+    """A descriptor on the salt directory, made 0700 if missing. Neither it nor its parent
+    may be a symbolic link (GuardTrellis writes through no link it did not create), and
+    it must belong to the current user. FingerprintError otherwise."""
+    refusal = f"{user_dir}: refusing to write the salt through a link or into something else"
+    if not (os.mkdir in os.supports_dir_fd and os.open in os.supports_dir_fd):
+        # Windows: no directory descriptors, so check each name before using it.
+        _missing_parents(user_dir)
+        for directory in (user_dir.parent, user_dir):
+            if os.path.lexists(directory) and (
+                os.path.islink(directory) or not os.path.isdir(directory)
+            ):
+                raise FingerprintError(refusal)
+        try:
+            os.mkdir(user_dir, 0o700)
+        except FileExistsError:
+            pass
+        if os.path.islink(user_dir):
+            raise FingerprintError(refusal)
+        return -1
+    _missing_parents(user_dir.parent)
+    try:
+        parent = os.open(user_dir.parent, _NO_FOLLOW_DIRECTORY)
+    except OSError:
+        raise FingerprintError(refusal) from None
+    try:
+        try:
+            os.mkdir(user_dir.name, 0o700, dir_fd=parent)
+        except FileExistsError:
+            pass
+        try:
+            descriptor = os.open(user_dir.name, _NO_FOLLOW_DIRECTORY, dir_fd=parent)
         except OSError:
-            # No hard links on this filesystem: exclusive create is the next best thing.
+            raise FingerprintError(refusal) from None
+    finally:
+        os.close(parent)
+    if os.name == "posix" and os.fstat(descriptor).st_uid != os.getuid():
+        os.close(descriptor)
+        raise FingerprintError(f"{user_dir}: the salt directory must belong to the current user")
+    return descriptor
+
+
+def _create_salt(user_dir: Path) -> None:
+    """Write a new salt: a temporary file made exclusively (never through a link) in the
+    salt directory, then linked into place, which never replaces an existing name, so a
+    concurrent first use keeps one salt and a planted link is never written through."""
+    import secrets
+
+    directory = _open_salt_directory(user_dir)
+    at = {"dir_fd": directory} if directory >= 0 else {}
+    base = user_dir if directory < 0 else Path()
+    temporary = f".{_locations.SALT_FILE}.{os.getpid()}.{secrets.token_hex(4)}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(base / temporary, flags, 0o600, **at)
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write((secrets.token_bytes(32).hex() + "\n").encode("ascii"))
+                handle.flush()
+                os.fsync(handle.fileno())
             try:
-                with open(final, "xb") as handle, open(temporary, "rb") as source:
-                    os.chmod(final, 0o600)
-                    handle.write(source.read())
+                if directory >= 0:
+                    os.link(
+                        temporary, _locations.SALT_FILE, src_dir_fd=directory, dst_dir_fd=directory
+                    )
+                else:
+                    os.link(base / temporary, base / _locations.SALT_FILE)
             except FileExistsError:
                 pass
+            except OSError:
+                # No hard links on this filesystem: exclusive create, born 0600, instead.
+                try:
+                    created = os.open(base / _locations.SALT_FILE, flags, 0o600, **at)
+                except FileExistsError:
+                    pass
+                else:
+                    source = os.open(
+                        base / temporary, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), **at
+                    )
+                    with os.fdopen(created, "wb") as handle, os.fdopen(source, "rb") as reader:
+                        handle.write(reader.read())
+                        handle.flush()
+                        os.fsync(handle.fileno())
+        finally:
+            try:
+                os.unlink(base / temporary, **at)
+            except OSError:
+                pass
     finally:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
+        if directory >= 0:
+            os.close(directory)
 
 
 def fingerprint(value: str, *, user_dir: Path | None = None) -> str:
@@ -148,7 +234,7 @@ def fingerprint(value: str, *, user_dir: Path | None = None) -> str:
         raise TypeError("value must be text")
     if not normalise_value(value):
         raise FingerprintError("the value is empty")
-    directory = user_dir or _locations.user_config_dir()
+    directory = _user_dir(user_dir)
     salt = read_salt(directory)
     if salt is None:
         _create_salt(directory)

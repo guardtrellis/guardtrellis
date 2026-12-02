@@ -24,7 +24,7 @@ Example::
     enabled = true
     [allowlist]
     fingerprints = ["gt1:<64 hex digits>"]
-    [excludes]
+    [excludes]                        # user or managed config only
     paths = ["tests/fixtures/**"]
     [suppressions]
     inline = false                    # user or managed config only
@@ -34,7 +34,9 @@ Example::
     allowlist_classes = ["secret_weak", "pii"]
     never_exclude = ["src/**"]
     unprotect = ["**/.env.example"]
-    secret_suppressions_on_hooks = false
+    excludes_cover_secrets = false    # true: excluded reads skip credentials too
+    suppressions_on_hooks = false     # true: markers in files an agent reads count
+    secret_suppressions_on_hooks = false  # true (with the above): even for credentials
 
 **Precedence.** Actions are ranked as the decision table ranks them (block, redact, warn,
 log, allow). For each event kind and class: the policy a person named (``--policy``, else
@@ -43,27 +45,42 @@ gives the starting action; the project can raise it; the user config's own per-c
 actions replace it; then the managed config's action is a floor nothing goes below, or
 the exact action when it locks it. ``over_cap`` and ``scan_error`` follow named policies
 only. Audit and inline suppressions work the same way with their stricter value (audit on,
-suppressions off). Excludes and fingerprints add up across layers unless managed locks
-them. A file that is present but unusable fails closed: every action becomes block and
-nothing is excluded, allowlisted or suppressed (``EffectiveConfig.failed_closed``).
+suppressions off). Fingerprints add up across layers, and excludes across the user and
+managed layers, unless managed locks them. A file that is present but unusable (including
+one too deeply nested to parse) fails closed: every action becomes block and nothing is
+excluded, allowlisted or suppressed (``EffectiveConfig.failed_closed``). A managed file
+that someone other than an administrator could have written (owner and write permission
+of the file and every directory above it) only tightens: its actions are floors, and its
+policy choice, locks, excludes, fingerprints and switches are ignored.
 
 **Threats this design answers.**
 
-- *A repository weakening its reader's protection.* A cloned repository controls its
-  ``.guardtrellis.toml`` and every file an agent reads. So a project config can only raise
-  actions and turn audit on or suppressions off; its excludes never cover GuardTrellis's
-  own config, hook files or credential files; its fingerprints match nothing without this
-  install's salt, which it cannot know.
+- *A repository weakening its reader's protection.* A cloned repository (or an agent
+  that writes one file) controls its ``.guardtrellis.toml`` and every file an agent reads.
+  So a project config can only raise actions and turn audit on or suppressions off; its
+  excludes are ignored; its fingerprints match nothing without this install's salt, which
+  it cannot know. A project file another user owns is ignored, and the project root is
+  only found through a ``.git`` or ``.guardtrellis.toml`` of the current user's, never
+  above the home directory, across filesystems or in a directory anyone can write to.
+- *Excludes hiding credentials.* Even the user's and managed excludes only skip the
+  ``pii``, ``invisible`` and ``sensitive_path`` checks: an excluded read is still scanned
+  for ``secret`` and ``secret_weak`` unless the managed config sets
+  ``excludes_cover_secrets``. Excludes never cover GuardTrellis's own config, hook files
+  or credential files, and a path that is missing, linked or swapped is scanned.
 - *A suppression planted next to a secret.* An attacker who can write into a file (a
-  template, a dependency, a prompt-injected agent) could put
-  ``guardtrellis: ignore[secret_github_classic]`` beside the line where a real secret will
-  sit. Inline suppressions are therefore off unless the user or managed config turns them
-  on (a project cannot), the managed config can forbid them, a marker must name each
-  finding code (no blanket ignore), and on agent hook events they never apply to the
-  credential classes (``secret`` and ``secret_weak``) unless the managed config explicitly
-  allows it: only scans a person asked for (editor, CLI) honour them for credentials.
-- *Redirected config.* Locations come from the account database and the OS known-folder
-  API, not from environment variables a host's project settings could set for hooks.
+  template, a dependency, a prompt-injected agent, a fetched page, the agent's own
+  command) could put ``guardtrellis: ignore[secret_github_classic]`` beside a real secret.
+  Inline suppressions are therefore off unless the user or managed config turns them on
+  (a project cannot), the managed config can forbid them, and a marker names each finding
+  code it covers on its own line (no blanket ignore). On agent hook events they are not
+  honoured at all unless the managed config sets ``suppressions_on_hooks``; even then only
+  in the content of a file being read, never for invisible characters, and for
+  ``secret`` and ``secret_weak`` only with ``secret_suppressions_on_hooks`` too. Scans a
+  person asked for (editor, CLI) honour them for every suppressible class.
+- *Redirected or planted config.* Locations come from the account database and the OS
+  known-folder API, not from environment variables a host's project settings could set
+  for hooks; without an account entry there is no user config. A managed location any
+  user can write to (``C:\\ProgramData`` lets users create folders) cannot loosen.
 - *Values leaking through config.* Allowlists hold HMAC-SHA256 fingerprints, never values;
   error messages name files and keys, never values; doctor counts fingerprints.
 - *Path tricks.* Exclude matching resolves ``..`` and symlinks, refuses hard-linked files
@@ -77,11 +94,13 @@ policy unchanged, and the engine behaves exactly as without a config.
 from ._effective import (
     ALLOWLIST_CLASSES,
     CONFIGURABLE_CLASSES,
+    EXCLUDED_CLASSES,
     LOCKABLE,
     SCHEMA_VERSION,
     ConfigError,
     ConfigSource,
     EffectiveConfig,
+    Exclusion,
     Explained,
     load_effective,
 )
@@ -92,6 +111,7 @@ from .fingerprints import FINGERPRINT_PREFIX, FingerprintError, fingerprint, rea
 __all__ = [
     "ALLOWLIST_CLASSES",
     "CONFIGURABLE_CLASSES",
+    "EXCLUDED_CLASSES",
     "FINGERPRINT_PREFIX",
     "LOCKABLE",
     "PROJECT_FILE",
@@ -100,6 +120,7 @@ __all__ = [
     "ConfigError",
     "ConfigSource",
     "EffectiveConfig",
+    "Exclusion",
     "Explained",
     "FingerprintError",
     "find_project_root",

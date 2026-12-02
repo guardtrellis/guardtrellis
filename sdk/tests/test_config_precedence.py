@@ -16,7 +16,13 @@ from hypothesis import strategies as st
 
 from guardtrellis import policies
 from guardtrellis.config import CONFIGURABLE_CLASSES
-from tests.config_layers import Layers, cells, named, rank
+from tests.config_layers import (
+    Layers,
+    cells,
+    home_in_tmp,  # noqa: F401 (autouse: HOME and XDG_* in tmp)
+    named,
+    rank,
+)
 
 ACTIONS = ("allow", "log", "warn", "redact", "block")
 KIND, CLS = "file_read_content", "pii"  # agent-default: allow
@@ -95,23 +101,38 @@ def test_a_project_cannot_turn_audit_off(layers):
     assert layers.load().audit_enabled is True
 
 
-def test_a_project_cannot_add_excludes_the_managed_config_forbids(layers):
+def test_a_project_can_never_add_excludes(layers):
+    # B1: a cloned repository's config cannot switch scanning off for any file.
+    fixture = layers.project / "tests" / "fixture.txt"
+    fixture.parent.mkdir()
+    fixture.write_text("x")
+    path = layers.spec("project", {"excludes": ["**", "tests/**"]})
+    config = layers.load()
+    assert not config.excludes and not config.is_excluded(fixture)
+    assert not config.failed_closed
+    assert any(str(path) in issue and "excludes.paths" in issue for issue in config.issues)
+    item = next(i for i in config.explanation if i.key == "excludes.paths")
+    assert any("a repository cannot exclude files" in note for note in item.notes)
+    # Only the user's and managed config's own excludes count.
+    layers.spec("user", {"excludes": ["docs/**"]})
+    layers.spec("managed", {"excludes": ["build/**"]})
+    assert [pattern for pattern, _ in layers.load().excludes] == ["build/**", "docs/**"]
+
+
+def test_managed_exclude_rules_bind_the_user(layers):
     (layers.project / "src").mkdir()
     (layers.project / "src" / "app.py").write_text("x")
     (layers.project / "tests").mkdir()
     (layers.project / "tests" / "fixture.txt").write_text("x")
-    layers.spec("project", {"excludes": ["src/**", "tests/**"]})
+    layers.spec("user", {"excludes": ["src/**", "tests/**"]})
     layers.spec("managed", {"never_exclude": ["src/**"]})
     config = layers.load()
     assert not config.is_excluded(layers.project / "src" / "app.py")
     assert config.is_excluded(layers.project / "tests" / "fixture.txt")
-    # Locked: no project or user exclude applies at all.
     layers.spec("managed", {"lock": ["excludes"]})
-    layers.spec("user", {"excludes": ["tests/**"]})
     config = layers.load()
     assert not config.is_excluded(layers.project / "tests" / "fixture.txt")
     notes = next(item for item in config.explanation if item.key == "excludes.paths").notes
-    assert any("project" in note and "locks" in note for note in notes)
     assert any("user" in note and "locks" in note for note in notes)
 
 
@@ -295,14 +316,25 @@ def test_inline_suppressions(layers, managed, user, project, lock, want):
     assert layers.load().inline_suppressions is want
 
 
-def test_only_the_managed_config_lets_suppressions_cover_credentials_on_hooks(layers):
-    assert layers.load().secret_suppressions_on_hooks is False
-    layers.write("managed", "[managed]\nsecret_suppressions_on_hooks = true\n")
-    assert layers.load().secret_suppressions_on_hooks is True
+def test_only_the_managed_config_enables_suppressions_on_hooks(layers):
+    config = layers.load()
+    assert not config.suppressions_on_hooks and not config.secret_suppressions_on_hooks
+    layers.spec("managed", {"suppressions_on_hooks": True})
+    config = layers.load()
+    assert config.suppressions_on_hooks and not config.secret_suppressions_on_hooks
+    layers.spec("managed", {"suppressions_on_hooks": True, "secret_suppressions_on_hooks": True})
+    assert layers.load().secret_suppressions_on_hooks
+    # The credential switch alone is a mistake, so the file fails closed.
+    layers.spec("managed", {"secret_suppressions_on_hooks": True})
+    config = layers.load()
+    assert config.failed_closed and "needs managed.suppressions_on_hooks" in config.issues[0]
+    layers.path("managed").unlink()
+    keys = ("suppressions_on_hooks", "secret_suppressions_on_hooks", "excludes_cover_secrets")
     for layer in ("user", "project"):
-        layers.write(layer, "[managed]\nsecret_suppressions_on_hooks = true\n")
-        config = layers.load()
-        assert config.failed_closed and "only valid in the managed config" in config.issues[0]
+        for key in keys:
+            layers.write(layer, f"[managed]\n{key} = true\n")
+            config = layers.load()
+            assert config.failed_closed and "only valid in the managed config" in config.issues[0]
         layers.path(layer).unlink()
 
 
@@ -376,3 +408,56 @@ def test_properties_of_random_layers(layers, managed, user, project, cli):
     assert with_project.inline_suppressions <= without.inline_suppressions
     if managed_spec.get("audit") is True:
         assert with_project.audit_enabled
+
+
+_SECRET = "ghp_" + "Zq7Xw2Kp9Lm4Nv6Bc8Df1Gh3Jk5Rt0Ys2Ua4Wo"
+_TEXT_PARTS = st.lists(
+    st.sampled_from(
+        [
+            f"key {_SECRET}",
+            "mail someone@example.org",
+            "hidden\u200b here",
+            " # guardtrellis: ignore[pii_email]",
+            " # guardtrellis: ignore[secret_github_classic]",
+            " # guardtrellis: ignore[invisible_control]",
+            "\n",
+            "plain words",
+        ]
+    ),
+    min_size=1,
+    max_size=6,
+)
+_project_extra = st.fixed_dictionaries(
+    {},
+    optional={"excludes": st.just(["**"]), "inline": st.booleans(), "audit": st.booleans()},
+)
+
+
+@settings(
+    max_examples=40, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
+)
+@given(
+    project=_layer,
+    extra=_project_extra,
+    user_inline=st.booleans(),
+    parts=_TEXT_PARTS,
+    kind=st.sampled_from(["file_read_content", "tool_output"]),
+    origin=st.sampled_from(["hook", "editor"]),
+)
+def test_adding_a_project_never_removes_a_finding(
+    layers, project, extra, user_inline, parts, kind, origin
+):
+    from guardtrellis.engine import decide
+
+    text = "".join(parts)
+    target = layers.project / "src" / "file.txt"
+    target.parent.mkdir(exist_ok=True)
+    target.write_text(text)
+    layers.spec("user", {"inline": user_inline, "excludes": ["docs/**"]})
+    layers.spec("managed", {"suppressions_on_hooks": True})
+    layers.path("project").unlink(missing_ok=True)
+    without = decide(text, kind=kind, config=layers.load(), file_path=target, origin=origin)
+    layers.spec("project", {**project, **extra})
+    with_project = decide(text, kind=kind, config=layers.load(), file_path=target, origin=origin)
+    assert set(with_project.findings) >= set(without.findings)
+    assert rank(with_project.action) >= rank(without.action)

@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import bisect
 import importlib
+import os
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -118,7 +119,7 @@ _ENGINE_CLASSES = {SCANNER_ERROR: "scan_error", SCAN_BUDGET_EXCEEDED: "scan_erro
 # Where a scan comes from: an agent's hook, or a person's editor or command line.
 _ORIGINS = ("hook", "editor", "cli")
 # Event kinds whose text can be a file's content, so path excludes can apply.
-_FILE_READ_KINDS = frozenset({"file_read_pre", "file_read_content", "tool_output"})
+_FILE_READ_KINDS = frozenset({"file_read_content", "tool_output"})
 
 
 # --- Decision table ---------------------------------------------------------------------
@@ -172,10 +173,12 @@ def resolve_action(
 
     Give ``host`` and ``event`` (a key of ``host_events``) to fit the action to that host,
     or only ``kind`` for an event kind with every action available. No classes means allow.
-    ``config`` applies an effective config's policy instead of ``policy``.
+    Give exactly one of ``policy`` and ``config`` (an effective config's policy).
     Unknown policies, hosts and events raise ValueError; a caller that cannot decide must
     fail closed itself.
     """
+    if policy is None and config is None:
+        raise TypeError("resolve_action needs a policy or a config")
     rules = _rules(policy, config)
     kind, can, _ = _event(host, event, kind)
     chosen = [_fit(rules.wanted(kind, cls), can) for cls in classes]
@@ -900,11 +903,13 @@ def decide(
     it with ``resolve_action``.
 
     ``config`` (from ``guardtrellis.config.load_effective``) applies its policy, allowlist,
-    path excludes and inline suppressions; without it nothing changes. ``file_path`` says
-    ``text`` is the content of that file (a ``file_read_content`` event, or a read tool's
-    ``tool_output``), so path excludes apply. ``origin`` is ``hook`` for agent events (the
-    default, and the only choice with a host event) or ``editor`` or ``cli`` for scans a
-    person asked for, where inline suppressions may cover credentials.
+    path excludes and inline suppressions; without it nothing changes. ``file_path`` (an
+    absolute path) says ``text`` is the content of that file (a ``file_read_content``
+    event, or a read tool's ``tool_output``): path excludes apply, and on hook events only
+    such content can carry inline suppressions. An excluded read is still scanned for
+    credentials unless the managed config says otherwise; ``Decision.excluded`` names the
+    layer that excluded it. ``origin`` is ``hook`` for agent events (the default, and the
+    only choice with a host event) or ``editor`` or ``cli`` for scans a person asked for.
     """
     return _decide(
         text,
@@ -945,28 +950,25 @@ def _decide(
         raise ValueError("origin must be hook, editor or cli")
     if spec is not None and origin != "hook":
         raise ValueError("A host event is a hook")
-    if file_path is not None and kind not in _FILE_READ_KINDS:
-        raise ValueError("file_path is only for file reads")
+    if file_path is not None:
+        if kind not in _FILE_READ_KINDS:
+            raise ValueError("file_path is only for file reads")
+        if not os.path.isabs(os.fspath(file_path)):
+            raise ValueError("file_path must be absolute")
     classify = classify or _default_classifier()
     candidates = default_detectors() if detectors is None else tuple(detectors)
     if not any(cls in rules.rows[kind] for item in candidates for cls in item.classes):
         # Such as file_read_pre, decided by path rules (sensitive_path) that no content
         # detector reports: allowing it here would let any path through.
         raise ValueError("No detector reports this event kind's classes; use resolve_action")
-    if config is not None and file_path is not None:
-        if not isinstance(text, str):
-            raise TypeError("text must be a string")
-        if config.is_excluded(file_path):
-            return Decision(
-                action=DecisionAction.ALLOW,
-                wanted=DecisionAction.ALLOW,
-                policy=rules.name,
-                kind=kind,
-                text=text,
-                masked=text,
-                host=spec.host if spec else None,
-                event=spec.event if spec else None,
-            )
+    exclusion = config.exclusion(file_path) if config is not None and file_path else None
+    if exclusion is not None:
+        # An excluded read skips only the classes the exclusion covers; credentials are
+        # still scanned unless the managed config says otherwise.
+        row = {
+            cls: "allow" if cls in exclusion.classes else a for cls, a in rules.rows[kind].items()
+        }
+        rules = policies.Policy(rules.name, MappingProxyType({**rules.rows, kind: row}))
     selected = [
         detector
         for detector in candidates
@@ -986,7 +988,11 @@ def _decide(
     )
 
     # Allowlisted and inline-suppressed findings (guardtrellis.config) are dropped here.
-    drop = config.finding_filter(text, origin=origin) if config is not None and found.hits else None
+    drop = (
+        config.finding_filter(text, origin=origin, file_content=file_path is not None)
+        if config is not None and found.hits
+        else None
+    )
     rows: list[tuple[Finding, str, str]] = []
     for hit in found.hits:
         code = hit.finding.code
@@ -1053,4 +1059,5 @@ def _decide(
         masked=masked,
         host=spec.host if spec else None,
         event=spec.event if spec else None,
+        excluded=exclusion.layer if exclusion is not None else None,
     )

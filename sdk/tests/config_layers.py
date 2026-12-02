@@ -7,8 +7,31 @@ import textwrap
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from guardtrellis import policies
 from guardtrellis.config import EffectiveConfig, load_effective
+
+HOME_VARIABLES = (
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "USERPROFILE",
+)
+
+
+@pytest.fixture(autouse=True)
+def home_in_tmp(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """HOME and the XDG and Windows profile variables point into a temporary directory, so
+    nothing a test runs can write into the real home. (GuardTrellis itself ignores them.)"""
+    home = tmp_path_factory.mktemp("home")
+    for name in HOME_VARIABLES:
+        monkeypatch.setenv(name, str(home))
+    return home
 
 
 class Layers:
@@ -38,14 +61,21 @@ class Layers:
         return self.write(layer, toml(spec))
 
     def load(self, **options: Any) -> EffectiveConfig:
+        """The effective config. The managed file sits in a temporary directory no root
+        deployment would use, so it is trusted only through the explicit test parameter."""
         options.setdefault("managed_file", self.managed)
         options.setdefault("user_dir", self.user_dir)
+        options.setdefault("managed_check", trusted)
         return load_effective(self.project, **options)
 
 
+def trusted(path: Path) -> str | None:
+    return None
+
+
 def toml(spec: dict[str, Any]) -> str:
-    """A config body from a small dict: name, classes, events, audit, inline, lock,
-    excludes, fingerprints."""
+    """A config body from a small dict: name, classes, events, audit, inline, excludes,
+    fingerprints, and the managed lock, never_exclude, unprotect and switches."""
     lines: list[str] = []
     if any(key in spec for key in ("name", "classes", "events")):
         lines.append("[policy]")
@@ -66,11 +96,22 @@ def toml(spec: dict[str, Any]) -> str:
     if "fingerprints" in spec:
         entries = ", ".join(f'"{p}"' for p in spec["fingerprints"])
         lines += ["[allowlist]", f"fingerprints = [{entries}]"]
-    managed = {key: spec[key] for key in ("lock", "never_exclude") if key in spec}
-    if managed:
+    managed = {key: spec[key] for key in ("lock", "never_exclude", "unprotect") if key in spec}
+    switches = {
+        key: spec[key]
+        for key in (
+            "excludes_cover_secrets",
+            "suppressions_on_hooks",
+            "secret_suppressions_on_hooks",
+        )
+        if key in spec
+    }
+    if managed or switches:
         lines.append("[managed]")
         for key, values in managed.items():
             lines.append(f"{key} = [" + ", ".join(f'"{v}"' for v in values) + "]")
+        for key, value in switches.items():
+            lines.append(f"{key} = {str(value).lower()}")
     return "\n".join(lines) + "\n"
 
 

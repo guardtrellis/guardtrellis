@@ -12,7 +12,9 @@ How paths are normalised, so tricks cannot escape a pattern or dodge a protectio
 - ``..`` and symlinks are resolved (``os.path.realpath``); a path outside the project root
   is never excluded. Both the path as written and where it leads are checked against the
   protected list, so neither a symlink named ``.env`` nor one pointing at ``~/.ssh`` passes.
-- A file with more than one hard link is never excluded: its other names cannot be seen.
+- A file that is missing, not a regular file, has more than one hard link, or is not the
+  same file by its written and resolved names is never excluded: it cannot be re-checked.
+  So excludes do nothing under pnpm's ``node_modules``, where every file is hard-linked.
 - Protection matching ignores case, Unicode compatibility forms, trailing dots and spaces
   and NTFS stream suffixes (``.env::$DATA``), which Windows and macOS treat as the same
   file. Exclude matching is exact, so a case trick can only make GuardTrellis scan more.
@@ -27,6 +29,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import unicodedata
 from collections.abc import Iterable
 from functools import cache
@@ -248,28 +251,44 @@ def excluded(
     *,
     never: Iterable[str] = (),
     unprotect: Iterable[str] = (),
-) -> bool:
-    """Whether a file read of ``path`` is excluded from scanning. Any doubt (no project
-    root, an unresolvable path, a protected or hard-linked file) means it is scanned."""
+) -> int | None:
+    """The index of the first pattern that excludes a file read of ``path``, or None.
+
+    ``path`` must be absolute. Any doubt means it is scanned (None): no project root, a
+    relative or unresolvable path, a file that is missing, not a regular file, hard-linked
+    or not the same file by its written and resolved names, or a protected path.
+    """
     patterns = tuple(patterns)
     if not patterns or project_root is None:
-        return False
+        return None
     try:
+        raw = os.fspath(path)
+        if not isinstance(raw, str) or not os.path.isabs(raw):
+            return None
         root = Path(project_root)
-        lexical = _absolute(path, root)
+        lexical = _absolute(raw, root)
         resolved = os.path.realpath(lexical)
         relative = _relative(resolved, Path(os.path.realpath(root)))
         if relative is None:
-            return False
-        if not any(compile_pattern(pattern).fullmatch(relative) for pattern in patterns):
-            return False
-        if protected_path(lexical, root, never=never, unprotect=unprotect):
-            return False
-        try:
-            if os.stat(resolved).st_nlink > 1:
-                return False
-        except FileNotFoundError:
-            pass
+            return None
+        index = next(
+            (
+                i
+                for i, pattern in enumerate(patterns)
+                if compile_pattern(pattern).fullmatch(relative)
+            ),
+            None,
+        )
+        if index is None or protected_path(lexical, root, never=never, unprotect=unprotect):
+            return None
+        # The file must exist, be one regular file with one name, and be the same file by
+        # the name the host gave and by where it leads: a missing, swapped or linked file
+        # cannot be re-checked, so it is scanned.
+        written, target = os.stat(lexical), os.stat(resolved)
+        if (written.st_dev, written.st_ino) != (target.st_dev, target.st_ino):
+            return None
+        if not stat.S_ISREG(target.st_mode) or target.st_nlink != 1:
+            return None
     except Exception:
-        return False
-    return True
+        return None
+    return index

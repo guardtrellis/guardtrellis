@@ -179,7 +179,8 @@ class Decision:
     for redact, None for block. ``masked`` is the text with every finding that asked for
     redact or block masked, or None when the scan could not complete; a host that carries a
     redaction as a block (``redact_via``) sends it as the reason. Neither is in repr or in
-    ``diagnostics()``.
+    ``diagnostics()``. ``excluded`` names the config layer whose path exclude covered this
+    file read (WS1.6), so it was not scanned for every class.
     """
 
     action: DecisionAction
@@ -192,6 +193,7 @@ class Decision:
     masked: str | None = field(default=None, repr=False)
     host: str | None = None
     event: str | None = None
+    excluded: str | None = None
 
     def counts(self) -> dict[str, int]:
         """Finding codes and how often each is listed, for reasons and audit lines."""
@@ -209,6 +211,7 @@ class Decision:
             "kind": self.kind,
             "host": self.host,
             "event": self.event,
+            "excluded": self.excluded,
             "classes": dict(self.classes),
             "codes": self.counts(),
         }

@@ -35,10 +35,14 @@ CONFIGURABLE_CLASSES: Final = (
 )
 # Classes with a matched value to fingerprint; the managed config may narrow them.
 ALLOWLIST_CLASSES: Final = frozenset({"secret", "secret_weak", "pii"})
-# Classes an inline marker may suppress; on hook events, never the credential classes
-# unless the managed config says so.
+# Classes an inline marker may suppress. On hook events markers count only where the
+# managed config allows it, only in file content, never for invisible characters, and
+# for the credential classes only when the managed config also says so.
 SUPPRESSIBLE_CLASSES: Final = frozenset({"secret", "secret_weak", "pii", "invisible"})
 CREDENTIAL_CLASSES: Final = frozenset({"secret", "secret_weak"})
+# Classes an excluded file read is not scanned for. Credentials are scanned on every read
+# unless the managed config sets excludes_cover_secrets.
+EXCLUDED_CLASSES: Final = frozenset({"pii", "invisible", "sensitive_path"})
 LOCKABLE: Final = frozenset(
     {"policy", "audit", "allowlist", "excludes", "suppressions"}
     | {f"policy.{cls}" for cls in CONFIGURABLE_CLASSES}
@@ -52,8 +56,12 @@ _MANAGED_KEYS = (
     "allowlist_classes",
     "never_exclude",
     "unprotect",
+    "excludes_cover_secrets",
+    "suppressions_on_hooks",
     "secret_suppressions_on_hooks",
 )
+# Statuses of a config file that make the effective config fail closed.
+_FAILING = "invalid"
 # Compiled on first use (re caches them): only a file with a problem needs them.
 _SHOWABLE_KEY = r"[A-Za-z_][A-Za-z_-]{0,39}"
 _TOML_POSITION = r"\(at line (\d+), column (\d+)\)"
@@ -95,7 +103,24 @@ class Layer:
     allowlist_classes: frozenset[str] | None = None
     never_exclude: tuple[str, ...] = ()
     unprotect: tuple[str, ...] = ()
+    excludes_cover_secrets: bool | None = None
+    on_hooks: bool | None = None
     secret_on_hooks: bool | None = None
+
+    def tightening_only(self) -> Layer:
+        """This managed layer without anything that could loosen protection: what is kept
+        of a managed file that cannot be trusted. Its actions still count as floors."""
+        return Layer(
+            self.name,
+            self.path,
+            policy_name=self.policy_name,
+            classes=self.classes,
+            events=self.events,
+            audit=True if self.audit else None,
+            inline=False if self.inline is False else None,
+            allowlist_classes=self.allowlist_classes,
+            never_exclude=self.never_exclude,
+        )
 
     def named(self, kind: str, cls: str) -> str | None:
         """The cell of this layer's named policy, if it names one."""
@@ -195,10 +220,10 @@ def parse(layer: str, path: Path, raw: bytes) -> Layer:
     if type(version) is not int:
         raise reader.fail("schema_version", "must be an integer")
     if version != SCHEMA_VERSION:
-        newer = "newer than" if version > SCHEMA_VERSION else "not"
+        which = "newer" if version > SCHEMA_VERSION else "older"
         raise reader.fail(
             "schema_version",
-            f"{version} is {newer} supported by this GuardTrellis (it reads {SCHEMA_VERSION})",
+            f"unsupported ({which} than this GuardTrellis, which reads {SCHEMA_VERSION})",
         )
 
     settings: dict[str, Any] = {}
@@ -275,9 +300,18 @@ def parse(layer: str, path: Path, raw: bytes) -> Layer:
             )
         if "unprotect" in table:
             settings["unprotect"] = reader.patterns(table["unprotect"], "managed.unprotect")
-        if "secret_suppressions_on_hooks" in table:
-            settings["secret_on_hooks"] = reader.boolean(
-                table["secret_suppressions_on_hooks"], "managed.secret_suppressions_on_hooks"
+        flags = (
+            ("excludes_cover_secrets", "excludes_cover_secrets"),
+            ("suppressions_on_hooks", "on_hooks"),
+            ("secret_suppressions_on_hooks", "secret_on_hooks"),
+        )
+        for key, attribute in flags:
+            if key in table:
+                settings[attribute] = reader.boolean(table[key], f"managed.{key}")
+        if settings.get("secret_on_hooks") and not settings.get("on_hooks"):
+            raise reader.fail(
+                "managed.secret_suppressions_on_hooks",
+                "needs managed.suppressions_on_hooks = true",
             )
     return Layer(layer, path, **settings)
 
@@ -288,12 +322,15 @@ class ConfigSource:
 
     layer: str
     path: str
-    status: str  # "absent", "loaded" or "invalid"
+    # "absent", "loaded", "invalid" (fails closed), "untrusted" (managed: may only tighten),
+    # "ignored" (a project file another user owns) or "unavailable" (no user directory).
+    status: str
     problem: str | None = None
 
 
 def _read(layer: str, path: Path) -> tuple[Layer | None, ConfigSource]:
-    """The file's layer, or None when there is none, with what doctor should say."""
+    """The file's layer, or None when there is none, with what doctor should say. Never
+    raises: anything unusable is an invalid source, which fails closed."""
     where = str(path)
     try:
         descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
@@ -304,9 +341,13 @@ def _read(layer: str, path: Path) -> tuple[Layer | None, ConfigSource]:
         return None, ConfigSource(layer, where, "invalid", problem)
     try:
         with os.fdopen(descriptor, "rb") as handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode):
                 problem = f"{where}: is not a regular file"
                 return None, ConfigSource(layer, where, "invalid", problem)
+            if layer == "project" and os.name == "posix" and info.st_uid not in (0, os.getuid()):
+                problem = f"{where}: is ignored: another user owns it"
+                return None, ConfigSource(layer, where, "ignored", problem)
             raw = handle.read(MAX_FILE_BYTES + 1)
     except OSError as error:
         problem = f"{where}: cannot be read ({error.strerror})"
@@ -318,6 +359,12 @@ def _read(layer: str, path: Path) -> tuple[Layer | None, ConfigSource]:
         parsed = parse(layer, path, raw)
     except ConfigError as error:
         return None, ConfigSource(layer, where, "invalid", str(error))
+    except RecursionError:
+        return None, ConfigSource(layer, where, "invalid", f"{where}: is nested too deeply")
+    except Exception:
+        # Whatever the parser raised, the file is unusable; its message is not passed on.
+        problem = f"{where}: cannot be read as a config file"
+        return None, ConfigSource(layer, where, "invalid", problem)
     return parsed, ConfigSource(layer, where, "loaded")
 
 
@@ -328,8 +375,9 @@ def _read(layer: str, path: Path) -> tuple[Layer | None, ConfigSource]:
 class Explained:
     """Where one effective value came from, for ``guardtrellis doctor``.
 
-    ``source`` is ``built-in``, ``managed``, ``user``, ``project``, ``--policy`` or
-    ``fail-closed``; ``notes`` say what a lower layer asked for and why it did not apply.
+    ``source`` is ``built-in``, ``managed``, ``user``, ``project``, ``--policy``,
+    ``fail-closed`` or, for lists, how many entries each layer gave; ``notes`` say what a
+    lower layer asked for and why it did not apply.
     """
 
     key: str
@@ -340,6 +388,15 @@ class Explained:
 
 
 @dataclass(frozen=True)
+class Exclusion:
+    """An excluded file read: the layer whose pattern matched it and the finding classes
+    it is not scanned for."""
+
+    layer: str
+    classes: frozenset[str]
+
+
+@dataclass(frozen=True)
 class EffectiveConfig:
     """Every config file merged: managed over user over project over the built-in policy.
 
@@ -347,13 +404,15 @@ class EffectiveConfig:
     started from, with ``+config`` when a config changed any action, or ``strictest`` when
     a config file could not be used). ``failed_closed`` says a file could not be used, so
     every action is block and nothing is excluded, allowlisted or suppressed; ``issues``
-    says why, naming files and keys but never values.
+    says why, and what was ignored, naming files and keys but never values.
     """
 
     policy: policies.Policy
     audit_enabled: bool = True
     inline_suppressions: bool = False
+    suppressions_on_hooks: bool = False
     secret_suppressions_on_hooks: bool = False
+    excludes_cover_secrets: bool = False
     allowlist_classes: frozenset[str] = ALLOWLIST_CLASSES
     project_root: Path | None = None
     excludes: tuple[tuple[str, str], ...] = ()  # (pattern, layer)
@@ -371,18 +430,28 @@ class EffectiveConfig:
         """How many fingerprints are in force (0 when the salt could not be read)."""
         return len(self._allowlist) if self._salt is not None else 0
 
-    def is_excluded(self, path: str | os.PathLike[str]) -> bool:
-        """Whether a file read of ``path`` (absolute, or relative to the project root) is
-        excluded from scanning. Protected paths and any doubt mean it is scanned."""
+    def exclusion(self, path: str | os.PathLike[str]) -> Exclusion | None:
+        """How a file read of ``path`` (absolute) is excluded, or None when it is scanned in
+        full. An excluded read is still scanned for secret and secret_weak unless the
+        managed config sets excludes_cover_secrets. A relative, missing, linked, swapped or
+        protected path, and any doubt, mean it is scanned."""
         if not self.excludes:
-            return False
-        return _paths.excluded(
+            return None
+        index = _paths.excluded(
             path,
             self.project_root,
             [pattern for pattern, _ in self.excludes],
             never=self.never_exclude,
             unprotect=self.unprotect,
         )
+        if index is None:
+            return None
+        classes = EXCLUDED_CLASSES | (CREDENTIAL_CLASSES if self.excludes_cover_secrets else set())
+        return Exclusion(self.excludes[index][1], frozenset(classes))
+
+    def is_excluded(self, path: str | os.PathLike[str]) -> bool:
+        """Whether a file read of ``path`` is excluded (see ``exclusion``)."""
+        return self.exclusion(path) is not None
 
     def is_allowlisted(self, value: str, finding_class: str) -> bool:
         """Whether ``value``, matched as ``finding_class``, is on the allowlist and the
@@ -400,22 +469,28 @@ class EffectiveConfig:
         return matched
 
     def finding_filter(
-        self, text: str, *, origin: str = "hook"
+        self, text: str, *, origin: str = "hook", file_content: bool = False
     ) -> Callable[[Finding, str], bool] | None:
         """A test for whether one finding of ``text`` is dropped (allowlisted or suppressed
         inline), or None when nothing could be (the usual case, at no cost).
 
         ``origin`` is ``hook`` for agent events, ``editor`` or ``cli`` for scans a person
-        asked for. Findings without a span, and classes other than secret, secret_weak, pii
-        and invisible, are never dropped.
+        asked for. ``file_content`` says ``text`` is a file's content (a read with a path).
+        Findings without a span, and classes other than secret, secret_weak, pii and
+        invisible, are never dropped. On hook events inline markers count only when the
+        managed config sets suppressions_on_hooks, only in file content, never for
+        invisible characters, and for credentials only with secret_suppressions_on_hooks.
         """
         if origin not in ORIGINS:
             raise ValueError("origin must be hook, editor or cli")
+        hook = origin == "hook"
         allowlist = bool(self._allowlist) and self._salt is not None
-        marks = _inline.markers(text) if self.inline_suppressions else None
+        honoured = self.inline_suppressions and (
+            not hook or (self.suppressions_on_hooks and file_content)
+        )
+        marks = _inline.markers(text) if honoured else None
         if not allowlist and marks is None:
             return None
-        credentials_too = origin != "hook" or self.secret_suppressions_on_hooks
 
         def drops(finding: Finding, finding_class: str) -> bool:
             start, end = finding.start, finding.end
@@ -427,8 +502,11 @@ class EffectiveConfig:
                 return True
             if marks is None:
                 return False
-            if finding_class in CREDENTIAL_CLASSES and not credentials_too:
+            if hook and finding_class == "invisible":
                 return False
+            if hook and finding_class in CREDENTIAL_CLASSES:
+                if not self.secret_suppressions_on_hooks:
+                    return False
             return marks.suppresses(finding.code, start, end)
 
         return drops
@@ -478,8 +556,10 @@ def _strictest(
     explanation += [
         Explained("audit.enabled", "true", "fail-closed"),
         Explained("suppressions.inline", "false", "fail-closed"),
+        Explained("suppressions.on_hooks", "false", "fail-closed"),
         Explained("suppressions.secret_on_hooks", "false", "fail-closed"),
         Explained("excludes.paths", "0 patterns", "fail-closed"),
+        Explained("excludes.cover_secrets", "false", "fail-closed"),
         Explained("allowlist.fingerprints", "0 fingerprints", "fail-closed"),
         Explained("allowlist.classes", "", "fail-closed"),
     ]
@@ -508,20 +588,27 @@ class _Merge:
         managed: Layer | None,
         user: Layer | None,
         project: Layer | None,
+        *,
+        managed_trusted: bool = True,
     ):
         self.cli_policy = cli_policy
-        self.managed = managed
+        # A managed file that cannot be trusted keeps only what tightens, and its actions
+        # are floors, never the starting point.
+        self.managed = managed if managed is None or managed_trusted else managed.tightening_only()
+        self.trusted = managed_trusted
         self.user = user
         self.project = project
-        self.locks = managed.locks if managed else frozenset()
+        self.locks = self.managed.locks if self.managed else frozenset()
         self.explained: list[Explained] = []
+        self.ignored: list[str] = []
         self.default = policies.policy(policies.DEFAULT_POLICY)
+        managed = self.managed
         # The named policy a person chose; when none is, the managed or built-in one.
         if cli_policy is not None:
             self.base, self.base_source, self.base_path = cli_policy, "--policy", None
         elif user is not None and user.policy_name is not None:
             self.base, self.base_source, self.base_path = user.policy_name, "user", _where(user)
-        elif managed is not None and managed.policy_name is not None:
+        elif managed is not None and managed.policy_name is not None and self.trusted:
             self.base, self.base_source = managed.policy_name, "managed"
             self.base_path = _where(managed)
         else:
@@ -561,7 +648,7 @@ class _Merge:
         if self.person_named:
             value = policies.policy(self.base).rows[kind][cls]
             source, path = self.base_source, self.base_path
-        elif floor is not None:
+        elif floor is not None and self.trusted:
             value, source, path = floor, "managed", _where(managed)
         else:
             value, source, path = default, "built-in", None
@@ -629,10 +716,28 @@ class _Merge:
         self.note(key, str(value).lower(), source, path, notes)
         return value
 
-    def listed(self, key: str, lock: str, attribute: str, unit: str) -> list[tuple[Any, str]]:
-        """Entries every layer adds (managed always; user and project unless locked)."""
+    def managed_only(self, key: str, attribute: str) -> bool:
+        """A managed-only true/false setting that loosens protection (default false)."""
+        managed = self.managed
+        value = getattr(managed, attribute) if managed is not None else None
+        source = "managed" if value is not None else "built-in"
+        self.note(key, str(bool(value)).lower(), source, _where(managed) if value else None, [])
+        return bool(value)
+
+    def listed(
+        self,
+        key: str,
+        lock: str,
+        attribute: str,
+        unit: str,
+        *,
+        project: bool = True,
+        notes: tuple[str, ...] = (),
+    ) -> list[tuple[Any, str]]:
+        """Entries every layer adds: managed always; user unless locked; project unless
+        locked and only when ``project`` (a repository may not add excludes)."""
         out: list[tuple[Any, str]] = []
-        notes: list[str] = []
+        said = list(notes)
         counts: dict[str, int] = {}
         for layer in (self.managed, self.user, self.project):
             if layer is None:
@@ -640,8 +745,16 @@ class _Merge:
             entries = getattr(layer, attribute)
             if not entries:
                 continue
+            if layer.name == "project" and not project:
+                message = (
+                    f"the project config's {key} ({len(entries)} {unit}) is ignored: "
+                    "a repository cannot exclude files from scanning"
+                )
+                said.append(message)
+                self.ignored.append(f"{layer.path}: {message}")
+                continue
             if layer.name != "managed" and lock in self.locks:
-                notes.append(
+                said.append(
                     f"the {layer.name} config's {len(entries)} {unit} are ignored: "
                     "the managed config locks them"
                 )
@@ -649,83 +762,75 @@ class _Merge:
             counts[layer.name] = len(entries)
             out.extend((entry, layer.name) for entry in entries)
         sources = ", ".join(f"{count} from {layer}" for layer, count in counts.items())
-        self.note(key, f"{len(out)} {unit}", sources or "built-in", None, notes)
+        self.note(key, f"{len(out)} {unit}", sources or "built-in", None, said)
         return out
 
 
-def load_effective(
-    project_root: str | os.PathLike[str] | None,
-    *,
-    policy: str | None = None,
-    managed_file: str | os.PathLike[str] | None = None,
-    user_dir: str | os.PathLike[str] | None = None,
+def _merge(
+    root: Path | None,
+    user_path: Path | None,
+    cli_policy: str | None,
+    managed: Layer | None,
+    user: Layer | None,
+    project: Layer | None,
+    sources: tuple[ConfigSource, ...],
+    managed_problem: str | None,
 ) -> EffectiveConfig:
-    """The effective config for one project: managed, then user, then project config.
-
-    ``project_root`` is the repository root (``.guardtrellis.toml`` lives there, and
-    excludes are relative to it), or None for no project. ``policy`` is the hook's
-    ``--policy``: it replaces the user config's policy name and is held to the same
-    managed floors. ``managed_file`` and ``user_dir`` replace the operating system's
-    locations, for tests; nothing else (no environment variable) moves them.
-
-    A file that is present but cannot be used (bad TOML, unknown key, wrong type, newer
-    schema, unreadable) makes the result fail closed (``failed_closed``, every action
-    block) rather than fall back to something weaker. Unknown ``policy`` raises ValueError.
-    """
-    if policy is not None and policy not in policies.policy_names():
-        raise ValueError("Unknown policy")
-    root = Path(project_root) if project_root is not None else None
-    managed_path = Path(managed_file) if managed_file is not None else None
-    user_path = Path(user_dir) if user_dir is not None else None
-    if managed_path is None:
-        managed_path = _locations.managed_config_file()
-    if user_path is None:
-        user_path = _locations.user_config_dir()
-    managed, managed_source = _read("managed", managed_path)
-    user, user_source = _read("user", user_path / _locations.CONFIG_FILE)
-    sources = [managed_source, user_source]
-    project = None
-    if root is not None:
-        project, project_source = _read("project", root / _locations.PROJECT_FILE)
-        sources.append(project_source)
-    issues = tuple(source.problem for source in sources if source.problem)
-    if issues:
-        return _strictest(root, tuple(sources), issues)
-
-    merge = _Merge(policy, managed, user, project)
+    merge = _Merge(cli_policy, managed, user, project, managed_trusted=managed_problem is None)
+    warnings = [s.problem for s in sources if s.problem]
+    if managed is not None and managed_problem is not None:
+        merge.note(
+            "managed.trusted",
+            "false",
+            "managed",
+            _where(managed),
+            [
+                managed_problem,
+                "it can only tighten: its actions are floors, audit on and suppressions "
+                "off still count, and its policy choice, locks, excludes, fingerprints, "
+                "unprotect and suppression or exclude switches are ignored",
+            ],
+        )
     effective_policy = merge.policy()
     audit = merge.flag("audit.enabled", "audit", True, True, "audit")
     inline = merge.flag("suppressions.inline", "suppressions", False, False, "inline")
-    on_hooks = bool(managed.secret_on_hooks) if managed is not None else False
-    merge.note(
-        "suppressions.secret_on_hooks",
-        str(on_hooks).lower(),
-        "managed" if managed is not None and managed.secret_on_hooks is not None else "built-in",
-        _where(managed) if managed is not None and managed.secret_on_hooks is not None else None,
-        [],
+    on_hooks = merge.managed_only("suppressions.on_hooks", "on_hooks")
+    secret_on_hooks = merge.managed_only("suppressions.secret_on_hooks", "secret_on_hooks")
+    cover_secrets = merge.managed_only("excludes.cover_secrets", "excludes_cover_secrets")
+    scanned = "secret and secret_weak" if not cover_secrets else "nothing"
+    excludes = merge.listed(
+        "excludes.paths",
+        "excludes",
+        "excludes",
+        "patterns",
+        project=False,
+        notes=(
+            f"excluded reads are still scanned for {scanned}",
+            "a file that is missing, linked (including hard links, as under pnpm's "
+            "node_modules) or not a regular file is never excluded",
+        ),
     )
-    excludes = merge.listed("excludes.paths", "excludes", "excludes", "patterns")
     fingerprints = merge.listed(
         "allowlist.fingerprints", "allowlist", "fingerprints", "fingerprints"
     )
+    m = merge.managed
     classes = (
-        managed.allowlist_classes
-        if managed is not None and managed.allowlist_classes is not None
+        m.allowlist_classes
+        if m is not None and m.allowlist_classes is not None
         else ALLOWLIST_CLASSES
     )
     merge.note(
         "allowlist.classes",
         ", ".join(sorted(classes)),
-        "managed" if managed is not None and managed.allowlist_classes is not None else "built-in",
-        _where(managed) if managed is not None and managed.allowlist_classes is not None else None,
+        "managed" if m is not None and m.allowlist_classes is not None else "built-in",
+        _where(m) if m is not None and m.allowlist_classes is not None else None,
         [],
     )
-
-    warnings: list[str] = []
+    warnings += merge.ignored
     salt: bytes | None = None
     if fingerprints:
         try:
-            salt = read_salt(user_path)
+            salt = read_salt(user_path) if user_path is not None else None
         except FingerprintError as error:
             warnings.append(f"the allowlist is not applied: {error}")
         else:
@@ -738,16 +843,82 @@ def load_effective(
         policy=effective_policy,
         audit_enabled=audit,
         inline_suppressions=inline,
-        secret_suppressions_on_hooks=on_hooks,
+        suppressions_on_hooks=on_hooks,
+        secret_suppressions_on_hooks=secret_on_hooks,
+        excludes_cover_secrets=cover_secrets,
         allowlist_classes=frozenset(classes),
         project_root=root,
         excludes=tuple((str(pattern), layer) for pattern, layer in excludes),
-        never_exclude=managed.never_exclude if managed is not None else (),
-        unprotect=managed.unprotect if managed is not None else (),
+        never_exclude=m.never_exclude if m is not None else (),
+        unprotect=m.unprotect if m is not None else (),
         failed_closed=False,
         issues=tuple(warnings),
-        sources=tuple(sources),
+        sources=sources,
         explanation=tuple(merge.explained),
         _allowlist=tuple(dict.fromkeys(entry for entry, _ in fingerprints)) if salt else (),
         _salt=salt,
     )
+
+
+def load_effective(
+    project_root: str | os.PathLike[str] | None,
+    *,
+    policy: str | None = None,
+    managed_file: str | os.PathLike[str] | None = None,
+    user_dir: str | os.PathLike[str] | None = None,
+    managed_check: Callable[[Path], str | None] | None = None,
+) -> EffectiveConfig:
+    """The effective config for one project: managed, then user, then project config.
+
+    ``project_root`` is the repository root (``.guardtrellis.toml`` lives there, and
+    excludes are relative to it), or None for no project. ``policy`` is the hook's
+    ``--policy``: it replaces the user config's policy name and is held to the same
+    managed floors. ``managed_file``, ``user_dir`` and ``managed_check`` (which says why a
+    managed file cannot be trusted, or None) replace the operating system's locations and
+    ownership check, for tests only; nothing else (no environment variable) moves them.
+
+    A file that is present but cannot be used (bad TOML, unknown key, wrong type, other
+    schema, too deep, unreadable) makes the result fail closed (``failed_closed``, every
+    action block) rather than fall back to something weaker; so does any error while
+    merging. A managed file someone other than an administrator could have written only
+    tightens. Without an account entry no user config is read. Only an unknown ``policy``
+    raises (ValueError).
+    """
+    if policy is not None and policy not in policies.policy_names():
+        raise ValueError("Unknown policy")
+    root = Path(project_root) if project_root is not None else None
+    sources: list[ConfigSource] = []
+    try:
+        managed_path = Path(managed_file) if managed_file is not None else None
+        user_path = Path(user_dir) if user_dir is not None else _locations.user_config_dir()
+        if managed_path is None:
+            managed_path = _locations.managed_config_file()
+        managed, managed_source = _read("managed", managed_path)
+        managed_problem: str | None = None
+        if managed is not None:
+            check = managed_check or _locations.managed_problem
+            managed_problem = check(managed_path)
+            if managed_problem is not None:
+                problem = f"{managed_path}: is not trusted to loosen protection ({managed_problem})"
+                managed_source = ConfigSource("managed", str(managed_path), "untrusted", problem)
+        sources.append(managed_source)
+        user = None
+        if user_path is None:
+            problem = "the account has no home directory entry, so no user config is read"
+            sources.append(ConfigSource("user", "", "unavailable", problem))
+        else:
+            user, user_source = _read("user", user_path / _locations.CONFIG_FILE)
+            sources.append(user_source)
+        project = None
+        if root is not None:
+            project, project_source = _read("project", root / _locations.PROJECT_FILE)
+            sources.append(project_source)
+        failures = tuple(s.problem for s in sources if s.status == _FAILING and s.problem)
+        if failures:
+            return _strictest(root, tuple(sources), failures)
+        return _merge(
+            root, user_path, policy, managed, user, project, tuple(sources), managed_problem
+        )
+    except Exception:
+        problem = "the config could not be merged (internal error), so it fails closed"
+        return _strictest(root, tuple(sources), (problem,))
