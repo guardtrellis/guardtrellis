@@ -6,8 +6,13 @@ Artifacts and where each keeps its version:
   - arms/**/package.json                        "version" (the VS Code extension, npm arms)
   - **/.<host>-plugin/plugin.json               "version" (Claude Code, Cursor, Codex plugins),
                                                 under arms/ or at the repo root
-  - **/.<host>-plugin/marketplace.json          "metadata.version", and "version" of each
+  - arms/**/package-lock.json                   "version" and packages[""].version
+  - **/.<host>-plugin/marketplace.json          "metadata.version", and the "version" and a
+                                                version-shaped "source.ref" (v1.2.3) of each
                                                 listed plugin that states one
+
+Not yet covered: WS1.5's packaging manifests (winget, Scoop, Homebrew). Add them here when
+their layout is decided.
 
 A manifest without a version, or one that cannot be read, fails the check: every artifact
 must embed VERSION. Manifests under node_modules/ and test or fixture directories are not
@@ -30,6 +35,7 @@ ARMS = "arms"
 SKIPPED_DIRS = frozenset({"node_modules", ".git"})
 NOT_ARTIFACT_DIRS = frozenset({"tests", "test", "__tests__", "fixtures"})
 PLUGIN_DIR = re.compile(r"^\.[A-Za-z0-9_-]+-plugin$")
+VERSION_TAG = re.compile(r"^v?\d+\.\d+")
 
 
 class ManifestError(ValueError):
@@ -53,7 +59,7 @@ def manifest_paths(root: Path) -> Iterator[Path]:
     found: set[Path] = set()
     arms = root / ARMS
     if arms.is_dir():
-        for name in ("package.json", "plugin.json", "marketplace.json"):
+        for name in ("package.json", "package-lock.json", "plugin.json", "marketplace.json"):
             for path in arms.rglob(name):
                 found.add(path.relative_to(root))
     for name in ("plugin.json", "marketplace.json"):
@@ -62,7 +68,8 @@ def manifest_paths(root: Path) -> Iterator[Path]:
     for relative in sorted(found):
         if not _is_artifact(relative):
             continue
-        if relative.name != "package.json" and not PLUGIN_DIR.match(relative.parent.name):
+        npm = relative.name in ("package.json", "package-lock.json")
+        if not npm and not PLUGIN_DIR.match(relative.parent.name):
             continue
         yield relative
 
@@ -91,6 +98,16 @@ def _manifest_versions(root: Path, relative: Path) -> Iterator[tuple[str, str]]:
             if isinstance(plugin, dict) and "version" in plugin:
                 label = f"{where} plugins[{index}]"
                 yield label, _version_of(plugin, ("version",), label)
+            source = plugin.get("source") if isinstance(plugin, dict) else None
+            ref = source.get("ref") if isinstance(source, dict) else None
+            if isinstance(ref, str) and VERSION_TAG.match(ref):
+                yield f"{where} plugins[{index}].source.ref", ref.removeprefix("v")
+    elif relative.name == "package-lock.json":
+        yield where, _version_of(data, ("version",), where)
+        packages = data.get("packages") if isinstance(data, dict) else None
+        if isinstance(packages, dict) and "" in packages:
+            label = f'{where} packages[""]'
+            yield label, _version_of(packages[""], ("version",), label)
     else:
         yield where, _version_of(data, ("version",), where)
 

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
-from conftest import ROOT
+from gt_structure_helpers import ROOT
 
 VERSION = "0.3.0"
 
@@ -36,13 +36,21 @@ def test_arms_manifests_that_carry_version_pass(version, tmp_path, capsys):
             "arms/cursor/plugins/gt/.cursor-plugin/plugin.json": {"name": "gt", "version": VERSION},
             ".claude-plugin/marketplace.json": {
                 "metadata": {"version": VERSION},
-                "plugins": [{"name": "gt", "source": "./arms/claude-code"}],
+                "plugins": [
+                    {"name": "gt", "source": "./arms/claude-code"},
+                    {"name": "gt2", "source": {"source": "github", "ref": f"v{VERSION}"}},
+                    {"name": "gt3", "source": {"source": "github", "ref": "main"}},
+                ],
+            },
+            "arms/vscode/package-lock.json": {
+                "version": VERSION,
+                "packages": {"": {"version": VERSION}, "node_modules/x": {"version": "1.0.0"}},
             },
         },
     )
     assert version.main(root) == 0
     out = capsys.readouterr().out
-    assert "All 5 artifact(s)" in out
+    assert "All 8 artifact(s)" in out
     assert "arms/cursor/plugins/gt/.cursor-plugin/plugin.json" in out
 
 
@@ -58,6 +66,24 @@ def test_arms_manifests_that_carry_version_pass(version, tmp_path, capsys):
             {"metadata": {"version": VERSION}, "plugins": [{"name": "gt", "version": "0.2.0"}]},
             "plugins[0] says 0.2.0",
         ),
+        (
+            "arms/vscode/package-lock.json",
+            {"version": "0.2.0", "packages": {"": {"version": VERSION}}},
+            "package-lock.json says 0.2.0",
+        ),
+        (
+            "arms/vscode/package-lock.json",
+            {"version": VERSION, "packages": {"": {"version": "0.2.0"}}},
+            'package-lock.json packages[""] says 0.2.0',
+        ),
+        (
+            ".claude-plugin/marketplace.json",
+            {
+                "metadata": {"version": VERSION},
+                "plugins": [{"name": "gt", "source": {"source": "github", "ref": "v0.2.0"}}],
+            },
+            "plugins[0].source.ref says 0.2.0",
+        ),
         ("arms/vscode/package.json", {"name": "no-version"}, "has no version"),
         (".claude-plugin/marketplace.json", {"plugins": []}, "has no metadata.version"),
         ("arms/vscode/package.json", {"version": 3}, "must be a version string"),
@@ -69,6 +95,9 @@ def test_arms_manifests_that_carry_version_pass(version, tmp_path, capsys):
         "nested-plugin-json",
         "marketplace-metadata",
         "marketplace-plugin",
+        "package-lock",
+        "package-lock-root-package",
+        "marketplace-ref",
         "no-version",
         "no-marketplace-version",
         "not-a-string",
