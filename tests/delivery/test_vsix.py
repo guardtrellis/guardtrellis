@@ -1,7 +1,8 @@
 """packaging/vsix/build_platform_vsix.py against a minimal fixture extension (WS1.5).
 
-Runs the real `npx @vscode/vsce` (the version pinned in packaging/targets.toml), so it needs
-Node.js and the npm registry once; without npx it skips (GT_REQUIRE_TOOLS=1 fails instead).
+Runs the real vsce, installed with `npm ci` from packaging/vsix/tools/package-lock.json, so it
+needs Node.js and the npm registry once; without npm it skips (GT_REQUIRE_TOOLS=1 fails
+instead).
 """
 
 from __future__ import annotations
@@ -33,12 +34,12 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture(scope="module")
-def npx() -> str:
-    return tool_or_skip("npx", "Node.js runs vsce")
+def npm() -> str:
+    return tool_or_skip("npm", "npm installs the pinned vsce")
 
 
 @pytest.fixture(scope="module")
-def built(tmp_path_factory: pytest.TempPathFactory, npx: str):  # type: ignore[no-untyped-def]
+def built(tmp_path_factory: pytest.TempPathFactory, npm: str):  # type: ignore[no-untyped-def]
     """Every target from a release directory, with SBOMs (one vsce run per target)."""
     base = tmp_path_factory.mktemp("vsix")
     release = build_release(base / "release", VERSION)
@@ -98,7 +99,7 @@ def test_sboms_describe_each_vsix_and_its_binary(built, schema_dir: Path) -> Non
         assert sorted(validator.iter_errors(doc), key=str) == []
 
 
-def test_vscodeignore_variant_and_a_one_folder_directory(npx: str, tmp_path: Path) -> None:
+def test_vscodeignore_variant_and_a_one_folder_directory(npm: str, tmp_path: Path) -> None:
     extension = tmp_path / "ext"
     shutil.copytree(FIXTURE, extension)
     manifest = json.loads((extension / "package.json").read_text())
@@ -154,7 +155,7 @@ def test_vscodeignore_variant_and_a_one_folder_directory(npx: str, tmp_path: Pat
     ids=["tampered-archive", "version-mismatch", "vsce-rejects"],
 )
 def test_refusals_write_nothing(
-    npx: str, tmp_path: Path, mutate, message: str | None, capsys
+    npm: str, tmp_path: Path, mutate, message: str | None, capsys
 ) -> None:  # type: ignore[no-untyped-def]
     release = build_release(tmp_path / "release", VERSION, ["linux-x64"])
     extension = tmp_path / "ext"
@@ -211,8 +212,29 @@ def test_argument_errors(tmp_path: Path, args: list[str], message: str, capsys) 
 def test_vscode_and_release_names_both_resolve() -> None:
     assert bpv.resolve_target("win32-x64", CONFIG).name == "windows-x64"
     assert bpv.resolve_target("windows-x64", CONFIG).vscode_target == "win32-x64"
-    command = bpv.vsce_command(
-        "npx", "4.1.1", CONFIG.target("darwin-arm64"), Path("o.vsix"), True, True
-    )
-    assert command == ["npx", "--yes", "@vscode/vsce@4.1.1", "package", "--target", "darwin-arm64",
-                       "--out", "o.vsix", "--pre-release", "--no-dependencies"]  # fmt: skip
+    vsce = ["node", "/tools/node_modules/@vscode/vsce/vsce"]
+    command = bpv.vsce_command(vsce, CONFIG.target("darwin-arm64"), Path("o.vsix"), True, True)
+    assert command == [*vsce, "package", "--target", "darwin-arm64", "--out", "o.vsix",
+                       "--pre-release", "--no-dependencies"]  # fmt: skip
+
+
+def test_vsce_and_its_whole_dependency_tree_are_pinned() -> None:
+    """Review 1: vsce's own dependencies come from a lockfile with integrity hashes."""
+    tools = PACKAGING / "vsix" / "tools"
+    manifest = json.loads((tools / "package.json").read_text())
+    lock = json.loads((tools / "package-lock.json").read_text())
+    pinned = CONFIG.section("vsix")["vsce_version"]
+    assert manifest["dependencies"] == {"@vscode/vsce": pinned}
+    assert lock["packages"][""]["dependencies"] == {"@vscode/vsce": pinned}
+    assert lock["packages"]["node_modules/@vscode/vsce"]["version"] == pinned
+    for name, entry in lock["packages"].items():
+        if not name:
+            continue
+        assert entry["integrity"].startswith("sha512-"), name
+        assert entry["resolved"].startswith("https://registry.npmjs.org/"), name
+
+
+def test_the_builder_installs_vsce_with_npm_ci_and_never_uses_npx() -> None:
+    source = (PACKAGING / "vsix" / "build_platform_vsix.py").read_text()
+    assert '"ci"' in source and "--ignore-scripts" in source
+    assert "npx" not in source.replace("npx and npm", "")

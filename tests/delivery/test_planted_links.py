@@ -457,7 +457,7 @@ def test_sbom_refuses_a_link_at_its_output(tmp_path: Path, outside: Path) -> Non
 @posix_only
 @pytest.mark.parametrize("where", ["bin", "package.json", ".vscodeignore", "output", "name"])
 def test_vsix_builder_never_writes_through_links(tmp_path: Path, outside: Path, where: str) -> None:
-    tool_or_skip("npx", "Node.js runs vsce")
+    tool_or_skip("npm", "npm installs the pinned vsce")
     extension = tmp_path / "ext"
     shutil.copytree(FIXTURE, extension)
     manifest = json.loads((extension / "package.json").read_text())
@@ -499,7 +499,7 @@ def test_vsix_builder_never_writes_through_links(tmp_path: Path, outside: Path, 
 def test_vsix_builder_refuses_a_temp_dir_inside_the_extension(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    tool_or_skip("npx", "Node.js runs vsce")
+    tool_or_skip("npm", "npm installs the pinned vsce")
     extension = tmp_path / "ext"
     shutil.copytree(FIXTURE, extension)
     inside = extension / "tmp"
