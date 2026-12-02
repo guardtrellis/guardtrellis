@@ -12,7 +12,10 @@ Every host module has the same surface:
 - ``hint(payload, flag)``: the best guess at that key for a malformed event, never raising;
 - ``handle(ctx, payload)``: the host's response object and the ``Verdict``;
 - ``fail_closed(event, message, payload)``: the host's block or deny response for an event
-  that could not be decided (written with exit status 2).
+  that could not be decided (written with exit status 2);
+- ``unchecked(event, verdict)``: the host's answer for an event that could not be read or
+  parsed (a scan error) under a policy that does not block it (``audit``): its warning, or
+  its plain allow where the event cannot warn or is not known.
 
 Shared parts: ``_base`` (verdicts, extraction, redaction in the output's shape), ``_paths``
 (sensitive-path rules), ``_selfprotect`` (an agent may not switch GuardTrellis off) and

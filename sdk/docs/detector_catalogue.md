@@ -134,6 +134,9 @@ The SDK could not scan or the input was refused. Every blocking policy fails clo
 | `callback_timeout` | scan_error | `Guard.arun` | The model callback exceeded its time budget |
 | `connection_string_configuration_error` | scan_error | `connection_strings` | Connection-string detection configured without BLOCK |
 | `connection_string_limit_exceeded` | scan_error | `connection_strings` | Input over 100,000 characters or over 256 candidates |
+| `event_invalid_json` | scan_error | hook CLI | A hook event that is not valid UTF-8 JSON (`NaN` and `Infinity` included) |
+| `event_too_deep` | scan_error | hook CLI | A hook event nested more than 200 levels deep (objects and arrays, the event itself counting as one; `hooks._json.MAX_DEPTH`) |
+| `event_too_large` | scan_error | hook CLI | A hook event over 16 MiB, which is not read |
 | `invalid_text_type` | scan_error | `Guard` | Input was not a string |
 | `json_duplicate_key` | scan_error | `JSONScanner` | A key repeated in one object |
 | `json_invalid` | scan_error | `JSONScanner` | Not valid JSON |

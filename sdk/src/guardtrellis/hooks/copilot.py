@@ -83,6 +83,17 @@ def hint(payload: Mapping[str, Any] | None, flag: str | None) -> str | None:
         return None
 
 
+def unchecked(event: str | None, verdict: Verdict) -> dict[str, Any]:
+    """Copilot's answer for an event that could not be read or parsed and that the policy
+    does not block (``audit``): the warning after tool output, else nothing (prompts and
+    tool calls cannot carry one)."""
+    from ._base import unchecked_warning
+
+    if verdict.action == "warn" and event == "postToolUse":
+        return {"additionalContext": unchecked_warning(verdict, "this tool output")}
+    return {}
+
+
 def _snake(payload: Mapping[str, Any]) -> bool:
     return "hook_event_name" in payload or "tool_name" in payload
 
