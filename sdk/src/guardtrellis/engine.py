@@ -53,7 +53,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from types import MappingProxyType
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from . import policies
 from ._connection_strings import ConnectionStringLimitError, find_connection_strings
@@ -61,6 +61,11 @@ from ._stripe_keys import StripeKeyLimitError, find_stripe_keys
 from .guard import FINDING_LIMIT_EXCEEDED, MAX_FINDINGS, OVER_CAP, Scanner, capped_findings
 from .models import Action, Check, Decision, DecisionAction, Finding, Stage
 from .scanners import InvisibleScanner, PIIScanner, SecretScanner
+
+if TYPE_CHECKING:
+    from os import PathLike
+
+    from .config import EffectiveConfig
 
 __all__ = [
     "CHUNK_CHARS",
@@ -110,6 +115,10 @@ SCANNER_ERROR = "scanner_error"
 SCAN_BUDGET_EXCEEDED = "scan_budget_exceeded"
 # Codes the engine itself reports, with their decision-table classes.
 _ENGINE_CLASSES = {SCANNER_ERROR: "scan_error", SCAN_BUDGET_EXCEEDED: "scan_error"}
+# Where a scan comes from: an agent's hook, or a person's editor or command line.
+_ORIGINS = ("hook", "editor", "cli")
+# Event kinds whose text can be a file's content, so path excludes can apply.
+_FILE_READ_KINDS = frozenset({"file_read_pre", "file_read_content", "tool_output"})
 
 
 # --- Decision table ---------------------------------------------------------------------
@@ -139,22 +148,35 @@ def _event(
     return kind, frozenset(policies.ACTIONS), None
 
 
+def _rules(policy: str | None, config: EffectiveConfig | None) -> policies.Policy:
+    """The named policy (default agent-default), or the one an effective config
+    (``guardtrellis.config.load_effective``) puts in force. A config carries its own policy:
+    ``--policy`` goes to ``load_effective``, so managed floors hold for it too."""
+    if config is None:
+        return policies.policy(policies.DEFAULT_POLICY if policy is None else policy)
+    if policy is not None:
+        raise ValueError("Give the policy to load_effective, not alongside a config")
+    return config.policy
+
+
 def resolve_action(
     *,
-    policy: str,
+    policy: str | None = None,
     classes: Iterable[str],
     host: str | None = None,
     event: str | None = None,
     kind: str | None = None,
+    config: EffectiveConfig | None = None,
 ) -> DecisionAction:
     """The decision-table action for findings of ``classes`` on one event.
 
     Give ``host`` and ``event`` (a key of ``host_events``) to fit the action to that host,
     or only ``kind`` for an event kind with every action available. No classes means allow.
+    ``config`` applies an effective config's policy instead of ``policy``.
     Unknown policies, hosts and events raise ValueError; a caller that cannot decide must
     fail closed itself.
     """
-    rules = policies.policy(policy)
+    rules = _rules(policy, config)
     kind, can, _ = _event(host, event, kind)
     chosen = [_fit(rules.wanted(kind, cls), can) for cls in classes]
     return max(chosen, key=_severity, default=DecisionAction.ALLOW)
@@ -857,21 +879,32 @@ def _mask(text: str, spans: list[tuple[int, int, str]]) -> str:
 def decide(
     text: str,
     *,
-    policy: str = policies.DEFAULT_POLICY,
+    policy: str | None = None,
     host: str | None = None,
     event: str | None = None,
     kind: str | None = None,
     classify: Callable[[str], str] | None = None,
     detectors: Sequence[Detector] | None = None,
+    config: EffectiveConfig | None = None,
+    file_path: str | PathLike[str] | None = None,
+    origin: str = "hook",
 ) -> Decision:
     """Scan ``text`` for one event and decide what happens to it.
 
     Give ``host`` and ``event`` for a hook, or only ``kind`` for an event kind with every
-    action available. ``classify`` maps a finding code to its class (default: the detector
+    action available. ``policy`` names a decision-table policy (default agent-default).
+    ``classify`` maps a finding code to its class (default: the detector
     catalogue); ``detectors`` replaces the built-in detectors, whose codes must all be in
     the catalogue. An event kind whose classes
     no detector reports, such as ``file_read_pre`` (path rules), raises ValueError: resolve
     it with ``resolve_action``.
+
+    ``config`` (from ``guardtrellis.config.load_effective``) applies its policy, allowlist,
+    path excludes and inline suppressions; without it nothing changes. ``file_path`` says
+    ``text`` is the content of that file (a ``file_read_content`` event, or a read tool's
+    ``tool_output``), so path excludes apply. ``origin`` is ``hook`` for agent events (the
+    default, and the only choice with a host event) or ``editor`` or ``cli`` for scans a
+    person asked for, where inline suppressions may cover credentials.
     """
     return _decide(
         text,
@@ -881,6 +914,9 @@ def decide(
         kind=kind,
         classify=classify,
         detectors=detectors,
+        config=config,
+        file_path=file_path,
+        origin=origin,
         chunk_chars=CHUNK_CHARS,
         overlap_chars=OVERLAP_CHARS,
     )
@@ -889,25 +925,48 @@ def decide(
 def _decide(
     text: str,
     *,
-    policy: str = policies.DEFAULT_POLICY,
+    policy: str | None = None,
     host: str | None = None,
     event: str | None = None,
     kind: str | None = None,
     classify: Callable[[str], str] | None = None,
     detectors: Sequence[Detector] | None = None,
+    config: EffectiveConfig | None = None,
+    file_path: str | PathLike[str] | None = None,
+    origin: str = "hook",
     chunk_chars: int,
     overlap_chars: int,
     scan_chars: int = MAX_SCAN_CHARS,
 ) -> Decision:
     """``decide`` with chosen window sizes and scan budget, for tests only."""
-    rules = policies.policy(policy)
+    rules = _rules(policy, config)
     kind, can, spec = _event(host, event, kind)
+    if origin not in _ORIGINS:
+        raise ValueError("origin must be hook, editor or cli")
+    if spec is not None and origin != "hook":
+        raise ValueError("A host event is a hook")
+    if file_path is not None and kind not in _FILE_READ_KINDS:
+        raise ValueError("file_path is only for file reads")
     classify = classify or _default_classifier()
     candidates = default_detectors() if detectors is None else tuple(detectors)
     if not any(cls in rules.rows[kind] for item in candidates for cls in item.classes):
         # Such as file_read_pre, decided by path rules (sensitive_path) that no content
         # detector reports: allowing it here would let any path through.
         raise ValueError("No detector reports this event kind's classes; use resolve_action")
+    if config is not None and file_path is not None:
+        if not isinstance(text, str):
+            raise TypeError("text must be a string")
+        if config.is_excluded(file_path):
+            return Decision(
+                action=DecisionAction.ALLOW,
+                wanted=DecisionAction.ALLOW,
+                policy=rules.name,
+                kind=kind,
+                text=text,
+                masked=text,
+                host=spec.host if spec else None,
+                event=spec.event if spec else None,
+            )
     selected = [
         detector
         for detector in candidates
@@ -926,6 +985,8 @@ def _decide(
         else Found([], [])
     )
 
+    # Allowlisted and inline-suppressed findings (guardtrellis.config) are dropped here.
+    drop = config.finding_filter(text, origin=origin) if config is not None and found.hits else None
     rows: list[tuple[Finding, str, str]] = []
     for hit in found.hits:
         code = hit.finding.code
@@ -936,6 +997,8 @@ def _decide(
             cls = "scan_error"
         if cls not in policies.FINDING_CLASSES:
             cls = "scan_error"
+        if drop is not None and not hit.failed and drop(hit.finding, cls):
+            continue
         wanted = rules.wanted(kind, cls)
         if wanted != "allow":
             rows.append((hit.finding, cls, wanted))
