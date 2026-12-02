@@ -11,13 +11,16 @@ tool call that edits, moves, deletes, links over or redirects into any of these 
   directories), its state (install receipts, audit log), its binary and its package.
 
 Only calls that can change files are inspected: file-writing tools by their path
-arguments, shell commands and patches by every path they name. A shell command is read
+arguments, shell commands and patches by every path they name. A shell command made only
+of reading commands (``cat``, ``jq``, ``git diff``...) with no redirection or in-place
+flag may name these files. A shell command is read
 with its quoting and escapes removed (``.cl""aude`` is ``.claude``), ``~`` and ``$HOME``
 expanded, each word checked as written and as resolved against the working directory (so a
 symlink planted earlier still leads to the file), plus two rules for what words alone do
 not show: a word naming a host config directory (``cd .claude``) next to a settings file
 name, and a destructive command (``rm -rf .claude``) on a directory that holds protected
-files. Reading these files is allowed. This is a guard against an agent's obvious moves,
+files. Running GuardTrellis's own install, uninstall or upgrade, or removing its binary or
+package, is denied too. This is a guard against an agent's obvious moves,
 not a sandbox: a determined script can still reach the files, which is why GuardTrellis's
 hooks run from config the agent cannot see change before the next event.
 """
@@ -130,7 +133,8 @@ _DESTRUCTIVE = frozenset(
 )
 _LIFECYCLE = frozenset({"install", "uninstall", "upgrade", "remove", "reinstall"})
 
-# Tools that only read; their arguments are not inspected.
+# Tools that only read; their arguments are not inspected. MCP tools are matched by the
+# name after the server (``mcp__fs__read_file`` is ``read_file``).
 _READ_ONLY = frozenset(
     {
         "read",
@@ -145,8 +149,66 @@ _READ_ONLY = frozenset(
         "search",
         "task",
         "exitplanmode",
+        "read_file",
+        "read_text_file",
+        "read_multiple_files",
+        "read_media_file",
+        "list_directory",
+        "directory_tree",
+        "get_file_info",
+        "search_files",
+        "list_allowed_directories",
     }
 )
+# Shell commands that only read, so naming a protected file with them is allowed; git
+# only with the subcommands listed. Anything else, a redirection or an in-place flag
+# counts as a change.
+_READ_VERBS = frozenset(
+    {
+        "cat",
+        "less",
+        "more",
+        "head",
+        "tail",
+        "grep",
+        "egrep",
+        "fgrep",
+        "rg",
+        "ag",
+        "jq",
+        "yq",
+        "ls",
+        "stat",
+        "file",
+        "wc",
+        "diff",
+        "cmp",
+        "bat",
+        "sed",
+        "awk",
+        "sort",
+        "uniq",
+        "cut",
+        "tr",
+        "echo",
+        "printf",
+        "test",
+        "[",
+        "cd",
+        "pwd",
+        "find",
+        "type",
+        "get-content",
+        "select-string",
+        "test-path",
+        "get-childitem",
+    }
+)
+_GIT_READS = frozenset({"diff", "log", "show", "status", "blame", "ls-files", "grep"})
+_PREFIXES = frozenset({"sudo", "env", "command", "exec", "nohup", "time", "nice", "builtin"})
+_SEGMENT = re.compile(r"&&|\|\||[;&|\n`]|\$\(")
+_DUP = re.compile(r"\d*>&\d+|\d+<&\d+")  # 2>&1: duplicates a descriptor, writes no file
+_WRITE_MARK = re.compile(r">(?!&)|\s-i(?:\S*)?(?:\s|$)|--in-place|\s-delete\b|\s-exec\b")
 _SHELL_TOOLS = frozenset(
     {"bash", "shell", "powershell", "run_terminal_cmd", "terminal", "exec", "local_shell"}
 )
@@ -218,18 +280,54 @@ def _unquote(command: str) -> str:
     return "".join(out)
 
 
-def _words(command: str) -> list[str]:
-    home = _paths.expand("~")
-    text = _unquote(command).replace("${HOME}", home).replace("$HOME", home)
-    text = text.replace("$(", " ")
-    words: list[str] = []
-    for word in _WORD_SPLIT.split(text):
-        if not word:
+def _verbs(command: str) -> set[str]:
+    """The command each segment runs (after ``sudo``, ``env`` and assignments)."""
+    found: set[str] = set()
+    for segment in _SEGMENT.split(_DUP.sub(" ", _unquote(command))):
+        words = [word for word in segment.split() if word]
+        while words and (words[0].casefold() in _PREFIXES or "=" in words[0]):
+            words = words[1:]
+        if words:
+            found.add(_paths.expand(words[0]))
+    return found
+
+
+def _read_only(command: str) -> bool:
+    """Whether every command in ``command`` only reads (and nothing is redirected into a
+    file or edited in place)."""
+    text = _DUP.sub(" ", _unquote(command))
+    if _WRITE_MARK.search(f" {text} "):
+        return False
+    for segment in _SEGMENT.split(text):
+        words = [word for word in segment.split() if word]
+        while words and (words[0].casefold() in _PREFIXES or "=" in words[0]):
+            words = words[1:]
+        if not words:
             continue
-        words.append(word)
-        if "=" in word:
-            words.extend(part for part in word.split("=")[1:] if part)
-    return [_paths.expand(word) for word in words]
+        verb = _basename(words[0])
+        if verb == "git":
+            rest = [word for word in words[1:] if not word.startswith("-")]
+            if not rest or rest[0].casefold() not in _GIT_READS:
+                return False
+        elif verb not in _READ_VERBS:
+            return False
+    return True
+
+
+def _words(command: str) -> list[str]:
+    """Every word of ``command`` with escapes removed, and again with backslashes kept (a
+    Windows path), with ``~``, ``$HOME`` and ``${HOME}`` expanded."""
+    home = _paths.expand("~")
+    words: list[str] = []
+    for text in (_unquote(command), command.replace("'", "").replace('"', "")):
+        text = text.replace("${HOME}", home).replace("$HOME", home).replace("$(", " ")
+        for word in _WORD_SPLIT.split(text):
+            if not word:
+                continue
+            words.append(word)
+            if "=" in word:
+                words.extend(part for part in word.split("=")[1:] if part)
+    return list(dict.fromkeys(_paths.expand(word) for word in words))
 
 
 def _basename(word: str) -> str:
@@ -250,13 +348,18 @@ def _is_dir(path: str, cwd: str | None) -> str | None:
 def _shell(command: str, cwd: str | None, extra: Sequence[str]) -> str | None:
     words = _words(command)
     names = {_basename(word) for word in words}
+    if "guardtrellis" in names and names & (_LIFECYCLE | _DESTRUCTIVE):
+        return BINARY
+    if _read_only(command):
+        return None
+    verbs = _verbs(command)  # Running a program does not change it.
     for word in words:
+        if word in verbs:
+            continue
         if _PATHISH.search(word) or word.casefold() in _CONFIG_NAMES:
             code = protected(word, cwd, extra)
             if code:
                 return code
-    if "guardtrellis" in names and names & (_LIFECYCLE | _DESTRUCTIVE):
-        return BINARY
     destructive = bool(names & _DESTRUCTIVE) or "-i" in words or "--in-place" in words
     for word in words:
         if not _PATHISH.search(word) and word.casefold() not in _CONFIG_DIRS:
