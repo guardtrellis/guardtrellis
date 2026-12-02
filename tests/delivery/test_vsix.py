@@ -1,0 +1,218 @@
+"""packaging/vsix/build_platform_vsix.py against a minimal fixture extension (WS1.5).
+
+Runs the real `npx @vscode/vsce` (the version pinned in packaging/targets.toml), so it needs
+Node.js and the npm registry once; without npx it skips (GT_REQUIRE_TOOLS=1 fails instead).
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import stat
+import sys
+import zipfile
+from pathlib import Path
+
+import _schemas
+import gt_targets
+import pytest
+from _release import CONFIG, ON_WINDOWS, PACKAGING, ROOT, build_release
+from _sandbox import tool_or_skip
+
+sys.path.insert(0, str(PACKAGING / "sbom"))
+sys.path.insert(0, str(PACKAGING / "vsix"))
+import build_platform_vsix as bpv  # noqa: E402
+import gt_sbom  # noqa: E402
+
+VERSION = "0.3.0"
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "vscode-extension"
+BINARY_DIR = CONFIG.section("vsix")["binary_dir"]
+pytestmark = pytest.mark.skipif(
+    ON_WINDOWS, reason="platform VSIX files are built on Linux or macOS"
+)
+
+
+@pytest.fixture(scope="module")
+def npx() -> str:
+    return tool_or_skip("npx", "Node.js runs vsce")
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory: pytest.TempPathFactory, npx: str):  # type: ignore[no-untyped-def]
+    """Every target from a release directory, with SBOMs (one vsce run per target)."""
+    base = tmp_path_factory.mktemp("vsix")
+    release = build_release(base / "release", VERSION)
+    lock = ROOT / "sdk" / "uv.lock"
+    for target, archive in release.archives.items():
+        doc = gt_sbom.python_sbom(
+            lock, archive, VERSION, target=target, python="3.12.8", pyinstaller=True
+        )
+        gt_sbom.write(doc, archive.with_name(CONFIG.sbom_name(archive.name)))
+    out = base / "out"
+    code = bpv.main(
+        ["--extension", str(FIXTURE), "--release-dir", str(release.directory), "--version", VERSION,
+         "--out", str(out), "--sbom", "--pre-release"]
+    )  # fmt: skip
+    assert code == 0
+    return release, out
+
+
+@pytest.mark.parametrize("target", list(CONFIG.targets))
+def test_one_vsix_per_target_with_the_binary_inside(built, target: str) -> None:  # type: ignore[no-untyped-def]
+    release, out = built
+    t = CONFIG.target(target)
+    vsix = out / f"guardtrellis-fixture-{t.vscode_target}-{VERSION}.vsix"
+    assert vsix.is_file()
+    with zipfile.ZipFile(vsix) as zf:
+        manifest = zf.read("extension.vsixmanifest").decode()
+        assert f'TargetPlatform="{t.vscode_target}"' in manifest
+        assert 'Id="Microsoft.VisualStudio.Code.PreRelease"' in manifest or "PreRelease" in manifest
+        entry = zf.getinfo(f"extension/{BINARY_DIR}/{t.executable}")
+        if not t.is_windows:
+            assert (entry.external_attr >> 16) & stat.S_IXUSR, "the binary must stay executable"
+        packaged = zf.read(entry)
+        names = zf.namelist()
+        assert f"extension/{BINARY_DIR}/_internal/base_library.zip" in names
+        assert "extension/extension.js" in names
+        assert not any(n.endswith(".vsix") or "/.git/" in n for n in names)
+        package_json = json.loads(zf.read("extension/package.json"))
+        assert f"{BINARY_DIR}/**" in package_json["files"]
+    staging = out.parent / f"check-{target}"
+    bpv._one_folder_from_archive(release.archive(target), t, staging)
+    root = staging / CONFIG.archive_root(VERSION, target)
+    assert packaged == (root / t.executable).read_bytes()
+
+
+def test_sboms_describe_each_vsix_and_its_binary(built, request: pytest.FixtureRequest) -> None:  # type: ignore[no-untyped-def]
+    _, out = built
+    validator = _schemas.cyclonedx_validator(request.config.cache)
+    for target, t in CONFIG.targets.items():
+        vsix = out / f"guardtrellis-fixture-{t.vscode_target}-{VERSION}.vsix"
+        doc = json.loads(vsix.with_name(CONFIG.sbom_name(vsix.name)).read_text())
+        assert doc["metadata"]["component"]["hashes"][0]["content"] == gt_targets.sha256_file(vsix)
+        binary = next(
+            c for c in doc["components"] if c["bom-ref"] == f"guardtrellis-binary@{VERSION}"
+        )
+        assert {"name": "guardtrellis:target", "value": target} in binary["properties"]
+        assert any(c["name"] == "jsonschema" for c in binary["components"])
+        assert sorted(validator.iter_errors(doc), key=str) == []
+
+
+def test_vscodeignore_variant_and_a_one_folder_directory(npx: str, tmp_path: Path) -> None:
+    extension = tmp_path / "ext"
+    shutil.copytree(FIXTURE, extension)
+    manifest = json.loads((extension / "package.json").read_text())
+    del manifest["files"]
+    (extension / "package.json").write_text(json.dumps(manifest))
+    (extension / ".vscodeignore").write_text("bin/**\n*.md\n")
+    folder = tmp_path / "guardtrellis"
+    (folder / "_internal").mkdir(parents=True)
+    exe = folder / "guardtrellis"
+    exe.write_text("#!/bin/sh\necho hi\n")
+    exe.chmod(0o755)
+    (folder / "_internal" / "lib.bin").write_bytes(b"\x00\x01")
+    out = tmp_path / "out"
+    assert (
+        bpv.main(
+            ["--extension", str(extension), "--binary", f"linux-arm64={folder}", "--out", str(out)]
+        )
+        == 0
+    )
+    (vsix,) = out.glob("*.vsix")
+    assert vsix.name == f"guardtrellis-fixture-linux-arm64-{VERSION}.vsix"
+    with zipfile.ZipFile(vsix) as zf:
+        assert zf.read(f"extension/{BINARY_DIR}/_internal/lib.bin") == b"\x00\x01"
+        assert "extension/README.md" not in zf.namelist(), "the extension's own ignores still apply"
+    assert (extension / ".vscodeignore").read_text() == "bin/**\n*.md\n", (
+        "the source extension is untouched"
+    )
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        (
+            lambda rel, ext: rel.archive("linux-x64").write_bytes(b"tampered"),
+            "does not match SHA256SUMS",
+        ),
+        (
+            lambda rel, ext: (ext / "package.json").write_text(
+                (ext / "package.json").read_text().replace('"0.3.0"', '"0.2.9"')
+            ),
+            "not 0.3.0",
+        ),
+        (
+            lambda rel, ext: (ext / "package.json").write_text(
+                (ext / "package.json")
+                .read_text()
+                .replace('"main"', '"mainx"')
+                .replace('"activationEvents"', '"x"')
+            ),
+            None,
+        ),
+    ],
+    ids=["tampered-archive", "version-mismatch", "vsce-rejects"],
+)
+def test_refusals_write_nothing(
+    npx: str, tmp_path: Path, mutate, message: str | None, capsys
+) -> None:  # type: ignore[no-untyped-def]
+    release = build_release(tmp_path / "release", VERSION, ["linux-x64"])
+    extension = tmp_path / "ext"
+    shutil.copytree(FIXTURE, extension)
+    mutate(release, extension)
+    if message is None:  # make vsce itself fail: no engines field
+        manifest = json.loads((extension / "package.json").read_text())
+        del manifest["engines"]
+        (extension / "package.json").write_text(json.dumps(manifest))
+        message = "vsce package --target linux-x64 failed"
+    out = tmp_path / "out"
+    code = bpv.main(
+        ["--extension", str(extension), "--release-dir", str(release.directory),
+         "--version", VERSION, "--targets", "linux-x64", "--out", str(out)]
+    )  # fmt: skip
+    assert code == 1
+    assert message in capsys.readouterr().err
+    assert not list(out.glob("*.vsix")) if out.exists() else True
+
+
+def test_check_vsix_catches_a_lost_executable_bit(tmp_path: Path) -> None:
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    (folder / "guardtrellis").write_bytes(b"exe")
+    vsix = tmp_path / "x.vsix"
+    with zipfile.ZipFile(vsix, "w") as zf:
+        zf.writestr("extension.vsixmanifest", '<Identity TargetPlatform="linux-x64"/>')
+        info = zipfile.ZipInfo(f"extension/{BINARY_DIR}/guardtrellis")
+        info.external_attr = (stat.S_IFREG | 0o644) << 16
+        zf.writestr(info, b"exe")
+    with pytest.raises(gt_targets.ReleaseError, match="lost the executable bit"):
+        bpv.check_vsix(vsix, folder, CONFIG.target("linux-x64"), BINARY_DIR)
+    with pytest.raises(gt_targets.ReleaseError, match="does not declare TargetPlatform darwin-x64"):
+        bpv.check_vsix(vsix, folder, CONFIG.target("darwin-x64"), BINARY_DIR)
+    (folder / "extra.so").write_bytes(b"lib")
+    with pytest.raises(gt_targets.ReleaseError, match="is missing"):
+        bpv.check_vsix(vsix, folder, CONFIG.target("linux-x64"), BINARY_DIR)
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--binary", "plan9-x64=/nowhere"], "unknown target"),
+        (["--binary", "linux-x64"], "TARGET=PATH"),
+        ([], "give --release-dir or at least one --binary"),
+        (["--binary", "win32-x64=/a", "--binary", "windows-x64=/b"], "given twice"),
+    ],
+)
+def test_argument_errors(tmp_path: Path, args: list[str], message: str, capsys) -> None:  # type: ignore[no-untyped-def]
+    assert bpv.main(["--extension", str(FIXTURE), "--out", str(tmp_path), *args]) == 1
+    assert message in capsys.readouterr().err
+
+
+def test_vscode_and_release_names_both_resolve() -> None:
+    assert bpv.resolve_target("win32-x64", CONFIG).name == "windows-x64"
+    assert bpv.resolve_target("windows-x64", CONFIG).vscode_target == "win32-x64"
+    command = bpv.vsce_command(
+        "npx", "4.1.1", CONFIG.target("darwin-arm64"), Path("o.vsix"), True, True
+    )
+    assert command == ["npx", "--yes", "@vscode/vsce@4.1.1", "package", "--target", "darwin-arm64",
+                       "--out", "o.vsix", "--pre-release", "--no-dependencies"]  # fmt: skip
