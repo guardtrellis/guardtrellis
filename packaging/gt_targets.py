@@ -6,8 +6,11 @@ packaging script imports this module instead of spelling an artifact name itself
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import os
 import re
+import tempfile
 import tomllib
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -163,3 +166,55 @@ def require_hashes(sums: dict[str, str], names: Iterable[str]) -> dict[str, str]
     if missing:
         raise ReleaseError("SHA256SUMS has no entry for " + ", ".join(missing))
     return {name: sums[name] for name in names}
+
+
+# --- writing without following links ---------------------------------------------------------
+
+
+def ensure_dir(base: Path, *parts: str) -> Path:
+    """Make base/parts..., refusing any link at base or at a component below it.
+
+    The directories above `base` are the caller's choice and are not checked.
+    """
+    if base.is_symlink():
+        raise ReleaseError(f"{base} is a symbolic link; refusing to write through it")
+    base.mkdir(parents=True, exist_ok=True)
+    current = base
+    for part in ("", *parts):
+        current = current / part if part else current
+        if current.is_symlink():
+            raise ReleaseError(f"{current} is a symbolic link; refusing to write through it")
+        if not current.exists():
+            current.mkdir()
+        elif not current.is_dir():
+            raise ReleaseError(f"{current} is not a directory")
+    return current
+
+
+def write_file(path: Path, data: bytes | str, mode: int = 0o644) -> Path:
+    """Write a whole file without ever writing through a link.
+
+    Refuses a link at `path` or as its directory; writes a fresh file made with O_EXCL
+    (tempfile.mkstemp) beside it, sets its mode on our own descriptor, and renames it into
+    place, which replaces an old regular file without opening it.
+    """
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    if path.parent.is_symlink() or not path.parent.is_dir():
+        raise ReleaseError(f"{path.parent} is not a real directory; refusing to write there")
+    if path.is_symlink():
+        raise ReleaseError(f"{path} is a symbolic link; refusing to replace it")
+    if path.exists() and not path.is_file():
+        raise ReleaseError(f"{path} is not a regular file; refusing to replace it")
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            if hasattr(os, "fchmod"):
+                os.fchmod(handle.fileno(), mode)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)  # the temp file we just made, never anything else
+        raise
+    return path

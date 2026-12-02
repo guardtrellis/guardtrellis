@@ -128,10 +128,14 @@ def checked_archive(
 
 
 def build_payload(spec: PkgSpec, archive: Path, root: Path) -> Path:
-    """Lay out <root>/<prefix>/versions/<v>/, <prefix>/bin/<exe> and the paths.d entry."""
-    prefix = root / spec.prefix.lstrip("/")
-    versions = prefix / "versions"
-    versions.mkdir(parents=True)
+    """Lay out <root>/<prefix>/versions/<v>/, <prefix>/bin/<exe> and the paths.d entry.
+
+    `root` must not exist: it is made here (mkdir fails on anything already there, a link
+    included), so every write below lands in directories this function made.
+    """
+    root.mkdir()
+    prefix = gt_targets.ensure_dir(root, *spec.prefix.strip("/").split("/"))
+    versions = gt_targets.ensure_dir(prefix, "versions")
     with tarfile.open(archive, "r:gz") as tar:
         names = {member.name.split("/", 1)[0] for member in tar.getmembers()}
         if names != {spec.archive_root}:
@@ -142,14 +146,28 @@ def build_payload(spec: PkgSpec, archive: Path, root: Path) -> Path:
     exe = installed / spec.executable
     if not exe.is_file() or exe.is_symlink():
         raise ReleaseError(f"{archive.name} has no {spec.archive_root}/{spec.executable}")
-    exe.chmod(0o755)
-    bin_dir = prefix / "bin"
-    bin_dir.mkdir()
+    exe.chmod(0o755)  # a regular file just extracted into our own directory
+    bin_dir = gt_targets.ensure_dir(prefix, "bin")
     (bin_dir / spec.executable).symlink_to(f"../versions/{spec.version}/{spec.executable}")
-    paths_d = root / spec.paths_d.lstrip("/")
-    paths_d.parent.mkdir(parents=True)
-    paths_d.write_text(f"{spec.prefix}/bin\n", encoding="utf-8")
+    *parents, leaf = spec.paths_d.strip("/").split("/")
+    gt_targets.write_file(gt_targets.ensure_dir(root, *parents) / leaf, f"{spec.prefix}/bin\n")
     return exe
+
+
+def write_scripts(work: Path) -> Path:
+    """The installer scripts directory for pkgbuild --scripts: the preinstall link check."""
+    scripts = gt_targets.ensure_dir(work, "scripts")
+    source = (HERE / "scripts" / "preinstall").read_bytes()
+    gt_targets.write_file(scripts / "preinstall", source, 0o755)
+    return scripts
+
+
+def _fresh_dir(path: Path) -> Path:
+    """`path` as a new or empty real directory; never a link."""
+    gt_targets.ensure_dir(path)
+    if any(path.iterdir()):
+        raise ReleaseError(f"{path} must be empty")
+    return path
 
 
 def missing_signing_env(env: Mapping[str, str]) -> list[str]:
@@ -162,9 +180,9 @@ def plan_commands(spec: PkgSpec, work: Path, out: Path, env: Mapping[str, str]) 
     product = out / spec.product_name
     commands = [
         [
-            "pkgbuild", "--root", str(work / "root"), "--identifier", spec.identifier,
-            "--version", spec.version, "--install-location", "/", "--ownership", "recommended",
-            str(component),
+            "pkgbuild", "--root", str(work / "root"), "--scripts", str(work / "scripts"),
+            "--identifier", spec.identifier, "--version", spec.version,
+            "--install-location", "/", "--ownership", "recommended", str(component),
         ],
     ]  # fmt: skip
     productbuild = [
@@ -227,10 +245,10 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
                 )
         archive = checked_archive(args.release_dir, args.version, args.target)
         if args.render_only is not None:
-            work = args.render_only
-            work.mkdir(parents=True, exist_ok=True)
+            work = _fresh_dir(args.render_only)
             build_payload(spec, archive, work / "root")
-            (work / "distribution.xml").write_text(render_distribution(spec), encoding="utf-8")
+            write_scripts(work)
+            gt_targets.write_file(work / "distribution.xml", render_distribution(spec))
             print(work)
             return 0
         with tempfile.TemporaryDirectory(prefix="guardtrellis-pkg.") as tmp:
@@ -240,12 +258,15 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
                 subprocess.run(
                     ["codesign", "--verify", "--strict", "--verbose=2", str(exe)], check=True
                 )
-            (work / "distribution.xml").write_text(render_distribution(spec), encoding="utf-8")
-            args.out.mkdir(parents=True, exist_ok=True)
+            write_scripts(work)
+            gt_targets.write_file(work / "distribution.xml", render_distribution(spec))
+            gt_targets.ensure_dir(args.out)
+            product = args.out / spec.product_name
+            if product.is_symlink() or (product.exists() and not product.is_file()):
+                raise ReleaseError(f"{product} is not a regular file; refusing to write it")
             for command in plan_commands(spec, work, args.out, env):
                 print("+ " + _describe(command, env), file=sys.stderr)
                 subprocess.run(command, check=True, env=dict(env))
-            product = args.out / spec.product_name
             if not env.get("GT_MACOS_INSTALLER_IDENTITY"):
                 print("warning: unsigned package, for tests only", file=sys.stderr)
             print(product)

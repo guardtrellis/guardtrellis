@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -106,30 +107,35 @@ def one_folder(path: Path, target: Target, scratch: Path) -> Path:
 def stage_extension(
     extension: Path, folder: Path, stage: Path, binary_dir: str, version: str | None
 ) -> dict[str, Any]:
+    # Links are copied as links and never written through: the files this function changes
+    # must be regular files in the copy, and the binary's directory must hold no link.
     shutil.copytree(extension, stage, ignore=_IGNORE, symlinks=True)
     manifest_path = stage / "package.json"
-    if not manifest_path.is_file():
-        raise ReleaseError(f"{extension} has no package.json")
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise ReleaseError(f"{extension}/package.json must be a regular file")
     manifest: dict[str, Any] = json.loads(manifest_path.read_text(encoding="utf-8"))
     if version is not None and manifest.get("version") != version:
         raise ReleaseError(
             f"{extension}/package.json has version {manifest.get('version')!r}, not {version}"
         )
-    destination = stage / binary_dir
+    *parents, leaf = binary_dir.split("/")
+    destination = gt_targets.ensure_dir(stage, *parents) / leaf
+    if destination.is_symlink():
+        raise ReleaseError(
+            f"{extension}/{binary_dir} is a symbolic link; refusing to write through it"
+        )
     if destination.exists():
-        shutil.rmtree(destination)
-    destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.rmtree(destination)  # a real directory inside our own staging copy
     shutil.copytree(folder, destination, symlinks=True)
     pattern = f"{binary_dir}/**"
     if "files" in manifest:
         if pattern not in manifest["files"]:
             manifest["files"] = [*manifest["files"], pattern]
-            manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    elif (stage / ".vscodeignore").is_file():
-        with (stage / ".vscodeignore").open("a", encoding="utf-8") as handle:
-            handle.write(
-                f"\n# Added by build_platform_vsix.py: the embedded binary ships.\n!{pattern}\n"
-            )
+            gt_targets.write_file(manifest_path, json.dumps(manifest, indent=2) + "\n")
+    elif (stage / ".vscodeignore").is_symlink() or (stage / ".vscodeignore").is_file():
+        ignore = stage / ".vscodeignore"
+        added = f"\n# Added by build_platform_vsix.py: the embedded binary ships.\n!{pattern}\n"
+        gt_targets.write_file(ignore, ignore.read_text(encoding="utf-8") + added)
     return manifest
 
 
@@ -175,12 +181,27 @@ def check_vsix(vsix: Path, folder: Path, target: Target, binary_dir: str) -> str
         return gt_targets.sha256_file(folder / target.executable)
 
 
+def _npm_env() -> dict[str, str]:
+    return dict(
+        os.environ,
+        npm_config_update_notifier="false",
+        npm_config_fund="false",
+        npm_config_audit="false",
+    )
+
+
 def npm_sbom(npm: str, stage: Path) -> dict[str, Any]:
     command = [npm, "sbom", "--sbom-format", "cyclonedx", "--omit", "dev"]
     if (stage / "package-lock.json").is_file():
         command.append("--package-lock-only")
     result = subprocess.run(
-        command, cwd=stage, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300
+        command,
+        cwd=stage,
+        env=_npm_env(),
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=300,
     )
     if result.returncode != 0:
         raise ReleaseError(
@@ -212,16 +233,31 @@ def build_one(
     npx = shutil.which("npx")
     if npx is None:
         raise ReleaseError("npx (Node.js) is needed to run vsce")
+    real_extension = extension.resolve()
+    real_temp = Path(tempfile.gettempdir()).resolve()
+    if real_temp.is_relative_to(real_extension):
+        raise ReleaseError("the temporary directory must lie outside the extension folder")
     with tempfile.TemporaryDirectory(prefix="guardtrellis-vsix.") as tmp:
         scratch = Path(tmp)
+        # npx and npm run only in this fresh staging copy, never in the extension folder or
+        # anywhere else of the user's.
+        real_extension, real_scratch = extension.resolve(), scratch.resolve()
+        if real_scratch.is_relative_to(real_extension) or real_extension.is_relative_to(
+            real_scratch
+        ):
+            raise ReleaseError("the temporary directory must lie outside the extension folder")
         folder = one_folder(binary, target, scratch / "binary")
         stage = scratch / "extension"
         manifest = stage_extension(extension, folder, stage, binary_dir, version)
         ext_version = str(manifest.get("version"))
+        ext_name = str(manifest.get("name"))
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", ext_name) or ".." in ext_name:
+            raise ReleaseError(f"extension name {ext_name!r} cannot be used in a file name")
+        gt_targets.check_version(ext_version)
         name = str(vsix_cfg["name"]).format(
-            extension=manifest.get("name"), vscode_target=target.vscode_target, version=ext_version
+            extension=ext_name, vscode_target=target.vscode_target, version=ext_version
         )
-        out_dir.mkdir(parents=True, exist_ok=True)
+        gt_targets.ensure_dir(out_dir)
         staged_vsix = scratch / name
         command = vsce_command(
             npx, str(vsix_cfg["vsce_version"]), target, staged_vsix, pre_release, no_dependencies
@@ -229,6 +265,7 @@ def build_one(
         result = subprocess.run(
             command,
             cwd=stage,
+            env=_npm_env(),
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,
@@ -248,8 +285,7 @@ def build_one(
                 npm_sbom(npm, stage), staged_vsix, ext_version, target.name, binary_sha, embedded
             )
             sbom_path = gt_sbom.write(document, out_dir / config.sbom_name(name))
-        final = out_dir / name
-        shutil.copyfile(staged_vsix, final)
+        final = gt_targets.write_file(out_dir / name, staged_vsix.read_bytes())
         return Built(
             target.name,
             target.vscode_target,

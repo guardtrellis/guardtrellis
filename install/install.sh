@@ -158,11 +158,113 @@ gt_is_musl() {
   return 1
 }
 
+# --- paths: never write, chmod or remove through a link this script did not make ---------
+
+gt_uid=$(id -u)
+
+gt_link_owner_ok() {
+  # True when the symlink $1 itself (not its target) belongs to this user or to root.
+  [ -n "$(find "$1" -prune \( -user "$gt_uid" -o -user 0 \) -print 2>/dev/null)" ]
+}
+
+gt_check_links_on_path() {
+  # Refuse when $1 or any existing ancestor is a symlink owned by another user. Trailing
+  # slashes are dropped first: "link/" names the target, which would hide the link.
+  _p=$(printf '%s\n' "$1" | sed -e 's#//*#/#g' -e 's#\(.\)/$#\1#')
+  while :; do
+    if [ -L "$_p" ] && ! gt_link_owner_ok "$_p"; then
+      die "$_p is a symbolic link owned by another user; refusing to install through it"
+    fi
+    case "$_p" in /|'') break ;; esac
+    _p=$(dirname "$_p")
+  done
+}
+
+gt_resolve() {
+  # The absolute, link-free form of $1, which need not exist yet: resolve the deepest
+  # existing directory, then append the rest (which holds no . or .. components).
+  _rest=''
+  _p=$1
+  while [ ! -d "$_p" ]; do
+    _rest="/${_p##*/}$_rest"
+    _p=$(dirname "$_p")
+  done
+  _base=$(cd -P "$_p" && pwd -P) || return 1
+  [ "$_base" = / ] && _base=''
+  printf '%s%s\n' "$_base" "$_rest"
+}
+
+gt_is_system_path() {
+  case "$1/" in
+    /|/bin/*|/sbin/*|/usr/*|/etc/*|/lib/*|/lib32/*|/lib64/*|/libx32/*|/boot/*|/dev/*|\
+    /proc/*|/sys/*|/run/*|/System/*|/Library/*|/Applications/*|/private/etc/*) return 0 ;;
+  esac
+  return 1
+}
+
+gt_check_layout() {
+  # Everything under the prefix this run writes must be a real directory, or the stable
+  # link in exactly the form this script makes; anything else is refused, not replaced.
+  for _d in "$prefix/versions" "$prefix/bin" "$dest"; do
+    if [ -L "$_d" ]; then die "$_d is a symbolic link; refusing to install through it"; fi
+    if [ -e "$_d" ] && [ ! -d "$_d" ]; then die "$_d is not a directory; move it away and re-run"; fi
+  done
+  if [ -L "$stable" ]; then
+    command -v readlink >/dev/null 2>&1 || die "need readlink to check $stable"
+    _t=$(readlink "$stable") || die "cannot read the link $stable"
+    _v=${_t#../versions/}
+    _v=${_v%/"$GT_EXECUTABLE"}
+    case "$_t" in "../versions/$_v/$GT_EXECUTABLE") ;; *) _v=/ ;; esac
+    case "$_v" in ''|.|..|*/*)
+      die "$stable is not a link this installer made; move it away and re-run" ;;
+    esac
+  elif [ -e "$stable" ]; then
+    die "$stable exists and is not a link this installer made; move it away and re-run"
+  fi
+}
+
+gt_link_escapes() {
+  # $1: physical root, $2: a symlink under it. True when the link points outside the root
+  # (or anywhere that cannot be resolved).
+  if [ -d "$2" ]; then
+    _r=$(cd -P "$2" 2>/dev/null && pwd -P) || return 0
+  else
+    _t=$(readlink "$2") || return 0
+    case "$_t" in /*) return 0 ;; esac
+    _r=$(cd -P "$(dirname "$2")" 2>/dev/null && cd -P "$(dirname "$_t")" 2>/dev/null && pwd -P) \
+      || return 0
+  fi
+  case "$_r/" in "$1"/*) return 1 ;; esac
+  return 0
+}
+
+gt_check_unpacked_links() {
+  # $1: the unpacked root. Prints the first link that leaves it, and fails.
+  _root=$(cd -P "$1" && pwd -P) || return 1
+  find "$1" -type l -print | while IFS= read -r _link; do
+    if gt_link_escapes "$_root" "$_link"; then
+      printf '%s\n' "${_link#"$1"/}"
+      exit 1
+    fi
+  done
+}
+
+gt_remove_ours() {
+  # rm -rf only a directory this run made under <prefix>/versions, and never a link.
+  case "$1" in
+    "$prefix/versions/.staging."*|"$prefix/versions/.old."*) ;;
+    *) die "internal error: refusing to remove $1" ;;
+  esac
+  if [ -L "$1" ] || [ ! -d "$1" ]; then die "internal error: refusing to remove $1"; fi
+  rm -rf "$1"
+}
+
 # --- arguments ---------------------------------------------------------------------------
 
 version=''
 offline=''
 prefix=''
+prefix_explicit=0
 base_url=''
 skip_attestation=0
 
@@ -172,8 +274,8 @@ while [ "$#" -gt 0 ]; do
     --version=*) version=${1#*=}; shift ;;
     --offline) [ "$#" -ge 2 ] || usage_error "--offline needs a directory"; offline=$2; shift 2 ;;
     --offline=*) offline=${1#*=}; shift ;;
-    --prefix) [ "$#" -ge 2 ] || usage_error "--prefix needs a directory"; prefix=$2; shift 2 ;;
-    --prefix=*) prefix=${1#*=}; shift ;;
+    --prefix) [ "$#" -ge 2 ] || usage_error "--prefix needs a directory"; prefix=$2; prefix_explicit=1; shift 2 ;;
+    --prefix=*) prefix=${1#*=}; prefix_explicit=1; shift ;;
     --base-url) [ "$#" -ge 2 ] || usage_error "--base-url needs a URL"; base_url=$2; shift 2 ;;
     --base-url=*) base_url=${1#*=}; shift ;;
     --skip-attestation) skip_attestation=1; shift ;;
@@ -183,6 +285,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 [ -n "$offline" ] && [ -n "$base_url" ] && usage_error "--offline and --base-url cannot be combined"
+[ "$prefix_explicit" -eq 1 ] && [ -z "$prefix" ] && usage_error "--prefix needs a directory"
 
 if [ -z "$version" ]; then
   version=$GT_VERSION
@@ -221,27 +324,55 @@ root="guardtrellis-$version-$target"
 
 # --- install root ------------------------------------------------------------------------
 
-if [ -z "$prefix" ]; then
+# Without --prefix, the install must stay in your home (or XDG data) directory and out of
+# system directories, whatever links lie on the way. With --prefix, you chose the place;
+# links owned by another user are refused either way.
+if [ "$prefix_explicit" -eq 0 ]; then
   [ -n "${HOME:-}" ] || die "HOME is not set; pass --prefix"
   prefix="${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis"
 fi
 gt_has_control_chars "$prefix" && die "the install prefix contains control characters"
-mkdir -p "$prefix" || die "cannot create $prefix"
-prefix=$(cd "$prefix" && pwd -P) || die "cannot enter $prefix"
-gt_has_control_chars "$prefix" && die "the install prefix contains control characters"
+case "$prefix" in /*) ;; *) prefix="$(pwd -P)/$prefix" ;; esac
+case "/$prefix/" in
+  */../*|*/./*) die "the install prefix must not contain . or .. components: $prefix" ;;
+esac
+prefix=$(printf '%s\n' "$prefix" | sed -e 's#//*#/#g' -e 's#/$##')
+[ -n "$prefix" ] || prefix=/
+gt_check_links_on_path "$prefix"
+prefix_real=$(gt_resolve "$prefix") || die "cannot resolve $prefix"
+if [ "$prefix_explicit" -eq 0 ]; then
+  home_real=$(gt_resolve "$HOME") || die "cannot resolve HOME"
+  data_real=$(gt_resolve "${XDG_DATA_HOME:-$HOME/.local/share}") || die "cannot resolve the data directory"
+  case "$prefix_real/" in
+    "$home_real"/*|"$data_real"/*) ;;
+    *) die "the default install location $prefix resolves to $prefix_real, outside your home directory; pass --prefix to install there on purpose" ;;
+  esac
+  if gt_is_system_path "$prefix_real"; then
+    die "the default install location $prefix resolves into a system directory ($prefix_real); pass --prefix to install there on purpose"
+  fi
+fi
+gt_has_control_chars "$prefix_real" && die "the install prefix contains control characters"
+mkdir -p "$prefix_real" || die "cannot create $prefix_real"
+prefix=$(cd -P "$prefix_real" && pwd -P) || die "cannot enter $prefix_real"
+[ "$prefix" = "$prefix_real" ] || die "$prefix_real changed while installing; refusing to continue"
+dest="$prefix/versions/$version"
+stable="$prefix/bin/$GT_EXECUTABLE"
+gt_check_layout
 
 # --- work area ---------------------------------------------------------------------------
 
 work=''
 staging=''
 cleanup() {
+  # Both were made by this run (mktemp -d), so removing them removes nothing else.
   [ -n "$work" ] && rm -rf "$work"
-  [ -n "$staging" ] && rm -rf "$staging"
+  [ -n "$staging" ] && gt_remove_ours "$staging"
   return 0
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
+gt_check_links_on_path "${TMPDIR:-/tmp}"
 work=$(mktemp -d "${TMPDIR:-/tmp}/guardtrellis-install.XXXXXX") || die "cannot create a temporary directory"
 chmod 700 "$work"
 
@@ -358,7 +489,8 @@ fi
 
 # --- unpack and check --------------------------------------------------------------------
 
-mkdir -p "$prefix/versions"
+gt_check_layout
+[ -d "$prefix/versions" ] || mkdir "$prefix/versions" || die "cannot create $prefix/versions"
 staging=$(mktemp -d "$prefix/versions/.staging.XXXXXX") || die "cannot create a staging directory in $prefix"
 tar -xzf "$work/$archive" -C "$staging" || die "could not unpack $archive"
 for entry in "$staging"/* "$staging"/.[!.]* "$staging"/..?*; do
@@ -373,6 +505,12 @@ if [ ! -f "$executable" ] || [ -L "$executable" ]; then
   die "$archive has no $root/$GT_EXECUTABLE"
 fi
 [ -x "$executable" ] || die "$root/$GT_EXECUTABLE in $archive is not executable"
+bad_link=$(gt_check_unpacked_links "$staging/$root") \
+  || die "$archive holds a symbolic link that points outside it: $bad_link; refusing to install"
+receipt="$staging/$root/$GT_RECEIPT"
+if [ -e "$receipt" ] || [ -L "$receipt" ]; then
+  die "$archive already holds $GT_RECEIPT; refusing to install"
+fi
 
 reported=$("$executable" version --json 2>/dev/null) \
   || die "the unpacked binary does not run on this machine ($target); refusing to install"
@@ -384,9 +522,9 @@ binary_hash=$(gt_hash_of "$executable")
 
 # --- install -----------------------------------------------------------------------------
 
-dest="$prefix/versions/$version"
-stable="$prefix/bin/$GT_EXECUTABLE"
 installed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# A fresh file from mktemp (O_EXCL), renamed into place: nothing is written through a link.
+receipt_tmp=$(mktemp "$staging/$root/.receipt.XXXXXX") || die "cannot write $GT_RECEIPT"
 {
   printf '{\n'
   printf '  "schema": 1,\n'
@@ -402,27 +540,28 @@ installed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   printf '  "stable_path": %s,\n' "$(gt_json_string "$stable")"
   printf '  "installed_at": "%s"\n' "$installed_at"
   printf '}\n'
-} >"$staging/$root/$GT_RECEIPT"
+} >"$receipt_tmp"
+chmod 644 "$receipt_tmp"
+mv "$receipt_tmp" "$receipt"
 
+gt_check_layout
 old=''
-if [ -e "$dest" ] || [ -L "$dest" ]; then
-  old="$prefix/versions/.old.$$"
-  rm -rf "$old"
-  mv "$dest" "$old"
+if [ -d "$dest" ]; then
+  old=$(mktemp -d "$prefix/versions/.old.XXXXXX") || die "cannot set the old version aside"
+  mv "$dest" "$old/$version"
 fi
 mv "$staging/$root" "$dest"
-rm -rf "$staging"
+gt_remove_ours "$staging"
 staging=''
 
-mkdir -p "$prefix/bin"
-if [ -d "$stable" ] && [ ! -L "$stable" ]; then
-  die "$stable is a directory; move it away and re-run"
-fi
-link_tmp="$prefix/bin/.$GT_EXECUTABLE.$$"
-rm -f "$link_tmp"
-ln -s "../versions/$version/$GT_EXECUTABLE" "$link_tmp"
-mv -f "$link_tmp" "$stable"
-[ -n "$old" ] && rm -rf "$old"
+[ -d "$prefix/bin" ] || mkdir "$prefix/bin" || die "cannot create $prefix/bin"
+link_dir=$(mktemp -d "$prefix/bin/.link.XXXXXX") || die "cannot create $prefix/bin/.link"
+ln -s "../versions/$version/$GT_EXECUTABLE" "$link_dir/$GT_EXECUTABLE"
+gt_check_layout
+# rename(2) over the old link (checked above to be ours, pointing at a file): atomic.
+mv -f "$link_dir/$GT_EXECUTABLE" "$stable"
+rmdir "$link_dir"
+[ -n "$old" ] && gt_remove_ours "$old"
 
 say "Installed GuardTrellis $version ($target) in $dest"
 case "$attestation_state" in

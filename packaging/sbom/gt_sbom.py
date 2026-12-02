@@ -549,8 +549,8 @@ def vsix_sbom(
 
 
 def write(document: Mapping[str, Any], path: Path) -> Path:
-    path.write_text(json.dumps(document, indent=2, sort_keys=False) + "\n", encoding="utf-8")
-    return path
+    """Write the SBOM without following a link at `path` (gt_targets.write_file)."""
+    return gt_targets.write_file(path, json.dumps(document, indent=2, sort_keys=False) + "\n")
 
 
 def main(argv: list[str] | None = None) -> int:

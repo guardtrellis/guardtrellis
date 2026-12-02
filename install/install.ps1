@@ -59,6 +59,7 @@ param(
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
+$GtPrefixGiven = $PSBoundParameters.ContainsKey('Prefix')  # script scope: functions see their own
 
 # --- Pinned by packaging/render.py when a release is cut. Empty in the source tree. ---
 $GtVersion = '' # @rendered version
@@ -183,33 +184,170 @@ function Expand-GtArchive([string]$Archive, [string]$Destination, [string]$Ext) 
     }
 }
 
-function Set-GtStablePath([string]$PrefixDir, [string]$InstalledVersion, [string]$Exe) {
+# --- paths: never write, move or remove through a link this script did not make ---------
+
+function Test-GtReparse($Item) { return [bool]($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) }
+
+function Get-GtItem([string]$Path) {
+    # The item itself (a link, not its target), or $null when nothing is there.
+    try { return Get-Item -LiteralPath $Path -Force -ErrorAction Stop } catch { return $null }
+}
+
+function New-GtName([string]$Stem) { return $Stem + [System.Guid]::NewGuid().ToString('N') }
+
+function Test-GtLinkOwnerOk($Item) {
     if (Test-GtWindows) {
-        # A directory junction needs no special rights. Create the new one, then swap it in.
-        $current = Join-Path $PrefixDir 'current'
-        $next = Join-Path $PrefixDir 'current.next'
-        if (Test-Path -LiteralPath $next) { [System.IO.Directory]::Delete($next, $false) }
-        New-Item -ItemType Junction -Path $next -Target (Join-Path $PrefixDir "versions\$InstalledVersion") | Out-Null
-        if (Test-Path -LiteralPath $current) {
-            $item = Get-Item -LiteralPath $current -Force
-            if (-not ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
-                Stop-Gt "$current is a real directory; move it away and re-run"
+        try { $owner = (Get-Acl -LiteralPath $Item.FullName).Owner } catch { return $false }
+        $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+        return ($owner -eq $me -or $owner -eq 'BUILTIN\Administrators' -or $owner -eq 'NT AUTHORITY\SYSTEM')
+    }
+    try { $owner = [string]$Item.User } catch { return $false }
+    return ($owner -eq [Environment]::UserName -or $owner -eq 'root')
+}
+
+function Assert-GtLinksOnPath([string]$Path, [bool]$RefuseAnyLink) {
+    # Refuse when $Path or an existing ancestor is a link owned by another user, or any
+    # link at all when $RefuseAnyLink. Trailing separators are dropped first: "link/"
+    # names the target, which would hide the link.
+    $p = $Path
+    while ($p.Length -gt 3 -and ($p.EndsWith('/') -or $p.EndsWith('\'))) { $p = $p.Substring(0, $p.Length - 1) }
+    if ($p.Length -gt 1 -and $p.EndsWith('/')) { $p = $p.Substring(0, $p.Length - 1) }
+    while ($p) {
+        $item = Get-GtItem $p
+        if ($null -ne $item -and (Test-GtReparse $item)) {
+            if ($RefuseAnyLink) {
+                Stop-Gt "$p is a link or junction; refusing to install through it (pass -Prefix to choose the place)"
             }
-            [System.IO.Directory]::Delete($current, $false)  # removes the link, not the target
+            if (-not (Test-GtLinkOwnerOk $item)) {
+                Stop-Gt "$p is a symbolic link owned by another user; refusing to install through it"
+            }
         }
+        $parent = Split-Path -Parent $p
+        if (-not $parent -or $parent -eq $p) { break }
+        $p = $parent
+    }
+}
+
+function Resolve-GtPhysical([string]$Path) {
+    # The link-free absolute form of $Path, which need not exist yet.
+    if (Test-GtWindows) { return [System.IO.Path]::GetFullPath($Path) }
+    $rest = @()
+    $p = $Path
+    while (-not (Test-Path -LiteralPath $p -PathType Container)) {
+        $rest = @(Split-Path -Leaf $p) + $rest
+        $p = Split-Path -Parent $p
+        if (-not $p) { $p = '/' }
+    }
+    $ErrorActionPreference = 'Continue'
+    $base = [string](& /bin/sh -c 'cd -P -- "$1" && pwd -P' sh $p)
+    if ($LASTEXITCODE -ne 0 -or -not $base) { Stop-Gt "cannot resolve $Path" }
+    foreach ($part in $rest) { $base = $base.TrimEnd('/') + '/' + $part }
+    return $base
+}
+
+function Test-GtUnder([string]$Path, [string]$Root) {
+    if (-not $Root) { return $false }
+    $sep = [string][System.IO.Path]::DirectorySeparatorChar
+    $how = [System.StringComparison]::Ordinal
+    if (Test-GtWindows) { $how = [System.StringComparison]::OrdinalIgnoreCase }
+    return ($Path.TrimEnd('/', '\') + $sep).StartsWith($Root.TrimEnd('/', '\') + $sep, $how)
+}
+
+function Test-GtSystemPath([string]$Path) {
+    if (Test-GtWindows) {
+        $roots = @($env:SystemRoot, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData)
+        if ($Path.TrimEnd('\') -match '^[A-Za-z]:$') { return $true }
+    } else {
+        if ($Path.TrimEnd('/') -eq '') { return $true }
+        $roots = @('/bin', '/sbin', '/usr', '/etc', '/lib', '/lib32', '/lib64', '/libx32', '/boot',
+            '/dev', '/proc', '/sys', '/run', '/System', '/Library', '/Applications', '/private/etc')
+    }
+    foreach ($root in $roots) { if ($root -and (Test-GtUnder $Path $root)) { return $true } }
+    return $false
+}
+
+function Assert-GtLayout([string]$PrefixDir, [string]$Dest, [string]$Exe) {
+    # Everything under the prefix this run writes must be a real directory, or the stable
+    # link in exactly the form this script makes; anything else is refused, not replaced.
+    $dirs = @((Join-Path $PrefixDir 'versions'), $Dest)
+    if (-not (Test-GtWindows)) { $dirs += (Join-Path $PrefixDir 'bin') }
+    foreach ($d in $dirs) {
+        $item = Get-GtItem $d
+        if ($null -eq $item) { continue }
+        if (Test-GtReparse $item) { Stop-Gt "$d is a link or junction; refusing to install through it" }
+        if (-not $item.PSIsContainer) { Stop-Gt "$d is not a directory; move it away and re-run" }
+    }
+    if (Test-GtWindows) {
+        $current = Join-Path $PrefixDir 'current'
+        $item = Get-GtItem $current
+        if ($null -ne $item) {
+            $target = ''
+            if (Test-GtReparse $item) { try { $target = [string]($item.Target | Select-Object -First 1) } catch { $target = '' } }
+            $versions = (Join-Path $PrefixDir 'versions').TrimEnd('\')
+            $ours = $false
+            if ($target) {
+                $full = [System.IO.Path]::GetFullPath($target).TrimEnd('\')
+                $ours = ((Split-Path -Parent $full) -ieq $versions) -and ((Split-Path -Leaf $full) -notmatch '^\.\.?$')
+            }
+            if (-not $ours) { Stop-Gt "$current is not a junction this installer made; move it away and re-run" }
+        }
+    } else {
+        $stable = Join-Path (Join-Path $PrefixDir 'bin') $Exe
+        $item = Get-GtItem $stable
+        if ($null -ne $item) {
+            $target = ''
+            if ($item.LinkType -eq 'SymbolicLink') { $target = [string]$item.Target }
+            $form = '^\.\./versions/[^/]+/' + [regex]::Escape($Exe) + '$'
+            if ($target -notmatch $form -or $target -match '^\.\./versions/\.\.?/') {
+                Stop-Gt "$stable is not a link this installer made; move it away and re-run"
+            }
+        }
+    }
+}
+
+function Assert-GtNoEscapingLinks([string]$RootDir, [string]$Archive) {
+    # Every link in the unpacked archive must stay inside it. Without ResolveLinkTarget
+    # (Windows PowerShell 5.1) every link is refused.
+    $rootFull = Resolve-GtPhysical $RootDir
+    foreach ($item in @(Get-ChildItem -LiteralPath $RootDir -Recurse -Force -Attributes ReparsePoint)) {
+        $inside = $false
+        try {
+            $final = $item.ResolveLinkTarget($true)
+            if ($null -ne $final) { $inside = Test-GtUnder (Resolve-GtPhysical $final.FullName) $rootFull }
+        } catch {
+            $inside = $false
+        }
+        if (-not $inside) { Stop-Gt "$Archive holds a link that points outside it: $($item.Name); refusing to install" }
+    }
+}
+
+function Remove-GtOurs([string]$Path, [string]$Parent) {
+    # Remove a directory this run made directly under $Parent; never a link.
+    $item = Get-GtItem $Path
+    if ($null -eq $item) { return }
+    if ((Test-GtReparse $item) -or -not $item.PSIsContainer -or ((Split-Path -Parent $Path) -ne $Parent)) {
+        Stop-Gt "internal error: refusing to remove $Path"
+    }
+    Remove-Item -LiteralPath $Path -Recurse -Force
+}
+
+function Set-GtStablePath([string]$PrefixDir, [string]$InstalledVersion, [string]$Exe) {
+    # Assert-GtLayout has checked that what is there is ours.
+    if (Test-GtWindows) {
+        # A directory junction needs no special rights. Make the new one, then swap it in.
+        $current = Join-Path $PrefixDir 'current'
+        $next = Join-Path $PrefixDir (New-GtName '.current.')
+        New-Item -ItemType Junction -Path $next -Target (Join-Path $PrefixDir "versions\$InstalledVersion") | Out-Null
+        if ($null -ne (Get-GtItem $current)) { [System.IO.Directory]::Delete($current, $false) }  # the link only
         Rename-Item -LiteralPath $next -NewName 'current'
         return (Join-Path $current $Exe)
     }
     $binDir = Join-Path $PrefixDir 'bin'
-    New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+    if ($null -eq (Get-GtItem $binDir)) { New-Item -ItemType Directory -Path $binDir | Out-Null }
     $stable = Join-Path $binDir $Exe
-    if ((Test-Path -LiteralPath $stable -PathType Container) -and -not ((Get-Item -LiteralPath $stable -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
-        Stop-Gt "$stable is a directory; move it away and re-run"
-    }
-    $tmp = Join-Path $binDir ".$Exe.$PID"
-    if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
+    $tmp = Join-Path $binDir (New-GtName '.link.')
     New-Item -ItemType SymbolicLink -Path $tmp -Target "../versions/$InstalledVersion/$Exe" | Out-Null
-    [System.IO.File]::Move($tmp, $stable, $true)  # rename(2): atomic, hooks never see a gap
+    [System.IO.File]::Move($tmp, $stable, $true)  # rename(2) over our old link: atomic
     return $stable
 }
 
@@ -249,7 +387,12 @@ function Install-GuardTrellis {
     $root = "guardtrellis-$ver-$tgt"
 
     # --- install root ---
-    if (-not $Prefix) {
+    # Without -Prefix, the install must stay in your profile and out of system directories,
+    # whatever links lie on the way. With -Prefix, you chose the place; links owned by
+    # another user are refused either way.
+    $explicit = $GtPrefixGiven
+    if ($explicit -and -not $Prefix) { Stop-GtUsage '-Prefix needs a directory' }
+    if (-not $explicit) {
         if ($onWindows) {
             if (-not $env:LOCALAPPDATA) { Stop-Gt 'LOCALAPPDATA is not set; pass -Prefix' }
             $Prefix = Join-Path $env:LOCALAPPDATA 'Programs\GuardTrellis'
@@ -262,8 +405,36 @@ function Install-GuardTrellis {
             $Prefix = Join-Path $dataHome 'guardtrellis'
         }
     }
-    New-Item -ItemType Directory -Force -Path $Prefix | Out-Null
-    $prefixDir = (Resolve-Path -LiteralPath $Prefix).ProviderPath
+    if ($Prefix -match '[\x00-\x1f]') { Stop-Gt 'the install prefix contains control characters' }
+    # Checked on the path as given, before GetFullPath would fold the components away.
+    if (@($Prefix -split '[\\/]' | Where-Object { $_ -eq '.' -or $_ -eq '..' }).Count -gt 0) {
+        Stop-Gt "the install prefix must not contain . or .. components: $Prefix"
+    }
+    $Prefix = [System.IO.Path]::GetFullPath($Prefix)
+    Assert-GtLinksOnPath $Prefix ($onWindows -and -not $explicit)
+    $prefixReal = Resolve-GtPhysical $Prefix
+    if (-not $explicit) {
+        if ($onWindows) {
+            $allowed = @([System.IO.Path]::GetFullPath($env:LOCALAPPDATA))
+        } else {
+            $dataHome = $env:XDG_DATA_HOME
+            if (-not $dataHome) { $dataHome = Join-Path $env:HOME '.local/share' }
+            $allowed = @((Resolve-GtPhysical $env:HOME), (Resolve-GtPhysical $dataHome))
+        }
+        if (-not (@($allowed | Where-Object { Test-GtUnder $prefixReal $_ }).Count)) {
+            Stop-Gt "the default install location $Prefix resolves to $prefixReal, outside your home directory; pass -Prefix to install there on purpose"
+        }
+        if (Test-GtSystemPath $prefixReal) {
+            Stop-Gt "the default install location $Prefix resolves into a system directory ($prefixReal); pass -Prefix to install there on purpose"
+        }
+    }
+    New-Item -ItemType Directory -Force -Path $prefixReal | Out-Null
+    $prefixDir = $prefixReal
+    if ((Resolve-GtPhysical $prefixDir) -ne $prefixDir) { Stop-Gt "$prefixDir changed while installing; refusing to continue" }
+    $versions = Join-Path $prefixDir 'versions'
+    $dest = Join-Path $versions $ver
+    Assert-GtLayout $prefixDir $dest $exe
+    Assert-GtLinksOnPath ([System.IO.Path]::GetTempPath()) $false
 
     $work = Join-Path ([System.IO.Path]::GetTempPath()) ("guardtrellis-install." + [System.Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $work | Out-Null
@@ -374,9 +545,9 @@ function Install-GuardTrellis {
         }
 
         # --- unpack and check ---
-        $versions = Join-Path $prefixDir 'versions'
-        New-Item -ItemType Directory -Force -Path $versions | Out-Null
-        $staging = Join-Path $versions (".staging." + [System.Guid]::NewGuid().ToString('N'))
+        Assert-GtLayout $prefixDir $dest $exe
+        if ($null -eq (Get-GtItem $versions)) { New-Item -ItemType Directory -Path $versions | Out-Null }
+        $staging = Join-Path $versions (New-GtName '.staging.')
         New-Item -ItemType Directory -Path $staging | Out-Null
         Expand-GtArchive $archivePath $staging $ext
         foreach ($entry in Get-ChildItem -LiteralPath $staging -Force) {
@@ -387,6 +558,9 @@ function Install-GuardTrellis {
         $exePath = Join-Path $rootDir $exe
         if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) { Stop-Gt "$archive has no $root/$exe" }
         if ((Get-Item -LiteralPath $exePath -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) { Stop-Gt "$archive has no $root/$exe" }
+        Assert-GtNoEscapingLinks $rootDir $archive
+        $receiptPath = Join-Path $rootDir $GtReceipt
+        if ($null -ne (Get-GtItem $receiptPath)) { Stop-Gt "$archive already holds $GtReceipt; refusing to install" }
 
         $reported = ''
         try {
@@ -405,7 +579,6 @@ function Install-GuardTrellis {
         $binaryHash = Get-GtSha256 $exePath
 
         # --- install ---
-        $dest = Join-Path $versions $ver
         if ($onWindows) {
             $stableForReceipt = Join-Path (Join-Path $prefixDir 'current') $exe
         } else {
@@ -425,27 +598,38 @@ function Install-GuardTrellis {
             stable_path       = $stableForReceipt
             installed_at      = [DateTime]::UtcNow.ToString('s') + 'Z'
         }
-        [System.IO.File]::WriteAllText((Join-Path $rootDir $GtReceipt), (($receipt | ConvertTo-Json -Depth 4) + "`n"))
+        # A new file (CreateNew fails on anything already there, a link included), then a rename.
+        $receiptTmp = Join-Path $rootDir (New-GtName '.receipt.')
+        $bytes = [System.Text.UTF8Encoding]::new($false).GetBytes((($receipt | ConvertTo-Json -Depth 4) + "`n"))
+        $stream = [System.IO.File]::Open($receiptTmp, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write)
+        try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+        Move-Item -LiteralPath $receiptTmp -Destination $receiptPath
 
+        Assert-GtLayout $prefixDir $dest $exe
         $old = ''
-        if (Test-Path -LiteralPath $dest) {
-            $old = Join-Path $versions ".old.$PID"
-            if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
-            Move-Item -LiteralPath $dest -Destination $old
+        if ($null -ne (Get-GtItem $dest)) {
+            $old = Join-Path $versions (New-GtName '.old.')
+            New-Item -ItemType Directory -Path $old | Out-Null
+            Move-Item -LiteralPath $dest -Destination (Join-Path $old $ver)
         }
         Move-Item -LiteralPath $rootDir -Destination $dest
-        Remove-Item -LiteralPath $staging -Recurse -Force
+        Remove-GtOurs $staging $versions
         $staging = ''
+        Assert-GtLayout $prefixDir $dest $exe
         $stable = Set-GtStablePath $prefixDir $ver $exe
-        if ($old) { Remove-Item -LiteralPath $old -Recurse -Force }
+        if ($old) { Remove-GtOurs $old $versions }
 
         Write-GtNote "Installed GuardTrellis $ver ($tgt) in $dest"
         if ($attState -eq 'verified') { Write-GtNote "Attestation verified with $attMethod" } else { Write-GtNote 'Attestation NOT verified (-SkipAttestation)' }
         Write-GtNote 'Use this absolute path in hook configs (it stays the same across upgrades):'
         return $stable
     } finally {
-        if ($staging -and (Test-Path -LiteralPath $staging)) { Remove-Item -LiteralPath $staging -Recurse -Force }
-        if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+        # Both are directories this run made with fresh names; never links.
+        foreach ($mine in @($staging, $work)) {
+            if (-not $mine) { continue }
+            $item = Get-GtItem $mine
+            if ($null -ne $item -and -not (Test-GtReparse $item)) { Remove-Item -LiteralPath $mine -Recurse -Force }
+        }
     }
 }
 
