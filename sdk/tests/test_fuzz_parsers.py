@@ -50,12 +50,30 @@ FUZZ = settings(
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
 )
 HOSTS = ("claude-code", "codex", "copilot", "cursor")
-# A GitHub token shape and a marker, made per run; neither is stored anywhere.
-TOKEN = "ghp_" + "".join(random.SystemRandom().choice(string.ascii_letters) for _ in range(36))
-MARKER = "fz" + "".join(random.SystemRandom().choice(string.ascii_lowercase) for _ in range(18))
+# A GitHub token shape and a marker, made from the seed, so a nightly failure reproduces
+# from GT_FUZZ_SEED alone; neither is stored anywhere.
+_PLANT_RNG = random.Random(SEED)
+TOKEN = "ghp_" + "".join(_PLANT_RNG.choice(string.ascii_letters) for _ in range(36))
+MARKER = "fz" + "".join(_PLANT_RNG.choice(string.ascii_lowercase) for _ in range(18))
 PLANTED = (f" {TOKEN} ", f" {MARKER} ", f"x {TOKEN} {MARKER}", MARKER, f"TOKEN={TOKEN}\n")
-# Where a host may carry (redacted) tool output back to the model.
+# A card number written as a float, and a key of letters only: what a withheld answer
+# kept unscanned before the WS1.4b review (S4).
+CARD = "4111111111111111"
+KEY = "Mk" + MARKER
+SHAPED = (
+    {"type": MARKER},
+    {"status": MARKER},
+    {"mode": MARKER},
+    {"codeText": MARKER},
+    {"resultType": MARKER},
+    {"bytes": float(CARD)},
+    {"amount": float(CARD)},
+    {KEY: True},
+    {"stdout": f"TOKEN={TOKEN}", "type": MARKER, KEY: float(CARD)},
+)
+# Where a host may carry tool output back to the model.
 CARRIERS = ("updatedToolOutput", "modifiedResult", "updated_mcp_tool_output")
+WITHHELD = "GuardTrellis withheld this tool output"
 
 
 def _fixtures() -> dict[str, list[dict[str, Any]]]:
@@ -97,20 +115,34 @@ def _hook(host: str, data: bytes, *flags: str) -> tuple[int, bytes, bytes]:
         sys.stdin, sys.stdout, sys.stderr = saved
 
 
-def _without_carriers(value: Any, host: str, event: str | None) -> Any:
-    """The response minus the fields that legitimately carry tool output text back."""
+def _split_carriers(value: Any, host: str, event: str | None, carried: list[Any]) -> Any:
+    """The response without the fields that carry tool output back, which go to
+    ``carried``."""
     if isinstance(value, dict):
         kept = {}
         for key, item in value.items():
             if key in CARRIERS:
+                carried.append(item)
                 continue
             if key == "reason" and host == "codex" and event == "PostToolUse":
-                continue  # Codex's redaction is a block whose reason is the masked output
-            kept[key] = _without_carriers(item, host, event)
+                carried.append(item)  # Codex's redaction is a block whose reason is the copy
+                continue
+            kept[key] = _split_carriers(item, host, event, carried)
         return kept
     if isinstance(value, list):
-        return [_without_carriers(item, host, event) for item in value]
+        return [_split_carriers(item, host, event, carried) for item in value]
     return value
+
+
+def _check_carrier(carrier: Any) -> None:
+    """Tool output carried back. A withheld answer (a notice in the output's place) holds
+    nothing from the event: no planted text in any key or value, no long number. A
+    redaction holds the output's own scanned leaves and scanned keys, with findings
+    masked; the credential is checked everywhere, the marker (not a secret) is allowed."""
+    text = json.dumps(carrier)
+    if WITHHELD in text:
+        assert MARKER not in text, "planted text in a withheld answer"
+        assert CARD not in text, "a long number in a withheld answer"
 
 
 BLOCKING = (
@@ -150,8 +182,11 @@ def _check_hook(host: str, data: bytes, payload: Any, flag: str | None) -> None:
     assert TOKEN.encode() not in out + err, "the planted credential was echoed"
     event = _event_key(host, payload, flag)
     assert MARKER.encode() not in err
-    rest = json.dumps(_without_carriers(response, host, event))
+    carried: list[Any] = []
+    rest = json.dumps(_split_carriers(response, host, event, carried))
     assert MARKER not in rest, "planted text outside the fields that carry output"
+    for carrier in carried:
+        _check_carrier(carrier)
     if status == 2:
         spec = TABLE["host_events"].get(host, {}).get(event or "")
         if spec is None or "block" in spec["can"] or "redact" in spec["can"]:
@@ -211,8 +246,10 @@ def mutated_events(draw: st.DrawFn, host: str) -> tuple[Any, str | None]:
     for _ in range(draw(st.integers(0, 4))):
         paths = _paths(payload)
         path = draw(st.sampled_from(paths))
-        how = draw(st.sampled_from(("replace", "plant", "drop", "add", "rename-event")))
-        if how == "replace":
+        how = draw(st.sampled_from(("replace", "plant", "shape", "drop", "add", "rename-event")))
+        if how == "shape":
+            payload = _set(payload, path, draw(st.sampled_from(SHAPED)))
+        elif how == "replace":
             payload = _set(payload, path, draw(JSON_VALUES))
         elif how == "plant":
             payload = _set(payload, path, draw(st.sampled_from(PLANTED)))
@@ -255,6 +292,39 @@ def test_mutated_host_events_never_escape_leak_or_fail_open(host, data):
     if data.draw(st.booleans()):  # also as the host might send it: a BOM, CRLF, padding
         encoded = data.draw(st.sampled_from([b"\xef\xbb\xbf", b"", b"  \r\n"])) + encoded
     _check_hook(host, encoded, payload, flag)
+
+
+# Output events made undecidable by a broken sibling field, so the answer withholds the
+# output: the carrier must then hold nothing from it (S4 of the WS1.4b review).
+WITHHELD_EVENTS = {
+    "claude-code": ("PostToolUse", "tool_response", {"tool_input": "x"}),
+    "codex": ("PostToolUse", "tool_response", {"tool_input": "x"}),
+    "cursor": ("postToolUse:mcp", "tool_output", {"tool_name": 5}),
+}
+_SHAPE_KEYS = [KEY, "type", "status", "mode", "codeText", "kind", "bytes", "stdout", "content"]
+_SHAPE_VALUES = [MARKER, f" {MARKER} ", float(CARD), int(CARD), True, None, "text", 3]
+OUTPUTS = st.recursive(
+    st.sampled_from(SHAPED) | JSON_VALUES,
+    lambda children: (
+        st.lists(children, max_size=3)
+        | st.dictionaries(
+            st.sampled_from(_SHAPE_KEYS), st.sampled_from(_SHAPE_VALUES) | children, max_size=4
+        )
+    ),
+    max_leaves=10,
+)
+
+
+@pytest.mark.parametrize("host", sorted(WITHHELD_EVENTS))
+@seed(SEED)
+@FUZZ
+@given(output=OUTPUTS)
+def test_withheld_output_never_carries_the_event_back(host, output):
+    event_key, field, broken = WITHHELD_EVENTS[host]
+    fixture = next(f for f in FIXTURE_EVENTS[host] if f["event"] == event_key)
+    payload = {**fixture["payload"], **broken}
+    payload[field] = json.dumps(output) if host == "cursor" else output
+    _check_hook(host, json.dumps(payload).encode(), payload, None)
 
 
 # --- Protocol v1 -----------------------------------------------------------------------------
@@ -368,3 +438,45 @@ def test_copilot_answers_success_when_the_payload_contradicts_the_event():
     both = copilot.fail_closed_either("cannot tell", {"toolName": "bash"})
     assert both["modifiedResult"]["resultType"] == "success"
     assert both["permissionDecision"] == "deny"
+
+
+# --- The oracle catches what the WS1.4b review found (S4) -------------------------------------
+
+
+def _undecidable_output(shape: dict[str, Any]) -> dict[str, Any]:
+    """A Claude Code PostToolUse it cannot decide (tool_input is not an object), so its
+    answer withholds the output, which carries ``shape``."""
+    event = dict(
+        next(f for f in FIXTURE_EVENTS["claude-code"] if f["event"] == "PostToolUse")["payload"]
+    )
+    event.update(tool_name="Bash", tool_input="x", tool_response={"stdout": "hi", **shape})
+    return event
+
+
+@pytest.mark.parametrize(
+    "shape,breaks,found",
+    [
+        # 1. a marker under an enum key, echoed as an enum value
+        ({"type": MARKER}, "enum", "planted text in a withheld answer"),
+        # 2. a card number written as a float, kept as a number
+        ({"bytes": float(CARD)}, "numbers", "a long number in a withheld answer"),
+        # 3. a key of letters only, kept unscanned
+        ({KEY: True}, "keys", "planted text in a withheld answer"),
+    ],
+    ids=["enum-marker", "float-card", "letter-key"],
+)
+def test_the_oracle_catches_each_echo_the_review_found(monkeypatch, shape, breaks, found):
+    from guardtrellis.hooks import _shapes
+
+    event = _undecidable_output(shape)
+    data = json.dumps(event).encode()
+    _check_hook("claude-code", data, event, None)  # today: nothing comes back
+    # Put back the rule that let it through, and the same event must fail the oracle.
+    if breaks == "enum":
+        monkeypatch.setattr(_shapes, "enum_value", lambda key, value: key in _shapes._ENUM_KEYS)
+    elif breaks == "numbers":
+        monkeypatch.setattr(_shapes, "long_number", lambda value: False)
+    else:
+        monkeypatch.setattr(_shapes, "safe_key", lambda key: True)
+    with pytest.raises(AssertionError, match=found):
+        _check_hook("claude-code", data, event, None)
