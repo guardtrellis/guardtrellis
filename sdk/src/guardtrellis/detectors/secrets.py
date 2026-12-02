@@ -123,9 +123,16 @@ IDENTIFIER_VALUE = re.compile(
 # with a placeholder or credential word in it is a placeholder; any other may be a
 # passphrase, and is reported.
 WORD_PHRASE = re.compile(r"[A-Za-z]+(?:[-_.][A-Za-z]+)+", re.ASCII)
+# Two or three plain words (lower case or capitalised) are a test value or prose
+# (should-not-propagate); a passphrase has four or more, or a word in mixed case.
+PLAIN_WORD = re.compile(r"[a-z]+|[A-Z][a-z]+", re.ASCII)
+MIN_PASSPHRASE_WORDS = 4
 # Unquoted, a snake_case name is a variable in code (api_key=async_provider); quoted, it
 # may be a passphrase.
 UNQUOTED_NAME = re.compile(r"[a-z]+(?:_[a-z]+)+", re.ASCII)
+# Unquoted, a phrase with more words after it on the line is prose ("api_key:
+# Explicitly-provided API key, or None").
+PROSE_AFTER = re.compile(r"[ \t]+[A-Za-z]", re.ASCII)
 PLACEHOLDER_WORD = re.compile(
     r"(?<![A-Za-z])(?i:your|my|our|example|sample|test(?:ing)?|fake|dummy|mock|demo"
     r"|change[-_.]?me|here|todo|tbd|fixme|x{3,}|placeholder|replace(?:ment)?|insert"

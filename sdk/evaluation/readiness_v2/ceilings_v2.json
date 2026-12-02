@@ -1,14 +1,14 @@
 {
   "note": "Ceilings on non-blocking (warn or redact) findings over the pinned real-file corpus (real_files_v2.json), for the default detectors and with every opt-in on. Each is the count measured when it was set, plus 5% rounded up. run.py fails a run over any ceiling, and tests/test_readiness_v2.py checks them where the corpus is available. Lower a ceiling when a fix lowers its count; raise one only with the reason in the commit.",
-  "set_from": "pinned corpus, 3,224,735 lines: defaults at the fix for the placeholder regression (re-review of #15); every opt-in on raised from 1800 and secret_weak 140 when passphrases became reportable (review 3, nit 1): 10 more findings, all triaged as test-fixture phrases or a docstring word",
+  "set_from": "pinned corpus, 3,224,735 lines: defaults at the fix for the placeholder regression (re-review of #15); every opt-in on at the passphrase word-count rule (review 4, nit 1), 1715 findings and secret_weak 134. Raised to 1811 and 151 for review 3's passphrases (10 findings, all triaged false positives); 9 of those (should-not-propagate x4, Bearer intentional-override x4, Explicitly-provided) are skipped again, and certificate-subject-never-visible (4 words) remains",
   "non_blocking": {
     "default": {
       "findings": 1628,
       "by_class": {"invisible": 181, "pii": 1420, "secret_weak": 28}
     },
     "all_families": {
-      "findings": 1811,
-      "by_class": {"invisible": 181, "pii": 1480, "secret_weak": 151}
+      "findings": 1801,
+      "by_class": {"invisible": 181, "pii": 1480, "secret_weak": 141}
     }
   }
 }
