@@ -54,6 +54,7 @@ from guardtrellis.detectors import (  # noqa: E402
     finding_class,
 )
 from guardtrellis.models import Check, Finding  # noqa: E402
+from guardtrellis.scanners import shared_views  # noqa: E402
 
 MANIFEST = HERE / "real_files_v2.json"
 TRIAGE = HERE / "triage_v2.json"
@@ -206,22 +207,32 @@ def measure_scan_cost(runs: int = 11) -> dict[str, Any]:
         ]
     )
     text = corpus.cost_text()
-    guard.scan(text)
-    best = float("inf")
-    for _ in range(runs):
-        started = time.perf_counter()
-        guard.scan(text)
-        best = min(best, time.perf_counter() - started)
+
+    def best_of(scan: Callable[[], object]) -> float:
+        scan()
+        best = float("inf")
+        for _ in range(runs):
+            started = time.perf_counter()
+            scan()
+            best = min(best, time.perf_counter() - started)
+        return round(best * 1000 * 100_000 / len(text), 1)
+
+    def shared() -> object:
+        with shared_views():
+            return guard.scan(text)
+
+    elapsed = best_of(lambda: guard.scan(text))
     thresholds = ROOT.parent / "gates" / "thresholds.toml"
     budget = None
     if thresholds.exists():
         with thresholds.open("rb") as handle:
             budget = float(tomllib.load(handle)["latency"]["scan_ms_per_100k"])
-    elapsed = round(best * 1000 * 100_000 / len(text), 1)
     return {
         "ms_per_100k": elapsed,
         "budget_ms_per_100k": budget,
         "within_budget": None if budget is None else elapsed <= budget,
+        # Not what a Guard does today: an engine that wraps its run in shared_views().
+        "ms_per_100k_with_shared_views": best_of(shared),
         "python": platform.python_version(),
         "runs": runs,
         "input": "corpus.cost_text(): 100,000 characters with escapes, references and "

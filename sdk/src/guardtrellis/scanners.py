@@ -19,6 +19,7 @@ from ._secret_formats import (
     private_key_spans,
     shared_view,
 )
+from ._secret_formats import shared_views as shared_views  # re-exported
 from ._stripe_keys import StripeKeyLimitError, find_stripe_keys
 from .detectors import pii, secrets
 from .detectors.allowlist import documented_pii, documented_secret
