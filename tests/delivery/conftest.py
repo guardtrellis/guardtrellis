@@ -9,6 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from _guard import isolated_environment, system_guard  # noqa: E402,F401  (session fixtures)
 from _release import ON_WINDOWS  # noqa: E402
 from _sandbox import FAKE_LDD, SYSTEM_TOOLS, Sandbox  # noqa: E402
 
@@ -30,3 +31,9 @@ def sandbox(tmp_path: Path) -> Sandbox:
         box.link(tool)
     box.fake("ldd", FAKE_LDD)
     return box
+
+
+@pytest.fixture(scope="session")
+def schema_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Where pinned published schemas are fetched to: the session's temp dir, not the repo."""
+    return tmp_path_factory.mktemp("schemas")

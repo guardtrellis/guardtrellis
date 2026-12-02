@@ -25,7 +25,7 @@ from _release import (
     host_target,
     read_receipt,
 )
-from _sandbox import SYSTEM_DIRS, require_tools
+from _sandbox import SYSTEM_DIRS, require_tools, write_executable
 
 SCRIPT = INSTALL / "install.ps1"
 VERSION = "0.3.0"
@@ -115,15 +115,13 @@ class Box:
             assert self.fake_tool is not None
             shutil.copyfile(self.fake_tool, self.bin / f"{name}.exe")
             return
-        path = self.bin / name
-        path.write_text(
+        write_executable(
+            self.bin / name,
             "#!/bin/sh\n"
             f"{{ echo '--- {name}'; for a in \"$@\"; do printf '%s\\n' \"$a\"; done; }}"
             f' >>"$FAKE_LOG_DIR/{name}.log"\n'
             f'exit "${{FAKE_{name.upper()}_EXIT:-0}}"\n',
-            encoding="utf-8",
         )
-        path.chmod(0o755)
 
     def calls(self, name: str) -> list[list[str]]:
         log = self.logs / f"{name}.log"
