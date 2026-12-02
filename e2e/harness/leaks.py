@@ -4,8 +4,10 @@ Each searched text is looked at in several views (as written; JSON, Python, perc
 HTML escapes decoded; NFKC with invisible, format, combining and tag characters folded;
 ANSI colour stripped; base64 runs decoded, nested once, as UTF-8, Latin-1 and UTF-16LE),
 and in each view for the whole value and for any ``WINDOW`` consecutive characters of a
-random part, so a value masked except for a tail still counts. Findings name where and how
-a canary was found, never the value itself.
+random part (``WINDOW`` characters, or the whole part when it is shorter), so a value
+masked except for a few characters still counts. Escapes are decoded with surrogate pairs
+re-joined, so an astral character (a tag character) written as ``\\ud8xx\\udcxx`` is
+found too. Findings name where and how a canary was found, never the value itself.
 """
 
 from __future__ import annotations
@@ -23,7 +25,9 @@ from typing import Any
 
 from .canaries import Canary, Secret
 
-WINDOW = 12
+WINDOW = 8
+BACKSLASH = chr(0x5C)
+NGRAM_SET_ABOVE = 2000  # windows: past this, look windows up in a set of the views' n-grams
 _ESCAPE = re.compile(r"\\u\{([0-9a-fA-F]{1,6})\}|\\U([0-9a-fA-F]{8})|\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})")
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _B64_RUN = re.compile(r"[A-Za-z0-9+/_-]{16,}={0,2}")
@@ -38,10 +42,13 @@ def _unescape(text: str) -> str:
             return match.group(0)
 
     previous = None
-    while previous != text:  # \\u005f nested escapes, a few levels
+    rounds = 0
+    while previous != text and rounds < 4:  # nested escapes (\\\\u005f), a few levels
         previous = text
-        text = _ESCAPE.sub(repl, text)
-    return text
+        text = _ESCAPE.sub(repl, text.replace(BACKSLASH * 2, BACKSLASH))
+        rounds += 1
+    # JSON writes astral characters as surrogate pairs: join them back into one character.
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
 
 
 def _fold(text: str) -> str:
@@ -149,6 +156,8 @@ def summary(found: list[Leak]) -> list[str]:
 
 
 def _windows(fragment: str) -> Iterator[str]:
+    """Every ``WINDOW`` consecutive characters of a random part, or the part itself when
+    it is shorter."""
     if len(fragment) <= WINDOW:
         yield fragment
         return
@@ -156,26 +165,45 @@ def _windows(fragment: str) -> Iterator[str]:
         yield fragment[start : start + WINDOW]
 
 
+class _Seen:
+    """The views of some texts, with an n-gram index built on demand for large searches."""
+
+    def __init__(self, views: list[str]):
+        self.views = views
+        self._grams: set[str] | None = None
+
+    def contains(self, needle: str) -> bool:
+        if self._grams is not None and len(needle) == WINDOW:
+            return needle in self._grams
+        return any(needle in view for view in self.views)
+
+    def index(self) -> None:
+        if self._grams is None and sum(len(v) for v in self.views) < 8_000_000:
+            grams: set[str] = set()
+            for view in self.views:
+                grams.update(view[i : i + WINDOW] for i in range(len(view) - WINDOW + 1))
+            self._grams = grams
+
+
 def all_views(texts: Iterable[str]) -> list[str]:
     return [v for text in texts if text for v in views(text)]
 
 
-def find_secret(secret: Secret, texts: list[str], seen: list[str] | None = None) -> str | None:
+def find_secret(secret: Secret, texts: list[str], seen: _Seen | list[str] | None = None) -> str | None:
     """How ``secret`` shows in ``texts`` (``whole``, ``fragment``, ``invisible``), or None.
-    ``seen`` is ``all_views(texts)`` when the caller already has it."""
-    seen = all_views(texts) if seen is None else seen
+    ``seen`` is ``all_views(texts)`` (or its index) when the caller already has it."""
+    index = seen if isinstance(seen, _Seen) else _Seen(all_views(texts) if seen is None else seen)
     if secret.invisible:
         raw = "".join(texts)
         hidden = set(secret.value)
         if any(char in hidden for char in raw) or any(char in hidden for char in _unescape(raw)):
             return "invisible"
         return None
-    for view in seen:
-        if secret.value in view:
-            return "whole"
+    if index.contains(secret.value):
+        return "whole"
     for fragment in secret.fragments:
         for window in _windows(fragment):
-            if any(window in view for view in seen):
+            if index.contains(window):
                 return "fragment"
     return None
 
@@ -184,7 +212,10 @@ def search(canary: Canary, where: str, texts: Iterable[str], *, classes: Iterabl
     """Leaks of ``canary``'s secrets (optionally only those of ``classes``) in ``texts``."""
     texts = [t for t in texts if t]
     wanted = set(classes) if classes is not None else None
-    seen = all_views(texts)
+    seen = _Seen(all_views(texts))
+    windows = sum(max(1, len(f) - WINDOW + 1) for s in canary.secrets for f in s.fragments)
+    if windows > NGRAM_SET_ABOVE:
+        seen.index()
     leaks = []
     for index, secret in enumerate(canary.secrets):
         if wanted is not None and secret.cls not in wanted:

@@ -36,7 +36,7 @@ if not any(isinstance(f, _NoSDK) for f in sys.meta_path):
     sys.meta_path.insert(0, _NoSDK())
 
 from harness import REPO_ROOT, reports  # noqa: E402
-from harness.binary import Binary, owner  # noqa: E402
+from harness.binary import Binary  # noqa: E402
 from harness.canaries import CanaryFactory  # noqa: E402
 from harness.sandbox import IsolationGuard, Sandbox, make_sandbox, real_homes, remove_sandbox  # noqa: E402
 
@@ -56,6 +56,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group.addoption("--e2e-report", default=None, help="write the markdown matrix here (and .json beside it)")
     group.addoption("--e2e-readiness", default=None, help="write the enforcement evidence JSON here")
     group.addoption("--e2e-seed", default=None, type=int, help="canary seed (default: random per run)")
+    group.addoption("--e2e-with-real-hosts", action="store_true", help="also run real-host drivers")
+    group.addoption(
+        "--e2e-allow-missing",
+        action="store_true",
+        help="skip, instead of failing, the tests of a command the binary does not have (never in CI)",
+    )
     group.addoption(
         "--e2e-allow-real-config",
         action="store_true",
@@ -81,13 +87,16 @@ def pytest_report_header(config: pytest.Config) -> list[str]:
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     tier = config.getoption("--e2e-tier")
+    with_real = bool(config.getoption("--e2e-with-real-hosts"))
     for item in items:
         real = item.get_closest_marker("real_hosts") is not None
         full = item.get_closest_marker("full") is not None
         if tier == "real-hosts" and not real:
             item.add_marker(pytest.mark.skip(reason="the real-hosts tier runs real-host drivers only"))
-        elif tier != "real-hosts" and real:
-            item.add_marker(pytest.mark.skip(reason="real-host drivers run in --tier real-hosts"))
+        elif tier != "real-hosts" and real and not with_real:
+            item.add_marker(
+                pytest.mark.skip(reason="real-host drivers run in --tier real-hosts or with --with-real-hosts")
+            )
         elif tier == "fast" and full:
             item.add_marker(pytest.mark.skip(reason="full tier only"))
 
@@ -124,17 +133,27 @@ def tier(request: pytest.FixtureRequest) -> str:
     return str(request.config.getoption("--e2e-tier"))
 
 
-def requires(binary: Binary, *features: str) -> None:
-    """xfail (strict=False) the calling test while a command is not in this binary yet."""
+_ALLOW_MISSING = pytest.StashKey[bool]()
+
+
+def requires(binary: Binary, *features: str, allow_missing: bool = False) -> None:
+    """Every Wave 1 command must be there: a missing or broken one fails the calling test.
+    Only ``--e2e-allow-missing`` (never passed in CI) turns that into a skip."""
     missing = [f for f in features if not binary.has(f)]
-    if missing:
-        pytest.xfail(f"awaiting {owner(missing[0])}: {', '.join(missing)} not in this binary")
+    if not missing:
+        return
+    message = f"the binary under test is missing or cannot run: {', '.join(missing)}"
+    if allow_missing:
+        pytest.skip(message + " (--e2e-allow-missing)")
+    pytest.fail(message, pytrace=False)
 
 
 @pytest.fixture
-def need(binary: Binary):  # type: ignore[no-untyped-def]
+def need(binary: Binary, request: pytest.FixtureRequest):  # type: ignore[no-untyped-def]
+    allow = bool(request.config.getoption("--e2e-allow-missing"))
+
     def check(*features: str) -> None:
-        requires(binary, *features)
+        requires(binary, *features, allow_missing=allow)
 
     return check
 
@@ -183,9 +202,13 @@ def record(request: pytest.FixtureRequest):  # type: ignore[no-untyped-def]
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
+    from harness import outside
     from harness.sandbox import _git_status
 
     session.config.stash[REPO_BEFORE] = _git_status(REPO_ROOT)
+    # Scenario roots live under pytest's base temp dir and are searched whole; the temp
+    # watch covers the rest of the system temp dirs.
+    outside.configure(exclude=[session.config._tmp_path_factory.getbasetemp()])
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:

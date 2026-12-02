@@ -45,5 +45,6 @@ def test_hook_round_trip_p95_for_a_10kb_event(binary, sandbox, need, record) -> 
     p95 = timings[min(len(timings) - 1, int(round(0.95 * len(timings))) - 1)]
     p50 = statistics.median(timings)
     note = f"p50 {p50:.0f} ms, p95 {p95:.0f} ms over {runs} runs ({len(raw)} bytes); budget {budget:.0f} ms on {_os()}"
-    record(kind="performance", name="hook round trip, 10 KB event", status="pass", note=note, p95_ms=round(p95, 1))
+    status = "info" if p95 <= budget else "over budget"  # reported, never a pass or a failure
+    record(kind="performance", name="hook round trip, 10 KB event", status=status, note=note, p95_ms=round(p95, 1))
     print(f"\n{note} ({'within' if p95 <= budget else 'OVER'} budget)")

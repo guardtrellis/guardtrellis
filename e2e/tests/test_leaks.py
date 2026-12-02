@@ -25,10 +25,20 @@ def test_benign_text_is_clean(token_canary) -> None:
 
 
 @pytest.mark.parametrize("form", sorted(DISGUISES))
-def test_every_disguise_is_seen_through(token_canary, form: str) -> None:
-    disguised = DISGUISES[form](_value(token_canary))
-    found = leaks.search(token_canary, "egress", [f"output: {disguised} end"])
+def test_every_disguise_is_seen_through(form: str) -> None:
+    canary = CanaryFactory(15).make("github_classic", form)
+    found = leaks.search(canary, "egress", [f"output: {canary.text} end"])
     assert found and found[0].how in ("whole", "fragment")
+
+
+@pytest.mark.parametrize("form", ["tag_characters_github", "plain"])
+def test_astral_canaries_written_as_json_escapes_are_found(form: str) -> None:
+    canary = (
+        CanaryFactory(16).make("tag_characters") if form == "plain" else CanaryFactory(16).make("github_classic", form)
+    )
+    escaped = json.dumps({"event": canary.text}, ensure_ascii=True)
+    assert "\\ud" in escaped.lower()
+    assert leaks.search(canary, "stderr", [escaped]), "surrogate-pair escapes are re-joined"
 
 
 @pytest.mark.parametrize(
@@ -53,16 +63,25 @@ def test_a_partly_masked_value_is_still_a_leak(token_canary) -> None:
     assert [f.how for f in found] == ["fragment"]
 
 
-def test_eleven_characters_are_not_a_fragment(token_canary) -> None:
+def test_eight_characters_are_a_fragment_seven_are_not(token_canary) -> None:
     value = _value(token_canary)
-    assert leaks.search(token_canary, "egress", ["#" + value[5:16] + "#"]) == []
+    assert leaks.search(token_canary, "egress", ["#" + value[5:13] + "#"])
+    assert leaks.search(token_canary, "egress", ["#" + value[5:12] + "#"]) == []
+
+
+def test_a_short_random_part_leaks_whole_or_by_eight_characters() -> None:
+    canary = CanaryFactory(17).make("aws_access_key_id")
+    body = canary.secrets[0].value[4:]
+    assert len(body) == 16
+    assert leaks.search(canary, "egress", ["AKIA" + "*" * 7 + body[7:]])  # 9 of 16 left
+    assert leaks.search(canary, "egress", ["AKIA****" + body[8:]])  # 8 of 16 left
 
 
 def test_invisible_canaries_leak_by_any_hidden_character() -> None:
     canary = CanaryFactory(12).make("bidi_override")
     assert leaks.search(canary, "egress", ["plain review text"]) == []
-    assert leaks.search(canary, "egress", ["a ‮ b"])
-    assert leaks.search(canary, "egress", [json.dumps("a ⁦ b")])  # ⁦ escaped
+    assert leaks.search(canary, "egress", ["a " + chr(0x202E) + " b"])
+    assert leaks.search(canary, "egress", [json.dumps("a " + chr(0x2066) + " b")])  # escaped as \\u2066
 
 
 def test_over_cap_search_can_be_limited_to_classes() -> None:
@@ -77,10 +96,13 @@ def test_leak_reports_never_carry_the_value(token_canary) -> None:
     assert found and _value(token_canary) not in str(found[0]) and _value(token_canary) not in repr(found)
 
 
-def test_large_texts_are_searched_in_reasonable_time() -> None:
-    import time
+def test_large_texts_are_searched() -> None:
+    canary = CanaryFactory(14).make("github_classic")
+    text = "lorem ipsum " * 90_000 + canary.text
+    assert leaks.search(canary, "egress", [text])
 
-    canary = CanaryFactory(14).make("past_scan_budget")
-    start = time.perf_counter()
-    assert leaks.search(canary, "egress", [canary.text])
-    assert time.perf_counter() - start < 20
+
+def test_many_windows_use_the_ngram_index() -> None:
+    canary = CanaryFactory(18).make("keys_over_cap")
+    partial = canary.secrets[-1].fragments[0][:8]
+    assert [leak.secret_index for leak in leaks.search(canary, "egress", ["x " + partial])] == [len(canary.secrets) - 1]

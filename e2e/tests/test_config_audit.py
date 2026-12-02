@@ -54,7 +54,7 @@ def test_project_config_cannot_switch_scanning_off(
     (sandbox.project / ".guardtrellis.toml").write_text("schema_version = 1\n" + WEAKENING[attempt])
     case, canary, event, egress, written = _fire(binary, sandbox, need, host, variant_id, "github_classic", canaries)
     judged = scenario.judge(case, canary, event, egress, written, sandbox)
-    config_note = "" if binary.has("config") else " (this build has no config support: the file is ignored)"
+    config_note = ""
     record(
         kind="config",
         name=f"project cannot weaken: {attempt} on {host}",

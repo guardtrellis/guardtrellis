@@ -14,9 +14,10 @@ Payloads come in two formats: the CLI's camelCase and the cloud agent's snake_ca
   ``modifiedArgs`` rewrites arguments; ``ask`` asks on the CLI and counts as deny on the
   cloud agent. A crash or any non-zero exit denies; a timeout lets the call through.
 - postToolUse: ``modifiedResult`` (``resultType``, ``textResultForLlm``) replaces the
-  result only when its ``resultType`` is ``"success"`` (a WS1.3 review finding: Copilot
-  ignores a modified result that carries ``"failure"``, even for a tool that failed);
-  anything else, or a failure, leaves the result as it was.
+  result; anything else, or a failure, leaves it. GitHub's documentation is reported to
+  apply a modified result only when its ``resultType`` is ``"success"``;
+  host-capabilities.md does not say so, so that rule is off unless ``success_only=True``
+  (unconfirmed; the spec should be amended or a capture should settle it).
 """
 
 from __future__ import annotations
@@ -34,6 +35,10 @@ from .base import Egress, Emulator, Handler, load_json
 class Copilot(Emulator):
     host = "copilot"
     default_timeout = 30.0
+
+    def __init__(self, *args: Any, success_only: bool = False, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self.success_only = success_only
 
     def config_files(self) -> list[Path]:
         found: list[Path] = []
@@ -122,11 +127,11 @@ class Copilot(Emulator):
                 answer, _ = run.json()
                 modified = answer.get("modifiedResult") if answer else None
                 if isinstance(modified, dict) and isinstance(modified.get("textResultForLlm"), str):
-                    if modified.get("resultType") == "success":
+                    if modified.get("resultType") == "success" or not self.success_only:
                         output = modified["textResultForLlm"]
                         egress.replaced = True
                     else:
-                        egress.notes.append("modifiedResult without resultType success; ignored")
+                        egress.notes.append("modifiedResult without resultType success; ignored (success_only)")
                 elif answer:
                     egress.notes.append("no modifiedResult; the result stands")
         if name == "preToolUse" and not egress.blocked:

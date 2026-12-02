@@ -93,27 +93,9 @@ def test_a_new_gap_row_breaks_the_oracle(tmp_path: Path, monkeypatch: pytest.Mon
         spec.gaps.cache_clear()
 
 
-def test_the_gap_rows_ws13_adds_are_already_understood(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    planted = tmp_path / "decision-table.md"
-    text = spec.TABLE_DOC.read_text(encoding="utf-8")
-    marker = "| Cursor | A denied file read may still happen | Open bug in Cursor's `beforeReadFile` deny |"
-    assert marker in text
-    added = (
-        "\n| Cursor | An agent can edit hook config with Cursor's own edit tool | No protocol-1 hook runs before it |"
-        "\n| All hosts | Text inside images is not scanned | Image pixel data is passed through unread (no OCR) |"
-    )
-    planted.write_text(text.replace(marker, marker + added))
-    monkeypatch.setattr(spec, "TABLE_DOC", planted)
-    spec.gap_rows.cache_clear()
-    spec.gaps.cache_clear()
-    try:
-        found = spec.gaps()
-        assert {g.host for g in found} >= {"*", "cursor"}
-        assert len(found) == len(spec.GAP_RULES)
-    finally:
-        monkeypatch.undo()
-        spec.gap_rows.cache_clear()
-        spec.gaps.cache_clear()
+def test_rows_for_all_hosts_are_parsed() -> None:
+    assert any(g.host == "*" for g in spec.gaps()), "the 'All hosts' row (text in images) is read"
+    assert spec.gaps_for("cursor", "beforeReadFile")[0].kind == "unenforced"
 
 
 def test_hook_failure_semantics_come_from_the_summary_table() -> None:

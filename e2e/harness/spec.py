@@ -166,7 +166,11 @@ class Gap:
     text: str  # the "Gap" cell
     because: str
     events: tuple[str, ...]  # host event keys it concerns; empty when the event is unhooked
-    kind: str  # "unprotected" | "caveat" | "failure" | "unhooked"
+    # "unprotected": the host cannot protect the event; "unenforced": the host may not
+    # enforce a block it is given; "limit": protection holds only under a stated condition
+    # the emulator checks (an output shape, a path-only event); "failure": only when the
+    # hook fails; "unhooked": no event at all.
+    kind: str
 
 
 _HOST_NAMES = {
@@ -182,20 +186,20 @@ _HOST_NAMES = {
 # checks both, so a new or reworded gap breaks the suite instead of passing silently.
 GAP_RULES: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
     ("claude-code", "failed tool's error text", ("PostToolUseFailure",), "unprotected"),
-    ("claude-code", "judged after it is read", ("PreToolUse:Read",), "caveat"),
-    ("claude-code", "does not match a built-in tool's output shape", ("PostToolUse",), "caveat"),
+    ("claude-code", "judged after it is read", ("PreToolUse:Read",), "limit"),
+    ("claude-code", "does not match a built-in tool's output shape", ("PostToolUse",), "limit"),
     ("codex", "Hosted tools", (), "unhooked"),
     ("copilot", "Prompts are not checked", ("userPromptSubmitted",), "unprotected"),
     ("copilot", "failed tool's error text", (), "unhooked"),
     ("copilot", "hook timeout lets the tool call through", ("preToolUse",), "failure"),
     ("cursor", "Shell output is not redacted", ("afterShellExecution", "postToolUse"), "unprotected"),
     ("cursor", "failed tool's error text", (), "unhooked"),
-    ("cursor", "denied file read may still happen", ("beforeReadFile",), "caveat"),
+    ("cursor", "denied file read may still happen", ("beforeReadFile",), "unenforced"),
     ("cursor", "edit hook config with Cursor's own edit tool", (), "unhooked"),
     ("*", "Text inside images is not scanned", (), "unhooked"),
 )
-# Rules for gap rows WS1.3 adds to decision-table.md (feat/ws1.3-hooks-cli, 3 Dec).
-PENDING_GAP_RULES = frozenset({"edit hook config with Cursor's own edit tool", "Text inside images is not scanned"})
+# Rules whose rows may be absent from an older decision-table.md (none at present).
+PENDING_GAP_RULES: frozenset[str] = frozenset()
 
 
 def _markdown_rows(text: str, heading: str) -> list[list[str]]:
@@ -283,6 +287,64 @@ def hook_failure_blocks(host: str) -> str:
     if cell.startswith("proceeds"):
         return "proceeds"
     raise AssertionError(f"unrecognised hook-failure cell for {host}: {cell!r}")
+
+
+_SECTIONS = {
+    "claude-code": "## Claude Code",
+    "codex": "## Codex",
+    "copilot": "## GitHub Copilot",
+    "cursor": "## Cursor",
+}
+# Event keys of decision-table.json, as the per-host tables of host-capabilities.md name them.
+_ROW_NAMES = {
+    ("claude-code", "PreToolUse:Read"): "`PreToolUse` on `Read`",
+    ("claude-code", "PreToolUse"): "`PreToolUse` on `Bash`",
+    ("cursor", "postToolUse:mcp"): "`postToolUse`",
+}
+
+
+@cache
+def failure_cells() -> dict[tuple[str, str], str]:
+    """``{(host, event key): "If the hook fails" cell}`` from each host's table in
+    host-capabilities.md, with "As above" and "Same" resolved to the row above."""
+    lines = CAPABILITIES_DOC.read_text(encoding="utf-8").splitlines()
+    cells: dict[tuple[str, str], str] = {}
+    for host, heading in _SECTIONS.items():
+        start = next(i for i, line in enumerate(lines) if line.startswith(heading))
+        header: list[str] | None = None
+        previous = ""
+        rows: dict[str, str] = {}
+        for line in lines[start + 1 :]:
+            if line.startswith("## "):
+                break
+            if not line.startswith("|"):
+                if header:
+                    break
+                continue
+            row = [c.strip() for c in line.strip().strip("|").split("|")]
+            if header is None:
+                header = row
+                continue
+            if all(set(c) <= set("-: ") for c in row):
+                continue
+            cell = row[header.index("If the hook fails")]
+            if cell.lower().startswith(("as above", "same")):
+                cell = previous
+            rows[row[0]] = cell
+            previous = cell
+        for event in table()["host_events"][host]:
+            name = _ROW_NAMES.get((host, event), f"`{event.split(':')[0]}`")
+            found = [cell for label, cell in rows.items() if label.startswith(name)]
+            if found:
+                cells[(host, event)] = found[0]
+    return cells
+
+
+def failure_cell(host: str, event_key: str) -> str:
+    try:
+        return failure_cells()[(host, event_key)]
+    except KeyError:
+        raise AssertionError(f"host-capabilities.md has no failure cell for {host} {event_key}") from None
 
 
 # --- hook-cli.md numbers ---------------------------------------------------------------

@@ -300,6 +300,7 @@ class Sandbox:
 
 def make_sandbox(parent: Path, *, git: bool = True) -> Sandbox:
     """A fresh sandbox under ``parent`` (a pytest tmp_path)."""
+    parent.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="gt-e2e-", dir=parent)).resolve()
     sandbox = Sandbox(root)
     for directory in (sandbox.home, sandbox.project, sandbox.tmp):

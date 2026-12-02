@@ -12,7 +12,9 @@ disk in the sandbox. Drivers skip cleanly when their host is not installed.
   Codex driver needs ``GT_E2E_SYSTEM_SCOPE=1`` (a disposable machine) as well.
 
 Every run writes an evidence file to ``e2e/evidence/``: host, version, OS, date, binary and
-each scenario's result. Readiness counts a channel as ``verified`` only from such a file.
+each scenario's result with its positive control (the same path with a benign value, which
+must get through). Readiness counts a channel as ``verified`` only from such a file for the
+same binary version, whose control passed.
 """
 
 from __future__ import annotations
@@ -130,7 +132,9 @@ class CodexDriver:
         return HostRun(proc.returncode, proc.stdout, proc.stderr)
 
 
-def write_evidence(host: str, version: str | None, binary: str, results: list[dict[str, Any]]) -> Path:
+def write_evidence(
+    host: str, version: str | None, binary: str, results: list[dict[str, Any]], *, binary_version: str | None = None
+) -> Path:
     today = dt.date.today().isoformat()
     system = f"{platform.system().lower()}-{platform.machine().lower()}"
     EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
@@ -142,6 +146,7 @@ def write_evidence(host: str, version: str | None, binary: str, results: list[di
         "os_release": platform.release(),
         "date": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
         "binary": binary,
+        "binary_version": binary_version,
         "results": results,
     }
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")

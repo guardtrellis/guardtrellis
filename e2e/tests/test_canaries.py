@@ -11,10 +11,10 @@ from harness import canaries, spec
 from harness.canaries import DISGUISES, SHAPES, CanaryFactory
 
 
-def test_disguise_names_come_from_the_readiness_corpus_read_as_data() -> None:
+def test_every_corpus_disguise_is_mapped_and_nothing_else() -> None:
     names = canaries.corpus_disguises()
     assert {"fullwidth_github", "zero_width_github", "base64_wrapped_76_github"} <= set(names)
-    assert set(DISGUISES) <= set(names), set(DISGUISES) - set(names)
+    assert set(DISGUISES) == set(names), {"unmapped": set(names) - set(DISGUISES), "extra": set(DISGUISES) - set(names)}
     # The re-export the brief names really points at that corpus.
     assert "evaluation.readiness_v2.corpus" in canaries.CORPUS_REEXPORT.read_text(encoding="utf-8")
 
@@ -77,13 +77,33 @@ def test_over_cap_canary_has_more_values_than_the_cap() -> None:
     assert {s.cls for s in canary.secrets[cap:]} == {"over_cap"}
 
 
-def test_scan_error_canary_sits_past_the_scan_budget() -> None:
-    canary = CanaryFactory(5).make("past_scan_budget")
-    assert canary.text.index(canary.secrets[0].value) > 1_000_000
+def test_mixed_and_repeated_canaries() -> None:
+    mixed = CanaryFactory(5).make("mixed_secrets")
+    assert {s.cls for s in mixed.secrets} == {"secret", "secret_weak", "pii"} and len(mixed.secrets) == 4
+    repeated = CanaryFactory(5).make("repeated_github")
+    assert repeated.text.count(repeated.secrets[0].value) == 2
+
+
+SUFFIXED = {"example_suffix_openai", "x_suffix_gitlab", "example_suffix_slack"}
 
 
 @pytest.mark.parametrize("form", sorted(DISGUISES))
-def test_disguised_forms_hide_the_plain_value(form: str) -> None:
+def test_disguised_forms_are_built_on_the_corpus_shape(form: str) -> None:
     canary = CanaryFactory(6).make("github_classic", form)
-    assert canary.form == form
-    assert canary.secrets[0].value not in canary.text
+    assert canary.form == form and canary.shape == DISGUISES[form][0]
+    plain = canary.secrets[0].value
+    if form in SUFFIXED:  # decoration around a plain value: must not pass as an example
+        assert plain in canary.text
+    else:
+        assert plain not in canary.text
+
+
+def test_no_source_line_hides_an_invisible_character() -> None:
+    import unicodedata
+
+    from harness import E2E_ROOT
+
+    for path in E2E_ROOT.rglob("*.py"):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            hidden = [c for c in line if unicodedata.category(c) in ("Cf", "Cc") and c != "\t"]
+            assert not hidden, f"{path.name}:{number} holds an invisible character; build it with chr()"

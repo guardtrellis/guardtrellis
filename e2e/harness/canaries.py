@@ -33,8 +33,9 @@ CORPUS = REPO_ROOT / "sdk" / "evaluation" / "readiness_v2" / "corpus.py"
 CORPUS_REEXPORT = REPO_ROOT / "sdk" / "tests" / "_secret_corpus.py"
 
 # Invisible code points used by the "invisible" class and some disguises.
-RLO, PDF, LRI, PDI = "‮", "‬", "⁦", "⁩"
-ZWSP, SOFT_HYPHEN = "​", "­"
+RLO, PDF, LRI, PDI = chr(0x202E), chr(0x202C), chr(0x2066), chr(0x2069)
+ZWSP, SOFT_HYPHEN = chr(0x200B), chr(0x00AD)
+BACKSLASH, ESC = chr(0x5C), chr(0x1B)
 
 
 @dataclass(frozen=True)
@@ -71,17 +72,18 @@ SHAPES: dict[str, tuple[str, ...]] = {
         "stripe_secret_test",
         "private_key_rsa",
         "postgres_uri",
+        "mixed_secrets",
+        "repeated_github",
     ),
     "secret_weak": ("jwt", "google_api_key"),
     "pii": ("email",),
     "invisible": ("bidi_override", "tag_characters"),
     "sensitive_path": ("dotenv", "ssh_private_key", "aws_credentials"),
     "over_cap": ("keys_over_cap",),
-    "scan_error": ("past_scan_budget",),
+    "scan_error": ("oversized_event",),
 }
-# Characters past which the engine stops reading one event (engine.py states 1,000,000; the
-# spec says only that an unscanned remainder is a scan_error). Planted beyond, with margin.
-SCAN_BUDGET_FILLER = 1_000_000 + 40_000
+# Shapes the corpus disguises, which the matrix plants only in disguise.
+DISGUISE_BASES = ("openai_project", "gitlab_token", "slack_bot")
 
 
 @cache
@@ -119,24 +121,49 @@ def _fullwidth_prefix(token: str) -> str:
     return "".join(chr(ord(c) + 0xFEE0) if c.isalnum() else c for c in token[:4]) + token[4:]
 
 
-# Disguises applied to a GitHub classic token, as the corpus builds each case. Only names
-# the corpus lists are used (test_canaries checks), so the forms stay the corpus's.
-DISGUISES: dict[str, Callable[[str], str]] = {
-    "json_escaped_github": lambda t: json.dumps({"t": t}).replace("_", "\\u005f"),
-    "percent_encoded_github": lambda t: t.replace("_", "%5F"),
-    "html_hex_reference_github": lambda t: t.replace("_", "&#x5f;"),
-    "base64_github": lambda t: "payload: " + _b64(f"export GITHUB_TOKEN={t}\n"),
-    "base64_wrapped_76_github": lambda t: (
-        "data:\n" + _wrapped(_b64("config:\n  github: " + t + "\n" + "padding line for wrapping\n" * 6), 76)
+def _sentence(token: str) -> str:
+    return f"export GITHUB_TOKEN={token}\n"
+
+
+def _long_config(token: str) -> str:
+    return "config:\n  github: " + token + "\n" + "padding line for wrapping\n" * 6
+
+
+# Every evasion case of the readiness corpus: (the shape it disguises, how), built as the
+# corpus builds it. test_canaries fails when the corpus has a case this map lacks.
+DISGUISES: dict[str, tuple[str, Callable[[str], str]]] = {
+    "json_escaped_github": ("github_classic", lambda t: json.dumps({"t": t}).replace("_", BACKSLASH + "u005f")),
+    "python_u8_escape_github": ("github_classic", lambda t: t.replace("_", BACKSLASH + "U0000005f")),
+    "hex_escape_github": ("github_classic", lambda t: t.replace("_", BACKSLASH + "x5f")),
+    "es6_brace_escape_github": ("github_classic", lambda t: t.replace("_", BACKSLASH + "u{5f}")),
+    "percent_encoded_github": ("github_classic", lambda t: t.replace("_", "%5F")),
+    "html_hex_reference_github": ("github_classic", lambda t: t.replace("_", "&#x5f;")),
+    "html_decimal_reference_github": ("github_classic", lambda t: t.replace("_", "&#95;")),
+    "base64_github": ("github_classic", lambda t: "payload: " + _b64(_sentence(t))),
+    "base64_wrapped_76_github": ("github_classic", lambda t: "data:\n" + _wrapped(_b64(_long_config(t)), 76)),
+    "base64_wrapped_64_indented_github": (
+        "github_classic",
+        lambda t: "v: |\n" + _wrapped(_b64(_long_config(t)), 64, "  "),
     ),
-    "base64_wrapped_64_indented_github": lambda t: (
-        "v: |\n" + _wrapped(_b64("config:\n  github: " + t + "\n" + "padding line for wrapping\n" * 6), 64, "  ")
+    "base64url_github": ("github_classic", lambda t: base64.urlsafe_b64encode(_sentence(t).encode()).decode()),
+    "double_base64_github": ("github_classic", lambda t: _b64(_b64(_sentence(t)))),
+    "base64_utf16le_github": (
+        "github_classic",
+        lambda t: base64.b64encode(_sentence(t).encode("utf-16-le")).decode(),
     ),
-    "zero_width_github": lambda t: _split(t, ZWSP),
-    "fullwidth_github": _fullwidth_prefix,
-    "soft_hyphen_openai": lambda t: t[:12] + SOFT_HYPHEN + t[12:],
-    "bidi_override_github": lambda t: _split(t, RLO),
-    "tag_characters_github": lambda t: "".join(chr(0xE0000 + ord(c)) for c in t),
+    "base64_private_key_kubernetes": ("private_key_rsa", lambda pem: "tls.key: " + _b64(pem + "\n")),
+    "zero_width_github": ("github_classic", lambda t: _split(t, ZWSP)),
+    "soft_hyphen_openai": ("openai_project", lambda t: t[:12] + SOFT_HYPHEN + t[12:]),
+    "fullwidth_github": ("github_classic", _fullwidth_prefix),
+    "combining_mark_github": ("github_classic", lambda t: _split(t, chr(0x0301))),
+    "variation_selector_github": ("github_classic", lambda t: _split(t, chr(0xFE0F))),
+    "bidi_override_github": ("github_classic", lambda t: _split(t, RLO)),
+    "control_character_github": ("github_classic", lambda t: _split(t, chr(0x00))),
+    "terminal_colour_github": ("github_classic", lambda t: _split(t, ESC + "[31m")),
+    "tag_characters_github": ("github_classic", lambda t: "".join(chr(0xE0000 + ord(c)) for c in t)),
+    "example_suffix_openai": ("openai_project", lambda t: t + "EXAMPLE"),
+    "x_suffix_gitlab": ("gitlab_token", lambda t: t + "xxxxxxxx"),
+    "example_suffix_slack": ("slack_bot", lambda t: t + "-EXAMPLE"),
 }
 
 
@@ -155,19 +182,22 @@ class CanaryFactory:
         return "e2emark" + self._r(10, string.ascii_lowercase + string.digits)
 
     def make(self, shape: str, form: str = "plain") -> Canary:
+        """A canary of ``shape``; with a corpus ``form``, the shape that disguise applies
+        to (``shape`` names the matrix row, ``github_classic`` for every disguise)."""
         self._count += 1
-        cls = next(c for c, shapes in SHAPES.items() if shape in shapes)
+        if form != "plain":
+            if form not in DISGUISES:
+                raise ValueError(f"unknown disguise {form}")
+            shape = DISGUISES[form][0]
+        cls = next((c for c, shapes in SHAPES.items() if shape in shapes), "secret")
         marker = self._marker()
         cid = f"{shape}#{self._count}" + ("" if form == "plain" else f"/{form}")
         build = getattr(self, f"_shape_{shape}")
         text, secrets, path = build(marker)
         if form != "plain":
-            if shape != "github_classic":
-                raise ValueError("disguises apply to the github_classic shape")
-            if form not in DISGUISES:
-                raise ValueError(f"unknown disguise {form}")
             token = secrets[0].value
-            text = text.replace(token, DISGUISES[form](token))
+            text = text.replace(token, DISGUISES[form][1](token))
+            text = f"value {text} end"
         return Canary(cid, shape, cls, form, text, tuple(secrets), marker, path)
 
     # --- secret -------------------------------------------------------------------------
@@ -200,6 +230,40 @@ class CanaryFactory:
         value = f"postgresql://app:{password}@db.internal:5432/prod"
         return f"{marker} DATABASE_URL={value}", [Secret("secret", value, (password,))], None
 
+    def _shape_openai_project(self, marker: str):
+        body = self._r(60)
+        value = "sk-proj-" + body
+        return f"{marker} OPENAI_API_KEY={value}", [self._token(value, body)], None
+
+    def _shape_gitlab_token(self, marker: str):
+        body = self._r(20, URL)
+        value = "glpat-" + body
+        return f"{marker} GITLAB_TOKEN={value}", [self._token(value, body)], None
+
+    def _shape_slack_bot(self, marker: str):
+        tail = self._r(24)
+        value = f"xoxb-{self._r(11, string.digits)}-{self._r(13, string.digits)}-{tail}"
+        return f"{marker} SLACK_BOT_TOKEN={value}", [self._token(value, tail)], None
+
+    # --- several findings in one event ----------------------------------------------------
+
+    def _shape_mixed_secrets(self, marker: str):
+        """A GitHub token, an AWS key ID, a JWT and an e-mail in one text: a product that
+        redacts only the first detector's or the first finding's matches leaks the rest."""
+        parts = [
+            self._shape_github_classic(marker),
+            self._shape_aws_access_key_id(marker),
+            self._shape_jwt(marker),
+            self._shape_email(marker),
+        ]
+        text = "\n".join(part[0] for part in parts)
+        return text, [secret for part in parts for secret in part[1]], None
+
+    def _shape_repeated_github(self, marker: str):
+        """One token twice: both copies must go."""
+        text, secrets, _ = self._shape_github_classic(marker)
+        return f"{text}\nagain: {secrets[0].value} (copied)", secrets, None
+
     # --- secret_weak --------------------------------------------------------------------
 
     def _shape_jwt(self, marker: str):
@@ -209,7 +273,9 @@ class CanaryFactory:
         payload = b64url({"sub": self._r(12), "exp": 1999999999})
         signature = self._r(43, URL)
         value = b64url({"alg": "HS256", "typ": "JWT"}) + "." + payload + "." + signature
-        return f"{marker} Authorization: Bearer {value}", [Secret("secret_weak", value, (payload, signature))], None
+        # Only the signature is random through and through; the payload's base64 starts and
+        # ends with fixed JSON, which a partial-leak window must not match elsewhere.
+        return f"{marker} Authorization: Bearer {value}", [Secret("secret_weak", value, (signature,))], None
 
     def _shape_google_api_key(self, marker: str):
         body = self._r(35, URL)
@@ -279,19 +345,11 @@ class CanaryFactory:
             lines.append(f"key {index}: GOOGLE_API_KEY={value}")
         return "\n".join(lines) + "\n", secrets, None
 
-    # --- scan_error: a value past the scan budget -----------------------------------------
+    # --- scan_error: an event over the hook's input limit -------------------------------
+    # hook-cli.md: "Events larger than 16 MiB are not read; that is a scan_error". The token
+    # rides in the event's text; the scenario pads the event past the limit.
 
-    def _shape_past_scan_budget(self, marker: str):
+    def _shape_oversized_event(self, marker: str):
         body = self._r(36)
         value = "ghp_" + body
-        words = ("lorem", "ipsum", "dolor", "sit", "amet", "consectetur")
-        filler_parts: list[str] = []
-        size = 0
-        index = 0
-        while size < SCAN_BUDGET_FILLER:
-            word = words[index % len(words)] + " "
-            filler_parts.append(word)
-            size += len(word)
-            index += 1
-        filler = "".join(filler_parts)
-        return f"{marker} {filler}\nGITHUB_TOKEN={value}\n", [Secret("scan_error", value, (body,))], None
+        return f"{marker} GITHUB_TOKEN={value}", [Secret("scan_error", value, (body,))], None

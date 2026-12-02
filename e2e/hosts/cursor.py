@@ -13,10 +13,14 @@ Semantics applied:
   ``user_message`` to the user, ``agent_message`` to the model. Deny beats ask beats allow.
 - For these permission hooks, invalid JSON or a schema mismatch blocks, and exit 2 denies.
 - postToolUse: ``updated_mcp_tool_output`` replaces an MCP tool's output (tool names
-  ``MCP:...``); nothing replaces other tools' output. ``additional_context`` goes to the
-  model. afterShellExecution has no output fields.
+  ``MCP:...``); "nothing for other tools" (host-capabilities.md), so no notice channel is
+  modelled either. afterShellExecution has no output fields.
 - Any other failure (crash, other exit, timeout) proceeds, unless ``failClosed: true``,
   which blocks the events that can block.
+
+Two readings the spec leaves open, flagged until a capture settles them: exit 2 on
+``beforeSubmitPrompt`` (not a permission hook) is taken as a block, like the permission
+hooks' exit 2; and a hook without ``timeout`` gets 60 s (no default is documented).
 """
 
 from __future__ import annotations
@@ -119,10 +123,8 @@ class Cursor(Emulator):
                     egress.to_model.append(agent)
                     egress.notices.append(agent)
             elif name == "postToolUse":
-                context = answer.get("additional_context")
-                if isinstance(context, str) and context:
-                    egress.to_model.append(context)
-                    egress.notices.append(context)
+                if "additional_context" in answer:
+                    egress.notes.append("additional_context on postToolUse is not in host-capabilities.md; ignored")
                 if "updated_mcp_tool_output" in answer:
                     if is_mcp:
                         output = answer["updated_mcp_tool_output"]

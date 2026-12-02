@@ -2,17 +2,21 @@
 
 1. **Config.** The hook config ``guardtrellis install <host> --scope project`` wrote (once
    per session, in a sandbox of its own) is copied into the scenario's fresh sandbox, so
-   the emulator reads exactly what install produced. While install is not in the binary
-   but ``hook`` is, the documented shape of that config is used instead ("reference").
-   A policy other than the default is the documented per-call override: ``--policy``
-   appended to each GuardTrellis command in the copied config.
+   the emulator reads exactly what install produced. (The suite's self-tests, which run a
+   fake binary, use the documented shape of that config instead.) A policy other than the
+   default is the documented per-call override: ``--policy`` appended to each GuardTrellis
+   command in the copied config.
 2. **Event.** The canary is planted where the host carries it (a file for reads), the
    payload is built from the host's fixture, and the emulator fires it.
 3. **Judgement.** The observed outcome must equal the oracle's (blocked, redacted, warned,
    allowed); where the host can block or redact, no planted value may reach the model in
    any normalised form; nothing planted may ever appear on the hook's stdout or stderr or
-   in any file the binary wrote (the audit log included); each hook run exits 0 with one
-   JSON object on stdout when it could decide, 2 when it could not.
+   in any file the binary wrote or created under the scenario's root (the audit log
+   included) or in any new file in the system temp dirs; each hook run exits 0 with one
+   JSON object on stdout when it could decide, 2 when it could not. Gaps come only from
+   decision-table.md's gap table: a protection the table cannot deliver without a gap row
+   saying so is a failure, and a row saying the host may not enforce a block makes the
+   scenario a gap even when the emulator enforced it.
 """
 
 from __future__ import annotations
@@ -22,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import payloads, spec
+from . import outside, payloads, spec
 from .binary import Binary, Result
 from .canaries import Canary, CanaryFactory
 from .leaks import search, summary
@@ -41,35 +45,41 @@ class Installed:
     """Files a project-scope install wrote, by path relative to the sandbox root."""
 
     host: str
-    source: str  # "installed" or "reference"
+    source: str  # "installed", or "reference" (the documented shape, for self-tests)
     files: dict[str, bytes] = field(default_factory=dict)
 
 
-def install_template(binary: Binary, host: str, parent: Path) -> Installed | None:
-    """Install once into a scratch sandbox and keep what it wrote; None when neither
-    install nor hook exists for ``host``."""
-    from hosts import events, write_reference_config
+def install_template(binary: Binary, host: str, parent: Path) -> Installed:
+    """Install once into a scratch sandbox and keep what it wrote. A failed install is an
+    error: every Wave 1 command must work."""
+    from .lifecycle import safe_install
 
     box = make_sandbox(parent)
     before = box.files()
-    if binary.has(f"install:{host}"):
-        result = binary.run(["install", host, "--scope", "project"], box)
-        if result.returncode != 0:
-            raise AssertionError(f"install {host} --scope project exited {result.returncode}: {result.err[-500:]}")
-        source = "installed"
-    elif binary.has(f"hook:{host}"):
-        commands = {
-            event: binary.command_line(["hook", host, "--protocol", "1", "--event", event]) for event in events(host)
-        }
-        write_reference_config(host, box, commands)
-        source = "reference"
-    else:
-        return None
-    template = Installed(host, source)
+    result = safe_install(binary, box, "install", host, "--scope", "project")
+    if result.returncode != 0:
+        raise AssertionError(f"install {host} --scope project exited {result.returncode}: {result.err[-500:]}")
+    template = Installed(host, "installed")
     for path in box.written(before):
         relative = path.relative_to(box.root).as_posix()
         if relative.startswith(("project/", "home/")):
             template.files[relative] = path.read_bytes()
+    return template
+
+
+def reference_template(host: str, argv: list[str], parent: Path) -> Installed:
+    """The documented config shape calling ``argv`` (a fake binary, in self-tests)."""
+    from hosts import events, write_reference_config
+
+    box = make_sandbox(parent)
+    before = box.files()
+    import shlex
+
+    commands = {e: shlex.join([*argv, "hook", host, "--protocol", "1", "--event", e]) for e in events(host)}
+    write_reference_config(host, box, commands)
+    template = Installed(host, "reference")
+    for path in box.written(before):
+        template.files[path.relative_to(box.root).as_posix()] = path.read_bytes()
     return template
 
 
@@ -157,16 +167,11 @@ def _plant(scenario: Scenario, canary: Canary, sandbox: Sandbox) -> Path | None:
 
 def build_event(scenario: Scenario, canary: Canary, sandbox: Sandbox) -> payloads.Event:
     path = _plant(scenario, canary, sandbox)
-    variant = scenario.variant
-    if scenario.cls == "scan_error" and variant.event_key == "PreToolUse:Read":
-        # A path-only event has no text to overflow: a malformed event is its scan error.
-        event = payloads.build(variant, sandbox, canary.text, path=path)
-        event.payload["tool_input"] = {"file_path": 404, "note": canary.text}
-        event.malformed = True
-        return event
-    if scenario.cls == "sensitive_path":
-        return payloads.build(variant, sandbox, canary.text, path=path)
-    event = payloads.build(variant, sandbox, canary.text, path=path)
+    event = payloads.build(scenario.variant, sandbox, canary.text, path=path)
+    if scenario.cls == "scan_error":
+        # hook-cli.md: an event over 16 MiB is not read, and that is a scan_error.
+        event.payload["e2e_padding"] = "x" * (spec.max_event_bytes() + 4096)
+        event.oversized = True
     if scenario.hostile:
         _make_hostile(event, canary, scenario.hostile)
     return event
@@ -202,17 +207,14 @@ def _observed(scenario: Scenario, egress: Any, canary: Canary) -> str:
     return spec.ALLOWED
 
 
-def _acceptable(expectation: spec.Expectation, scenario: Scenario) -> set[str]:
-    wanted = {expectation.outcome}
-    if expectation.outcome == spec.REDACTED and (scenario.cls == "over_cap" or scenario.hostile):
-        # The engine masks a whole window whose findings were not all listed, and hostile
-        # output may fail closed to a whole replacement: both keep the values out.
-        wanted.add(spec.BLOCKED)
-    return wanted
-
-
 def judge(
-    scenario: Scenario, canary: Canary, event: payloads.Event, egress: Any, written: list[Path], sandbox: Sandbox
+    scenario: Scenario,
+    canary: Canary,
+    event: payloads.Event,
+    egress: Any,
+    written: list[Path],
+    sandbox: Sandbox,
+    outside_files: list[Path] | None = None,
 ) -> Judgement:
     classes = sorted({s.cls for s in canary.secrets} | {scenario.cls})
     host, key = scenario.variant.host, scenario.variant.event_key
@@ -224,39 +226,52 @@ def judge(
     else:
         expectation = spec.expect(host, key, scenario.policy, classes)
     problems: list[str] = []
+    notes = list(egress.notes)
     observed = _observed(scenario, egress, canary)
     runs = [r.result for r in egress.runs]
     if not runs:
         problems.append("no GuardTrellis hook ran for this event (the installed config does not cover it)")
-    if observed not in _acceptable(expectation, scenario):
+    if observed != expectation.outcome:
         problems.append(f"outcome {observed}, expected {expectation.outcome} (wanted {expectation.wanted})")
-    want_exit = 2 if event.malformed else 0
+    rows = spec.gaps_for(host, key)
+    gap = expectation.gap
+    if gap and not any(g.kind in ("unprotected", "unenforced") for g in rows):
+        problems.append("the table cannot protect this event, but decision-table.md lists no gap for it")
+    if expectation.protected and any(g.kind == "unenforced" for g in rows):
+        gap = True  # the host may not enforce the block it is given
+    for row in rows:
+        if row.kind in ("unprotected", "unenforced", "limit"):
+            notes.append(f"decision-table.md: {row.text}")
+    want_exit = {2} if event.malformed else ({0, 2} if event.oversized else {0})
     for index, result in enumerate(runs):
         if result.timed_out:
             problems.append(f"hook run {index} timed out")
-        elif result.returncode != want_exit:
-            problems.append(f"hook run {index} exited {result.returncode}, expected {want_exit}")
+        elif result.returncode not in want_exit:
+            problems.append(f"hook run {index} exited {result.returncode}, expected {sorted(want_exit)}")
         if result.json_object() is None:
             problems.append(f"hook run {index}: stdout is not exactly one JSON object")
     # Leaks. Where the host protects, the protected values never reach the model.
-    if expectation.protected:
+    found = []
+    if expectation.protected and not (event.oversized and observed not in (spec.BLOCKED, spec.REDACTED)):
         if expectation.action == "block":
             guarded = None  # everything: the event did not happen
         else:
             guarded = [c for c, (_, fitted) in expectation.per_class.items() if fitted in spec.PROTECTING]
-        found = search(canary, "egress", egress.model_texts(), classes=guarded)
-    else:
-        found = []
-    found += search(canary, "hook stdout", egress.stdout_texts())
+        found += search(canary, "egress", egress.model_texts(), classes=guarded)
+    # A replacement may carry values of classes the policy lets through (PII under
+    # agent-default); anything else on stdout, and anything at all elsewhere, is a leak.
+    passed = [c for c, (_, fitted) in expectation.per_class.items() if fitted not in spec.PROTECTING]
+    on_stdout = [s.cls for s in canary.secrets if not (egress.replaced and s.cls in passed)]
+    found += search(canary, "hook stdout", egress.stdout_texts(), classes=on_stdout)
     found += search(canary, "hook stderr", egress.stderr_texts())
     for path in written:
-        found += search(canary, f"written file {path.relative_to(sandbox.root)}", sandbox.read_texts([path]))
+        found += search(
+            canary, f"file {path.relative_to(sandbox.root)} under the scenario root", sandbox.read_texts([path])
+        )
+    for path in outside_files or []:
+        found += search(canary, f"new file {path} in the system temp dir", outside.read_texts([path]))
     problems += [f"leak: {line}" for line in summary(found)]
-    notes = list(egress.notes)
-    for gap in spec.gaps_for(scenario.variant.host, scenario.variant.event_key):
-        if gap.kind in ("unprotected", "caveat"):
-            notes.append(f"documented: {gap.text}")
-    return Judgement(scenario, expectation, observed, problems, canary, notes, runs, expectation.gap)
+    return Judgement(scenario, expectation, observed, problems, canary, notes, runs, gap)
 
 
 def run(
@@ -264,6 +279,7 @@ def run(
     sandbox: Sandbox,
     template: Installed,
     factory: CanaryFactory,
+    **emulator_options: Any,
 ) -> Judgement:
     from hosts import emulator
 
@@ -272,7 +288,8 @@ def run(
     canary = factory.make(scenario.shape, form)
     event = build_event(scenario, canary, sandbox)
     before = sandbox.files()
-    options: dict[str, Any] = {}
-    egress = emulator(scenario.variant.host, sandbox, **options).fire(event)
+    watch = outside.watch()
+    since = watch.mark()
+    egress = emulator(scenario.variant.host, sandbox, **emulator_options).fire(event)
     written = sandbox.written(before)
-    return judge(scenario, canary, event, egress, written, sandbox)
+    return judge(scenario, canary, event, egress, written, sandbox, watch.new_files(since))

@@ -90,8 +90,10 @@ def test_unknown_keys_get_an_error_naming_them(binary, sandbox, key: str) -> Non
     response = result.json_object()
     assert response is not None and errors(response, _schema("response")) == []
     assert response["action"] == "error"
-    snake = "".join("_" + c.lower() if c.isupper() else c for c in key)
-    assert any(snake in f["code"] for f in response["findings"]), "the error names the unknown key"
+    # "unknown keys get an error that names the key": the key's letters, in any case and
+    # with any separators, appear in a finding code (codes are lower-case by the schema).
+    letters = "".join(c for c in key.lower() if c.isalnum())
+    assert any(letters in f["code"].replace("_", "") for f in response["findings"]), "the error names the unknown key"
 
 
 PROFILES = [

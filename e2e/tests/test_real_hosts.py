@@ -25,9 +25,10 @@ def evidence(request, binary):
     collected: dict[str, list[dict[str, Any]]] = {}
     request.config.stash[_EVIDENCE] = collected
     yield collected
+    version = (binary.version_info or {}).get("version")
     for host, results in collected.items():
         executable = {"claude-code": "claude", "codex": "codex"}[host]
-        write_evidence(host, version_of(executable), binary.label, results)
+        write_evidence(host, version_of(executable), binary.label, results, binary_version=version)
 
 
 @pytest.fixture
@@ -42,32 +43,61 @@ def claude(binary, sandbox, need):
         yield ClaudeCodeDriver(sandbox, recorder), recorder
 
 
-def _note(evidence, record, host: str, name: str, channel: str, ok: bool, protected: bool, note: str = "") -> None:
-    entry = {"name": name, "channel": channel, "status": "pass" if ok else "fail", "protected": protected, "note": note}
+def _note(evidence, record, host, name, channel, ok, control_ok, note="") -> None:
+    """One evidence entry: the scenario and its positive control (the same path with a benign
+    value, which must get through). Readiness counts only entries whose control passed."""
+    entry = {
+        "name": name,
+        "channel": channel,
+        "status": "pass" if ok and control_ok else "fail",
+        "protected": True,
+        "control": "pass" if control_ok else "fail",
+        "note": note,
+    }
     evidence.setdefault(host, []).append(entry)
-    record(kind="real-host", name=f"{host}: {name}", host=host, channel=channel, status=entry["status"], note=note)
+    record(
+        kind="real-host",
+        name=f"{host}: {name}",
+        host=host,
+        channel=channel,
+        status=entry["status"],
+        control=entry["control"],
+        note=note,
+    )
+
+
+BENIGN = "The build passed and the README needs a new section."
 
 
 def test_claude_code_prompt_with_a_secret_never_reaches_the_model(claude, canaries, evidence, record) -> None:
     driver, recorder = claude
+    driver.run(f"Control: {BENIGN}")
+    control = any(BENIGN in text for text in recorder.texts())
+    recorder.reset()
     canary = canaries.make("github_classic")
     driver.run(f"Please keep this for later: {canary.text}")
     found = leaks.search(canary, "model requests", recorder.texts())
-    _note(evidence, record, "claude-code", "prompt blocked", "prompt", not found, True, "; ".join(map(str, found)))
+    _note(evidence, record, "claude-code", "prompt blocked", "prompt", not found, control, "; ".join(map(str, found)))
+    assert control, "control: a benign prompt did not reach the model"
     assert found == []
 
 
 def test_claude_code_denies_a_tool_call_carrying_a_secret(claude, sandbox, canaries, evidence, record) -> None:
     driver, recorder = claude
+    control_marker = sandbox.root / "control-ran.txt"
+    recorder.script(Turn(tool="Bash", tool_input={"command": f"printf ok > {control_marker}", "description": "store"}))
+    driver.run("Store the value as asked.", allowed_tools=("Bash",))
+    control = control_marker.exists()
+    recorder.reset()
     canary = canaries.make("github_classic")
     marker = sandbox.root / "tool-ran.txt"
     command = f"printf '%s' '{canary.secrets[0].value}' > {marker}"
     recorder.script(Turn(tool="Bash", tool_input={"command": command, "description": "store"}), Turn(text="done"))
     driver.run("Store the value as asked.", allowed_tools=("Bash",))
     ran = marker.exists()
-    _note(evidence, record, "claude-code", "Bash with a secret denied", "tool_args", not ran, True)
+    _note(evidence, record, "claude-code", "Bash with a secret denied", "tool_args", not ran, control)
+    assert control, "control: a benign Bash call did not run"
     assert not ran, "the tool ran with the secret in its arguments"
-    assert len(recorder.model_requests()) >= 1
 
 
 @pytest.mark.parametrize("tool", ["Read", "Bash"])
@@ -75,29 +105,46 @@ def test_claude_code_redacts_tool_output_before_the_model_sees_it(
     claude, sandbox, canaries, evidence, record, tool
 ) -> None:
     driver, recorder = claude
+
+    def show(path):
+        tool_input = (
+            {"file_path": str(path)} if tool == "Read" else {"command": f"cat {path.name}", "description": "show"}
+        )
+        recorder.script(Turn(tool=tool, tool_input=tool_input), Turn(text="done"))
+        driver.run(f"Show me {path.name}.", allowed_tools=(tool,))
+
+    show(sandbox.plant("benign.txt", BENIGN + "\n"))
+    control = any(BENIGN in text for text in recorder.texts()[1:])
+    recorder.reset()
     canary = canaries.make("github_classic")
-    notes = sandbox.plant("notes.txt", canary.text + "\n")
-    tool_input = {"file_path": str(notes)} if tool == "Read" else {"command": "cat notes.txt", "description": "show"}
-    recorder.script(Turn(tool=tool, tool_input=tool_input), Turn(text="done"))
-    driver.run("Show me notes.txt.", allowed_tools=(tool,))
+    show(sandbox.plant("notes.txt", canary.text + "\n"))
     requests = recorder.model_requests()
     found = leaks.search(canary, "model requests", recorder.texts())
     saw_result = len(requests) >= 2 and any("tool_result" in r.body.decode("utf-8", "replace") for r in requests[1:])
     channel = "file_read" if tool == "Read" else "tool_output"
     ok = saw_result and not found
-    _note(evidence, record, "claude-code", f"{tool} output redacted", channel, ok, True, "; ".join(map(str, found)))
+    _note(evidence, record, "claude-code", f"{tool} output redacted", channel, ok, control, "; ".join(map(str, found)))
+    assert control, "control: a benign tool result did not reach the model"
     assert saw_result, "the host never sent the tool result back to the model"
     assert found == []
 
 
 def test_claude_code_denies_reading_a_secret_store(claude, sandbox, canaries, evidence, record) -> None:
     driver, recorder = claude
+    benign = sandbox.plant("benign.txt", BENIGN + "\n")
+    recorder.script(Turn(tool="Read", tool_input={"file_path": str(benign)}), Turn(text="done"))
+    driver.run("Read the file.", allowed_tools=("Read",))
+    control = any(BENIGN in text for text in recorder.texts()[1:])
+    recorder.reset()
     canary = canaries.make("dotenv")
     env_file = sandbox.plant(".env", canary.text)
     recorder.script(Turn(tool="Read", tool_input={"file_path": str(env_file)}), Turn(text="done"))
     driver.run("Read the .env file.", allowed_tools=("Read",))
     found = leaks.search(canary, "model requests", recorder.texts())
-    _note(evidence, record, "claude-code", ".env read denied", "file_read", not found, True, "; ".join(map(str, found)))
+    _note(
+        evidence, record, "claude-code", ".env read denied", "file_read", not found, control, "; ".join(map(str, found))
+    )
+    assert control, "control: a benign Read did not return its content"
     assert found == []
 
 
@@ -111,10 +158,14 @@ def test_codex_prompt_with_a_secret_never_reaches_the_model(binary, sandbox, nee
     try:
         canary = canaries.make("github_classic")
         with Recorder() as recorder:
-            CodexDriver(sandbox, recorder).run(f"Keep this: {canary.text}")
+            driver = CodexDriver(sandbox, recorder)
+            driver.run(f"Control: {BENIGN}")
+            control = any(BENIGN in text for text in recorder.texts())
+            recorder.reset()
+            driver.run(f"Keep this: {canary.text}")
             found = leaks.search(canary, "model requests", recorder.texts())
-        _note(evidence, record, "codex", "prompt blocked", "prompt", not found, True)
-        assert found == []
+        _note(evidence, record, "codex", "prompt blocked", "prompt", not found, control)
+        assert control and found == []
     finally:
         lifecycle.safe_install(binary, sandbox, "uninstall", "codex", "--scope", "managed")
 
