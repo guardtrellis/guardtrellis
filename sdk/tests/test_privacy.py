@@ -54,9 +54,10 @@ ALLOWLIST: dict[tuple[str, str], tuple[int, str]] = {
         "5 s timeout, stdin closed); run only when a person runs doctor",
     ),
     ("hooks/_shell.py", "import subprocess"): (
-        1,
-        "self-protection asks git whether a protected host config is tracked (`git ls-files "
-        "--error-unmatch`, fixed argv, no shell, 5 s timeout, repo config overrides disabled)",
+        0,
+        "none left: self-protection reads whether a host config is tracked from .git/index "
+        "(hooks/_gitindex.py) and never runs git, whose repo config (core.fsmonitor, hooks) "
+        "would run a command the agent planted",
     ),
     ("config/_locations.py", "import ctypes"): (
         3,
