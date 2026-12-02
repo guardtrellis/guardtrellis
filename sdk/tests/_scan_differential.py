@@ -530,10 +530,30 @@ def random_corpus(seed: int, count: int, *, long_every: int = 50) -> list[str]:
     return texts
 
 
+def boundary_values() -> list[str]:
+    """The exact value of every secret and PII format in the readiness corpus: one valid
+    match of each, independent of the code under test."""
+    cases = readiness.secret_cases() + readiness.pii_cases()
+    return list(dict.fromkeys(case.secret for case in cases))
+
+
+def boundary_corpus() -> list[str]:
+    """Every edge character just before, and just after, every format's value (review nit
+    9: the random corpus rarely put a non-ASCII word character right before a token, so a
+    word boundary narrowed to ASCII passed the other corpora)."""
+    texts = []
+    for value in boundary_values():
+        for edge in _EDGES:
+            texts.append(edge + value)
+            texts.append(value + edge)
+    return texts
+
+
 CORPORA: dict[str, Callable[[], list[str]]] = {
     "readiness": readiness_corpus,
     "evaluations": evaluation_corpus,
     "random_seed_1": lambda: random_corpus(1, 300),
+    "boundaries": boundary_corpus,
 }
 
 

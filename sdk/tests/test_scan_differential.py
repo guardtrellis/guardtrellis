@@ -2,11 +2,12 @@
 
 Every result of every configuration in ``_scan_differential.CONFIGS`` (scanners and
 profiles, Guards, the engine for several policies, both normalised views and the encoded
-pass) on the readiness corpus, every string in the frozen evaluations and a seeded random
-corpus is hashed and compared with ``scan_differential_v1.json``, recorded from WS1.3's
-head 8743877. A detection change, intended or not, fails here; record an intended one with
-``python tests/_scan_differential.py --record`` on each Python version, and say why in the
-pull request.
+pass) on the readiness corpus, every string in the frozen evaluations, a seeded random
+corpus and every format's value beside every edge character is hashed and compared with
+``scan_differential_v1.json``, recorded with ``--reference`` from a407091's package (the
+integrated code before the speed-up). A detection change, intended or not, fails here;
+record an intended one with ``python tests/_scan_differential.py --record`` on each Python
+version, and say why in the pull request.
 """
 
 from __future__ import annotations
@@ -63,3 +64,25 @@ def test_the_differential_script_reports_identical_packages(tmp_path, capsys):
     finally:
         for name in [name for name in sys.modules if name.startswith(reference.__name__)]:
             del sys.modules[name]
+
+
+def test_the_boundary_corpus_puts_every_edge_on_both_sides_of_every_format():
+    from _scan_differential import _EDGES, boundary_corpus, boundary_values
+
+    values = boundary_values()
+    assert len(values) >= 40 and any(value.startswith("ghp_") for value in values)
+    assert len(boundary_corpus()) == len(values) * len(_EDGES) * 2
+    assert "boundaries" in CORPORA
+
+
+def test_a_boundary_narrowed_to_ascii_changes_the_boundary_digest(monkeypatch):
+    """Review nit 9: an ASCII-only word boundary before "gh" passed the other corpora."""
+    from _scan_differential import boundary_corpus
+
+    texts = boundary_corpus()
+    before = digest(guardtrellis, texts)
+    original = secrets.CORE["github_classic"]
+    narrowed = original.pattern.replace(r"(?<!\wgh)", r"(?<![A-Za-z0-9_]gh)")
+    assert narrowed != original.pattern
+    monkeypatch.setitem(secrets.CORE, "github_classic", re.compile(narrowed, original.flags))
+    assert digest(guardtrellis, texts) != before
