@@ -1,0 +1,113 @@
+"""Every workflow passes the pinned actionlint, which fires on planted mistakes
+(scripts/check_workflows.py)."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+import pytest
+from conftest import ROOT, skip_or_fail
+
+GOOD = """\
+name: good
+on: [pull_request]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "fine"
+"""
+
+
+@pytest.fixture(scope="module")
+def tools(workflows) -> Path:
+    directory = workflows.tools_dir()
+    try:
+        workflows.fetch(workflows._pinned(workflows.ACTIONLINT, "actionlint"), directory)
+        workflows.fetch(workflows._pinned(workflows.SHELLCHECK, "shellcheck"), directory)
+    except workflows.ToolError as error:
+        skip_or_fail(f"cannot get the pinned tools: {error}")
+    return directory
+
+
+def make_root(tmp_path: Path, files: dict[str, str]) -> Path:
+    root = tmp_path / "repo"
+    for name, content in files.items():
+        path = root / ".github" / "workflows" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    return root
+
+
+def run(workflows, root: Path, tools: Path, capsys) -> tuple[int, str]:
+    code = workflows.main(["--root", str(root), "--tools-dir", str(tools)])
+    captured = capsys.readouterr()
+    return code, captured.out + captured.err
+
+
+def test_the_repository_workflows_pass(workflows, tools, capsys):
+    code, out = run(workflows, ROOT, tools, capsys)
+    assert code == 0, out
+    assert "workflow(s) clean" in out
+
+
+def test_a_good_workflow_passes(workflows, tmp_path, tools, capsys):
+    code, out = run(workflows, make_root(tmp_path, {"good.yml": GOOD}), tools, capsys)
+    assert code == 0, out
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (
+            GOOD.replace("runs-on: ubuntu-latest", "runs-on: ubuntu-latest\n    timeout: 5"),
+            "unexpected key",
+        ),
+        (
+            GOOD.replace('echo "fine"', "echo ${{ github.event.pull_request.title }}"),
+            "potentially untrusted",
+        ),
+        (GOOD.replace('echo "fine"', "echo ${{ matrix.nope }}"), 'property "nope" is not defined'),
+        (GOOD.replace('echo "fine"', "cd $HOME/x && rm -rf $DIR"), "shellcheck"),
+        (GOOD.replace("on: [pull_request]", "on: [pull_requests]"), "unknown Webhook event"),
+    ],
+    ids=["unknown-key", "script-injection", "undefined-matrix", "shellcheck", "unknown-event"],
+)
+def test_a_planted_mistake_fails(workflows, tmp_path, tools, capsys, content, message):
+    root = make_root(tmp_path, {"good.yml": GOOD, "bad.yaml": content})
+    code, out = run(workflows, root, tools, capsys)
+    assert code == 1, out
+    assert "bad.yaml" in out and message in out, out
+
+
+def test_no_workflows_fails_closed(workflows, tmp_path, tools, capsys):
+    (tmp_path / "repo").mkdir()
+    code, out = run(workflows, tmp_path / "repo", tools, capsys)
+    assert code == 2 and "no workflow files" in out
+
+
+def test_a_tampered_archive_is_refused(workflows, tmp_path):
+    asset = workflows.Asset("https://example.invalid/tool.tar.gz", "0" * 64, "tool")
+    archive = tmp_path / "tool.tar.gz"
+    archive.write_bytes(b"not the pinned archive")
+    with pytest.raises(workflows.ToolError, match="pinned"):
+        workflows.fetch(asset, tmp_path)
+    assert not archive.exists(), "a bad download must not stay in the cache"
+
+
+def test_every_pin_is_a_sha256(workflows):
+    for table in (workflows.ACTIONLINT, workflows.SHELLCHECK):
+        for asset in table.values():
+            assert len(asset.sha256) == 64 and int(asset.sha256, 16) >= 0
+            assert asset.url.startswith("https://github.com/")
+    assert len({a.sha256 for a in workflows.ACTIONLINT.values()}) == len(workflows.ACTIONLINT)
+
+
+def test_the_cached_archives_match_their_pins(workflows, tools):
+    for table in (workflows.ACTIONLINT, workflows.SHELLCHECK):
+        asset = workflows._pinned(table, "tool")
+        archive = tools / asset.url.rsplit("/", 1)[1]
+        assert hashlib.sha256(archive.read_bytes()).hexdigest() == asset.sha256
