@@ -42,6 +42,10 @@ def _deny_cc(out: dict[str, Any]) -> bool:
     return out.get("hookSpecificOutput", {}).get("permissionDecision") == "deny"
 
 
+def _cursor_deny(out: dict[str, Any]) -> bool:
+    return out.get("permission") == "deny"
+
+
 def _replaced(key: str) -> Callable[[dict[str, Any]], bool]:
     return lambda out: key in out.get("hookSpecificOutput", out)
 
@@ -60,10 +64,51 @@ EVENTS: dict[str, dict[str, tuple[str, str, Callable[[dict[str, Any]], bool] | N
         "PostToolUse": ("PostToolUse", "tool_name", _replaced("updatedToolOutput")),
         "PostToolUseFailure": ("PostToolUseFailure", "error", None),
     },
+    "codex": {
+        "UserPromptSubmit": (
+            "UserPromptSubmit",
+            "prompt",
+            lambda out: out.get("decision") == "block",
+        ),
+        "PreToolUse": ("PreToolUse", "tool_input", _deny_cc),
+        "PostToolUse": ("PostToolUse", "tool_name", lambda out: out.get("decision") == "block"),
+    },
+    "copilot": {
+        # Config-file hooks' output on prompts is dropped: nothing can block them.
+        "userPromptSubmitted": ("userPromptSubmitted", "prompt", None),
+        "preToolUse": (
+            "preToolUse",
+            "toolName",
+            lambda out: out.get("permissionDecision") == "deny",
+        ),
+        "postToolUse": ("postToolUse", "toolResult", _replaced("modifiedResult")),
+    },
+    "cursor": {
+        "beforeSubmitPrompt": (
+            "beforeSubmitPrompt",
+            "prompt",
+            lambda out: out.get("continue") is False,
+        ),
+        "beforeReadFile": ("beforeReadFile", "content", _cursor_deny),
+        "beforeTabFileRead": ("beforeTabFileRead", "content", _cursor_deny),
+        "beforeShellExecution": ("beforeShellExecution", "command", _cursor_deny),
+        "beforeMCPExecution": ("beforeMCPExecution", "tool_input", _cursor_deny),
+        "postToolUse:mcp": (
+            "postToolUse__mcp",
+            "tool_output",
+            _replaced("updated_mcp_tool_output"),
+        ),
+        # Cursor cannot replace non-MCP or shell output: these answer {} and exit 2.
+        "postToolUse": ("postToolUse", "tool_output", None),
+        "afterShellExecution": ("afterShellExecution", "output", None),
+    },
 }
 # What a host answers when it cannot even tell which event it got.
 GENERIC: dict[str, Callable[[dict[str, Any]], bool]] = {
     "claude-code": lambda out: out.get("decision") == "block",
+    "codex": lambda out: out.get("decision") == "block",
+    "copilot": lambda out: out.get("permissionDecision") == "deny",
+    "cursor": lambda out: out.get("permission") == "deny" and out.get("continue") is False,
 }
 # Hosts whose camelCase payloads carry no event name: the hook config passes --event.
 FLAG_EVENT = {"copilot"}
@@ -138,7 +183,9 @@ def _check(host: str, event: str, case: str, proc: Any, known: bool) -> None:
 def test_malformed_events_fail_closed_with_exit_2(run_hook, host, event, case):
     data, flag = _broken(host, event, case)
     proc = run_hook(host, data, event=flag)
-    _check(host, event, case, proc, case in KNOWN_EVENT)
+    # A host that names the event on the command line keeps it however broken stdin is.
+    known = case in KNOWN_EVENT or (host in FLAG_EVENT and case != "unknown_event")
+    _check(host, event, case, proc, known)
 
 
 @pytest.mark.parametrize("host,event", rows())
@@ -146,7 +193,7 @@ def test_an_oversized_event_is_not_read_and_fails_closed(run_hook, host, event):
     payload, flag = _event(host, event)
     data = json.dumps({**payload, "pad": "x" * hook.MAX_EVENT_BYTES}).encode()
     proc = run_hook(host, data, event=flag)
-    _check(host, event, "oversized", proc, False)
+    _check(host, event, "oversized", proc, host in FLAG_EVENT)
     assert b"too_large" in proc.stderr
 
 

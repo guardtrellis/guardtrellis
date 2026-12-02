@@ -76,7 +76,8 @@ class Verdict:
     """What GuardTrellis does with one event: the fitted ``action`` and the policy's
     ``wanted`` one, finding codes with counts, the engine decision for the audit log (None
     for path and self-protection rules), and for tool output the value the model should
-    see instead (``replacement``, when ``replaced``)."""
+    see instead (``replacement``, when ``replaced``): the output with findings masked
+    (``redacted``), or a notice in its shape."""
 
     action: str
     wanted: str
@@ -86,6 +87,7 @@ class Verdict:
     classes: tuple[tuple[str, int], ...] = ()
     replacement: Any = field(default=None, repr=False)
     replaced: bool = False
+    redacted: bool = False
 
     @property
     def blocked(self) -> bool:
@@ -344,7 +346,7 @@ def check_output(
             found[code] = found.get(code, 0) + count
     if any(found.get(code, 0) < count for code, count in first.counts().items()):
         return blocked
-    return replace(verdict, replacement=out, replaced=True)
+    return replace(verdict, replacement=out, replaced=True, redacted=True)
 
 
 def _clean_keys(ctx: Context, keys: set[str]) -> set[str]:
