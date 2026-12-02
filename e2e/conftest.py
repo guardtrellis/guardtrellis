@@ -50,7 +50,9 @@ REPO_BEFORE = pytest.StashKey[str]()
 def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("guardtrellis e2e")
     group.addoption(
-        "--e2e-binary", default=None, help="binary path or command line (default: uv run --project sdk guardtrellis)"
+        "--e2e-binary",
+        default=None,
+        help="binary path or command line (default: uv run --frozen --project sdk guardtrellis)",
     )
     group.addoption("--e2e-tier", default="fast", choices=TIERS)
     group.addoption("--e2e-report", default=None, help="write the markdown matrix here (and .json beside it)")
@@ -81,7 +83,7 @@ def pytest_configure(config: pytest.Config) -> None:
 def pytest_report_header(config: pytest.Config) -> list[str]:
     return [
         f"e2e tier: {config.getoption('--e2e-tier')}, canary seed: {config.getoption('--e2e-seed')}",
-        f"e2e binary: {config.getoption('--e2e-binary') or 'uv run --project sdk guardtrellis'}",
+        f"e2e binary: {config.getoption('--e2e-binary') or 'uv run --frozen --project sdk guardtrellis'}",
     ]
 
 
