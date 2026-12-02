@@ -97,6 +97,7 @@ def record(
             line,
             max_bytes=_store.clamp_max_bytes(max_bytes),
             backups=_store.clamp_backups(backups),
+            dedicated=path is None,
         )
     except Exception as error:
         _store.warn_once(error)

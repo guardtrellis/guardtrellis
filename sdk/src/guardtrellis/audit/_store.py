@@ -6,10 +6,14 @@ write. On Windows, names are checked with lstat before they are opened.
 
 Appends: one ``os.write`` of one line (under MAX_LINE_BYTES) to a file opened with
 O_APPEND, under a shared lock, so many hook processes can append at once. Rotation: under
-the exclusive lock, by renaming, then the record is written to the fresh file. A process
-that cannot get the lock in time appends without rotating, so a record is never dropped
-for a lock. Windows has no shared lock, and its C runtime's O_APPEND is a seek then a
-write, so there every append takes the exclusive lock.
+the exclusive lock, by renaming, then the record is written to the fresh file. On POSIX a
+process that cannot get the lock in time appends without rotating, so a record is never
+dropped for a lock. Windows has no shared lock, and its C runtime's O_APPEND is a seek then
+a write, so there every append takes the exclusive lock, and a record that cannot get it
+in time is skipped rather than risk overwriting another.
+
+A directory GuardTrellis creates, or its own default one, is made private; any other
+directory is used as it is, or refused, but never re-permissioned.
 """
 
 from __future__ import annotations
@@ -34,8 +38,10 @@ DEFAULT_BACKUPS = 5
 MIN_MAX_BYTES = MAX_LINE_BYTES
 MAX_MAX_BYTES = 1024**3
 MAX_BACKUPS = 100
-# The longest a record waits for the rotation lock before it appends without it.
-LOCK_WAIT_S = 0.5
+# The longest a record waits for the log's lock (a hook's whole p95 budget is 150 ms, and a
+# record may wait twice). Past it, a POSIX append goes ahead without the lock, as O_APPEND
+# makes each write whole; Windows skips the record instead (see _APPEND_NEEDS_LOCK).
+LOCK_WAIT_S = 0.1
 # The most of one file a reader takes, from its end.
 MAX_READ_BYTES = 64 * 1024 * 1024
 
@@ -60,6 +66,9 @@ _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 # The one write of a line; a name of its own so tests can fail it.
 _os_write = os.write
+# Windows has no shared lock, and its C runtime's O_APPEND is a seek then a write, so two
+# unlocked appends can overwrite each other: there every append holds the lock, or is skipped.
+_APPEND_NEEDS_LOCK = sys.platform == "win32"
 
 
 class _Failure(OSError):
@@ -122,7 +131,7 @@ def _is_link(info: os.stat_result) -> bool:
 
 
 def _own(fd: int, info: os.stat_result, mode: int) -> None:
-    """Refuse what another user owns; take group and other access away from what we own."""
+    """Refuse a file another user owns; take group and other access away from it."""
     if not _POSIX_OWNER:
         return
     if info.st_uid != os.geteuid():
@@ -131,13 +140,41 @@ def _own(fd: int, info: os.stat_result, mode: int) -> None:
         os.fchmod(fd, mode)
 
 
+def _check_directory(fd: int, info: os.stat_result, *, tighten: bool) -> None:
+    """A directory GuardTrellis made, or its own default one, is made private (0700). Any
+    other is never re-permissioned: it must be ours, and others may not write to it unless
+    it has the sticky bit (as /tmp has), where they cannot rename or remove our files."""
+    if not _POSIX_OWNER:
+        return
+    if info.st_uid != os.geteuid():
+        raise _Failure("not_owner")
+    mode = stat.S_IMODE(info.st_mode)
+    if tighten:
+        if mode != 0o700:
+            os.fchmod(fd, 0o700)
+    elif mode & 0o022 and not mode & stat.S_ISVTX:
+        raise _Failure("loose_directory")
+
+
+def _make_directory(path: Path) -> bool:
+    """Create ``path`` (0700) and any missing parents; whether this call created it."""
+    os.makedirs(path.parent, exist_ok=True)
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        return False
+    return True
+
+
 class _Directory:
     """The log's directory, opened without following a symlink. With ``write`` it is created
-    (0700) when missing, must be ours, and is made private."""
+    when missing; see _check_directory for what is required of it. ``dedicated`` marks
+    GuardTrellis's own default directory, which is tightened like one it created."""
 
-    def __init__(self, path: Path, *, write: bool):
+    def __init__(self, path: Path, *, write: bool, dedicated: bool = False):
         self.path = path
         self.write = write
+        self.dedicated = dedicated
         self.fd: int | None = None
         if _DIR_FD:
             self.fd = self._open()
@@ -146,13 +183,14 @@ class _Directory:
 
     def _open(self) -> int:
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+        created = False
         try:
             try:
                 fd = os.open(self.path, flags)
             except FileNotFoundError:
                 if not self.write:
                     raise
-                os.makedirs(self.path, mode=0o700, exist_ok=True)
+                created = _make_directory(self.path)
                 fd = os.open(self.path, flags)
         except OSError as error:
             if error.errno in _LINK_ERRNOS:
@@ -163,7 +201,7 @@ class _Directory:
             if not stat.S_ISDIR(info.st_mode):
                 raise _Failure("not_directory")
             if self.write:
-                _own(fd, info, 0o700)
+                _check_directory(fd, info, tighten=created or self.dedicated)
         except BaseException:
             os.close(fd)
             raise
@@ -175,7 +213,7 @@ class _Directory:
         except FileNotFoundError:
             if not self.write:
                 raise
-            os.makedirs(self.path, mode=0o700, exist_ok=True)
+            _make_directory(self.path)
             info = os.lstat(self.path)
         if _is_link(info):
             raise _Failure("symlink")
@@ -286,14 +324,17 @@ def _acquire(fd: int, exclusive: bool) -> bool:
 
 
 @contextmanager
-def _locked(directory: _Directory, name: str, *, exclusive: bool) -> Iterator[bool]:
-    """Hold the log's lock: shared to append, exclusive to rotate. Yields whether it is
-    held; it is not when the lock file cannot be opened or LOCK_WAIT_S runs out."""
+def _locked(
+    directory: _Directory, name: str, *, exclusive: bool, create: bool = True
+) -> Iterator[bool]:
+    """Hold the log's lock: shared to append or read, exclusive to rotate. Yields whether
+    it is held; it is not when the lock file cannot be opened (or, for a reader, does not
+    exist) or LOCK_WAIT_S runs out."""
     try:
-        fd: int | None = _open_file(directory, name + LOCK_SUFFIX, write=True)
+        fd: int | None = _open_file(directory, name + LOCK_SUFFIX, write=create)
     except OSError:
         fd = None
-    held = fd is not None and _acquire(fd, exclusive or sys.platform == "win32")
+    held = fd is not None and _acquire(fd, exclusive or _APPEND_NEEDS_LOCK)
     try:
         yield held
     finally:
@@ -337,14 +378,19 @@ def _rotate(directory: _Directory, name: str, backups: int) -> None:
     _rename(directory, name, f"{name}.1")
 
 
-def append(path: Path, line: bytes, *, max_bytes: int, backups: int) -> None:
+def append(
+    path: Path, line: bytes, *, max_bytes: int, backups: int, dedicated: bool = False
+) -> None:
     """Append one line to the log at ``path``, rotating first when it would pass
-    ``max_bytes``. Raises OSError (or ValueError) when the line was not written."""
+    ``max_bytes``. ``dedicated``: the folder is GuardTrellis's own default one. Raises
+    OSError (or ValueError) when the line was not written."""
     if not path.is_absolute():
         raise _Failure("relative_path")
     name = path.name
-    with _Directory(path.parent, write=True) as directory:
-        with _locked(directory, name, exclusive=False):
+    with _Directory(path.parent, write=True, dedicated=dedicated) as directory:
+        with _locked(directory, name, exclusive=False) as held:
+            if not held and _APPEND_NEEDS_LOCK:
+                raise _Failure("lock_timeout")
             fd = _open_file(directory, name, write=True)
             try:
                 size = os.fstat(fd).st_size
@@ -356,6 +402,8 @@ def append(path: Path, line: bytes, *, max_bytes: int, backups: int) -> None:
                 os.close(fd)
         # The file needs rotating, or its end needs a look while no one else appends.
         with _locked(directory, name, exclusive=True) as held:
+            if not held and _APPEND_NEEDS_LOCK:
+                raise _Failure("lock_timeout")
             # Only the holder of the exclusive lock rotates; without it, append and let a
             # later record rotate. Either way this record is written.
             if held and (size := _size(directory, name)) and size + len(line) > max_bytes:
@@ -392,14 +440,15 @@ def _read_tail(fd: int) -> bytes:
 def read_files(path: Path) -> Generator[bytes, None, None]:
     """The contents of the log's files, newest first: the current file, then .1, .2 and
     so on. Nothing when the log does not exist. Raises OSError for a symlinked or
-    unreadable file."""
+    unreadable file. Reads under the shared lock, so no rotation moves a file between
+    reads and none is read twice (unless a stalled holder keeps the lock past LOCK_WAIT_S)."""
     if not path.is_absolute():
         raise _Failure("relative_path")
     try:
         directory = _Directory(path.parent, write=False)
     except FileNotFoundError:
         return
-    with directory:
+    with directory, _locked(directory, path.name, exclusive=False, create=False):
         names = [path.name, *(f"{path.name}.{index}" for index in range(1, MAX_BACKUPS + 1))]
         for name in names:
             try:

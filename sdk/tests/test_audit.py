@@ -14,6 +14,7 @@ import string
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -218,6 +219,29 @@ def test_codes_outside_the_catalogue_are_counted_but_never_written(log: Path) ->
     assert line["codes"] == {"pii_email": 1, "unknown_code": 2}
     raw = log.read_bytes()
     assert HEX_SECRET.encode() not in raw and TOKEN.encode() not in raw
+
+
+class _Liar(str):
+    """A code that claims to equal every catalogue code."""
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    def __hash__(self) -> int:
+        return hash("pii_email")
+
+
+def test_a_code_that_lies_about_equality_is_never_written(log: Path) -> None:
+    forged = Decision(
+        action=DecisionAction.BLOCK,
+        wanted=DecisionAction.BLOCK,
+        policy="agent-default",
+        kind="tool_args",
+        findings=(Finding(_Liar(HEX_SECRET)), Finding("pii_email")),
+    )
+    assert _record(log, forged)
+    assert HEX_SECRET.encode() not in log.read_bytes()
+    assert set(_lines(log)[0]["codes"]) <= {"pii_email", "unknown_code"}
 
 
 def test_a_forged_kind_is_unknown(log: Path) -> None:
@@ -442,14 +466,62 @@ def test_directory_0700_and_file_0600(log: Path) -> None:
 
 
 @pytest.mark.skipif(not POSIX, reason="POSIX permissions")
-def test_existing_broad_permissions_are_tightened(log: Path) -> None:
-    log.parent.mkdir(parents=True, mode=0o755)
+def test_the_dedicated_default_directory_is_tightened(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    log = audit.default_path()
+    log.parent.mkdir(parents=True)
     log.parent.chmod(0o755)
     log.write_bytes(b"")
     log.chmod(0o644)
-    assert _record(log)
+    assert audit.record(
+        _decision(), host="claude-code", event="PreToolUse", policy="agent-default", duration_ms=1
+    )
     assert stat.S_IMODE(log.parent.stat().st_mode) == 0o700
     assert stat.S_IMODE(log.stat().st_mode) == 0o600
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX permissions")
+@pytest.mark.parametrize("mode", [0o755, 0o750, 0o711, 0o700, 0o1777, 0o1770])
+def test_an_existing_directory_it_did_not_create_keeps_its_mode(log: Path, mode: int) -> None:
+    # Such as path= under /tmp or a home folder: never re-permissioned, sticky bit kept.
+    log.parent.mkdir(parents=True)
+    log.parent.chmod(mode)
+    try:
+        assert _record(log)
+        assert stat.S_IMODE(log.parent.stat().st_mode) == mode
+        assert stat.S_IMODE(log.stat().st_mode) == 0o600
+    finally:
+        log.parent.chmod(0o700)
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX permissions")
+@pytest.mark.parametrize("mode", [0o777, 0o775, 0o757, 0o720, 0o702])
+def test_an_existing_directory_others_can_write_is_refused(
+    log: Path, mode: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    log.parent.mkdir(parents=True)
+    log.parent.chmod(mode)
+    try:
+        assert not _record(log)
+        assert stat.S_IMODE(log.parent.stat().st_mode) == mode
+        assert list(log.parent.iterdir()) == []
+    finally:
+        log.parent.chmod(0o700)
+    assert "loose_directory" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX permissions")
+def test_a_directory_it_creates_is_0700_even_under_a_permissive_umask(tmp_path: Path) -> None:
+    log = tmp_path / "new" / "audit.jsonl"
+    old = os.umask(0o277)  # would leave the new folder unwritable
+    try:
+        assert _record(log)
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE(log.parent.stat().st_mode) == 0o700
 
 
 def test_a_symlinked_log_file_is_refused(log: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -505,11 +577,14 @@ def test_a_fifo_or_hard_link_is_refused(log: Path) -> None:
 
 
 @pytest.mark.skipif(not ROOT, reason="needs another user's directory")
-def test_a_directory_owned_by_someone_else_is_refused(log: Path) -> None:
-    log.parent.mkdir(parents=True, mode=0o700)
+@pytest.mark.parametrize("mode", [0o700, 0o1777])
+def test_a_directory_owned_by_someone_else_is_refused(log: Path, mode: int) -> None:
+    log.parent.mkdir(parents=True)
+    log.parent.chmod(mode)
     os.chown(log.parent, 65534, 65534)
     assert not _record(log)
     assert list(log.parent.iterdir()) == []
+    assert stat.S_IMODE(log.parent.stat().st_mode) == mode
 
 
 # --- Rotation ----------------------------------------------------------------------------
@@ -604,6 +679,37 @@ def test_without_the_lock_a_record_glued_to_a_torn_line_is_still_read(
 
 
 # --- Failures ----------------------------------------------------------------------------
+
+
+def test_where_appends_need_the_lock_a_timeout_skips_the_record(
+    log: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Windows: the C runtime's O_APPEND is a seek then a write, so an unlocked append
+    # could overwrite another process's line. Losing one record beats corrupting two.
+    assert _record(log)
+    before = log.read_bytes()
+    monkeypatch.setattr(_store, "_APPEND_NEEDS_LOCK", True)
+    monkeypatch.setattr(_store, "_acquire", lambda fd, exclusive: False)
+    assert not _record(log)
+    assert log.read_bytes() == before
+    assert "lock_timeout" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(not POSIX, reason="flock")
+def test_a_stalled_lock_holder_costs_at_most_two_lock_waits(log: Path) -> None:
+    import fcntl
+
+    assert _record(log)
+    assert _store.LOCK_WAIT_S <= 0.1  # a hook's whole p95 budget is 150 ms
+    holder = os.open(log.parent / "audit.jsonl.lock", os.O_RDWR)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        started = time.monotonic()
+        assert _record(log)  # POSIX O_APPEND is atomic: append without the lock
+        assert time.monotonic() - started < 2 * _store.LOCK_WAIT_S + 0.5
+    finally:
+        os.close(holder)
+    assert len(_lines(log)) == 2
 
 
 def test_a_full_disk_returns_false_and_warns_once(
@@ -759,6 +865,37 @@ def test_counts_by_action_over_every_file(log: Path) -> None:
         assert _record(log, decision, max_bytes=4096, backups=100)
     assert (log.parent / "audit.jsonl.1").exists()
     assert audit.counts_by_action(path=log) == {"block": 20, "allow": 40}
+
+
+def test_the_readers_never_count_a_file_twice_across_a_rotation(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for index in range(40):
+        assert _record(log, duration_ms=index, max_bytes=4096, backups=100)
+    assert (log.parent / "audit.jsonl.1").exists()
+    monkeypatch.setattr(_store, "LOCK_WAIT_S", 0.01)
+    real_read = _store._read_tail
+    extra = iter(range(1000, 2000))
+    state = {"done": False}
+
+    def read_then_rotate(fd: int) -> bytes:
+        data = real_read(fd)
+        if not state["done"]:
+            # Between the reader's files, another hook fills the log and tries to rotate.
+            state["done"] = True
+            for _ in range(20):
+                assert _record(log, duration_ms=next(extra), max_bytes=4096, backups=100)
+        return data
+
+    monkeypatch.setattr(_store, "_read_tail", read_then_rotate)
+    counted = sum(audit.counts_by_action(path=log).values())
+    state["done"] = False
+    durations = [record.duration_ms for record in audit.last_records(10_000, path=log)]
+    monkeypatch.undo()
+    on_disk = len(_read_all(log))
+    assert len(durations) == len(set(durations))  # no record read twice
+    assert {float(index) for index in range(40)} <= set(durations)
+    assert 40 <= counted <= on_disk
 
 
 def test_the_reader_skips_malformed_and_foreign_lines(log: Path) -> None:
