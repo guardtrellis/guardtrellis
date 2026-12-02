@@ -42,7 +42,10 @@ from .detectors.secrets import IDENTIFIER_VALUE as _IDENTIFIER
 from .detectors.secrets import PLACEHOLDER_PREFIX as _PLACEHOLDER_PREFIX
 from .detectors.secrets import PLACEHOLDER_SUFFIX as _PLACEHOLDER_SUFFIX
 from .detectors.secrets import PLACEHOLDER_VALUE as _PLACEHOLDER
+from .detectors.secrets import PLACEHOLDER_WORD as _PLACEHOLDER_WORD
+from .detectors.secrets import UNQUOTED_NAME as _UNQUOTED_NAME
 from .detectors.secrets import VALUE_TAIL as _VALUE_TAIL
+from .detectors.secrets import WORD_PHRASE as _WORD_PHRASE
 from .models import Finding
 
 # Private work budgets, independent of a caller's Guard configuration.
@@ -109,28 +112,32 @@ MIN_ASSIGNMENT_CHARS = 8  # the shortest value the assignment patterns capture
 def secret_like(value: str) -> bool:
     """A keyword-anchored value that reads as a literal secret, not code or prose.
 
-    Whole-value rules first: placeholders, code, identifiers and word phrases, low
-    entropy. Then a placeholder word at either end is set aside and the rest must still
-    read as a secret on its own: fakehashedsecret2 and password123 do not, while a real
-    value with EXAMPLE or a run of x attached does.
+    Length and entropy are judged on the value as written, so Summer2024! keeps its !.
+    Then, without string escapes or a trailing "." or ":", whole-value rules: a
+    placeholder, code, a code reference, or a word phrase with placeholder or credential
+    vocabulary in it (a phrase without, such as a passphrase, is reported). Last, a
+    placeholder word at either end is set aside and the rest must still read as a secret
+    on its own: fakehashedsecret2 and password123 do not, while a real value with
+    EXAMPLE or a run of x attached does.
     """
-    tail = _VALUE_TAIL.search(value)
-    if tail is not None:
-        value = value[: tail.start()]
     if len(value) < MIN_ASSIGNMENT_CHARS or len(set(value)) < 6:
-        return False
-    if _PLACEHOLDER.fullmatch(value) or _CODE.search(value) or _IDENTIFIER.fullmatch(value):
         return False
     if _entropy(value) < MIN_ASSIGNMENT_ENTROPY:
         return False
-    rest = value
+    tail = _VALUE_TAIL.search(value)
+    core = value if tail is None else value[: tail.start()]
+    if _PLACEHOLDER.fullmatch(core) or _CODE.search(core) or _IDENTIFIER.fullmatch(core):
+        return False
+    if _WORD_PHRASE.fullmatch(core) and _PLACEHOLDER_WORD.search(core):
+        return False
+    rest = core
     prefix = _PLACEHOLDER_PREFIX.match(rest)
     if prefix is not None:
         rest = rest[prefix.end() :]
     suffix = _PLACEHOLDER_SUFFIX.search(rest)
     if suffix is not None:
         rest = rest[: suffix.start()]
-    return rest == value or secret_like(rest.strip("-_."))
+    return rest == core or secret_like(rest.strip("-_."))
 
 
 def find_assignments(text: str) -> Iterator[Finding]:
@@ -140,8 +147,12 @@ def find_assignments(text: str) -> Iterator[Finding]:
             continue
         for match in pattern.finditer(text):
             value = match.group("value")
+            start = match.start("value")
+            if start == 0 or text[start - 1] not in "\"'":
+                if _UNQUOTED_NAME.fullmatch(value):
+                    continue
             if secret_like(value) and not documented_secret(value):
-                yield Finding(f"secret_{name}", match.start("value"), match.end("value"))
+                yield Finding(f"secret_{name}", start, match.end("value"))
 
 
 # ---------------------------------------------------------------------------

@@ -286,3 +286,55 @@ def test_a_real_value_inside_placeholder_words_is_still_found(template):
     assert check.action == Action.WARN, text
     redacted = _redact(text, credential_assignments=True)
     assert redacted is not None and value not in redacted
+
+
+# --- Review 3, nit 1: real shapes the placeholder rule must not skip ------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'DB_PASSWORD="Xk7#pQ2!"',
+        'password = "Summer2024!"',
+        'password = "Summer2024."',
+        "secret: Hunter2024?",
+        'passphrase_password = "correct-horse-battery-staple"',
+        'secret = "correct_horse_battery_staple"',
+        "password: correct-horse-battery-staple",
+        'api_key = "AbcDef-GhiJkl-MnoPqr"',
+        "Authorization: Bearer AbcDefGhiJ-KlmNopQrsT-UvwXyzAbc",
+    ],
+)
+def test_real_passwords_and_passphrases_are_reported(text):
+    check = SecretScanner(credential_assignments=True).scan(text, stage=Stage.INPUT)
+    assert check.action == Action.WARN, text
+    redacted = _redact(text, credential_assignments=True)
+    assert redacted is not None
+    value = text.split('"')[1] if '"' in text else text.split()[-1]
+    assert value not in redacted
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Word phrases with placeholder or credential vocabulary.
+        'api_key = "my-dev-key-here"',
+        'password = "sample-staging-password"',
+        'secret = "todo_rotate_this_secret"',
+        'token = "local-dev-token"',
+        "password = change-me-please",
+        # Code references.
+        "password = settings.database.password",
+        "password = config.db.passphrase",
+        "api_key = OPENAI_API_KEY",
+        "password = POSTGRES_PASSWORD_2",
+        "secret = clientSecretValue",
+        "password = get_password(user)",
+        # Unquoted snake_case is a variable name in code (seen on the pinned corpus).
+        "    api_key=async_provider,",
+        "mod.verify_password = cached_func",
+    ],
+)
+def test_word_phrases_with_placeholder_words_and_code_references_are_skipped(text):
+    check = SecretScanner(credential_assignments=True).scan(text, stage=Stage.INPUT)
+    assert check.action == Action.ALLOW, (text, [f.code for f in check.findings])
