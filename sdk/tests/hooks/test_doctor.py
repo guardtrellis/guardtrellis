@@ -34,7 +34,9 @@ def versions(**found: str) -> doctor.Runner:
     return runner
 
 
-def put(loc: Locations, host: str, scope: str, binary: list[str] = CURRENT) -> None:
+def put(
+    loc: Locations, host: str, scope: str, binary: list[str] = CURRENT, policy: str | None = None
+) -> None:
     ins.install(
         host,
         scope,
@@ -43,6 +45,7 @@ def put(loc: Locations, host: str, scope: str, binary: list[str] = CURRENT) -> N
         binary=binary,
         out=lambda _: None,
         check_other_routes=False,
+        policy=policy,
     )
 
 
@@ -170,12 +173,18 @@ def test_doctor_is_read_only_and_exits_1_on_a_warning(env, tmp_path):
     assert gt("doctor", "--host", "notepad").returncode == 2
 
 
-def test_review2_n1_doctor_accepts_a_policy_upgrade_kept(loc):
-    put(loc, "codex", "user")
+def test_doctor_accepts_the_policy_install_was_given_and_no_other(loc):
+    state = loc.home / "state"
+    put(loc, "codex", "user", policy="privacy")
+    found = checks(loc, ["codex"], state=state)
+    assert "codex entries" not in found or found["codex entries"].ok
     path = loc.home / ".codex" / "hooks.json"
-    path.write_text(path.read_text().replace("--protocol 1", "--protocol 1 --policy privacy"))
-    put(loc, "codex", "user")  # upgrade keeps the policy
-    found = checks(loc, ["codex"])
+    # Every entry changed alike is still an edit: install was given privacy.
+    path.write_text(path.read_text().replace("--policy privacy", "--policy audit"))
+    assert not checks(loc, ["codex"], state=state)["codex entries"].ok
+    put(loc, "codex", "user")  # reinstall without --policy: the default entries
+    assert "--policy" not in path.read_text()
+    found = checks(loc, ["codex"], state=state)
     assert "codex entries" not in found or found["codex entries"].ok
 
 
