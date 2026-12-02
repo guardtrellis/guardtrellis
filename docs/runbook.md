@@ -3,27 +3,43 @@
 How work moves through this repo while agents build and a person follows from a phone.
 The plan behind it: [GuardTrellis platform plan](https://claude.ai/artifact/JbV9Psg1u7JDv6vB66p34H).
 
+## Where the work lives
+
+The platform is built in guardtrellis/guardtrellis itself, so the SDK keeps its history (decided
+2 Dec 2026). The SDK moved into `sdk/` in one pure-rename commit on top of `main` at e45c759.
+
+**Local phase.** Until the owner says the work is ready, nothing is pushed: not branches, not
+pull requests, not comments. Builder and reviewer agents work on local `feat/*` branches.
+Reviews are written to files outside the repo and summarised in the pull requests when they
+open. The trunk is `feat/platform` (`main` at e45c759); workstream branches stack on it as they
+would as pull requests.
+
 ## Roles
 
 - **Owner (Omkar).** Approves wave gates, protected-path changes and anything irreversible.
-- **Maintainer (Sahil).** Reviews and signs off; owns publisher accounts and the go-public decision.
+- **Maintainer (Sahil).** Reviews and signs off; owns publisher accounts. Only Sahil can update
+  `main` (repository ruleset "Main updates by Sahil only").
+- **Code owners.** Sahil, GhagSagar23 and Omkar own every file (`.github/CODEOWNERS`); any one
+  of them can approve.
 - **Builder agents.** One per workstream. Open pull requests; never merge their own.
 - **Reviewer agents.** Review a pull request they did not write and post a verdict comment.
 - **Integrator.** The one agent that edits shared files: `sdk/pyproject.toml`, `sdk/uv.lock`,
   `sdk/src/guardtrellis/__init__.py`, `sdk/CHANGELOG.md`. Other agents ask for changes there
   in their pull request description.
 
-All agents push with one GitHub identity, so GitHub cannot tell an author from a reviewer.
-The hard guarantee is therefore human: protected paths (see `.github/CODEOWNERS`) need a
-code owner's approval on the head commit.
+Agents act on GitHub as the owner's account, so pull requests and comments they open show as
+Omkar's, and GitHub does not let an author approve their own pull request. The hard guarantee
+is therefore human: protected paths need a code owner's approval on the head commit, which in
+practice means Sahil or GhagSagar23, or the owner merging as an admin.
 
-- **Primary control:** branch protection on `main` with "Require review from Code Owners".
-  On a private repo this needs a paid GitHub plan (Team or above); on GitHub Free it becomes
-  available when the repo goes public in Wave 4.
+- **Primary control:** a ruleset on `feat/platform` with "Require review from Code Owners".
+  This repo is public, so rulesets cost nothing. Set it up before the first push.
 - **Second control:** the `protected paths` check (`.github/workflows/protected-paths.yml`).
-  It runs through `pull_request_target`, which always takes the workflow from `main`, and it
-  reads `main`'s script and CODEOWNERS. So a pull request, stacked or not, cannot edit what
-  judges it. A new review re-runs it.
+  It runs through `pull_request_target`, which always takes the workflow from the default
+  branch, `main`. `main` does not have it, so it cannot run on pull requests into
+  `feat/platform`; public repos also block `pull_request_target` by default from 2 December
+  2026. It stays as a script for local checks until it is replaced or allowed (see "Before the
+  first push").
 - **Until branch protection exists:** agents never merge a pull request that touches a
   protected path, whatever the check says; the owner merges those. This also covers a gap no
   check can close: required checks match by name, so a pull request could add its own job
@@ -44,12 +60,16 @@ code owner's approval on the head commit.
 
 ## Branches and merging
 
-- Branch names: `ws<wave>.<n>/<topic>`, for example `ws1.1/detection-pack`.
-- Merge commits are allowed only for imports; everything else is squash-merged.
-- Rebase on `main` before asking for review. Two branches never edit the same file except
-  through the integrator.
+- Branch names must match the repository's naming ruleset,
+  `^(feat|fix|docs|chore|ci|release|test|refactor|perf)/.+`. Workstreams use
+  `feat/ws<wave>.<n>-<topic>`, for example `feat/ws1.1-detection`.
+- This repo allows squash merges only. After a base branch is squash-merged, rebase the
+  branches stacked on it onto the trunk (`git rebase --onto feat/platform <old base tip>`).
+- Rebase on `feat/platform` before asking for review. Two branches never edit the same file
+  except through the integrator.
+- `main` changes only when Sahil merges the trunk into it.
 
-## When `main` goes red
+## When the trunk goes red
 
 Revert first, then fix. The revert needs no review; the fix goes through the normal path.
 
@@ -63,22 +83,18 @@ public, spending money) always waits for a person.
 
 ## CI and its cost
 
-The repo is private until Wave 4, so Actions minutes are billed (macOS minutes cost ten times
-Linux minutes, Windows twice).
+This repo is public, so standard GitHub-hosted runners cost nothing, macOS and Windows
+included. The schedule below still keeps pull requests fast.
 
 | When | What runs |
 | --- | --- |
 | Every pull request | Linux, Python 3.12: SDK suite, lint, types; platform script tests; protected-path check |
-| Push to `main` | Linux, Python 3.11 to 3.14 |
-| Nightly, only if `main` changed in the last 30 hours | Linux 3.11 to 3.14, macOS and Windows on 3.12 |
+| Push to the trunk | Linux, Python 3.11 to 3.14 |
+| Nightly, only if the trunk changed in the last 30 hours | Linux 3.11 to 3.14, macOS and Windows on 3.12 |
 | Run the `sdk` workflow by hand on a branch | The nightly matrix, on demand |
 
-A wave gate needs a green nightly run on the gate commit. Set a spending limit on the org
-before relying on this.
-
-Before the repo goes public (Wave 4): GitHub blocks `pull_request_target` in public repos by
-default from 2 December 2026. Allow it for `protected-paths.yml` in the org's Actions event
-policy first, or the `protected paths` check stops running.
+A wave gate needs a green nightly run on the gate commit. During the local phase, the
+integrator runs the same steps locally and records the result in the gate issue draft.
 
 ## Wave gates
 
@@ -93,11 +109,30 @@ A test that fails because of the environment, not the code, is listed by node id
 report, but do not fail the build. The file is a protected path; the list should shrink, never
 grow quietly.
 
-## The bootstrap pull request
+## Before the first push
 
-The first pull request adds the protected-paths workflow itself. GitHub runs
-`pull_request_target` workflows only from `main`, so the check runs on no pull request,
-stacked ones included, until this one is merged. Review and merge it by hand; make the checks
-required only after it is on `main`. Merging it retargets the stacked pull requests to `main`
-(when its branch is deleted), and the retarget runs the check on them. If the check does not
-appear on one, close and reopen that pull request.
+The owner decides when. Until then this list grows; the integrator works through it.
+
+1. **Workflows the SDK had at the root.** `release.yml` publishes to PyPI through trusted
+   publishing, which is tied to this repo, that file name and its `testpypi` and `pypi`
+   environments. Bring it back to `.github/workflows/` with the same name and environments,
+   adapted to `sdk/`. Bring `codeql.yml` back the same way. `sdk/.github/` stays as the
+   reference copy the SDK's tests read.
+2. **Public community files.** Restore the SDK's issue templates under `.github/`, and keep
+   `SECURITY.md`, `CONTRIBUTING.md` and `LICENSE` visible at the root, so GitHub still shows
+   the security policy and the licence.
+3. **Governance.** Add a ruleset on `feat/platform` requiring code owner review and the
+   required checks. Decide how protected changes are approved, given that agents' pull
+   requests show as the owner's. Replace the `protected paths` check, or allow
+   `pull_request_target` in the org's Actions event policy and put the workflow on `main`.
+4. **Branch shape.** Push `feat/platform` first, then the workstream branches. Open their pull
+   requests with the local review summaries, and link the plan.
+5. **Issues.** Recreate the Wave 1 issues here, or transfer them from the private platform repo
+   and fix every issue number they mention.
+
+## History of this repo's platform work
+
+The work started in a private repo, guardtrellis/guardtrellis-platform, with the SDK imported
+as one squashed commit. On 2 December 2026 every commit after that import was replayed here
+on top of the move commit, with identical trees, messages and authors, so the reviewed states
+carry over exactly.

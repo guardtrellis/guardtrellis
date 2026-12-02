@@ -209,6 +209,14 @@ def test_repo_codeowners_protects_the_gate_files():
     ]:
         assert pp.owning_rule(rules, path) is not None, path
     assert pp.owning_rule(rules, "sdk/src/guardtrellis/guard.py") is None
+    assert rules[0].pattern == pp.CATCH_ALL, "the catch-all must come first"
+
+
+def test_the_catch_all_owner_line_protects_nothing():
+    rules = pp.parse_codeowners("* @a @b\n/gates/ @a @b\n")
+    assert pp.owning_rule(rules, "sdk/src/guardtrellis/guard.py") is None
+    assert pp.owning_rule(rules, "gates/thresholds.toml").pattern == "/gates/"
+    assert pp.evaluate(rules, ["README.md"], [], "f" * 40) == []
 
 
 # --- version ----------------------------------------------------------------------------
