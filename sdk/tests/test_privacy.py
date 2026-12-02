@@ -58,6 +58,12 @@ ALLOWLIST: dict[tuple[str, str], tuple[int, str]] = {
         "self-protection asks git whether a protected host config is tracked (`git ls-files "
         "--error-unmatch`, fixed argv, no shell, 5 s timeout, repo config overrides disabled)",
     ),
+    ("delivery.py", "import subprocess"): (
+        1,
+        "doctor --verify-attestation runs gh or cosign to check the binary's Sigstore "
+        "attestation: absolute path from a cleaned PATH (never the cwd), no shell, a timeout; "
+        "only when a person asks for it",
+    ),
     ("config/_locations.py", "import ctypes"): (
         3,
         "Windows only: reads known-folder paths (shell32 SHGetKnownFolderPath) and a managed "

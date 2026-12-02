@@ -11,8 +11,9 @@ Two uses:
 
 - ``tests/test_scan_differential.py`` hashes the lines for fixed corpora and compares them
   with ``scan_differential_v1.json``, recorded with ``--reference`` from the integrated code
-  just before the speed-up (a407091; first recorded from WS1.3's 8743877). A detection change, intended or not, shows up there; regenerate the file with
-  ``--record`` only for an intended one.
+  just before the speed-up (a407091; first recorded from WS1.3's 8743877). A detection
+  change, intended or not, shows up there; regenerate the file with ``--record`` only for
+  an intended one.
 - ``python tests/_scan_differential.py --reference DIR`` compares the package under test
   with another copy of the package (``DIR`` holds its ``__init__.py``, for example from
   ``git archive 8743877 sdk/src/guardtrellis``), line by line, on the same corpora and a
