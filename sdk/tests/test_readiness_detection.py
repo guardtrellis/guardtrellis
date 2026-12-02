@@ -30,6 +30,7 @@ from guardtrellis import Action, Guard, InvisibleScanner, PIIScanner, SecretScan
 from guardtrellis._pii_checksums import _D, _P, card_ok, iban_ok, luhn_ok
 from guardtrellis._secret_formats import WEAK_CODES, normalized_view
 from guardtrellis.detectors import allowlist
+from guardtrellis.scanners import shared_views
 
 SECRET_PROFILES = {
     "default": {},
@@ -350,9 +351,97 @@ def test_secret_and_pii_scanners_share_one_view_per_scan(monkeypatch):
 
     monkeypatch.setattr(_secret_formats, "normalized_view", counting)
     text = "to: mira" + chr(0x5C) + "u0040corp.io and " + chr(0xA0) + "more " + "x" * 50
-    result = Guard(input_scanners=[SecretScanner(), PIIScanner()]).scan(text)
-    assert result.action == Action.REDACT
+    guard = Guard(input_scanners=[SecretScanner(), PIIScanner()])
+    # Inside a shared_views() block the two scanners build one view between them...
+    with shared_views():
+        assert guard.scan(text).action == Action.REDACT
+        assert built == [len(text)]
+        assert _secret_formats._SHARED.get()
+    # ...and the block keeps nothing once it ends.
+    assert _secret_formats._SHARED.get() is None
+    # Outside a block each scan builds its own and keeps none (see the next test).
+    built.clear()
+    assert guard.scan(text).action == Action.REDACT
+    assert built == [len(text), len(text)]
+
+
+def test_a_shared_views_block_reaches_a_guards_worker_threads(monkeypatch):
+    import asyncio
+
+    from guardtrellis import _secret_formats
+
+    built = []
+    original = _secret_formats.normalized_view
+
+    def counting(text):
+        built.append(len(text))
+        return original(text)
+
+    monkeypatch.setattr(_secret_formats, "normalized_view", counting)
+    text = "to: mira" + chr(0x5C) + "u0040corp.io and " + chr(0xA0) + "more"
+    guard = Guard(input_scanners=[SecretScanner(), PIIScanner()])
+
+    async def scan():
+        with shared_views():
+            return await guard.ascan(text)
+
+    assert asyncio.run(scan()).action == Action.REDACT
     assert built == [len(text)]
+
+
+def _scan_everywhere(guard, text):
+    assert guard.scan(text).action == Action.REDACT
+    assert guard.scan(text, stage=Stage.OUTPUT).action == Action.REDACT
+    SecretScanner(credential_assignments=True).scan(text, stage=Stage.INPUT)
+    PIIScanner().scan(text, stage=Stage.INPUT)
+
+
+def test_no_reference_to_the_scanned_text_outlives_the_scan():
+    # Re-review of #15: a cached view kept the last scanned text, secrets included, alive.
+    import gc
+    import sys
+
+    from guardtrellis._secret_formats import View
+
+    marker = "kept" + "".join(map(str, range(12)))
+    text = "to: mira" + chr(0x5C) + "u0040corp.io and " + chr(0xA0) + "token " + marker
+    guard = Guard(
+        input_scanners=[SecretScanner(), PIIScanner(), InvisibleScanner()],
+        output_scanners=[SecretScanner(), PIIScanner()],
+    )
+    before = sys.getrefcount(text)
+    _scan_everywhere(guard, text)
+    gc.collect()
+    assert sys.getrefcount(text) == before
+    holders = [ref for ref in gc.get_referrers(text) if ref is not sys._getframe()]
+    assert holders == []
+    assert not [obj for obj in gc.get_objects() if isinstance(obj, View) and marker in obj.text]
+
+
+def test_the_view_map_tiles_the_view_and_the_original_in_order():
+    # The view is built in one lean pass (each scanner now builds its own); its map must
+    # still cover every view offset, in order, with one-to-one segments of equal length.
+    bs = chr(0x5C)
+    atoms = [*"ab=:@. ", bs + bs, bs + "u0041", bs + "u200b", bs + "U00110000", "%41", "&#65;"]
+    atoms += ["\x1b[31m", "\x00", chr(0xA0), chr(0x2026), chr(0xFF21), chr(0xFB01), chr(0x200B)]
+    atoms += [chr(0x301), chr(0xE0041), chr(0xE9), chr(0x4E2D), bs, "%", "&#"]
+    rng = random.Random(11)
+    for _ in range(2_000):
+        text = "".join(rng.choice(atoms) for _ in range(rng.randrange(1, 30)))
+        view = normalized_view(text)
+        starts = list(view.view_starts)
+        if not view.text:
+            continue
+        assert starts[0] == 0 and starts == sorted(set(starts))
+        ends = [*starts[1:], len(view.text)]
+        previous_end = 0
+        for index, (first, last) in enumerate(zip(starts, ends, strict=True)):
+            original = (view.original_starts[index], view.original_ends[index])
+            assert previous_end <= original[0] < original[1] <= len(text)
+            if view.identity[index]:
+                assert last - first == original[1] - original[0]
+            previous_end = original[1]
+            assert view.span(first, last) == original
 
 
 def test_the_view_of_a_large_folding_input_stays_small():

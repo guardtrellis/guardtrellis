@@ -95,9 +95,16 @@ Connection-string and Stripe detection still refuse input over 100,000 character
 
 One scan of 100,000 characters through every secret family, every PII format and the
 invisible scanner, on text that exercises the normalised view (escapes, percent and HTML
-references, characters NFKC changes), takes about 60 ms on Python 3.12 and 47 ms on
+references, characters NFKC changes), takes about 106 ms on Python 3.12 and 65 ms on
 Python 3.13 on a developer machine (`evaluation/readiness_v2/run.py` records it as
 `scan_ms_per_100k`). The 60 ms budget in `gates/thresholds.toml` is WS1.4b's gate; the SDK
-suite keeps a regression guard at twice that. The secret and PII scanners share one
-normalised view per scanned text, and 1 MB of input that folds character by character
-(tag characters) peaks at about 16 MB. Adversarial input stays linear.
+suite keeps a regression guard at twice that. Earlier figures (60 and 47 ms on a faster
+machine) left out building the view: a per-thread cache reused it for repeated scans of
+one string, and kept that string alive after the scan.
+
+Each scanner now builds its own normalised view and keeps nothing once its scan returns.
+Inside a `with shared_views():` block (`guardtrellis.scanners`) the secret and PII
+scanners of one Guard run share a view, and the block drops it when it ends; that saves
+about 5 ms per 100,000 characters on Python 3.13 and 10 ms on 3.12, and is for an engine
+to wrap its run in. 1 MB of input that folds character by character (tag characters)
+peaks at about 16 MB. Adversarial input stays linear.

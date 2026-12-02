@@ -11,12 +11,13 @@ import binascii
 import codecs
 import math
 import re
-import threading
 import unicodedata
 from array import array
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -233,56 +234,6 @@ class View:
         return mapped_start, mapped_end
 
 
-class _Builder:
-    # Compact arrays rather than lists of ints: a view of 1 MB of single-character folds
-    # (tag characters) is one segment, and of 1 MB of interleaved removals is 8 bytes a field.
-    def __init__(self) -> None:
-        self.pieces: list[str] = []
-        self.size = 0
-        self.view_starts = array("q")
-        self.original_starts = array("q")
-        self.original_ends = array("q")
-        self.identity = bytearray()
-
-    def add(self, piece: str, start: int, end: int, identity: bool) -> None:
-        if not piece:
-            return
-        self.pieces.append(piece)
-        if identity and self.identity and self.identity[-1] and self.original_ends[-1] == start:
-            self.original_ends[-1] = end  # extends the previous one-to-one segment
-        else:
-            self.view_starts.append(self.size)
-            self.original_starts.append(start)
-            self.original_ends.append(end)
-            self.identity.append(identity)
-        self.size += len(piece)
-
-    def unit(self, char: str | None, text: str, start: int, end: int) -> None:
-        if char is None:  # not a valid code point: keep the escape as written
-            self.add(text[start:end], start, end, True)
-        else:
-            folded = _fold(char)
-            self.add(folded, start, end, len(folded) == end - start)
-
-    def wide(self, text: str, start: int, end: int) -> None:
-        run = text[start:end]
-        if all(_fold(char) == char for char in set(run)):
-            self.add(run, start, end, True)
-            return
-        for index in range(start, end):
-            folded = _fold(text[index])
-            self.add(folded, index, index + 1, len(folded) == 1)
-
-    def view(self) -> View:
-        return View(
-            "".join(self.pieces),
-            self.view_starts,
-            self.original_starts,
-            self.original_ends,
-            self.identity,
-        )
-
-
 def needs_view(text: str) -> bool:
     return _TRIGGER.search(text) is not None
 
@@ -294,41 +245,133 @@ def normalized_view(text: str) -> View:
     changing = frozenset(c for c in chars if c > "\x7f" and _fold(c) != c)
     if not changing and chars.isdisjoint(_ASCII_TRIGGERS):
         return View(text, (0,), (0,), (len(text),), (1,))
-    builder = _Builder()
-    cursor = 0
+    # One pass over the special spans. Text between them, and any unit that maps one to
+    # one, extends the open identity segment; a unit that changes length closes it and
+    # gets a segment of its own; a removal just closes it. Compact arrays rather than
+    # lists of ints: 1 MB of interleaved removals costs 8 bytes a field.
+    pieces: list[str] = []
+    view_starts = array("q")
+    original_starts = array("q")
+    original_ends = array("q")
+    identity = bytearray()
+    folds = {char: _fold(char) for char in changing}
+    size = 0  # view characters so far
+    open_start = 0  # original offset where the open identity segment starts
+    open_view = 0  # and its view offset
+    cursor = 0  # original text before this is in pieces
     for match in _special_for(changing).finditer(text):
-        start, end = match.span()
-        builder.add(text[cursor:start], cursor, start, True)
-        cursor = end
         kind = match.lastgroup
-        assert kind is not None
-        if kind == "backslash":
-            builder.add(match.group(), start, end, True)
-        elif kind == "wide":
-            builder.wide(text, start, end)
-        elif kind not in ("csi", "control"):
-            base = 10 if kind == "decref" else 16
-            builder.unit(_codepoint(match.group(kind), base), text, start, end)
-    builder.add(text[cursor:], cursor, len(text), True)
-    return builder.view()
+        assert kind is not None  # every alternative is a named group
+        if kind == "backslash":  # an escaped backslash stays as written
+            continue
+        start, end = match.span()
+        if start > cursor:
+            pieces.append(text[cursor:start])
+            size += start - cursor
+        cursor = end
+        if kind == "wide":
+            if end - start == 1:
+                char = text[start]
+                folded = folds.get(char)
+                if folded is None:
+                    folded = folds[char] = _fold(char)
+                units: Iterable[tuple[int, str]] = ((start, folded),)
+            else:
+                units = (
+                    (index, folds[char] if char in folds else _fold(char))
+                    for index, char in enumerate(text[start:end], start)
+                )
+            for index, folded in units:
+                if len(folded) == 1:
+                    pieces.append(folded)
+                    size += 1
+                    continue
+                if index > open_start:
+                    view_starts.append(open_view)
+                    original_starts.append(open_start)
+                    original_ends.append(index)
+                    identity.append(1)
+                if folded:
+                    view_starts.append(size)
+                    original_starts.append(index)
+                    original_ends.append(index + 1)
+                    identity.append(0)
+                    pieces.append(folded)
+                    size += len(folded)
+                open_start = index + 1
+                open_view = size
+            continue
+        if kind in ("csi", "control"):
+            folded = ""
+        else:
+            value = int(match.group(kind), 10 if kind == "decref" else 16)
+            if value > 0x10FFFF:  # not a code point: keep the escape as written
+                pieces.append(text[start:end])
+                size += end - start
+                continue
+            folded = _fold(chr(value))
+            if len(folded) == end - start:
+                pieces.append(folded)
+                size += end - start
+                continue
+        if start > open_start:
+            view_starts.append(open_view)
+            original_starts.append(open_start)
+            original_ends.append(start)
+            identity.append(1)
+        if folded:
+            view_starts.append(size)
+            original_starts.append(start)
+            original_ends.append(end)
+            identity.append(0)
+            pieces.append(folded)
+            size += len(folded)
+        open_start = end
+        open_view = size
+    if len(text) > cursor:
+        pieces.append(text[cursor:])
+    if len(text) > open_start:
+        view_starts.append(open_view)
+        original_starts.append(open_start)
+        original_ends.append(len(text))
+        identity.append(1)
+    return View("".join(pieces), view_starts, original_starts, original_ends, identity)
 
 
-_shared = threading.local()
+_SHARED: ContextVar[list[tuple[str, View]] | None] = ContextVar(
+    "guardtrellis_shared_views", default=None
+)
+
+
+@contextmanager
+def shared_views() -> Iterator[None]:
+    """Let the scans inside the block share one normalised view per text.
+
+    A Guard hands every scanner the same string until one of them changes it, so inside
+    this block the secret and PII scanners build one view between them instead of two.
+    The slot holds the most recent text and its view, and is emptied when the block ends,
+    so nothing scanned outlives it. Outside a block each scan builds its own view and
+    keeps nothing. Copied contexts (a Guard's worker threads) share the block's slot.
+    """
+    slot: list[tuple[str, View]] = []
+    token = _SHARED.set(slot)
+    try:
+        yield
+    finally:
+        slot.clear()
+        _SHARED.reset(token)
 
 
 def shared_view(text: str) -> View:
-    """normalized_view(text), built once for a given text object, per thread.
-
-    A Guard hands every scanner the same string until one of them changes it, so the
-    secret and PII scanners share one view instead of building two. One slot per thread
-    keeps the most recent text and its view until the next text arrives.
-    """
-    entry = getattr(_shared, "entry", None)
+    """normalized_view(text), shared within a shared_views() block."""
+    slot = _SHARED.get()
+    if slot is None:
+        return normalized_view(text)
+    entry = next(iter(slot), None)  # a timed-out scan may still run as the block ends
     if entry is not None and entry[0] is text:
-        view: View = entry[1]
-        return view
+        return entry[1]
     view = normalized_view(text)
-    _shared.entry = (text, view)
+    slot[:] = [(text, view)]
     return view
 
 
