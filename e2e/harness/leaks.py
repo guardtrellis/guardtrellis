@@ -136,6 +136,18 @@ class Leak:
         return f"{self.canary}[{self.secret_index}] ({self.cls}) found {self.how} in {self.where}"
 
 
+def summary(found: list[Leak]) -> list[str]:
+    """Leaks grouped by place, class and kind, with counts: one line per group."""
+    groups: dict[tuple[str, str, str, str], int] = {}
+    for leak in found:
+        key = (leak.canary, leak.where, leak.cls, leak.how)
+        groups[key] = groups.get(key, 0) + 1
+    return [
+        f"{canary} ({cls}) found {how} in {where}" + (f" x{count}" if count > 1 else "")
+        for (canary, where, cls, how), count in groups.items()
+    ]
+
+
 def _windows(fragment: str) -> Iterator[str]:
     if len(fragment) <= WINDOW:
         yield fragment
