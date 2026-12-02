@@ -211,7 +211,9 @@ _GLIBC = re.compile(rb"GLIBC_([0-9]+)\.([0-9]+)(?:\.([0-9]+))?")
 
 
 def glibc_floor(folder: Path) -> tuple[int, ...]:
-    """The newest GLIBC symbol version any ELF file under ``folder`` needs (objdump -T)."""
+    """The newest GLIBC symbol version any ELF file under ``folder`` needs (objdump -T).
+    An ELF file objdump cannot read fails the build: it would otherwise count as needing
+    no glibc at all (review nit 3)."""
     newest: tuple[int, ...] = (0,)
     for path in _entries(folder):
         if path.is_symlink() or not path.is_file():
@@ -219,9 +221,15 @@ def glibc_floor(folder: Path) -> tuple[int, ...]:
         with path.open("rb") as handle:
             if handle.read(4) != b"\x7fELF":
                 continue
-        dump = subprocess.run(
+        done = subprocess.run(
             ["objdump", "-T", str(path)], capture_output=True, check=False, timeout=120
-        ).stdout
+        )
+        if done.returncode != 0:
+            raise BuildError(
+                f"objdump -T failed on {path.relative_to(folder)} (exit {done.returncode}); "
+                "its glibc needs are unknown"
+            )
+        dump = done.stdout
         for match in _GLIBC.finditer(dump):
             version = tuple(int(part) for part in match.groups() if part is not None)
             newest = max(newest, version)
