@@ -413,6 +413,14 @@ def benign_cases() -> list[str]:
         f"order {order_id} shipped to warehouse 12",
         "0x52908400098527886E0F7030069857D2E4169EE7 is an Ethereum address",
         "go.opentelemetry.io/otel v1.24.0 h1:0LAOdjNmQeSTzGBzduGe/rU4tZhMwL5rWgtp9Ku5Jfo=",
+        # Placeholder credentials in tests and docs (re-review of #15)
+        'client = Client(api_key="test-api-key", base_url="http://localhost")',
+        'stripe.api_key = "fake-live-key"\n"OPENAI_API_KEY": "example-test-key"',
+        "user = User(password=\"password123\")\nlogin(password='testpassword')",
+        '{"hashed_password": "fakehashedsecret2", "api_key": "replacement-api-key"}',
+        'headers["authorization"] = "Bearer fake-client-override"',
+        ":param client_secret: Optional.\n:param api_key: Required.",
+        'settings = {"password": "dummy_password1", "secret": "changeme123"}',
     ]
 
 

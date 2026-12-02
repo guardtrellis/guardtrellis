@@ -38,7 +38,10 @@ from .detectors.secrets import (
 )
 from .detectors.secrets import CODE_VALUE as _CODE
 from .detectors.secrets import IDENTIFIER_VALUE as _IDENTIFIER
+from .detectors.secrets import PLACEHOLDER_PREFIX as _PLACEHOLDER_PREFIX
+from .detectors.secrets import PLACEHOLDER_SUFFIX as _PLACEHOLDER_SUFFIX
 from .detectors.secrets import PLACEHOLDER_VALUE as _PLACEHOLDER
+from .detectors.secrets import VALUE_TAIL as _VALUE_TAIL
 from .models import Finding
 
 # Private work budgets, independent of a caller's Guard configuration.
@@ -99,13 +102,34 @@ def _entropy(value: str) -> float:
     return -sum(n / size * math.log2(n / size) for n in Counter(value).values())
 
 
+MIN_ASSIGNMENT_CHARS = 8  # the shortest value the assignment patterns capture
+
+
 def secret_like(value: str) -> bool:
-    """A keyword-anchored value that reads as a literal secret, not code or prose."""
-    if len(set(value)) < 6 or _PLACEHOLDER.fullmatch(value) or _CODE.search(value):
+    """A keyword-anchored value that reads as a literal secret, not code or prose.
+
+    Whole-value rules first: placeholders, code, identifiers and word phrases, low
+    entropy. Then a placeholder word at either end is set aside and the rest must still
+    read as a secret on its own: fakehashedsecret2 and password123 do not, while a real
+    value with EXAMPLE or a run of x attached does.
+    """
+    tail = _VALUE_TAIL.search(value)
+    if tail is not None:
+        value = value[: tail.start()]
+    if len(value) < MIN_ASSIGNMENT_CHARS or len(set(value)) < 6:
         return False
-    if _IDENTIFIER.fullmatch(value):
+    if _PLACEHOLDER.fullmatch(value) or _CODE.search(value) or _IDENTIFIER.fullmatch(value):
         return False
-    return _entropy(value) >= MIN_ASSIGNMENT_ENTROPY
+    if _entropy(value) < MIN_ASSIGNMENT_ENTROPY:
+        return False
+    rest = value
+    prefix = _PLACEHOLDER_PREFIX.match(rest)
+    if prefix is not None:
+        rest = rest[prefix.end() :]
+    suffix = _PLACEHOLDER_SUFFIX.search(rest)
+    if suffix is not None:
+        rest = rest[: suffix.start()]
+    return rest == value or secret_like(rest.strip("-_."))
 
 
 def find_assignments(text: str) -> Iterator[Finding]:
