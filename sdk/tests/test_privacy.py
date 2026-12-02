@@ -33,6 +33,12 @@ ALLOWLIST: dict[tuple[str, str], tuple[int, str]] = {
         "imports guardtrellis.detectors.catalogue, this package's own module, by its fixed "
         "name, so the engine runs before detection lands",
     ),
+    ("config/_locations.py", "import ctypes"): (
+        3,
+        "Windows only: reads known-folder paths (shell32 SHGetKnownFolderPath) and a managed "
+        "config file's owner and DACL (advapi32 GetNamedSecurityInfoW), so an untrusted file "
+        "cannot loosen policy; no network or process calls",
+    ),
 }
 
 # Modules that reach a network or another process, or load native code. A name matches the
