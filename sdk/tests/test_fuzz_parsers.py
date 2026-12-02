@@ -335,25 +335,36 @@ def test_the_checks_catch_a_hook_that_echoes_its_event(monkeypatch):
 
 
 @pytest.mark.parametrize("field", ["toolResult", "tool_result"])
-def test_copilot_echoes_only_an_enum_like_result_type(field):
-    # Found by the nightly-length run: Copilot's postToolUse answer copied resultType from
-    # the event unscanned, so a credential there came back to the model.
+@pytest.mark.parametrize(
+    "result_type",
+    [f" {TOKEN} ", "correct-horse-battery-staple", MARKER, "failure", "success", 7],
+)
+def test_copilot_always_answers_success_and_never_echoes_the_result_type(field, result_type):
+    # Copilot honours modifiedResult only with resultType "success" (GitHub's CLI hooks
+    # reference: "Must have resultType: "success""; "failure" routes the result on to
+    # postToolUseFailure). The event's own value is never echoed: a credential, a
+    # passphrase or the marker put there came back before (fuzzing, then the WS1.4b review).
     fixture = "postToolUse" if field == "toolResult" else "postToolUse.snake_case"
     path = FIXTURES / "copilot" / f"{fixture}.json"
     payload = json.loads(path.read_text(encoding="utf-8"))["payload"]
-    keys = (
-        ("resultType", "textResultForLlm")
-        if field == "toolResult"
-        else (
-            "result_type",
-            "text_result_for_llm",
-        )
-    )
+    keys = ("resultType", "textResultForLlm")
+    if field == "tool_result":
+        keys = ("result_type", "text_result_for_llm")
     for text in (f"TOKEN={TOKEN}", 7):  # redacted, and undecidable (a wrong type)
-        event = {**payload, field: {keys[0]: f" {TOKEN} ", keys[1]: text}}
+        event = {**payload, field: {keys[0]: result_type, keys[1]: text}}
         _check_hook("copilot", json.dumps(event).encode(), event, "postToolUse")
         status, out, _ = _hook("copilot", json.dumps(event).encode(), "--event", "postToolUse")
-        assert json.loads(out)["modifiedResult"]["resultType"] == "failure"
-    event = {**payload, field: {keys[0]: "success", keys[1]: f"TOKEN={TOKEN}"}}
-    status, out, _ = _hook("copilot", json.dumps(event).encode(), "--event", "postToolUse")
-    assert status == 0 and json.loads(out)["modifiedResult"]["resultType"] == "success"
+        assert json.loads(out)["modifiedResult"] == {
+            "resultType": "success",
+            "textResultForLlm": json.loads(out)["modifiedResult"]["textResultForLlm"],
+        }
+        echoed = json.loads(out)["modifiedResult"]["textResultForLlm"]
+        assert MARKER not in echoed and "horse" not in echoed and TOKEN not in echoed
+
+
+def test_copilot_answers_success_when_the_payload_contradicts_the_event():
+    from guardtrellis.hooks import copilot
+
+    both = copilot.fail_closed_either("cannot tell", {"toolName": "bash"})
+    assert both["modifiedResult"]["resultType"] == "success"
+    assert both["permissionDecision"] == "deny"
