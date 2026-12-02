@@ -1,0 +1,368 @@
+"""guardtrellis.delivery: the running binary's path, hash and attestation status (WS1.5)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import guardtrellis
+from guardtrellis import delivery
+
+REPO = Path(__file__).resolve().parents[2]
+TARGETS_TOML = REPO / "packaging" / "targets.toml"
+
+
+class FakeRun:
+    """Stands in for subprocess.run: records the command and answers as told."""
+
+    def __init__(
+        self, returncode: int = 0, stderr: str = "", raises: BaseException | None = None
+    ) -> None:
+        self.returncode = returncode
+        self.stderr = stderr
+        self.raises = raises
+        self.calls: list[list[str]] = []
+        self.kwargs: list[dict[str, Any]] = []
+
+    def __call__(self, command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        self.calls.append(command)
+        self.kwargs.append(kwargs)
+        if self.raises is not None:
+            raise self.raises
+        return subprocess.CompletedProcess(command, self.returncode, "", self.stderr)
+
+
+def which_of(*present: str) -> Any:
+    return lambda name: f"/opt/tools/{name}" if name in present else None
+
+
+@pytest.fixture
+def binary(tmp_path: Path) -> Path:
+    folder = tmp_path / "versions" / "0.3.0"
+    folder.mkdir(parents=True)
+    exe = folder / "guardtrellis"
+    exe.write_bytes(b"\x7fELF pretend binary")
+    return exe
+
+
+def write_receipt(binary: Path, **overrides: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "schema": 1,
+        "tool": "install.sh",
+        "version": "0.3.0",
+        "target": "linux-x64",
+        "archive": "guardtrellis-0.3.0-linux-x64.tar.gz",
+        "archive_sha256": "ab" * 32,
+        "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+        "sha256sums_pinned": True,
+        "attestation": {"state": "verified", "method": "gh"},
+        "source": "download",
+        "stable_path": "/home/u/.local/share/guardtrellis/bin/guardtrellis",
+        "installed_at": "2026-12-02T20:30:00Z",
+    }
+    data.update(overrides)
+    (binary.parent / delivery.RECEIPT_NAME).write_text(json.dumps(data))
+    return data
+
+
+# --- what is reported without a check ------------------------------------------------------------
+
+
+def test_reports_path_hash_and_version_of_a_frozen_binary(binary: Path) -> None:
+    run = FakeRun()
+    info = delivery.binary_info(executable=binary, frozen=True, which=which_of("gh"), run=run)
+    assert info.frozen is True
+    assert info.path == binary.resolve()
+    assert info.sha256 == hashlib.sha256(binary.read_bytes()).hexdigest()
+    assert info.version == guardtrellis.__version__
+    assert info.problem is None
+    assert info.attestation.state == "unknown"
+    assert info.attestation.checked is False
+    assert delivery.VERIFY_FLAG in info.attestation.reason
+    assert run.calls == [], "the attestation is checked only when asked"
+
+
+def test_defaults_to_sys_executable_when_frozen(
+    binary: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(binary))
+    info = delivery.binary_info(which=which_of(), run=FakeRun())
+    assert info.frozen is True
+    assert info.path == binary.resolve()
+
+
+def test_follows_the_stable_symlink_to_the_real_binary(binary: Path, tmp_path: Path) -> None:
+    if os.name == "nt":
+        pytest.skip("symlinks need extra rights on Windows")
+    link = tmp_path / "bin" / "guardtrellis"
+    link.parent.mkdir()
+    link.symlink_to(binary)
+    write_receipt(binary)
+    info = delivery.binary_info(executable=link, frozen=True, which=which_of(), run=FakeRun())
+    assert info.path == binary.resolve()
+    assert info.receipt is not None
+
+
+def test_python_install_is_not_a_release_binary(binary: Path) -> None:
+    run = FakeRun()
+    info = delivery.binary_info(
+        executable=binary, frozen=False, verify_attestation=True, which=which_of("gh"), run=run
+    )
+    assert info.frozen is False
+    assert info.receipt is None
+    assert info.attestation.state == "unknown"
+    assert "Python installation" in info.attestation.reason
+    assert run.calls == []
+    checks = {c.name: c for c in delivery.doctor_checks(info)}
+    assert checks["binary"].ok and "Python install" in checks["binary"].message
+    assert checks["attestation"].ok
+
+
+def test_receipt_verified_and_unchanged_is_still_not_verified(binary: Path) -> None:
+    write_receipt(binary)
+    info = delivery.binary_info(executable=binary, frozen=True, which=which_of(), run=FakeRun())
+    assert info.receipt is not None and info.receipt.attestation_method == "gh"
+    assert info.attestation.state == "unknown"
+    assert "verified it with gh at install (2026-12-02T20:30:00Z)" in info.attestation.reason
+    assert "unchanged" in info.attestation.reason
+
+
+def test_receipt_from_a_skipped_check_is_unverified(binary: Path) -> None:
+    write_receipt(binary, attestation={"state": "skipped", "method": "none"})
+    info = delivery.binary_info(executable=binary, frozen=True, which=which_of(), run=FakeRun())
+    assert info.attestation.state == "unverified"
+    assert "without checking the attestation (skipped)" in info.attestation.reason
+    checks = {c.name: c for c in delivery.doctor_checks(info)}
+    assert checks["attestation"].ok is False
+    assert checks["attestation"].fix
+
+
+def test_binary_changed_since_install_is_unverified(binary: Path) -> None:
+    write_receipt(binary)
+    binary.write_bytes(b"\x7fELF swapped binary")
+    info = delivery.binary_info(executable=binary, frozen=True, which=which_of(), run=FakeRun())
+    assert info.attestation.state == "unverified"
+    assert "changed since install" in info.attestation.reason
+    assert not delivery.doctor_checks(info)[1].ok
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"not json", b'{"tool": "install.sh"}', b"[]", b'{"attestation": 5}', b"x" * 70000],
+    ids=["not-json", "missing-keys", "list", "wrong-type", "too-large"],
+)
+def test_malformed_receipt_is_a_problem_not_a_crash(binary: Path, content: bytes) -> None:
+    (binary.parent / delivery.RECEIPT_NAME).write_bytes(content)
+    info = delivery.binary_info(executable=binary, frozen=True, which=which_of(), run=FakeRun())
+    assert info.receipt is None
+    assert info.problem is not None and delivery.RECEIPT_NAME in info.problem
+    assert info.attestation.state == "unknown"
+    assert delivery.doctor_checks(info)[0].ok is False
+
+
+def test_unreadable_binary_is_reported(tmp_path: Path) -> None:
+    missing = tmp_path / "gone" / "guardtrellis"
+    info = delivery.binary_info(
+        executable=missing, frozen=True, which=which_of("gh"), run=FakeRun()
+    )
+    assert info.sha256 is None
+    assert info.problem is not None and "cannot read" in info.problem
+    assert info.attestation.state == "unknown"
+    checks = delivery.doctor_checks(info)
+    assert checks[0].ok is False and checks[0].fix
+
+
+# --- the live check ------------------------------------------------------------------------------
+
+
+def test_gh_verifies_with_the_release_identity(binary: Path) -> None:
+    run = FakeRun(0)
+    info = delivery.binary_info(
+        executable=binary,
+        frozen=True,
+        verify_attestation=True,
+        which=which_of("gh", "cosign"),
+        run=run,
+    )
+    assert info.attestation == delivery.Attestation("verified", "verified with gh", "gh", True)
+    (command,) = run.calls
+    assert command == [
+        "/opt/tools/gh", "attestation", "verify", str(binary.resolve()),
+        "--repo", delivery.REPO, "--signer-workflow", delivery.SIGNER_WORKFLOW,
+    ]  # fmt: skip
+    kwargs = run.kwargs[0]
+    assert kwargs["stdin"] is subprocess.DEVNULL and kwargs["timeout"] == 60.0
+    assert kwargs["env"]["GH_PROMPT_DISABLED"] == "1"
+    checks = {c.name: c for c in delivery.doctor_checks(info)}
+    assert checks["attestation"].ok and checks["attestation"].message.startswith("verified")
+
+
+def test_gh_uses_the_bundle_next_to_the_binary(binary: Path) -> None:
+    bundle = binary.with_name(binary.name + delivery.ATTESTATION_SUFFIX)
+    bundle.write_text("{}")
+    run = FakeRun(0)
+    delivery.verify_attestation(binary, which=which_of("gh"), run=run)
+    assert run.calls[0][-2:] == ["--bundle", str(bundle)]
+
+
+def test_gh_failure_is_unverified_with_its_last_line(binary: Path) -> None:
+    run = FakeRun(1, stderr="Loaded digest\n\x1b[31mX\x1b[0m no matching attestations found\n")
+    att = delivery.verify_attestation(binary, which=which_of("gh"), run=run)
+    assert att.state == "unverified"
+    assert att.checked and att.method == "gh"
+    assert "exit 1" in att.reason and "no matching attestations found" in att.reason
+    assert "\x1b" not in att.reason
+
+
+def test_live_failure_on_a_changed_binary_says_both(binary: Path) -> None:
+    write_receipt(binary)
+    binary.write_bytes(b"\x7fELF swapped binary")
+    info = delivery.binary_info(
+        executable=binary,
+        frozen=True,
+        verify_attestation=True,
+        which=which_of("gh"),
+        run=FakeRun(1),
+    )
+    assert info.attestation.state == "unverified"
+    assert "differs from the one recorded" in info.attestation.reason
+
+
+def test_cosign_needs_its_bundle(binary: Path) -> None:
+    run = FakeRun(0)
+    att = delivery.verify_attestation(binary, which=which_of("cosign"), run=run)
+    assert att.state == "unknown" and run.calls == []
+    assert binary.name + delivery.SIGNATURE_SUFFIX in att.reason
+    bundle = binary.with_name(binary.name + delivery.SIGNATURE_SUFFIX)
+    bundle.write_text("{}")
+    att = delivery.verify_attestation(binary, which=which_of("cosign"), run=run)
+    assert att == delivery.Attestation("verified", "verified with cosign", "cosign", True)
+    (command,) = run.calls
+    assert command[:3] == ["/opt/tools/cosign", "verify-blob", str(binary)]
+    flags = dict(zip(command[3::2], command[4::2], strict=True))
+    assert flags == {
+        "--bundle": str(bundle),
+        "--certificate-identity-regexp": delivery.CERTIFICATE_IDENTITY_REGEXP,
+        "--certificate-oidc-issuer": delivery.OIDC_ISSUER,
+    }
+
+
+def test_no_tool_is_unknown_and_a_failed_doctor_check(binary: Path) -> None:
+    info = delivery.binary_info(
+        executable=binary, frozen=True, verify_attestation=True, which=which_of(), run=FakeRun()
+    )
+    assert info.attestation.state == "unknown"
+    assert "neither gh nor cosign" in info.attestation.reason
+    check = delivery.doctor_checks(info)[1]
+    assert check.ok is False, "a check that was asked for and could not run is a warning"
+    assert check.fix and "cli.github.com" in check.fix
+
+
+@pytest.mark.parametrize(
+    ("raises", "expected"),
+    [
+        (subprocess.TimeoutExpired(["gh"], 5), "timed out after 5s"),
+        (FileNotFoundError(2, "No such file or directory"), "could not run gh"),
+    ],
+)
+def test_tool_errors_are_unknown(binary: Path, raises: BaseException, expected: str) -> None:
+    att = delivery.verify_attestation(
+        binary, timeout=5, which=which_of("gh"), run=FakeRun(raises=raises)
+    )
+    assert att.state == "unknown" and att.checked
+    assert expected in att.reason
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses a POSIX shell script as the fake gh")
+def test_real_subprocess_with_a_fake_gh_on_path(
+    binary: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bindir = tmp_path / "fakebin"
+    bindir.mkdir()
+    log = tmp_path / "gh.log"
+    gh = bindir / "gh"
+    gh.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{log}"\necho "nope: tampered" >&2\nexit 1\n')
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bindir))
+    att = delivery.verify_attestation(binary)
+    assert att.state == "unverified"
+    assert att.reason == "gh could not verify it (exit 1): nope: tampered"
+    assert log.read_text().splitlines()[:3] == ["attestation", "verify", str(binary)]
+
+
+def test_to_dict_is_json_ready(binary: Path) -> None:
+    write_receipt(binary)
+    info = delivery.binary_info(executable=binary, frozen=True, which=which_of(), run=FakeRun())
+    data = json.loads(json.dumps(info.to_dict()))
+    assert data["path"] == str(binary.resolve())
+    assert data["attestation"]["state"] == "unknown"
+    assert data["receipt"]["tool"] == "install.sh"
+
+
+# --- platform names ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "target"),
+    [
+        ("darwin", "arm64", "darwin-arm64"),
+        ("darwin", "x86_64", "darwin-x64"),
+        ("linux", "x86_64", "linux-x64"),
+        ("linux", "aarch64", "linux-arm64"),
+        ("win32", "AMD64", "windows-x64"),
+        ("win32", "ARM64", None),
+        ("freebsd14", "amd64", None),
+    ],
+)
+def test_current_target(system: str, machine: str, target: str | None) -> None:
+    assert delivery.current_target(system, machine) == target
+
+
+# --- agreement with packaging/targets.toml -------------------------------------------------------
+
+
+@pytest.fixture
+def targets_toml() -> dict[str, Any]:
+    if not TARGETS_TOML.is_file():
+        if os.environ.get("GT_REQUIRE_SPEC"):
+            pytest.fail(f"GT_REQUIRE_SPEC is set but {TARGETS_TOML} is missing")
+        pytest.skip("packaging/targets.toml is only in a platform checkout")
+    with TARGETS_TOML.open("rb") as handle:
+        return tomllib.load(handle)
+
+
+def test_constants_match_targets_toml(targets_toml: dict[str, Any]) -> None:
+    att = targets_toml["attestation"]
+    assert delivery.REPO == att["repo"]
+    assert delivery.SIGNER_WORKFLOW == att["signer_workflow"]
+    assert delivery.OIDC_ISSUER == att["oidc_issuer"]
+    assert delivery.CERTIFICATE_IDENTITY_REGEXP == att["certificate_identity_regexp"]
+    assert delivery.ATTESTATION_SUFFIX == att["attestation_suffix"]
+    assert delivery.SIGNATURE_SUFFIX == att["signature_suffix"]
+    assert delivery.RECEIPT_NAME == targets_toml["install"]["receipt"]
+    assert re.fullmatch(
+        delivery.CERTIFICATE_IDENTITY_REGEXP + ".*",
+        "https://github.com/guardtrellis/guardtrellis/.github/workflows/release.yml@refs/tags/v0.3.0",
+    )
+
+
+def test_platform_table_matches_targets_toml(targets_toml: dict[str, Any]) -> None:
+    systems = {"Darwin": "darwin", "Linux": "linux"}
+    expected: dict[tuple[str, str], str] = {}
+    for name, table in targets_toml["targets"].items():
+        for pair in table.get("uname", []):
+            system, machine = pair.split("/")
+            expected[(systems[system], machine.lower())] = name
+        for arch in table.get("windows_arch", []):
+            expected[("win32", arch.lower())] = name
+    assert dict(delivery.TARGETS) == expected
