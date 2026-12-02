@@ -23,6 +23,7 @@ from _release import (
     fake_binary_script,
     fake_windows_exe,
     host_target,
+    is_copy_of,
     read_receipt,
 )
 from _sandbox import SYSTEM_DIRS, require_tools, write_executable
@@ -105,7 +106,7 @@ class Box:
         self.prefix = root / "prefix"
         self.env: dict[str, str] = {}
         if not ON_WINDOWS:
-            for tool in ("tar", "gzip"):
+            for tool in ("tar", "gzip", "chmod"):
                 found = shutil.which(tool, path=os.pathsep.join(SYSTEM_DIRS)) or shutil.which(tool)
                 assert found, f"{tool} is needed"
                 (self.bin / tool).symlink_to(found)
@@ -136,8 +137,20 @@ class Box:
         return calls
 
     def run(
-        self, *args: str, script: Path = SCRIPT, **env: str
+        self, *args: str, script: Path = SCRIPT, pin: bool = True, timeout: int = 300, **env: str
     ) -> subprocess.CompletedProcess[str]:
+        if (
+            pin
+            and "-SkipAttestation" in args
+            and "-ArchiveSha256" not in args
+            and "-Offline" in args
+        ):
+            # What a user does to skip the attestation: give the archive's hash out of band.
+            offline = Path(args[args.index("-Offline") + 1])
+            version = args[args.index("-Version") + 1] if "-Version" in args else VERSION
+            archive = offline / CONFIG.archive_name(version, HOST)  # type: ignore[arg-type]
+            if archive.is_file():
+                args = (*args, "-ArchiveSha256", gt_targets.sha256_file(archive))
         environ = dict(os.environ) if ON_WINDOWS else {"HOME": str(self.home), "LC_ALL": "C"}
         path = [str(self.bin)]
         if ON_WINDOWS:
@@ -164,7 +177,7 @@ class Box:
             env=environ,
             capture_output=True,
             text=True,
-            timeout=300,
+            timeout=timeout,
             cwd=self.root,
         )
 
@@ -212,9 +225,10 @@ def assert_installed(box: Box, result: subprocess.CompletedProcess[str]) -> dict
     assert os.path.isabs(printed)
     assert Path(printed).name == stable.name and Path(printed).parent.name == stable.parent.name
     assert os.path.realpath(Path(printed).parent.parent) == os.path.realpath(stable.parent.parent)
-    installed = box.prefix.resolve() / "versions" / VERSION
+    installed = Path(os.path.realpath(stable)).parent
+    assert installed.parent == Path(os.path.realpath(box.prefix / "versions"))
+    assert is_copy_of(installed.name, VERSION), installed.name
     assert (installed / "_internal" / "base_library.zip").is_file()
-    assert os.path.realpath(stable) == os.path.realpath(installed / CONFIG.target(HOST).executable)  # type: ignore[arg-type]
     ran = subprocess.run(
         [str(stable), "version", "--json"], capture_output=True, text=True, check=True
     )
@@ -233,7 +247,6 @@ def assert_installed(box: Box, result: subprocess.CompletedProcess[str]) -> dict
 
 def assert_nothing_installed(box: Box) -> None:
     assert not stable_path(box).exists()
-    assert not (box.prefix / "versions" / VERSION).exists()
     if (box.prefix / "versions").exists():
         assert [p.name for p in (box.prefix / "versions").iterdir()] == []
     assert list(box.tmp.iterdir()) == []
@@ -288,9 +301,272 @@ def test_upgrade_keeps_the_hook_path_stable(box: Box, tmp_path: Path) -> None:
     )
     assert one.returncode == two.returncode == 0, one.stderr + two.stderr
     assert one.stdout == two.stdout
-    installed = box.prefix.resolve() / "versions" / "0.3.1" / CONFIG.target(HOST).executable  # type: ignore[arg-type]
-    assert os.path.realpath(two.stdout.strip()) == os.path.realpath(installed)
+    versions = box.prefix / "versions"
+    second_copy = Path(os.path.realpath(two.stdout.strip())).parent.name
+    assert is_copy_of(second_copy, "0.3.1")
+    (first_copy,) = (p.name for p in versions.iterdir() if p.name.startswith(f"{VERSION}."))
     again = box.run(
+        "-Version", "0.3.1", "-Offline", str(second.directory), "-Prefix", str(box.prefix),
+        "-SkipAttestation",
+    )  # fmt: skip
+    assert again.returncode == 0, again.stderr
+    third_copy = Path(os.path.realpath(again.stdout.strip())).parent.name
+    assert third_copy != second_copy, "a reinstall gets a fresh copy, so the path never dangles"
+    assert sorted(p.name for p in versions.iterdir()) == sorted([first_copy, third_copy])
+
+
+@pytest.fixture
+def trust_root(tmp_path: Path) -> Path:
+    """A trusted root the user chose, kept apart from the artifacts."""
+    path = tmp_path / "chosen" / "trusted_root.jsonl"
+    path.parent.mkdir()
+    path.write_text('{"chosen": "by the user"}\n')
+    return path
+
+
+IDENTITY = f"https://github.com/guardtrellis/guardtrellis/.github/workflows/release.yml@refs/tags/v{VERSION}"
+
+
+def test_offline_gh_verification_binds_to_the_release(
+    box: Box, tmp_path: Path, trust_root: Path
+) -> None:
+    release = make_release(tmp_path / "release")
+    release.add_sidecars(HOST)  # type: ignore[arg-type]
+    box.fake("gh")
+    box.fake("cosign")
+    result = box.run(*install_args(box, release, "-TrustedRoot", str(trust_root)))
+    receipt = assert_installed(box, result)
+    assert receipt["attestation"] == {"state": "verified", "method": "gh"}
+    (call,) = box.calls("gh")
+    assert call[:2] == ["attestation", "verify"]
+    assert call[2].endswith(release.archive(HOST).name)  # type: ignore[arg-type]
+    assert call[call.index("--repo") + 1] == ATT["repo"]
+    assert call[call.index("--signer-workflow") + 1] == ATT["signer_workflow"]
+    assert call[call.index("--source-ref") + 1] == f"refs/tags/v{VERSION}"
+    assert "--deny-self-hosted-runners" in call
+    assert call[call.index("--bundle") + 1].endswith(ATT["attestation_suffix"])
+    assert Path(call[call.index("--custom-trusted-root") + 1]).name == ATT["trusted_root"]
+    assert box.calls("cosign") == []
+
+
+def test_offline_falls_back_to_cosign(box: Box, tmp_path: Path, trust_root: Path) -> None:
+    release = make_release(tmp_path / "release")
+    release.add_sidecars(HOST, attestation=False)  # type: ignore[arg-type]
+    box.fake("gh")
+    box.fake("cosign")
+    receipt = assert_installed(
+        box, box.run(*install_args(box, release, "-TrustedRoot", str(trust_root)))
+    )
+    assert receipt["attestation"] == {"state": "verified", "method": "cosign"}
+    (call,) = box.calls("cosign")
+    assert call[0] == "verify-blob"
+    assert "--offline=true" in call
+    assert call[call.index("--certificate-identity") + 1] == IDENTITY
+    assert "--certificate-identity-regexp" not in call
+    assert call[call.index("--certificate-oidc-issuer") + 1] == ATT["oidc_issuer"]
+    assert call[call.index("--bundle") + 1].endswith(ATT["signature_suffix"])
+
+
+@pytest.mark.parametrize("tool", ["gh", "cosign"])
+def test_a_trust_root_planted_with_the_artifacts_is_never_used(
+    box: Box, tmp_path: Path, tool: str
+) -> None:
+    """Review 1, B1."""
+    release = make_release(tmp_path / "release")
+    release.add_sidecars(HOST)  # type: ignore[arg-type]
+    release.add_trusted_root()
+    box.fake(tool)
+    result = box.run(*install_args(box, release))
+    assert result.returncode == 1
+    assert "needs a trusted root" in result.stderr
+    assert box.calls(tool) == []
+    assert_nothing_installed(box)
+
+
+def test_a_pinned_trust_root_is_taken_from_the_artifacts_only_if_it_matches(
+    box: Box, tmp_path: Path
+) -> None:
+    import render
+
+    release = make_release(tmp_path / "release")
+    release.add_sidecars(HOST)  # type: ignore[arg-type]
+    good = release.add_trusted_root()
+    render.render_install_scripts(VERSION, release.sums, tmp_path / "rendered", good)
+    script = tmp_path / "rendered" / "install.ps1"
+    box.fake("gh")
+    ok = box.run("-Offline", str(release.directory), "-Prefix", str(box.prefix), script=script)
+    assert_installed(box, ok)
+    (call,) = box.calls("gh")
+    assert "--custom-trusted-root" in call
+    good.write_text('{"planted": "attacker root"}\n')
+    bad = box.run(
+        "-Offline", str(release.directory), "-Prefix", str(tmp_path / "p2"), script=script
+    )
+    assert bad.returncode == 1
+    assert "does not match the trusted root pinned in this script" in bad.stderr
+    assert len(box.calls("gh")) == 1
+
+
+def test_skip_attestation_needs_an_independently_pinned_hash(box: Box, tmp_path: Path) -> None:
+    """Review 1, S2."""
+    release = make_release(tmp_path / "release")
+    result = box.run(*install_args(box, release, "-SkipAttestation"), pin=False)
+    assert result.returncode == 1
+    assert "-SkipAttestation needs a pinned SHA-256" in result.stderr
+    assert_nothing_installed(box)
+
+
+def test_a_wrong_archive_sha256_refuses(box: Box, tmp_path: Path) -> None:
+    release = make_release(tmp_path / "release")
+    result = box.run(*install_args(box, release, "-SkipAttestation", "-ArchiveSha256", "ab" * 32))
+    assert result.returncode == 1
+    assert "does not match the SHA-256 given with -ArchiveSha256" in result.stderr
+    assert_nothing_installed(box)
+
+
+@pytest.mark.skipif(ON_WINDOWS, reason="TMPDIR is the POSIX temp variable")
+def test_a_relative_tmpdir_is_refused(box: Box, tmp_path: Path) -> None:
+    release = make_release(tmp_path / "release")
+    (box.root / "relative-tmp").mkdir()
+    result = box.run(
+        *install_args(box, release, "-SkipAttestation"), TMPDIR="relative-tmp", timeout=60
+    )
+    assert result.returncode == 1
+    assert "TMPDIR must be an absolute path" in result.stderr
+
+
+@pytest.mark.parametrize("planted", ["gh", "cosign"])
+def test_never_runs_a_verifier_from_the_current_directory(
+    box: Box, tmp_path: Path, trust_root: Path, planted: str
+) -> None:
+    """Review 1, B2: a repo-planted gh (gh, gh.exe or gh.cmd) in the cwd."""
+    release = make_release(tmp_path / "release")
+    release.add_sidecars(HOST)  # type: ignore[arg-type]
+    marker = box.root / "planted-ran"
+    for name in (planted, f"{planted}.cmd", f"{planted}.exe", f"{planted}.bat"):
+        tool = box.root / name
+        tool.write_text(
+            f"#!/bin/sh\ntouch '{marker}'\nexit 0\n"
+            if "." not in name
+            else f'echo x> "{marker}"\r\n'
+        )
+        tool.chmod(0o755)
+    path = os.pathsep.join(["", ".", "sub" + os.sep + "..", str(box.bin)])
+    if ON_WINDOWS:
+        path += os.pathsep + os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+    result = box.run(*install_args(box, release, "-TrustedRoot", str(trust_root)), PATH=path)
+    assert result.returncode == 1
+    assert "neither gh nor cosign" in result.stderr
+    assert not marker.exists()
+    assert_nothing_installed(box)
+
+
+@pytest.mark.skipif(ON_WINDOWS, reason="file modes are POSIX")
+def test_installed_files_lose_setuid_sticky_and_group_or_world_write(
+    box: Box, tmp_path: Path
+) -> None:
+    import io
+    import stat
+    import tarfile
+
+    release = make_release(tmp_path / "release")
+    archive = release.archive(HOST)  # type: ignore[arg-type]
+    root = CONFIG.archive_root(VERSION, HOST)  # type: ignore[arg-type]
+    with tarfile.open(archive, "r:gz") as tar:
+        members = [(m, tar.extractfile(m).read() if m.isfile() else None) for m in tar.getmembers()]  # type: ignore[union-attr]
+    with tarfile.open(archive, "w:gz") as tar:
+        for member, data in members:
+            member.mode = (
+                0o6777
+                if member.name == f"{root}/guardtrellis"
+                else (0o1777 if member.isdir() else member.mode)
+            )
+            tar.addfile(member, io.BytesIO(data) if data is not None else None)
+    release.rewrite_sums({p.name: gt_targets.sha256_file(p) for p in release.archives.values()})
+    assert_installed(box, box.run(*install_args(box, release, "-SkipAttestation")))
+    installed = Path(os.path.realpath(stable_path(box))).parent
+    for path in [installed, *installed.rglob("*")]:
+        mode = path.lstat().st_mode
+        assert not mode & (stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX), (path, oct(mode))
+        assert not mode & (stat.S_IWGRP | stat.S_IWOTH), (path, oct(mode))
+
+
+@pytest.mark.skipif(ON_WINDOWS, reason="the POSIX stable link")
+def test_a_stable_link_to_a_directory_is_refused(box: Box, tmp_path: Path) -> None:
+    release = make_release(tmp_path / "release")
+    trap = box.prefix / "versions" / "0.2.9.AbCdEf" / "guardtrellis"
+    trap.mkdir(parents=True)
+    (box.prefix / "bin").mkdir()
+    (box.prefix / "bin" / "guardtrellis").symlink_to("../versions/0.2.9.AbCdEf/guardtrellis")
+    result = box.run(*install_args(box, release, "-SkipAttestation"))
+    assert result.returncode == 1
+    assert "points at a directory" in result.stderr
+    assert list(trap.iterdir()) == []
+
+
+SWAP_FAILS = """
+$installArgs = @{{ Version = '{version}'; Offline = '{offline}'; Prefix = '{prefix}' }}
+. '{script}' @installArgs -SkipAttestation -ArchiveSha256 '{sha}'
+function {swap} {{ throw 'simulated failure while switching the stable path' }}
+try {{ Install-GuardTrellis | Out-Null; exit 0 }}
+catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}
+"""
+
+
+def test_a_failed_swap_leaves_the_old_version_working(box: Box, tmp_path: Path) -> None:
+    """Review 1, S3: the switch is one operation; if it fails, the old version still runs."""
+    first = make_release(tmp_path / "r1")
+    second = make_release(tmp_path / "r2", "0.3.1")
+    one = box.run(
+        "-Version",
+        VERSION,
+        "-Offline",
+        str(first.directory),
+        "-Prefix",
+        str(box.prefix),
+        "-SkipAttestation",
+    )
+    assert one.returncode == 0, one.stderr
+    stable = Path(one.stdout.strip())
+    before = os.path.realpath(stable)
+    probe = tmp_path / "swap-fails.ps1"
+    archive = second.archive(HOST)  # type: ignore[arg-type]
+    probe.write_text(SWAP_FAILS.format(
+        script=SCRIPT, version="0.3.1", offline=second.directory, prefix=box.prefix,
+        sha=gt_targets.sha256_file(archive),
+        swap="Set-GtJunctionTarget" if ON_WINDOWS else "Move-GtLinkIntoPlace",
+    ))  # fmt: skip
+    result = box.run(script=probe)
+    assert result.returncode == 1
+    assert "simulated failure" in result.stderr
+    assert os.path.realpath(stable) == before
+    ran = subprocess.run(
+        [str(stable), "version", "--json"], capture_output=True, text=True, check=True
+    )
+    assert f'"version": "{VERSION}"' in ran.stdout
+    names = sorted(p.name for p in (box.prefix / "versions").iterdir())
+    assert names == [Path(before).parent.name], "the unused new copy is removed"
+
+
+@pytest.mark.skipif(not ON_WINDOWS, reason="junctions are Windows-only")
+def test_windows_upgrade_retargets_the_junction_in_place(box: Box, tmp_path: Path) -> None:
+    """Review 1, S3: the current junction is never deleted, so current\guardtrellis.exe
+    always exists; it is pointed at the new copy in one call."""
+    first = make_release(tmp_path / "r1")
+    second = make_release(tmp_path / "r2", "0.3.1")
+    one = box.run(
+        "-Version",
+        VERSION,
+        "-Offline",
+        str(first.directory),
+        "-Prefix",
+        str(box.prefix),
+        "-SkipAttestation",
+    )
+    assert one.returncode == 0, one.stderr
+    current = box.prefix / "current"
+    created = current.lstat().st_ctime_ns
+    two = box.run(
         "-Version",
         "0.3.1",
         "-Offline",
@@ -299,44 +575,9 @@ def test_upgrade_keeps_the_hook_path_stable(box: Box, tmp_path: Path) -> None:
         str(box.prefix),
         "-SkipAttestation",
     )
-    assert again.returncode == 0, again.stderr
-    assert sorted(p.name for p in (box.prefix / "versions").iterdir()) == [VERSION, "0.3.1"]
-
-
-def test_offline_gh_verification_uses_the_bundle(box: Box, tmp_path: Path) -> None:
-    release = make_release(tmp_path / "release")
-    release.add_sidecars(HOST)  # type: ignore[arg-type]
-    release.add_trusted_root()
-    box.fake("gh")
-    box.fake("cosign")
-    receipt = assert_installed(box, box.run(*install_args(box, release)))
-    assert receipt["attestation"] == {"state": "verified", "method": "gh"}
-    (call,) = box.calls("gh")
-    assert call[:2] == ["attestation", "verify"]
-    assert call[2].endswith(release.archive(HOST).name)  # type: ignore[arg-type]
-    pairs = dict(zip(call[3::2], call[4::2], strict=True))
-    assert pairs["--repo"] == ATT["repo"]
-    assert pairs["--signer-workflow"] == ATT["signer_workflow"]
-    assert pairs["--bundle"].endswith(ATT["attestation_suffix"])
-    assert pairs["--custom-trusted-root"].endswith(ATT["trusted_root"])
-    assert box.calls("cosign") == []
-
-
-def test_offline_falls_back_to_cosign(box: Box, tmp_path: Path) -> None:
-    release = make_release(tmp_path / "release")
-    release.add_sidecars(HOST, attestation=False)  # type: ignore[arg-type]
-    box.fake("gh")
-    box.fake("cosign")
-    receipt = assert_installed(box, box.run(*install_args(box, release)))
-    assert receipt["attestation"] == {"state": "verified", "method": "cosign"}
-    (call,) = box.calls("cosign")
-    assert call[0] == "verify-blob"
-    assert "--offline=true" in call
-    assert (
-        call[call.index("--certificate-identity-regexp") + 1] == ATT["certificate_identity_regexp"]
-    )
-    assert call[call.index("--certificate-oidc-issuer") + 1] == ATT["oidc_issuer"]
-    assert call[call.index("--bundle") + 1].endswith(ATT["signature_suffix"])
+    assert two.returncode == 0, two.stderr
+    assert current.lstat().st_ctime_ns == created, "the same junction, retargeted"
+    assert is_copy_of(Path(os.path.realpath(current)).name, "0.3.1")
 
 
 # --- refusals ---------------------------------------------------------------------------------
@@ -428,11 +669,14 @@ def test_refuses_without_gh_or_cosign_unless_skipped(box: Box, tmp_path: Path) -
 
 
 @pytest.mark.parametrize("tool", ["gh", "cosign"])
-def test_refuses_when_verification_fails(box: Box, tmp_path: Path, tool: str) -> None:
+def test_refuses_when_verification_fails(
+    box: Box, tmp_path: Path, tool: str, trust_root: Path
+) -> None:
     release = make_release(tmp_path / "release")
     release.add_sidecars(HOST)  # type: ignore[arg-type]
     box.fake(tool)
-    result = box.run(*install_args(box, release), **{f"FAKE_{tool.upper()}_EXIT": "1"})
+    args = install_args(box, release, "-TrustedRoot", str(trust_root))
+    result = box.run(*args, **{f"FAKE_{tool.upper()}_EXIT": "1"})
     assert result.returncode == 1
     assert "failed for" in result.stderr
     assert_nothing_installed(box)
@@ -475,7 +719,9 @@ def test_rendered_copy_refuses_a_consistent_but_swapped_release(box: Box, tmp_pa
     import render
 
     release = make_release(tmp_path / "release")
-    render.render_install_scripts(VERSION, release.sums, tmp_path / "rendered")
+    root = tmp_path / "trusted_root.jsonl"
+    root.write_text("{}\n")
+    render.render_install_scripts(VERSION, release.sums, tmp_path / "rendered", root)
     script = tmp_path / "rendered" / "install.ps1"
     forged = make_release(tmp_path / "forged", extra_top_level={"x": b"forged"})
     bad = box.run(

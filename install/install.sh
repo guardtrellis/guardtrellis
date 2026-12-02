@@ -14,11 +14,17 @@
 #   3. Checks SHA256SUMS against the hash pinned in this script (release copies only), then
 #      the archive against SHA256SUMS.
 #   4. Verifies the archive's Sigstore attestation with `gh attestation verify`, or with
-#      `cosign verify-blob` when gh is missing. With neither, it refuses unless
-#      --skip-attestation is given.
-#   5. Unpacks into <prefix>/versions/<version>/, runs `guardtrellis version --json` to
-#      confirm the binary works and carries the pinned version, writes install-receipt.json,
-#      and points <prefix>/bin/guardtrellis at it (an atomic rename, so hooks never see a gap).
+#      `cosign verify-blob` when gh is missing, bound to this repository, its release
+#      workflow and the tag v<version>. Online, gh and cosign use their own trust root.
+#      Offline, the trusted root is one you pass with --trusted-root, or one whose SHA-256
+#      a release copy of this script pins; a trust root that merely sits next to the
+#      artifacts is never used. With no verifier or no trust root, it refuses unless
+#      --skip-attestation is given together with a pinned SHA-256.
+#   5. Unpacks into a fresh <prefix>/versions/<version>.<random>/, strips setuid, setgid,
+#      sticky and group/world-write bits, runs `guardtrellis version --json` to confirm the
+#      binary works and carries the pinned version, writes install-receipt.json, and points
+#      <prefix>/bin/guardtrellis at it with one rename, so a hook never finds it missing.
+#      Older copies of the same version are removed after the switch.
 #   6. Prints the absolute path to use in hook configs, alone on stdout. Everything else
 #      goes to stderr.
 #
@@ -26,10 +32,15 @@
 #   --version V         Install version V instead of the pinned one (no pinned hash then).
 #   --offline DIR       Install from DIR, which holds the archive and SHA256SUMS, plus for
 #                       attestation <archive>.intoto.jsonl (gh) or <archive>.sigstore.json
-#                       (cosign) and optionally trusted_root.jsonl. Same checks, no network.
+#                       (cosign). Same checks, no network.
+#   --trusted-root FILE Verify offline against this Sigstore trusted root (from
+#                       `gh attestation trusted-root`). This is a trust decision: take it
+#                       from a source you trust, not from the same place as the artifacts.
 #   --prefix DIR        Install root. Default: ${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis
 #   --base-url URL      Download from this https:// mirror of the release assets.
-#   --skip-attestation  Install without checking the attestation. Not recommended.
+#   --archive-sha256 H  The archive's SHA-256, obtained out of band; the archive must match.
+#   --skip-attestation  Install without checking the attestation. Only with a pinned
+#                       SHA-256: --archive-sha256, or a release copy at its own version.
 #   -h, --help          Show this help.
 #
 # Exit status: 0 installed, 1 refused or failed, 2 usage error.
@@ -41,13 +52,15 @@ set -eu
 # --- Pinned by packaging/render.py when a release is cut. Empty in the source tree. ---
 GT_VERSION='' # @rendered version
 GT_SHA256SUMS_SHA256='' # @rendered sha256sums
+GT_TRUSTED_ROOT_SHA256='' # @rendered trusted-root
 # --- end of pinned values ---
 
 GT_REPO='guardtrellis/guardtrellis'
 GT_DOWNLOAD_BASE='https://github.com/guardtrellis/guardtrellis/releases/download/v{version}'
 GT_SIGNER_WORKFLOW='guardtrellis/guardtrellis/.github/workflows/release.yml'
 GT_OIDC_ISSUER='https://token.actions.githubusercontent.com'
-GT_CERT_IDENTITY_REGEXP='^https://github\.com/guardtrellis/guardtrellis/\.github/workflows/release\.yml@refs/tags/v'
+GT_CERT_IDENTITY='https://github.com/guardtrellis/guardtrellis/.github/workflows/release.yml@refs/tags/v{version}'
+GT_SOURCE_REF='refs/tags/v{version}'
 GT_CHECKSUMS='SHA256SUMS'
 GT_ATTESTATION_SUFFIX='.intoto.jsonl'
 GT_SIGNATURE_SUFFIX='.sigstore.json'
@@ -158,6 +171,44 @@ gt_is_musl() {
   return 1
 }
 
+# --- tools: never from the current directory or a relative PATH entry --------------------
+
+gt_clean_path() {
+  # PATH without empty, "." or other relative entries, which all mean "the current directory".
+  _out=''
+  _saved_ifs=$IFS
+  IFS=:
+  set -f
+  for _d in $PATH; do
+    case "$_d" in /*) _out="${_out:+$_out:}$_d" ;; esac
+  done
+  set +f
+  IFS=$_saved_ifs
+  printf '%s\n' "$_out"
+}
+PATH=$(gt_clean_path)
+export PATH
+
+gt_find_tool() {
+  # The absolute path of executable $1 on PATH, never in the current directory itself.
+  _cwd=$(pwd -P)
+  _found=''
+  _saved_ifs=$IFS
+  IFS=:
+  set -f
+  for _d in $PATH; do
+    if [ -f "$_d/$1" ] && [ -x "$_d/$1" ] \
+      && [ "$(cd -P "$_d" 2>/dev/null && pwd -P)" != "$_cwd" ]; then
+      _found="$_d/$1"
+      break
+    fi
+  done
+  set +f
+  IFS=$_saved_ifs
+  [ -n "$_found" ] || return 1
+  printf '%s\n' "$_found"
+}
+
 # --- paths: never write, chmod or remove through a link this script did not make ---------
 
 gt_uid=$(id -u)
@@ -175,7 +226,7 @@ gt_check_links_on_path() {
     if [ -L "$_p" ] && ! gt_link_owner_ok "$_p"; then
       die "$_p is a symbolic link owned by another user; refusing to install through it"
     fi
-    case "$_p" in /|'') break ;; esac
+    case "$_p" in /|.|'') break ;; esac
     _p=$(dirname "$_p")
   done
 }
@@ -205,7 +256,7 @@ gt_is_system_path() {
 gt_check_layout() {
   # Everything under the prefix this run writes must be a real directory, or the stable
   # link in exactly the form this script makes; anything else is refused, not replaced.
-  for _d in "$prefix/versions" "$prefix/bin" "$dest"; do
+  for _d in "$prefix/versions" "$prefix/bin"; do
     if [ -L "$_d" ]; then die "$_d is a symbolic link; refusing to install through it"; fi
     if [ -e "$_d" ] && [ ! -d "$_d" ]; then die "$_d is not a directory; move it away and re-run"; fi
   done
@@ -218,6 +269,9 @@ gt_check_layout() {
     case "$_v" in ''|.|..|*/*)
       die "$stable is not a link this installer made; move it away and re-run" ;;
     esac
+    if [ -d "$stable" ]; then
+      die "$stable points at a directory, not a binary; move it away and re-run"
+    fi
   elif [ -e "$stable" ]; then
     die "$stable exists and is not a link this installer made; move it away and re-run"
   fi
@@ -238,6 +292,16 @@ gt_link_escapes() {
   return 0
 }
 
+gt_first_outside() {
+  # Reads archive member names; prints the first top-level name other than $1, and fails.
+  while IFS= read -r _entry; do
+    case "$_entry" in
+      "$1"|"$1"/*) ;;
+      *) printf '%s\n' "${_entry%%/*}"; exit 1 ;;
+    esac
+  done
+}
+
 gt_check_unpacked_links() {
   # $1: the unpacked root. Prints the first link that leaves it, and fails.
   _root=$(cd -P "$1" && pwd -P) || return 1
@@ -250,13 +314,14 @@ gt_check_unpacked_links() {
 }
 
 gt_remove_ours() {
-  # rm -rf only a directory this run made under <prefix>/versions, and never a link.
+  # rm -rf only a directory directly under <prefix>/versions, and never a link.
   case "$1" in
-    "$prefix/versions/.staging."*|"$prefix/versions/.old."*) ;;
+    "$prefix/versions/"*/*|"$prefix/versions/") die "internal error: refusing to remove $1" ;;
+    "$prefix/versions/"?*) ;;
     *) die "internal error: refusing to remove $1" ;;
   esac
   if [ -L "$1" ] || [ ! -d "$1" ]; then die "internal error: refusing to remove $1"; fi
-  rm -rf "$1"
+  rm -rf "${1:?}"
 }
 
 # --- arguments ---------------------------------------------------------------------------
@@ -267,6 +332,8 @@ prefix=''
 prefix_explicit=0
 base_url=''
 skip_attestation=0
+archive_pin=''
+trusted_root_arg=''
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -279,6 +346,10 @@ while [ "$#" -gt 0 ]; do
     --base-url) [ "$#" -ge 2 ] || usage_error "--base-url needs a URL"; base_url=$2; shift 2 ;;
     --base-url=*) base_url=${1#*=}; shift ;;
     --skip-attestation) skip_attestation=1; shift ;;
+    --archive-sha256) [ "$#" -ge 2 ] || usage_error "--archive-sha256 needs a value"; archive_pin=$2; shift 2 ;;
+    --archive-sha256=*) archive_pin=${1#*=}; shift ;;
+    --trusted-root) [ "$#" -ge 2 ] || usage_error "--trusted-root needs a file"; trusted_root_arg=$2; shift 2 ;;
+    --trusted-root=*) trusted_root_arg=${1#*=}; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage_error "unknown option: $1" ;;
   esac
@@ -301,6 +372,12 @@ pinned_sums=''
 if [ "$version" = "$GT_VERSION" ] && [ -n "$GT_SHA256SUMS_SHA256" ]; then
   pinned_sums=$GT_SHA256SUMS_SHA256
 fi
+if [ -n "$archive_pin" ]; then
+  archive_pin=$(printf '%s\n' "$archive_pin" | tr 'A-F' 'a-f')
+  gt_is_hex64 "$archive_pin" || usage_error "--archive-sha256 needs 64 hex digits"
+fi
+cert_identity=$(printf '%s\n' "$GT_CERT_IDENTITY" | sed "s/{version}/$version/")
+source_ref=$(printf '%s\n' "$GT_SOURCE_REF" | sed "s/{version}/$version/")
 
 # --- platform ----------------------------------------------------------------------------
 
@@ -321,6 +398,9 @@ fi
 
 archive="guardtrellis-$version-$target.tar.gz"
 root="guardtrellis-$version-$target"
+if [ "$skip_attestation" -eq 1 ] && [ -z "$pinned_sums" ] && [ -z "$archive_pin" ]; then
+  die "--skip-attestation needs a pinned SHA-256: pass --archive-sha256 with the archive's hash from a source you trust, or use the release copy of this script at its own version"
+fi
 
 # --- install root ------------------------------------------------------------------------
 
@@ -355,25 +435,30 @@ gt_has_control_chars "$prefix_real" && die "the install prefix contains control 
 mkdir -p "$prefix_real" || die "cannot create $prefix_real"
 prefix=$(cd -P "$prefix_real" && pwd -P) || die "cannot enter $prefix_real"
 [ "$prefix" = "$prefix_real" ] || die "$prefix_real changed while installing; refusing to continue"
-dest="$prefix/versions/$version"
 stable="$prefix/bin/$GT_EXECUTABLE"
 gt_check_layout
 
 # --- work area ---------------------------------------------------------------------------
 
+temp_root=${TMPDIR:-/tmp}
+case "$temp_root" in
+  /*) ;;
+  *) die "TMPDIR must be an absolute path (it is \"$temp_root\")" ;;
+esac
+gt_check_links_on_path "$temp_root"
+
 work=''
-staging=''
+installdir=''
 cleanup() {
-  # Both were made by this run (mktemp -d), so removing them removes nothing else.
-  [ -n "$work" ] && rm -rf "$work"
-  [ -n "$staging" ] && gt_remove_ours "$staging"
+  # $work and $installdir were made by this run (mktemp -d), so this removes nothing else.
+  [ -n "$work" ] && rm -rf "${work:?}"
+  [ -n "$installdir" ] && gt_remove_ours "$installdir"
   return 0
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-gt_check_links_on_path "${TMPDIR:-/tmp}"
-work=$(mktemp -d "${TMPDIR:-/tmp}/guardtrellis-install.XXXXXX") || die "cannot create a temporary directory"
+work=$(mktemp -d "$temp_root/guardtrellis-install.XXXXXX") || die "cannot create a temporary directory in $temp_root"
 chmod 700 "$work"
 
 # --- fetch -------------------------------------------------------------------------------
@@ -386,9 +471,13 @@ if [ -n "$offline" ]; then
   # Copy first, then check the copies, so nothing can change between check and use.
   cp "$offline/$archive" "$work/$archive"
   cp "$offline/$GT_CHECKSUMS" "$work/$GT_CHECKSUMS"
-  for extra in "$archive$GT_ATTESTATION_SUFFIX" "$archive$GT_SIGNATURE_SUFFIX" "$GT_TRUSTED_ROOT"; do
+  for extra in "$archive$GT_ATTESTATION_SUFFIX" "$archive$GT_SIGNATURE_SUFFIX"; do
     if [ -f "$offline/$extra" ]; then cp "$offline/$extra" "$work/$extra"; fi
   done
+  # A trusted root found with the artifacts counts only if this script pins its hash.
+  if [ -z "$trusted_root_arg" ] && [ -n "$GT_TRUSTED_ROOT_SHA256" ] && [ -f "$offline/$GT_TRUSTED_ROOT" ]; then
+    cp "$offline/$GT_TRUSTED_ROOT" "$work/offered-$GT_TRUSTED_ROOT"
+  fi
 else
   source_kind=download
   if [ -z "$base_url" ]; then
@@ -400,6 +489,17 @@ else
   gt_fetch "$base_url/$archive" "$work/$archive" || die "could not download $archive"
 fi
 
+trusted_root="$work/$GT_TRUSTED_ROOT"
+if [ -n "$trusted_root_arg" ]; then
+  [ -f "$trusted_root_arg" ] || die "--trusted-root file not found: $trusted_root_arg"
+  cp "$trusted_root_arg" "$trusted_root"
+elif [ -f "$work/offered-$GT_TRUSTED_ROOT" ]; then
+  root_hash=$(gt_hash_of "$work/offered-$GT_TRUSTED_ROOT")
+  [ "$root_hash" = "$GT_TRUSTED_ROOT_SHA256" ] \
+    || die "$GT_TRUSTED_ROOT in $offline does not match the trusted root pinned in this script; refusing to install"
+  mv "$work/offered-$GT_TRUSTED_ROOT" "$trusted_root"
+fi
+
 # --- checksums ---------------------------------------------------------------------------
 
 if [ -n "$pinned_sums" ]; then
@@ -407,6 +507,8 @@ if [ -n "$pinned_sums" ]; then
   [ "$sums_hash" = "$pinned_sums" ] \
     || die "$GT_CHECKSUMS does not match the hash pinned in this script; refusing to install"
   say "$GT_CHECKSUMS matches the hash pinned in this script"
+elif [ -n "$archive_pin" ]; then
+  say "note: no $GT_CHECKSUMS hash is pinned for $version; relying on --archive-sha256"
 else
   say "note: no $GT_CHECKSUMS hash is pinned for $version; relying on the attestation"
 fi
@@ -425,6 +527,11 @@ actual=$(gt_hash_of "$work/$archive")
 [ "$actual" = "$expected" ] \
   || die "checksum mismatch for $archive: the file is corrupt or has been tampered with; refusing to install"
 say "SHA-256 of $archive matches $GT_CHECKSUMS"
+if [ -n "$archive_pin" ]; then
+  [ "$actual" = "$archive_pin" ] \
+    || die "$archive does not match the SHA-256 given with --archive-sha256; refusing to install"
+  say "SHA-256 of $archive matches --archive-sha256"
+fi
 
 # --- attestation -------------------------------------------------------------------------
 
@@ -434,12 +541,10 @@ if [ "$skip_attestation" -eq 1 ]; then
   say ''
   say 'WARNING ****************************************************************'
   say 'WARNING  --skip-attestation: the Sigstore attestation was NOT checked.'
-  if [ -n "$pinned_sums" ]; then
-    say 'WARNING  Only the SHA-256 pinned in this script protects this install.'
+  if [ -n "$archive_pin" ]; then
+    say 'WARNING  Only the SHA-256 given with --archive-sha256 protects this install.'
   else
-    say "WARNING  Only $GT_CHECKSUMS protects this install, and it came from the"
-    say 'WARNING  same place as the archive. Anyone who could change one could'
-    say 'WARNING  change both.'
+    say 'WARNING  Only the SHA-256 pinned in this script protects this install.'
   fi
   say 'WARNING ****************************************************************'
   say ''
@@ -448,19 +553,27 @@ if [ "$skip_attestation" -eq 1 ]; then
 else
   gh_bundle="$work/$archive$GT_ATTESTATION_SUFFIX"
   cosign_bundle="$work/$archive$GT_SIGNATURE_SUFFIX"
-  trusted_root="$work/$GT_TRUSTED_ROOT"
-  if [ "$source_kind" = download ] && command -v gh >/dev/null 2>&1; then
-    # Optional: with the bundle, gh needs no GitHub API call (and no gh login).
-    gt_fetch "$base_url/$archive$GT_ATTESTATION_SUFFIX" "$gh_bundle" 2>/dev/null || rm -f "$gh_bundle"
+  gh=$(gt_find_tool gh) || gh=''
+  cosign=$(gt_find_tool cosign) || cosign=''
+  if [ -z "$gh" ] && [ -z "$cosign" ]; then
+    die "neither gh nor cosign is installed, so the Sigstore attestation cannot be checked. Install gh (https://cli.github.com) or cosign, or re-run with --skip-attestation and --archive-sha256 (not recommended)."
   fi
-  if command -v gh >/dev/null 2>&1 && { [ "$source_kind" = download ] || [ -f "$gh_bundle" ]; }; then
-    set -- attestation verify "$work/$archive" --repo "$GT_REPO" --signer-workflow "$GT_SIGNER_WORKFLOW"
+  if [ "$source_kind" = offline ] && [ ! -f "$trusted_root" ]; then
+    die "offline verification needs a trusted root: pass --trusted-root FILE with a Sigstore trusted root from a source you trust (gh attestation trusted-root), or use a release copy of this script, which pins one. A trusted root that comes with the artifacts is not used."
+  fi
+  if [ "$source_kind" = download ] && [ -n "$gh" ]; then
+    # Optional: with the bundle, gh needs no GitHub API call (and no gh login).
+    gt_fetch "$base_url/$archive$GT_ATTESTATION_SUFFIX" "$gh_bundle" 2>/dev/null || rm -f "${gh_bundle:?}"
+  fi
+  if [ -n "$gh" ] && { [ "$source_kind" = download ] || [ -f "$gh_bundle" ]; }; then
+    set -- attestation verify "$work/$archive" --repo "$GT_REPO" \
+      --signer-workflow "$GT_SIGNER_WORKFLOW" --source-ref "$source_ref" --deny-self-hosted-runners
     if [ -f "$gh_bundle" ]; then set -- "$@" --bundle "$gh_bundle"; fi
     if [ -f "$trusted_root" ]; then set -- "$@" --custom-trusted-root "$trusted_root"; fi
     say "Verifying the attestation with gh"
-    gh "$@" >&2 || die "gh attestation verify failed for $archive; refusing to install"
+    "$gh" "$@" >&2 || die "gh attestation verify failed for $archive; refusing to install"
     attestation_method=gh
-  elif command -v cosign >/dev/null 2>&1; then
+  elif [ -n "$cosign" ]; then
     if [ ! -f "$cosign_bundle" ]; then
       if [ "$source_kind" = download ]; then
         gt_fetch "$base_url/$archive$GT_SIGNATURE_SUFFIX" "$cosign_bundle" \
@@ -470,19 +583,14 @@ else
       fi
     fi
     set -- verify-blob "$work/$archive" --bundle "$cosign_bundle" \
-      --certificate-identity-regexp "$GT_CERT_IDENTITY_REGEXP" \
-      --certificate-oidc-issuer "$GT_OIDC_ISSUER"
-    if [ "$source_kind" = offline ]; then
-      set -- "$@" --offline=true
-      if [ -f "$trusted_root" ]; then set -- "$@" --trusted-root "$trusted_root"; fi
-    fi
+      --certificate-identity "$cert_identity" --certificate-oidc-issuer "$GT_OIDC_ISSUER"
+    if [ "$source_kind" = offline ]; then set -- "$@" --offline=true; fi
+    if [ -f "$trusted_root" ]; then set -- "$@" --trusted-root "$trusted_root"; fi
     say "Verifying the signature with cosign"
-    cosign "$@" >&2 || die "cosign verify-blob failed for $archive; refusing to install"
+    "$cosign" "$@" >&2 || die "cosign verify-blob failed for $archive; refusing to install"
     attestation_method=cosign
-  elif command -v gh >/dev/null 2>&1; then
-    die "offline directory has no $archive$GT_ATTESTATION_SUFFIX for gh; cannot verify the attestation"
   else
-    die "neither gh nor cosign is installed, so the Sigstore attestation cannot be checked. Install gh (https://cli.github.com) or cosign, or re-run with --skip-attestation to install without it (not recommended)."
+    die "offline directory has no $archive$GT_ATTESTATION_SUFFIX for gh; cannot verify the attestation"
   fi
   attestation_state=verified
 fi
@@ -491,23 +599,24 @@ fi
 
 gt_check_layout
 [ -d "$prefix/versions" ] || mkdir "$prefix/versions" || die "cannot create $prefix/versions"
-staging=$(mktemp -d "$prefix/versions/.staging.XXXXXX") || die "cannot create a staging directory in $prefix"
-tar -xzf "$work/$archive" -C "$staging" || die "could not unpack $archive"
-for entry in "$staging"/* "$staging"/.[!.]* "$staging"/..?*; do
-  [ -e "$entry" ] || [ -L "$entry" ] || continue
-  [ "$entry" = "$staging/$root" ] || die "$archive holds unexpected top-level entry: ${entry#"$staging"/}"
-done
-executable="$staging/$root/$GT_EXECUTABLE"
-if [ ! -d "$staging/$root" ] || [ -L "$staging/$root" ]; then
-  die "$archive has no $root/ directory"
-fi
+bad_entry=$(tar -tzf "$work/$archive" | gt_first_outside "$root") \
+  || die "$archive holds unexpected top-level entry: $bad_entry"
+# A fresh directory per install: the stable link keeps pointing at a complete copy until
+# the one rename that switches it.
+installdir=$(mktemp -d "$prefix/versions/$version.XXXXXX") || die "cannot create a directory in $prefix/versions"
+chmod 755 "$installdir"
+tar -x -z -o -f "$work/$archive" -C "$installdir" --strip-components=1 \
+  || die "could not unpack $archive"
+# Whatever modes the archive carried: no setuid, setgid or sticky bits, no group/world write.
+chmod -R u-s,g-s,o-t,go-w "$installdir" || die "could not set safe modes in $installdir"
+executable="$installdir/$GT_EXECUTABLE"
 if [ ! -f "$executable" ] || [ -L "$executable" ]; then
   die "$archive has no $root/$GT_EXECUTABLE"
 fi
 [ -x "$executable" ] || die "$root/$GT_EXECUTABLE in $archive is not executable"
-bad_link=$(gt_check_unpacked_links "$staging/$root") \
+bad_link=$(gt_check_unpacked_links "$installdir") \
   || die "$archive holds a symbolic link that points outside it: $bad_link; refusing to install"
-receipt="$staging/$root/$GT_RECEIPT"
+receipt="$installdir/$GT_RECEIPT"
 if [ -e "$receipt" ] || [ -L "$receipt" ]; then
   die "$archive already holds $GT_RECEIPT; refusing to install"
 fi
@@ -524,7 +633,7 @@ binary_hash=$(gt_hash_of "$executable")
 
 installed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 # A fresh file from mktemp (O_EXCL), renamed into place: nothing is written through a link.
-receipt_tmp=$(mktemp "$staging/$root/.receipt.XXXXXX") || die "cannot write $GT_RECEIPT"
+receipt_tmp=$(mktemp "$installdir/.receipt.XXXXXX") || die "cannot write $GT_RECEIPT"
 {
   printf '{\n'
   printf '  "schema": 1,\n'
@@ -544,26 +653,34 @@ receipt_tmp=$(mktemp "$staging/$root/.receipt.XXXXXX") || die "cannot write $GT_
 chmod 644 "$receipt_tmp"
 mv "$receipt_tmp" "$receipt"
 
-gt_check_layout
-old=''
-if [ -d "$dest" ]; then
-  old=$(mktemp -d "$prefix/versions/.old.XXXXXX") || die "cannot set the old version aside"
-  mv "$dest" "$old/$version"
-fi
-mv "$staging/$root" "$dest"
-gt_remove_ours "$staging"
-staging=''
-
 [ -d "$prefix/bin" ] || mkdir "$prefix/bin" || die "cannot create $prefix/bin"
 link_dir=$(mktemp -d "$prefix/bin/.link.XXXXXX") || die "cannot create $prefix/bin/.link"
-ln -s "../versions/$version/$GT_EXECUTABLE" "$link_dir/$GT_EXECUTABLE"
+new_target="../versions/${installdir##*/}/$GT_EXECUTABLE"
+ln -s "$new_target" "$link_dir/$GT_EXECUTABLE"
 gt_check_layout
-# rename(2) over the old link (checked above to be ours, pointing at a file): atomic.
-mv -f "$link_dir/$GT_EXECUTABLE" "$stable"
+# One rename(2) over the old link (checked above to be ours, pointing at a file): a hook
+# sees either the old binary or the new one. If it fails, nothing changed.
+if ! mv -f "$link_dir/$GT_EXECUTABLE" "$stable"; then
+  rm -f "${link_dir:?}/${GT_EXECUTABLE:?}"
+  rmdir "$link_dir"
+  die "could not switch $stable to $version; the installed version is unchanged"
+fi
 rmdir "$link_dir"
-[ -n "$old" ] && gt_remove_ours "$old"
+[ "$(readlink "$stable")" = "$new_target" ] || die "$stable did not switch to $version"
+current=$installdir
+installdir=''
 
-say "Installed GuardTrellis $version ($target) in $dest"
+# Older copies of this same version: no hook points at them any more.
+for copy in "$prefix/versions/$version".*; do
+  [ "$copy" = "$current" ] && continue
+  suffix=${copy##*/}
+  suffix=${suffix#"$version".}
+  case "$suffix" in ??????) ;; *) continue ;; esac
+  case "$suffix" in *[!0-9A-Za-z]*) continue ;; esac
+  if [ -d "$copy" ] && [ ! -L "$copy" ]; then gt_remove_ours "$copy"; fi
+done
+
+say "Installed GuardTrellis $version ($target) in $current"
 case "$attestation_state" in
   verified) say "Attestation verified with $attestation_method" ;;
   *) say "Attestation NOT verified (--skip-attestation)" ;;

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import io
 import os
 import re
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 
@@ -17,9 +19,11 @@ from _release import (
     build_release,
     fake_binary_script,
     host_target,
+    is_copy_of,
     read_receipt,
+    target_for_uname,
 )
-from _sandbox import FAKE_CURL, Sandbox, tool_or_skip, write_executable
+from _sandbox import FAKE_CURL, SYSTEM_DIRS, Sandbox, tool_or_skip, write_executable
 
 pytestmark = pytest.mark.skipif(ON_WINDOWS, reason="install.sh is for macOS and Linux")
 
@@ -46,19 +50,38 @@ def _shells() -> list[list[str]]:
 SHELLS = _shells()
 
 
+def _out_of_band_pin(box: Sandbox, args: tuple[str, ...]) -> list[str]:
+    """What a user does to use --skip-attestation: pass the archive's SHA-256 from elsewhere."""
+    if "--skip-attestation" not in args or "--archive-sha256" in args or "--offline" not in args:
+        return []
+    offline = Path(args[args.index("--offline") + 1])
+    version = args[args.index("--version") + 1] if "--version" in args else VERSION
+    if "FAKE_UNAME_S" in box.env:
+        target = target_for_uname(box.env["FAKE_UNAME_S"], box.env["FAKE_UNAME_M"])
+    else:
+        target = host_target()
+    if target is None:
+        return []
+    archive = offline / CONFIG.archive_name(version, target)
+    return ["--archive-sha256", gt_targets.sha256_file(archive)] if archive.is_file() else []
+
+
 def run(
     box: Sandbox,
     *args: str,
     shell: list[str] | None = None,
     script: Path = SCRIPT,
+    pin: bool = True,
+    timeout: int = 120,
     **env: str,
 ) -> subprocess.CompletedProcess[str]:
+    extra = _out_of_band_pin(box, args) if pin else []
     return subprocess.run(
-        [*(shell or ["/bin/sh"]), str(script), *args],
+        [*(shell or ["/bin/sh"]), str(script), *args, *extra],
         env=box.environ(**env),
         capture_output=True,
         text=True,
-        timeout=120,
+        timeout=timeout,
         cwd=box.root,
     )
 
@@ -81,11 +104,8 @@ def prefix_of(box: Sandbox) -> Path:
 def assert_nothing_installed(box: Sandbox) -> None:
     prefix = prefix_of(box)
     assert not (prefix / "bin" / "guardtrellis").exists()
-    assert not (prefix / "versions" / VERSION).exists()
-    leftovers = (
-        list((prefix / "versions").glob(".staging*")) if (prefix / "versions").exists() else []
-    )
-    assert leftovers == []
+    if (prefix / "versions").exists():
+        assert sorted(p.name for p in (prefix / "versions").iterdir()) == []
     assert list(box.tmp.iterdir()) == [], "the temporary work directory must be removed"
 
 
@@ -98,8 +118,10 @@ def assert_installed(box: Sandbox, result: subprocess.CompletedProcess[str], tar
     )
     assert os.path.isabs(result.stdout.strip())
     assert stable.is_symlink()
-    assert os.readlink(stable) == f"../versions/{VERSION}/guardtrellis"
-    installed = prefix / "versions" / VERSION
+    link = os.readlink(stable)
+    assert link.startswith("../versions/") and link.endswith("/guardtrellis"), link
+    installed = prefix / "versions" / link.split("/")[2]
+    assert is_copy_of(installed.name, VERSION), installed.name
     assert stable.resolve() == (installed / "guardtrellis").resolve()
     assert (installed / "_internal" / "base_library.zip").is_file()
     ran = subprocess.run(
@@ -207,9 +229,10 @@ def test_detects_each_platform(
 def test_rosetta_shell_installs_the_native_arm64_build(sandbox: Sandbox, release) -> None:  # type: ignore[no-untyped-def]
     sandbox.fake_uname("Darwin", "x86_64")
     sandbox.fake("sysctl", "#!/bin/sh\necho 1\n")
+    arm64 = gt_targets.sha256_file(release.archive("darwin-arm64"))
     result = run(
         sandbox, "--version", VERSION, "--offline", str(release.directory),
-        "--prefix", str(prefix_of(sandbox)), "--skip-attestation",
+        "--prefix", str(prefix_of(sandbox)), "--skip-attestation", "--archive-sha256", arm64,
     )  # fmt: skip
     assert_installed(sandbox, result, "darwin-arm64")
 
@@ -252,14 +275,15 @@ def test_upgrade_keeps_the_hook_path_stable(linux_box: Sandbox, tmp_path: Path) 
     assert one.returncode == two.returncode == 0, one.stderr + two.stderr
     assert one.stdout == two.stdout
     stable = Path(two.stdout.strip())
-    assert os.readlink(stable) == "../versions/0.3.1/guardtrellis"
-    assert (prefix_of(linux_box) / "versions" / VERSION / "guardtrellis").exists()
+    versions = prefix_of(linux_box) / "versions"
+    (first_copy,) = (p.name for p in versions.iterdir() if p.name.startswith(f"{VERSION}."))
+    second_copy = os.readlink(stable).split("/")[2]
+    assert is_copy_of(second_copy, "0.3.1") and (versions / first_copy / "guardtrellis").exists()
     again = run(linux_box, "--version", "0.3.1", "--offline", str(second.directory), *args)
     assert again.returncode == 0, again.stderr
-    assert sorted(p.name for p in (prefix_of(linux_box) / "versions").iterdir()) == [
-        VERSION,
-        "0.3.1",
-    ]
+    third_copy = os.readlink(stable).split("/")[2]
+    assert third_copy != second_copy, "a reinstall gets a fresh copy, so the link never dangles"
+    assert sorted(p.name for p in versions.iterdir()) == sorted([first_copy, third_copy])
 
 
 # --- refusals ----------------------------------------------------------------------------
@@ -473,51 +497,128 @@ def test_help(linux_box: Sandbox) -> None:
 
 # --- attestation ---------------------------------------------------------------------------
 
+IDENTITY = f"https://github.com/guardtrellis/guardtrellis/.github/workflows/release.yml@refs/tags/v{VERSION}"
 
-def test_offline_gh_verification_uses_the_bundle_and_trusted_root(
-    linux_box: Sandbox, release
+
+def flag_pairs(call: list[str], start: int) -> dict[str, str]:
+    pairs: dict[str, str] = {}
+    i = start
+    while i < len(call):
+        if "=" in call[i] or i + 1 == len(call) or call[i + 1].startswith("--"):
+            pairs[call[i]] = ""
+            i += 1
+        else:
+            pairs[call[i]] = call[i + 1]
+            i += 2
+    return pairs
+
+
+@pytest.fixture
+def trust_root(tmp_path: Path) -> Path:
+    """A trusted root the user chose, kept apart from the artifacts."""
+    path = tmp_path / "chosen" / "trusted_root.jsonl"
+    path.parent.mkdir()
+    path.write_text('{"chosen": "by the user"}\n')
+    return path
+
+
+def test_offline_gh_verification_binds_to_the_release(
+    linux_box: Sandbox, release, trust_root: Path
 ) -> None:  # type: ignore[no-untyped-def]
     release.add_sidecars("linux-x64")
-    release.add_trusted_root()
     linux_box.fake("gh")
     linux_box.fake("cosign")
     result = run(
         linux_box, "--version", VERSION, "--offline", str(release.directory),
-        "--prefix", str(prefix_of(linux_box)),
+        "--prefix", str(prefix_of(linux_box)), "--trusted-root", str(trust_root),
     )  # fmt: skip
     receipt = assert_installed(linux_box, result, "linux-x64")
     assert receipt["attestation"] == {"state": "verified", "method": "gh"}
     (call,) = linux_box.calls("gh")
-    assert call[:3] == ["attestation", "verify", call[2]]
+    assert call[:2] == ["attestation", "verify"]
     assert call[2].endswith("/guardtrellis-0.3.0-linux-x64.tar.gz")
-    pairs = dict(zip(call[3::2], call[4::2], strict=True))
+    pairs = flag_pairs(call, 3)
     assert pairs["--repo"] == ATT["repo"]
     assert pairs["--signer-workflow"] == ATT["signer_workflow"]
+    assert pairs["--source-ref"] == f"refs/tags/v{VERSION}"
+    assert "--deny-self-hosted-runners" in pairs
     assert pairs["--bundle"].endswith("guardtrellis-0.3.0-linux-x64.tar.gz.intoto.jsonl")
-    assert pairs["--custom-trusted-root"].endswith("trusted_root.jsonl")
+    assert Path(pairs["--custom-trusted-root"]).name == "trusted_root.jsonl"
     assert linux_box.calls("cosign") == []
 
 
-def test_gh_failure_refuses(linux_box: Sandbox, release) -> None:  # type: ignore[no-untyped-def]
+@pytest.mark.parametrize("tool", ["gh", "cosign"])
+def test_a_trust_root_planted_with_the_artifacts_is_never_used(
+    linux_box: Sandbox, release, tool: str
+) -> None:  # type: ignore[no-untyped-def]
+    """Review 1, B1: whoever writes the offline directory must not pick the trust anchors."""
+    release.add_sidecars("linux-x64")
+    release.add_trusted_root()
+    linux_box.fake(tool)
+    result = run(
+        linux_box, "--version", VERSION, "--offline", str(release.directory),
+        "--prefix", str(prefix_of(linux_box)),
+    )  # fmt: skip
+    assert result.returncode == 1
+    assert "needs a trusted root" in result.stderr
+    assert linux_box.calls(tool) == [], "the verifier must not even run against it"
+    assert_nothing_installed(linux_box)
+
+
+def test_a_pinned_trust_root_is_taken_from_the_artifacts_only_if_it_matches(
+    linux_box: Sandbox, release, tmp_path: Path
+) -> None:  # type: ignore[no-untyped-def]
+    release.add_sidecars("linux-x64")
+    good = release.add_trusted_root()
+    script = _render(tmp_path, release, trusted_root=good)
+    linux_box.fake("gh")
+    ok = run(linux_box, "--offline", str(release.directory), "--prefix", str(prefix_of(linux_box)),
+             script=script)  # fmt: skip
+    assert_installed(linux_box, ok, "linux-x64")
+    (call,) = linux_box.calls("gh")
+    assert "--custom-trusted-root" in call
+    good.write_text('{"planted": "attacker root"}\n')
+    bad = run(linux_box, "--offline", str(release.directory), "--prefix", str(tmp_path / "p2"),
+              script=script)  # fmt: skip
+    assert bad.returncode == 1
+    assert "does not match the trusted root pinned in this script" in bad.stderr
+    assert len(linux_box.calls("gh")) == 1
+
+
+def test_online_uses_the_tools_own_trust_root(linux_box: Sandbox, release) -> None:  # type: ignore[no-untyped-def]
+    release.add_sidecars("linux-x64")
+    release.add_trusted_root()  # published, but never fetched or used
+    linux_box.fake("curl", FAKE_CURL)
+    linux_box.fake("gh")
+    result = run(linux_box, "--version", VERSION, "--prefix", str(prefix_of(linux_box)),
+                 FAKE_CURL_ROOT=str(release.directory))  # fmt: skip
+    assert_installed(linux_box, result, "linux-x64")
+    (call,) = linux_box.calls("gh")
+    assert "--custom-trusted-root" not in call
+    assert not any(c[-1].endswith("trusted_root.jsonl") for c in linux_box.calls("curl"))
+
+
+def test_gh_failure_refuses(linux_box: Sandbox, release, trust_root: Path) -> None:  # type: ignore[no-untyped-def]
     release.add_sidecars("linux-x64")
     linux_box.fake("gh")
     result = run(
         linux_box, "--version", VERSION, "--offline", str(release.directory),
-        "--prefix", str(prefix_of(linux_box)), FAKE_GH_EXIT="1",
+        "--prefix", str(prefix_of(linux_box)), "--trusted-root", str(trust_root), FAKE_GH_EXIT="1",
     )  # fmt: skip
     assert result.returncode == 1
     assert "gh attestation verify failed" in result.stderr
     assert_nothing_installed(linux_box)
 
 
-def test_offline_falls_back_to_cosign_when_gh_has_no_bundle(linux_box: Sandbox, release) -> None:  # type: ignore[no-untyped-def]
+def test_offline_falls_back_to_cosign_when_gh_has_no_bundle(
+    linux_box: Sandbox, release, trust_root: Path
+) -> None:  # type: ignore[no-untyped-def]
     release.add_sidecars("linux-x64", attestation=False)
-    release.add_trusted_root()
     linux_box.fake("gh")
     linux_box.fake("cosign")
     result = run(
         linux_box, "--version", VERSION, "--offline", str(release.directory),
-        "--prefix", str(prefix_of(linux_box)),
+        "--prefix", str(prefix_of(linux_box)), "--trusted-root", str(trust_root),
     )  # fmt: skip
     receipt = assert_installed(linux_box, result, "linux-x64")
     assert receipt["attestation"] == {"state": "verified", "method": "cosign"}
@@ -525,24 +626,22 @@ def test_offline_falls_back_to_cosign_when_gh_has_no_bundle(linux_box: Sandbox, 
     (call,) = linux_box.calls("cosign")
     assert call[0] == "verify-blob"
     assert call[1].endswith("/guardtrellis-0.3.0-linux-x64.tar.gz")
-    assert "--offline=true" in call
-    flags = {
-        call[i]: call[i + 1]
-        for i in range(2, len(call) - 1)
-        if call[i].startswith("--") and "=" not in call[i]
-    }
+    flags = flag_pairs(call, 2)
+    assert "--offline=true" in flags
     assert flags["--bundle"].endswith(".tar.gz.sigstore.json")
-    assert flags["--certificate-identity-regexp"] == ATT["certificate_identity_regexp"]
+    assert flags["--certificate-identity"] == IDENTITY
+    assert "--certificate-identity-regexp" not in flags
     assert flags["--certificate-oidc-issuer"] == ATT["oidc_issuer"]
-    assert flags["--trusted-root"].endswith("trusted_root.jsonl")
+    assert Path(flags["--trusted-root"]).name == "trusted_root.jsonl"
 
 
-def test_cosign_failure_refuses(linux_box: Sandbox, release) -> None:  # type: ignore[no-untyped-def]
+def test_cosign_failure_refuses(linux_box: Sandbox, release, trust_root: Path) -> None:  # type: ignore[no-untyped-def]
     release.add_sidecars("linux-x64", attestation=False)
     linux_box.fake("cosign")
     result = run(
         linux_box, "--version", VERSION, "--offline", str(release.directory),
-        "--prefix", str(prefix_of(linux_box)), FAKE_COSIGN_EXIT="1",
+        "--prefix", str(prefix_of(linux_box)), "--trusted-root", str(trust_root),
+        FAKE_COSIGN_EXIT="1",
     )  # fmt: skip
     assert result.returncode == 1
     assert "cosign verify-blob failed" in result.stderr
@@ -550,15 +649,38 @@ def test_cosign_failure_refuses(linux_box: Sandbox, release) -> None:  # type: i
 
 
 @pytest.mark.parametrize("tool", ["gh", "cosign"])
-def test_offline_refuses_when_the_bundle_is_missing(linux_box: Sandbox, release, tool: str) -> None:  # type: ignore[no-untyped-def]
+def test_offline_refuses_when_the_bundle_is_missing(
+    linux_box: Sandbox, release, tool: str, trust_root: Path
+) -> None:  # type: ignore[no-untyped-def]
     linux_box.fake(tool)
     result = run(
         linux_box, "--version", VERSION, "--offline", str(release.directory),
-        "--prefix", str(prefix_of(linux_box)),
+        "--prefix", str(prefix_of(linux_box)), "--trusted-root", str(trust_root),
     )  # fmt: skip
     assert result.returncode == 1
     assert "cannot verify the attestation" in result.stderr
     assert linux_box.calls(tool) == []
+    assert_nothing_installed(linux_box)
+
+
+@pytest.mark.parametrize("planted", ["gh", "cosign"])
+def test_never_runs_a_verifier_from_the_current_directory(
+    linux_box: Sandbox, release, trust_root: Path, planted: str
+) -> None:
+    """Review 1, B2: a repo-planted gh in the cwd, reached via "", "." or a relative entry."""
+    release.add_sidecars("linux-x64")
+    marker = linux_box.root / "planted-ran"
+    tool = linux_box.root / planted
+    tool.write_text(f"#!/bin/sh\ntouch {marker}\nexit 0\n")
+    tool.chmod(0o755)
+    path = f":.:{linux_box.bin}:sub/..:"
+    result = run(
+        linux_box, "--version", VERSION, "--offline", str(release.directory),
+        "--prefix", str(prefix_of(linux_box)), "--trusted-root", str(trust_root), PATH=path,
+    )  # fmt: skip
+    assert result.returncode == 1
+    assert "neither gh nor cosign" in result.stderr
+    assert not marker.exists()
     assert_nothing_installed(linux_box)
 
 
@@ -603,11 +725,14 @@ def test_download_refuses_a_plain_http_mirror(linux_box: Sandbox) -> None:
 # --- a copy rendered for a release ------------------------------------------------------------
 
 
-def _render(tmp_path: Path, release) -> Path:  # type: ignore[no-untyped-def]
+def _render(tmp_path: Path, release, trusted_root: Path | None = None) -> Path:  # type: ignore[no-untyped-def]
     import render
 
+    if trusted_root is None:
+        trusted_root = tmp_path / "release-trusted-root.jsonl"
+        trusted_root.write_text('{"release": "root"}\n')
     out = tmp_path / "rendered"
-    render.render_install_scripts(VERSION, release.sums, out)
+    render.render_install_scripts(VERSION, release.sums, out, trusted_root)
     return out / "install.sh"
 
 
@@ -651,3 +776,128 @@ def test_rendered_copy_with_another_version_says_nothing_is_pinned(
     )  # fmt: skip
     assert result.returncode == 0, result.stderr
     assert "no SHA256SUMS hash is pinned for 0.3.1" in result.stderr
+
+
+# --- review 1: skip-attestation, TMPDIR, modes, the stable link ------------------------------
+
+
+def test_skip_attestation_needs_an_independently_pinned_hash(linux_box: Sandbox, release) -> None:  # type: ignore[no-untyped-def]
+    """Review 1, S2: with nothing pinned, SHA256SUMS and the archive come from one place."""
+    result = run(
+        linux_box, "--version", VERSION, "--offline", str(release.directory),
+        "--prefix", str(prefix_of(linux_box)), "--skip-attestation", pin=False,
+    )  # fmt: skip
+    assert result.returncode == 1
+    assert "--skip-attestation needs a pinned SHA-256" in result.stderr
+    assert_nothing_installed(linux_box)
+
+
+def test_a_wrong_archive_sha256_refuses(linux_box: Sandbox, release) -> None:  # type: ignore[no-untyped-def]
+    result = run(
+        linux_box, "--version", VERSION, "--offline", str(release.directory),
+        "--prefix", str(prefix_of(linux_box)), "--skip-attestation", "--archive-sha256", "ab" * 32,
+    )  # fmt: skip
+    assert result.returncode == 1
+    assert "does not match the SHA-256 given with --archive-sha256" in result.stderr
+    assert_nothing_installed(linux_box)
+
+
+@pytest.mark.parametrize("value", ["relative-tmp", "./tmp"])
+def test_a_relative_tmpdir_is_refused_quickly(linux_box: Sandbox, release, value: str) -> None:  # type: ignore[no-untyped-def]
+    """Review 1, S4: this used to loop forever on `dirname .`."""
+    (linux_box.root / "relative-tmp").mkdir()
+    result = run(
+        linux_box, "--version", VERSION, "--offline", str(release.directory),
+        "--prefix", str(prefix_of(linux_box)), "--skip-attestation", TMPDIR=value, timeout=20,
+    )  # fmt: skip
+    assert result.returncode == 1
+    assert "TMPDIR must be an absolute path" in result.stderr
+
+
+def _rebuild(archive: Path, root: str, edit) -> None:  # type: ignore[no-untyped-def]
+    import tarfile
+
+    members = []
+    with tarfile.open(archive, "r:gz") as tar:
+        for member in tar.getmembers():
+            data = tar.extractfile(member).read() if member.isfile() else None  # type: ignore[union-attr]
+            members.append((member, data))
+    with tarfile.open(archive, "w:gz") as tar:
+        for member, data in members:
+            edit(member)
+            tar.addfile(member, io.BytesIO(data) if data is not None else None)
+
+
+def test_installed_files_lose_setuid_sticky_and_group_or_world_write(
+    linux_box: Sandbox, release
+) -> None:  # type: ignore[no-untyped-def]
+    root = CONFIG.archive_root(VERSION, "linux-x64")
+
+    def loosen(member) -> None:  # type: ignore[no-untyped-def]
+        if member.name == f"{root}/guardtrellis":
+            member.mode = 0o6777
+        elif member.isdir():
+            member.mode = 0o1777
+
+    _rebuild(release.archive("linux-x64"), root, loosen)
+    release.rewrite_sums({p.name: gt_targets.sha256_file(p) for p in release.archives.values()})
+    result = run(
+        linux_box, "--version", VERSION, "--offline", str(release.directory),
+        "--prefix", str(prefix_of(linux_box)), "--skip-attestation",
+    )  # fmt: skip
+    assert_installed(linux_box, result, "linux-x64")
+    installed = (prefix_of(linux_box) / "bin" / "guardtrellis").resolve().parent
+    for path in [installed, *installed.rglob("*")]:
+        mode = path.lstat().st_mode
+        assert not mode & (stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX), (path, oct(mode))
+        assert not mode & (stat.S_IWGRP | stat.S_IWOTH), (path, oct(mode))
+    assert os.access(installed / "guardtrellis", os.X_OK)
+
+
+def test_a_stable_link_to_a_directory_is_refused(linux_box: Sandbox, release) -> None:  # type: ignore[no-untyped-def]
+    """Review 1: mv -f onto a link that resolves to a directory moves into it."""
+    prefix = prefix_of(linux_box)
+    trap = prefix / "versions" / "0.2.9.AbCdEf" / "guardtrellis"
+    trap.mkdir(parents=True)
+    (prefix / "bin").mkdir()
+    (prefix / "bin" / "guardtrellis").symlink_to("../versions/0.2.9.AbCdEf/guardtrellis")
+    result = run(
+        linux_box, "--version", VERSION, "--offline", str(release.directory),
+        "--prefix", str(prefix), "--skip-attestation",
+    )  # fmt: skip
+    assert result.returncode == 1
+    assert "points at a directory" in result.stderr
+    assert list(trap.iterdir()) == []
+
+
+MV_FAILING_ON_THE_STABLE_LINK = """#!/bin/sh
+for last in "$@"; do :; done
+case "$last" in */bin/guardtrellis) echo "mv: simulated failure" >&2; exit 1 ;; esac
+exec {real_mv} "$@"
+"""
+
+
+def test_a_failed_swap_leaves_the_old_version_working(sandbox: Sandbox, tmp_path: Path) -> None:
+    """Review 1, S3: the link is swapped by one rename; if that fails, nothing changed."""
+    sandbox.fake_uname("Linux", "x86_64")
+    first = build_release(tmp_path / "r1", VERSION, ["linux-x64"])
+    second = build_release(tmp_path / "r2", "0.3.1", ["linux-x64"])
+    prefix = prefix_of(sandbox)
+    one = run(sandbox, "--version", VERSION, "--offline", str(first.directory),
+              "--prefix", str(prefix), "--skip-attestation")  # fmt: skip
+    assert one.returncode == 0, one.stderr
+    stable = prefix / "bin" / "guardtrellis"
+    before = os.readlink(stable)
+    real_mv = os.path.realpath(shutil.which("mv", path=os.pathsep.join(SYSTEM_DIRS)) or "/bin/mv")
+    (sandbox.bin / "mv").unlink()  # our own link in the sandbox, replaced by a failing wrapper
+    sandbox.fake("mv", MV_FAILING_ON_THE_STABLE_LINK.format(real_mv=real_mv))
+    two = run(sandbox, "--version", "0.3.1", "--offline", str(second.directory),
+              "--prefix", str(prefix), "--skip-attestation")  # fmt: skip
+    assert two.returncode == 1
+    assert os.readlink(stable) == before
+    ran = subprocess.run(
+        [str(stable), "version", "--json"], capture_output=True, text=True, check=True
+    )
+    assert f'"version": "{VERSION}"' in ran.stdout
+    names = sorted(p.name for p in (prefix / "versions").iterdir())
+    assert names == [before.split("/")[2]], "the unused new copy is removed"

@@ -8,7 +8,8 @@ Usage (the release workflow runs these after SHA256SUMS is written and before it
 the install scripts are published next to the archives, not listed in SHA256SUMS, because
 they pin SHA256SUMS' own hash):
 
-    python packaging/render.py all --version 0.3.0 --sha256sums dist/SHA256SUMS --out dist/render
+    python packaging/render.py all --version 0.3.0 --sha256sums dist/SHA256SUMS \\
+        --trusted-root dist/trusted_root.jsonl --out dist/render
     python packaging/render.py install|homebrew|scoop|winget ...   (one kind only)
 
 Outputs under --out:
@@ -39,10 +40,12 @@ _RENDERED_LINE = {
     "install.sh": {
         "version": re.compile(r"^GT_VERSION='' # @rendered version$", re.M),
         "sha256sums": re.compile(r"^GT_SHA256SUMS_SHA256='' # @rendered sha256sums$", re.M),
+        "trusted-root": re.compile(r"^GT_TRUSTED_ROOT_SHA256='' # @rendered trusted-root$", re.M),
     },
     "install.ps1": {
         "version": re.compile(r"^\$GtVersion = '' # @rendered version$", re.M),
         "sha256sums": re.compile(r"^\$GtSha256SumsSha256 = '' # @rendered sha256sums$", re.M),
+        "trusted-root": re.compile(r"^\$GtTrustedRootSha256 = '' # @rendered trusted-root$", re.M),
     },
 }
 
@@ -126,9 +129,17 @@ def _write(base: Path, path: Path, text: str, mode: int = 0o644) -> Path:
 # --- install scripts -------------------------------------------------------------------------
 
 
-def pin_install_script(text: str, kind: str, version: str, sums_sha256: str) -> str:
+def pin_install_script(
+    text: str, kind: str, version: str, sums_sha256: str, trusted_root_sha256: str
+) -> str:
+    """Pin the version, SHA256SUMS' hash and the offline trusted root's hash."""
     patterns = _RENDERED_LINE[kind]
-    for key, value in (("version", version), ("sha256sums", sums_sha256)):
+    pins = (
+        ("version", version),
+        ("sha256sums", sums_sha256),
+        ("trusted-root", trusted_root_sha256),
+    )
+    for key, value in pins:
         matches = patterns[key].findall(text)
         if len(matches) != 1:
             raise ReleaseError(f"{kind}: expected one unrendered {key} line, found {len(matches)}")
@@ -137,12 +148,18 @@ def pin_install_script(text: str, kind: str, version: str, sums_sha256: str) -> 
     return text
 
 
-def render_install_scripts(version: str, sha256sums: Path, out: Path) -> list[Path]:
+def render_install_scripts(
+    version: str, sha256sums: Path, out: Path, trusted_root: Path
+) -> list[Path]:
+    """Release copies of both install scripts. `trusted_root` is the Sigstore trusted root
+    (`gh attestation trusted-root`) published with the release for offline installs; the
+    scripts pin its hash, so a different file next to the artifacts is refused."""
     release = Release(version, sha256sums)
+    root_sha256 = gt_targets.sha256_file(trusted_root)
     written = []
     for kind in ("install.sh", "install.ps1"):
         source = (REPO / "install" / kind).read_text(encoding="utf-8")
-        text = pin_install_script(source, kind, release.version, release.sums_sha256)
+        text = pin_install_script(source, kind, release.version, release.sums_sha256, root_sha256)
         written.append(_write(out, out / kind, text, 0o755 if kind == "install.sh" else 0o644))
     return written
 
@@ -269,6 +286,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sha256sums", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument(
+        "--trusted-root",
+        type=Path,
+        help="Sigstore trusted root published for offline installs (needed for install, all)",
+    )
+    parser.add_argument(
         "--base-url", help="https:// mirror of the release assets (default: the GitHub release)"
     )
     args = parser.parse_args(argv)
@@ -277,7 +299,11 @@ def main(argv: list[str] | None = None) -> int:
         gt_targets.ensure_dir(args.out)
         written: list[Path] = []
         if args.kind in ("all", "install"):
-            written += render_install_scripts(args.version, args.sha256sums, args.out / "install")
+            if args.trusted_root is None:
+                raise ReleaseError("--trusted-root is needed to render the install scripts")
+            written += render_install_scripts(
+                args.version, args.sha256sums, args.out / "install", args.trusted_root
+            )
         if args.kind in ("all", "homebrew"):
             written.append(render_homebrew(release, args.out))
         if args.kind in ("all", "scoop"):

@@ -25,12 +25,9 @@ def release(tmp_path: Path):  # type: ignore[no-untyped-def]
 @pytest.fixture
 def rendered(tmp_path: Path, release):  # type: ignore[no-untyped-def]
     out = tmp_path / "out"
-    assert (
-        render.main(
-            ["all", "--version", VERSION, "--sha256sums", str(release.sums), "--out", str(out)]
-        )
-        == 0
-    )
+    root = release.add_trusted_root()
+    args = ["--sha256sums", str(release.sums), "--trusted-root", str(root), "--out", str(out)]
+    assert render.main(["all", "--version", VERSION, *args]) == 0
     return out
 
 
@@ -234,10 +231,22 @@ def test_install_scripts_are_pinned_to_the_release(rendered: Path, release) -> N
     assert f"GT_SHA256SUMS_SHA256='{sums_hash}' # @rendered sha256sums" in sh
     assert f"$GtVersion = '{VERSION}' # @rendered version" in ps1
     assert f"$GtSha256SumsSha256 = '{sums_hash}' # @rendered sha256sums" in ps1
+    root_hash = gt_targets.sha256_file(release.directory / "trusted_root.jsonl")
+    assert f"GT_TRUSTED_ROOT_SHA256='{root_hash}' # @rendered trusted-root" in sh
+    assert f"$GtTrustedRootSha256 = '{root_hash}' # @rendered trusted-root" in ps1
     source = (HERE.parents[1] / "install" / "install.sh").read_text()
     assert len(sh.splitlines()) == len(source.splitlines())
     with pytest.raises(gt_targets.ReleaseError, match="expected one unrendered version line"):
-        render.pin_install_script(sh, "install.sh", VERSION, sums_hash)
+        render.pin_install_script(sh, "install.sh", VERSION, sums_hash, root_hash)
+
+
+def test_install_scripts_are_not_rendered_without_a_trusted_root(tmp_path: Path, release) -> None:  # type: ignore[no-untyped-def]
+    out = tmp_path / "out"
+    code = render.main(
+        ["install", "--version", VERSION, "--sha256sums", str(release.sums), "--out", str(out)]
+    )
+    assert code == 1
+    assert not (out / "install").exists()
 
 
 # --- refusals ------------------------------------------------------------------------------------
