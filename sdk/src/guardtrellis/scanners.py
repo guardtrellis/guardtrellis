@@ -34,7 +34,13 @@ from .detectors.profiles import (
     check_profile,
 )
 from .detectors.secrets import MAX_PEM_CHARS as MAX_PEM_CHARS  # re-exported
-from .guard import FINDING_LIMIT_EXCEEDED, MAX_FINDINGS, OVER_CAP, capped_findings_enabled
+from .guard import (
+    FINDING_LIMIT_EXCEEDED,
+    MAX_FINDINGS,
+    OVER_CAP,
+    capped_findings_enabled,
+    uncapped_findings_enabled,
+)
 from .models import Action, Check, Edit, Finding, Stage
 
 
@@ -46,8 +52,10 @@ def _validate_action(action: Action) -> None:
 def _decision(findings: Iterable[Finding], action: Action, replacement: str) -> Check:
     collected: list[Finding] = []
     over_cap = False
+    # The engine's masking pass (guard.uncapped_findings) needs every finding's span.
+    limit = None if uncapped_findings_enabled() else MAX_FINDINGS
     for finding in findings:
-        if len(collected) == MAX_FINDINGS:
+        if len(collected) == limit:
             over_cap = True
             break
         collected.append(finding)

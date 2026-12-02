@@ -23,8 +23,11 @@ How ``decide`` works:
    ``-----BEGIN`` header to the matching ``-----END`` footer, however many windows it spans;
    with no footer it runs to the end of the text, as in a whole-text scan.
 4. **Cap the report.** Past the finding cap a detector lists its first findings and an
-   ``over_cap`` marker; the engine reports at most ``MAX_FINDINGS`` findings plus one
-   marker, and a redaction masks the whole window whose findings were not all listed.
+   ``over_cap`` marker; the engine then scans that window again with every finding listed
+   (``guard.uncapped_findings``), so a redaction masks each finding and keeps the text
+   between them. The engine reports at most ``MAX_FINDINGS`` findings plus one marker
+   (``classes`` counts them all). A detector that still cannot list them all (a custom
+   one) gets its whole window masked.
 5. **Decide.** Each finding gets its class by code (``guardtrellis.detectors.catalogue``),
    the policy's action for the event kind, fitted to what the host event can do; the most
    severe action wins (``resolve_action``). A detector failure is a ``scan_error``. A
@@ -60,7 +63,14 @@ from ._connection_strings import ConnectionStringLimitError, find_connection_str
 from ._secret_formats import shared_views
 from ._stripe_keys import StripeKeyLimitError, find_stripe_keys
 from .detectors.limits import MAX_CHUNK_CHARS, MAX_MATCH_CHARS
-from .guard import FINDING_LIMIT_EXCEEDED, MAX_FINDINGS, OVER_CAP, Scanner, capped_findings
+from .guard import (
+    FINDING_LIMIT_EXCEEDED,
+    MAX_FINDINGS,
+    OVER_CAP,
+    Scanner,
+    capped_findings,
+    uncapped_findings,
+)
 from .models import Action, Check, Decision, DecisionAction, Finding, Stage
 from .scanners import InvisibleScanner, PIIScanner, SecretScanner
 
@@ -542,13 +552,18 @@ def _windows(size: int, chunk: int, overlap: int) -> list[tuple[int, int, int | 
     return windows
 
 
-def _check(scanner: Scanner, window: str, stage: Stage) -> Check | None:
+def _check(scanner: Scanner, window: str, stage: Stage, *, every: bool = False) -> Check | None:
     """The detector's answer, or None when it failed or broke the Check rules ``Guard``
     enforces: a non-allow answer needs findings, allow has none, codes are static
-    lowercase identifiers and spans lie inside the window."""
+    lowercase identifiers and spans lie inside the window. ``every``: the masking pass,
+    in which a built-in scanner lists every finding (``guard.uncapped_findings``)."""
     try:
         with capped_findings():
-            check = scanner.scan(window, stage=stage)
+            if every:
+                with uncapped_findings():
+                    check = scanner.scan(window, stage=stage)
+            else:
+                check = scanner.scan(window, stage=stage)
     except Exception:
         return None
     if not isinstance(check, Check) or not isinstance(check.action, Action):
@@ -567,6 +582,28 @@ def _check(scanner: Scanner, window: str, stage: Stage) -> Check | None:
         if not 0 <= item.start <= item.end <= len(window):
             return None
     return check
+
+
+def _over_cap(check: Check) -> bool:
+    return any(
+        item.start is None and item.code in (OVER_CAP, FINDING_LIMIT_EXCEEDED)
+        for item in check.findings
+    )
+
+
+def _every_finding(scanner: Scanner, window: str, stage: Stage, capped: Check) -> Check:
+    """A window whose detector listed only its first findings, scanned again so that every
+    finding is listed and can be masked (int fix 3, B). The capped answer stands, and the
+    whole window is masked as overflow, when the detector cannot list them all (a custom
+    scanner that ignores the context) or answers differently the second time."""
+    full = _check(scanner, window, stage, every=True)
+    if (
+        full is None
+        or _over_cap(full)
+        or (full.action == Action.ERROR) != (capped.action == Action.ERROR)
+    ):
+        return capped
+    return full
 
 
 def _scan_view(
@@ -598,6 +635,8 @@ def _scan_view(
                 if check is None:
                     found.hits.append(Hit(Finding(SCANNER_ERROR), detector.name, failed=True))
                     continue
+                if _over_cap(check):
+                    check = _every_finding(scanner, window, stage, check)
                 _take(
                     check,
                     detector.name,
