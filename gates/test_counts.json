@@ -1,8 +1,8 @@
 {
-  "description": "Collected test counts that may not drop silently (scripts/check_test_counts.py). Protected path. Lowering a count needs a `reason` for that suite in the same change; raise a count when tests are added.",
+  "description": "Collected tests per suite, and how many are skipped or xfailed at collection (scripts/check_test_counts.py). Both must match exactly: raise them when tests are added. Lowering count or raising skipped needs a new `reason` for that suite in the same change. Protected path. Measured on Linux, Python 3.12, all extras.",
   "suites": {
-    "sdk": {"count": 2827},
-    "platform": {"count": 46},
-    "structure": {"count": 127}
+    "sdk": {"count": 2827, "skipped": 24},
+    "platform": {"count": 46, "skipped": 0},
+    "structure": {"count": 195, "skipped": 0}
   }
 }
