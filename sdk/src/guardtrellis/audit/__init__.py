@@ -9,12 +9,15 @@ events, policies, actions, outcomes and catalogue codes); anything else is writt
 
 The log is local and per user (see ``default_path``), in a 0700 directory as 0600 files,
 never written through a symlink, and rotated by size (5 MB, five old files, by default).
-Many processes can append at once: each record is one ``os.write`` of one line under 4 KB.
+It lives only in a folder the user owns that no one else can write to: a shared folder
+such as /tmp is refused, sticky bit or not. Many processes can append at once: each record
+is one ``os.write`` of one line under 4 KB.
 
 Auditing never changes a decision and never raises: ``record`` returns False when the
 record was not written, and the first failure in a process prints one line to stderr that
-names only the kind of failure. ``last_records`` and ``counts_by_action`` read the log
-back for ``guardtrellis doctor``. GuardTrellis sends nothing anywhere: docs/privacy.md.
+names only the kind of failure. For ``guardtrellis doctor``, ``location_problem`` names
+that reason without writing, and ``last_records`` and ``counts_by_action`` read the log
+back. GuardTrellis sends nothing anywhere: docs/privacy.md.
 
 Implemented by WS1.7 Logging and audit.
 """
@@ -42,6 +45,7 @@ __all__ = [
     "counts_by_action",
     "default_path",
     "last_records",
+    "location_problem",
     "record",
 ]
 
@@ -91,13 +95,13 @@ def record(
             outcome=outcome,
             action=action,
         )
-        target = Path(path) if path is not None else _store.default_path()
+        target = _target(path)
         _store.append(
             target,
             line,
             max_bytes=_store.clamp_max_bytes(max_bytes),
             backups=_store.clamp_backups(backups),
-            dedicated=path is None,
+            dedicated=_is_default(target),
         )
     except Exception as error:
         _store.warn_once(error)
@@ -130,6 +134,14 @@ def _target(path: PathArg | None) -> Path:
     return Path(path) if path is not None else _store.default_path()
 
 
+def _is_default(target: Path) -> bool:
+    """Whether ``target`` is the per-user default log, whose folder is GuardTrellis's own."""
+    try:
+        return target == _store.default_path()
+    except Exception:
+        return False  # no home folder: then no path is the default
+
+
 def last_records(n: int = 20, *, path: PathArg | None = None) -> list[AuditRecord]:
     """The newest ``n`` records across the log and its rotated files, oldest first.
 
@@ -139,7 +151,8 @@ def last_records(n: int = 20, *, path: PathArg | None = None) -> list[AuditRecor
     if n <= 0:
         return []
     newest_first: list[AuditRecord] = []
-    with closing(_store.read_files(_target(path))) as files:
+    target = _target(path)
+    with closing(_store.read_files(target, dedicated=_is_default(target))) as files:
         for data in files:
             newest_first.extend(reversed(_parse(data)))
             if len(newest_first) >= n:
@@ -154,8 +167,23 @@ def counts_by_action(*, path: PathArg | None = None) -> dict[str, int]:
     OSError when a log file exists but cannot be read, or is a symlink.
     """
     counts: dict[str, int] = {}
-    with closing(_store.read_files(_target(path))) as files:
+    target = _target(path)
+    with closing(_store.read_files(target, dedicated=_is_default(target))) as files:
         for data in files:
             for item in _parse(data):
                 counts[item.action] = counts.get(item.action, 0) + 1
     return dict(sorted(counts.items()))
+
+
+def location_problem(*, path: PathArg | None = None) -> str | None:
+    """Why a record could not be written to the log, as a fixed reason, or None.
+
+    For ``guardtrellis doctor``: it looks without creating or changing anything. Reasons
+    include ``loose_directory`` (a folder others can write to, ``/tmp`` included),
+    ``not_owner``, ``symlink``, ``not_regular``, ``linked`` and ``relative_path``.
+    """
+    try:
+        target = _target(path)
+        return _store.problem(target, dedicated=_is_default(target))
+    except Exception as error:
+        return _store.failure_reason(error)
