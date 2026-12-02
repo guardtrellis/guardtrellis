@@ -333,7 +333,8 @@ def test_copilot_never_echoes_an_unscanned_result_type(run_hook, fixture, key, s
     proc = run_hook("copilot", payload, event="postToolUse")
     out = strict(proc.stdout)
     assert token not in proc.stdout.decode()
-    assert out["modifiedResult"]["resultType"] == "failure"
+    # Copilot honours modifiedResult only with "success" (WS1.4b review, S3).
+    assert out["modifiedResult"]["resultType"] == "success"
 
 
 def test_fail_closed_shapes_echo_only_known_keys(inprocess, monkeypatch):

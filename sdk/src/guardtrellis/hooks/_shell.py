@@ -35,7 +35,6 @@ import glob as globbing
 import os
 import re
 import shlex
-import subprocess
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 
@@ -483,17 +482,13 @@ def guardtrellis_files(root: str) -> list[str]:
     return [path.replace(os.sep, "/") for path in found]
 
 
-def _tracked(root: str, relative: str) -> bool:
-    try:
-        proc = subprocess.run(
-            ["git", "-C", root, "ls-files", "--error-unmatch", "--", relative],
-            capture_output=True,
-            timeout=5,
-            stdin=subprocess.DEVNULL,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return True
-    return proc.returncode == 0
+def _tracked(root: str, relative: str) -> bool | None:
+    """Whether git tracks ``relative``, from the index file (``_gitindex``): git is never
+    run in the agent's repository, whose own config could make it run anything. None when
+    the index cannot say, which counts as both tracked and untracked below."""
+    from . import _gitindex
+
+    return _gitindex.tracked(root, relative)
 
 
 def _pathspec_hits(spec: str, file: str, root: str, cwd: str) -> bool:
@@ -553,7 +548,9 @@ def _git(words: list[str], cwd: str, ctx: Context) -> str | None:
     def hits(specs: Iterable[str]) -> list[str]:
         return [f for f in files for spec in specs if _pathspec_hits(spec, f, root, directory)]
 
-    tracked = [f for f in files if _tracked(root, f)]
+    known = {f: _tracked(root, f) for f in files}
+    tracked = [f for f in files if known[f] is not False]
+    untracked = [f for f in files if known[f] is not True]
     deny = "self_protection_host_config"
     if sub == "checkout":
         specs = after or [w for w in plain[1:] if w] + [
@@ -592,7 +589,6 @@ def _git(words: list[str], cwd: str, ctx: Context) -> str | None:
             or any("f" in o for o in options if o.startswith("-") and not o.startswith("--"))
         ):
             return None
-        untracked = [f for f in files if f not in tracked]
         specs = after or plain
         if specs:
             untracked = [f for f in untracked if f in hits(specs)]

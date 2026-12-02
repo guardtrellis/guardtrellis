@@ -22,6 +22,10 @@ SCHEMA_VERSION: Final = 1
 MAX_FILE_BYTES: Final = 1 << 20
 MAX_FINGERPRINTS: Final = 1000
 MAX_PATTERNS: Final = 256
+# Python 3.12's tomllib keeps every prefix of a dotted key, so its memory grows with the
+# square of the key's parts (a 100 KB key of 50,000 parts needs about 10 GB). Longer keys
+# are refused before tomllib sees the file; the deepest real key has four parts.
+MAX_KEY_PARTS: Final = 64
 
 # Classes a config may set actions for. over_cap and scan_error follow the named policy
 # only, so no config can make GuardTrellis fail open on an error it cannot see past.
@@ -236,6 +240,49 @@ class _Reader:
         return tuple(dict.fromkeys(out))
 
 
+def _key_over(text: str, limit: int) -> bool:
+    """Whether a dotted key in ``text`` has more than ``limit`` parts, found without
+    parsing: dots outside strings and comments, in a stretch that no ``=``, ``,``,
+    bracket, brace or line end divides. A value has at most one such dot (a float or a
+    time), and a key has one fewer than its parts."""
+    if text.count(".") < limit:
+        return False
+    dots = 0
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char == "#":
+            end = text.find("\n", index)
+            index = length if end < 0 else end
+        elif char in "\"'":
+            quote = char * 3 if text.startswith(char * 3, index) else char
+            index += len(quote)
+            while index < length:
+                if char == '"' and text[index] == "\\":
+                    index += 2
+                elif text.startswith(quote, index):
+                    index += len(quote)
+                    if len(quote) == 3:  # up to two quotes may end the content
+                        for _ in range(2):
+                            if index < length and text[index] == char:
+                                index += 1
+                    break
+                elif len(quote) == 1 and text[index] == "\n":
+                    break  # unterminated: tomllib reports it
+                else:
+                    index += 1
+        else:
+            if char == ".":
+                dots += 1
+                if dots >= limit:
+                    return True
+            elif char in "=,[]{}\n":
+                dots = 0
+            index += 1
+    return False
+
+
 def parse(layer: str, path: Path, raw: bytes) -> Layer:
     """One config file's settings. ConfigError for anything it cannot use: bad TOML, a
     missing or unsupported schema_version, an unknown key, a wrong type or a key the
@@ -247,6 +294,8 @@ def parse(layer: str, path: Path, raw: bytes) -> Layer:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         raise reader.fail("", "is not UTF-8 text") from None
+    if _key_over(text, MAX_KEY_PARTS):
+        raise reader.fail("", f"has a dotted key of more than {MAX_KEY_PARTS} parts")
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:

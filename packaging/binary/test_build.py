@@ -176,6 +176,16 @@ def test_the_glibc_floor_reads_every_elf_file(tmp_path):
         assert floor == (0,)
 
 
+@pytest.mark.skipif(shutil.which("objdump") is None, reason="needs binutils' objdump")
+def test_an_elf_file_objdump_cannot_read_fails_the_glibc_floor(tmp_path):
+    """Review nit 3: a file objdump fails on was counted as needing no glibc at all."""
+    folder = tmp_path / "bundle"
+    folder.mkdir()
+    (folder / "damaged.so").write_bytes(b"\x7fELF" + b"\x00" * 12)
+    with pytest.raises(build.BuildError, match="damaged.so"):
+        build.glibc_floor(folder)
+
+
 def test_a_bundle_needing_a_newer_glibc_fails_the_build(targets, tmp_path, monkeypatch, capsys):
     if build.host_target() != "linux-x64":
         pytest.skip("the glibc check is for Linux targets")

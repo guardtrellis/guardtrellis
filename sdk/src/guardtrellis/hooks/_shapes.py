@@ -4,14 +4,14 @@ Claude Code checks ``updatedToolOutput`` against a built-in tool's output schema
 the original when it does not match (docs/spec/decision-table.md), so a block that replaces
 the output must keep every key and JSON type. ``blocked`` does that for any shape: the
 first text field gets the notice, other strings are emptied, lists of strings are emptied,
-and booleans, nulls, small numbers and short enum-like values (``type``, ``mode``...) are kept;
-numbers of seven or more digits become 0, and keys that could hold a finding are dropped.
+and booleans, nulls, small numbers and known enum values (``type: "text"``, ``mode``...) are
+kept; numbers of seven or more digits become 0, and keys that could hold a finding are dropped.
+Nothing the event chose comes back: an enum value is kept only from a closed set.
 ``sdk/tests/test_hooks_shapes.py`` holds a golden per built-in tool's shape.
 """
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -19,15 +19,48 @@ from ._json import Number
 
 # Keys whose values are a schema's enum (Read's "type": "text", Grep's "mode"...).
 _ENUM_KEYS = frozenset({"type", "mode", "resultType", "result_type", "kind", "codeText", "status"})
-_ENUM_VALUE = re.compile(r"[A-Za-z][A-Za-z_-]{0,31}")
+# The values a withheld answer keeps under those keys: the ones Claude Code's built-in tool
+# outputs (sdk/tests/hooks/fixtures), MCP content blocks and HTTP status texts use. Any
+# other value, short and letter-only or not, is emptied like any string: it was not scanned
+# and could carry anything (the WS1.4b review echoed a marker as "type").
+_ENUM_VALUES: dict[str, frozenset[str]] = {
+    "type": frozenset(
+        {"text", "image", "notebook", "pdf", "create", "update", "audio", "resource",
+         "resource_link", "base64"}
+    ),
+    "mode": frozenset({"content", "files_with_matches", "count"}),
+    "codeText": frozenset(
+        {"OK", "Created", "Accepted", "No Content", "Moved Permanently", "Found", "See Other",
+         "Not Modified", "Temporary Redirect", "Permanent Redirect", "Bad Request",
+         "Unauthorized", "Forbidden", "Not Found", "Method Not Allowed", "Not Acceptable",
+         "Request Timeout", "Conflict", "Gone", "Too Many Requests", "Internal Server Error",
+         "Bad Gateway", "Service Unavailable", "Gateway Timeout"}
+    ),
+    "resultType": frozenset({"success"}),
+    "result_type": frozenset({"success"}),
+}  # fmt: skip
 
 
-def enum_like(value: object) -> bool:
-    """A short value made of letters, "_" and "-", as a schema's enum values are."""
-    return isinstance(value, str) and _ENUM_VALUE.fullmatch(value) is not None
+def enum_value(key: str | None, value: str) -> bool:
+    """Whether a withheld answer keeps ``value`` under ``key``: a known enum value only."""
+    return key is not None and value in _ENUM_VALUES.get(key, ())
 
 
 _LARGE = 1_000_000
+
+
+def long_number(value: Any) -> bool:
+    """A number of seven or more digits (a card or phone number may be one), however it is
+    written: an int, a float, or a JSON number kept as its text."""
+    if isinstance(value, bool) or not isinstance(value, int | float | Number):
+        return False
+    if isinstance(value, int | float) and abs(value) >= _LARGE:
+        return True
+    text: str = value.text if isinstance(value, Number) else repr(value)
+    mantissa = text.lower().partition("e")[0]
+    return sum(char.isdigit() for char in mantissa) >= len(str(_LARGE))
+
+
 # Keys a replacement echoes without a scan: those of Claude Code's built-in tool outputs
 # (the goldens) and of MCP content blocks. Any other key is kept only once scanned clean.
 KNOWN_KEYS = frozenset(
@@ -67,7 +100,7 @@ def _first_text_path(value: Any, keep: Keep) -> tuple[Any, ...] | None:
         if isinstance(item, str):
             if key in _TEXT_KEYS:
                 return path
-            if fallback is None and not (key in _ENUM_KEYS and _ENUM_VALUE.fullmatch(item)):
+            if fallback is None and not enum_value(key, item):
                 fallback = path
         elif isinstance(item, Mapping):
             stack.extend(
@@ -84,7 +117,7 @@ def _blank(
     if isinstance(value, str):
         if path == target:
             return text
-        if key in _ENUM_KEYS and _ENUM_VALUE.fullmatch(value):
+        if enum_value(key, value):
             return value
         return ""
     if isinstance(value, Mapping):
@@ -100,13 +133,9 @@ def _blank(
             if not isinstance(item, str) or (*path, index) == target
         ]
         return kept
-    if isinstance(value, int) and not isinstance(value, bool) and abs(value) >= _LARGE:
+    if long_number(value):
         # Long numbers can be card or phone numbers; counts and line numbers stay.
         return 0
-    if isinstance(value, Number):
-        mantissa = re.split("[eE]", value.text)[0]
-        if sum(char.isdigit() for char in mantissa) >= len(str(_LARGE)):
-            return 0
     return value
 
 

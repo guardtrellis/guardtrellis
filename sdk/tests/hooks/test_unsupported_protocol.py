@@ -1,0 +1,68 @@
+"""A hook config written for another protocol (docs/spec/hook-cli.md): the binary answers
+as for a scan error and says which version to install, on every host event, including
+those whose answer has no room for a message (e2e E4: Copilot's userPromptSubmitted
+answered `{}` and stderr named nothing)."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+from hookutil import REPO, load_fixture
+
+import guardtrellis
+
+TABLE = json.loads((REPO / "docs" / "spec" / "decision-table.json").read_text())
+FIXTURE_FOR = {
+    (fixture.parent.name, json.loads(fixture.read_text())["event"]): fixture
+    for fixture in sorted((REPO / "tests" / "fixtures" / "hosts").glob("*/*.json"))
+}
+
+
+def _run(env: dict[str, str], cwd: Path, args: list[str], payload: Any) -> Any:
+    return subprocess.run(
+        [sys.executable, "-m", "guardtrellis", *args],
+        input=json.dumps(payload).encode(),
+        capture_output=True,
+        env=env,
+        cwd=cwd,
+        timeout=60,
+    )
+
+
+CASES = [(host, event) for host, events in TABLE["host_events"].items() for event in events]
+
+
+@pytest.mark.parametrize("host,event", CASES, ids=[f"{h}-{e}" for h, e in CASES])
+@pytest.mark.parametrize("protocol", ["99", "0", "1.1"])
+def test_every_event_fails_closed_and_names_the_version_to_install(
+    env, tmp_path, host, event, protocol
+):
+    path: Path = FIXTURE_FOR[(host, event)]
+    payload = load_fixture(f"{host}/{path.name}")["payload"]
+    flag = event.split(":")[0] if host == "copilot" else None
+    args = ["hook", host, "--protocol", protocol, *(["--event", flag] if flag else [])]
+    proc = _run(env, tmp_path, args, payload)
+    answer = json.loads(proc.stdout)  # one JSON object, the host's scan-error answer
+    assert isinstance(answer, dict)
+    # Exit 2, except an answer that replaces tool output, which hosts read only on exit 0.
+    replaces = {"modifiedResult", "updated_mcp_tool_output"} & set(answer) or (
+        "updatedToolOutput" in answer.get("hookSpecificOutput", {})
+    )
+    assert proc.returncode == (0 if replaces else 2), args
+    err = proc.stderr.decode()
+    assert f"GuardTrellis {guardtrellis.__version__} speaks hook protocol 1" in err
+    assert f"guardtrellis install {host}" in err
+
+
+def test_a_protocol_value_is_never_echoed_raw(env, tmp_path):
+    payload = load_fixture("claude-code/UserPromptSubmit.json")["payload"]
+    args = ["hook", "claude-code", "--protocol", "9" * 300 + "<script>"]
+    proc = _run(env, tmp_path, args, payload)
+    assert proc.returncode == 2
+    assert b"<script>" not in proc.stdout + proc.stderr
+    assert b"9" * 40 not in proc.stdout + proc.stderr
