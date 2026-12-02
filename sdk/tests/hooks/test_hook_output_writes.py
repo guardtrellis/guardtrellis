@@ -160,3 +160,26 @@ def test_a_reader_that_stops_early_never_gets_exit_0(env, tmp_path, unbuffered):
     reader.join(60)
     assert proc.returncode == 2, err
     assert b"output_io_error" in err
+
+
+def test_when_the_deadline_answers_the_main_thread_exits_with_its_status(capfd, monkeypatch):
+    """Review nit 4: the main thread waits for the deadline's answer and audit, then ends
+    the process with the deadline's status, never a racing 2 over a replacing answer."""
+    import guardtrellis.hooks.claude_code as claude_module
+
+    audited: list[str] = []
+    monkeypatch.setattr(hook._Run, "audit", lambda self, d, outcome, a: audited.append(outcome))
+    run = hook._Run(hook._parse(["claude-code", "--event", "PostToolUse"]))
+    run.module = claude_module
+    run.payload = json.loads(_big_redaction()[0])
+    run.event = "PostToolUse"
+    run.parsed = True
+    exits: list[int] = []
+    timer = hook._deadline(run, 0.0, exits.append)
+    timer.join(10)
+    written, _ = run.answer({"decision": "block", "reason": "late"})
+    assert written is None
+    assert run.unwritten(written) == exits[0] == 0
+    assert audited == ["timeout"]
+    answer = json.loads(capfd.readouterr().out)
+    assert "updatedToolOutput" in answer["hookSpecificOutput"]

@@ -271,8 +271,9 @@ class _Run:
         self.started = time.perf_counter()
         self.responder = _Responder(time.monotonic() + DEADLINE_SECONDS + WRITE_GRACE_SECONDS)
         # Set by the deadline timer once its answer is written and audited, so the main
-        # thread never ends the process under it (review nit 4).
+        # thread never ends the process under it (review nit 4), and exits with its status.
         self.timer_done = threading.Event()
+        self.timer_status = 2
         self.module: ModuleType | None = None
         self.payload: dict[str, Any] | None = None
         self.event: str | None = None
@@ -372,12 +373,13 @@ class _Run:
 
     def unwritten(self, written: bool | None) -> int:
         """Exit status when this thread's answer did not go out: the deadline answered
-        first (None; wait for it to finish its audit) or the write failed (False). Never 0:
-        hosts read a partial answer on exit 0 as the decision."""
+        first (None: wait for it to finish its audit, then take its status) or the write
+        failed (False: 2, as hosts read a partial answer on exit 0 as the decision)."""
         if written is None:
-            self.timer_done.wait(WRITE_GRACE_SECONDS + 2.0)
-        else:
-            _stderr("output_io_error")
+            if self.timer_done.wait(WRITE_GRACE_SECONDS + 2.0):
+                return self.timer_status  # the same status the timer exits with
+            return 2
+        _stderr("output_io_error")
         return 2
 
     def audit(self, decision: Any, outcome: str, action: str | None) -> None:
@@ -419,11 +421,11 @@ def _deadline(run: _Run, seconds: float, exit: Callable[[int], Any]) -> threadin
             return
         _stderr("timeout; failing closed")
         run.audit(None, "timeout", "block")
-        run.timer_done.set()
         if not written:
             _stderr("output_io_error")
-            exit(2)
-        exit(run.status(run.last))
+        run.timer_status = run.status(run.last) if written else 2
+        run.timer_done.set()
+        exit(run.timer_status)
 
     timer = threading.Timer(seconds, expire)
     timer.daemon = True
