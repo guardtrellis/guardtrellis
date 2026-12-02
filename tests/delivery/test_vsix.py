@@ -85,7 +85,7 @@ def test_one_vsix_per_target_with_the_binary_inside(built, target: str) -> None:
 
 def test_sboms_describe_each_vsix_and_its_binary(built, request: pytest.FixtureRequest) -> None:  # type: ignore[no-untyped-def]
     _, out = built
-    validator = _schemas.cyclonedx_validator(request.config.cache)
+    validator = _schemas.cyclonedx_validator(request.config)
     for target, t in CONFIG.targets.items():
         vsix = out / f"guardtrellis-fixture-{t.vscode_target}-{VERSION}.vsix"
         doc = json.loads(vsix.with_name(CONFIG.sbom_name(vsix.name)).read_text())

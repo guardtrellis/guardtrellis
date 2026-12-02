@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -55,9 +56,18 @@ def _unavailable(reason: str) -> None:
     pytest.skip(reason)
 
 
-def load(name: str, cache: pytest.Cache) -> dict[str, Any]:
+def _directory(config: pytest.Config) -> Path:
+    cache = getattr(config, "cache", None)  # absent under -p no:cacheprovider
+    if cache is not None:
+        return Path(cache.mkdir("guardtrellis-schemas"))
+    directory = Path(tempfile.gettempdir()) / "guardtrellis-test-schemas"
+    directory.mkdir(exist_ok=True)
+    return directory
+
+
+def load(name: str, config: pytest.Config) -> dict[str, Any]:
     url, sha256 = PINNED[name]
-    directory = Path(cache.mkdir("guardtrellis-schemas"))
+    directory = _directory(config)
     path = directory / f"{name}.json"
     if not path.exists():
         try:
@@ -74,28 +84,28 @@ def load(name: str, cache: pytest.Cache) -> dict[str, Any]:
     return schema
 
 
-def validator(name: str, cache: pytest.Cache):  # type: ignore[no-untyped-def]
+def validator(name: str, config: pytest.Config):  # type: ignore[no-untyped-def]
     try:
         import jsonschema
     except ImportError:
         _unavailable("jsonschema is not installed")
-    schema = load(name, cache)
+    schema = load(name, config)
     cls = jsonschema.validators.validator_for(schema)
     cls.check_schema(schema)
     return cls(schema)
 
 
-def cyclonedx_validator(cache: pytest.Cache):  # type: ignore[no-untyped-def]
+def cyclonedx_validator(config: pytest.Config):  # type: ignore[no-untyped-def]
     """A CycloneDX 1.5 validator with its two referenced schemas registered."""
     try:
         import jsonschema
         from referencing import Registry, Resource
     except ImportError:
         _unavailable("jsonschema is not installed")
-    schema = load("cyclonedx-1.5", cache)
+    schema = load("cyclonedx-1.5", config)
     registry: Registry = Registry()
     for name in ("cyclonedx-spdx", "cyclonedx-jsf-0.82"):
-        resource = Resource.from_contents(load(name, cache))
+        resource = Resource.from_contents(load(name, config))
         registry = registry.with_resource(resource.id(), resource)  # type: ignore[arg-type]
         registry = registry.with_resource(resource.id().rsplit("/", 1)[1], resource)  # type: ignore[union-attr]
     cls = jsonschema.validators.validator_for(schema)
