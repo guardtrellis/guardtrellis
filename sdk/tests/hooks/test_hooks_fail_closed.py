@@ -340,3 +340,23 @@ def test_the_internal_deadline_answers_with_the_hosts_block(env, tmp_path, host,
     check = EVENTS[host][event][2]
     if check is not None:
         assert check(out), out
+
+
+def test_nothing_heavy_is_imported_before_the_event_is_parsed(env, tmp_path):
+    script = (
+        "import sys\n"
+        "from guardtrellis.cli import hook\n"
+        "status = hook.main(['claude-code', '--protocol', '1'])\n"
+        "heavy = ('guardtrellis.engine', 'guardtrellis.policies')\n"
+        "loaded = [m for m in heavy if m in sys.modules]\n"
+        "sys.stderr.write(repr(loaded))\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        input=b"{not json",
+        capture_output=True,
+        env=env,
+        cwd=tmp_path,
+        timeout=60,
+    )
+    assert proc.stderr.endswith(b"[]"), proc.stderr
