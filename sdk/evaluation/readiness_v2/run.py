@@ -199,13 +199,18 @@ def measure_scan_cost(runs: int = 11) -> dict[str, Any]:
     import time
     import tomllib
 
-    guard = Guard(
-        input_scanners=[
-            SecretScanner(action=Action.BLOCK, **ALL_SECRET_FLAGS),  # type: ignore[arg-type]
-            PIIScanner(formats=list(ALL_PII)),
-            InvisibleScanner(),
-        ]
-    )
+    def widest(normalize: bool) -> Guard:
+        options: dict[str, Any] = {"action": Action.BLOCK, "normalize": normalize}
+        return Guard(
+            input_scanners=[
+                SecretScanner(**options, **ALL_SECRET_FLAGS),  # type: ignore[arg-type]
+                PIIScanner(formats=list(ALL_PII), normalize=normalize),
+                InvisibleScanner(),
+            ]
+        )
+
+    guard = widest(True)
+    raw = widest(False)
     text = corpus.cost_text()
 
     def best_of(scan: Callable[[], object]) -> float:
@@ -233,6 +238,8 @@ def measure_scan_cost(runs: int = 11) -> dict[str, Any]:
         "within_budget": None if budget is None else elapsed <= budget,
         # Not what a Guard does today: an engine that wraps its run in shared_views().
         "ms_per_100k_with_shared_views": best_of(shared),
+        # What the SDK suite bounds (3.5x), independent of the machine.
+        "ratio_to_normalize_false": round(elapsed / best_of(lambda: raw.scan(text)), 2),
         "python": platform.python_version(),
         "runs": runs,
         "input": "corpus.cost_text(): 100,000 characters with escapes, references and "
