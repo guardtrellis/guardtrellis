@@ -11,6 +11,11 @@ name: binaries
 # newer glibc. Signing, attestation and publishing are Wave 4's release workflow.
 # The nightly run also fuzzes the event parsers far longer than the SDK suite does.
 # No job-level `if:`: a skipped job reports success under the same check name.
+#
+# Merge dependencies: this workflow reads scripts/ci-requirements.txt (pinned uv, from
+# WS1.4a) and build.py reads packaging/targets.toml (target names, from WS1.5). Until both
+# branches have merged, every build fails at its first step that needs them.
+# packaging/binary/test_workflow.py checks that every other file it reads exists.
 
 on:
   pull_request:
@@ -23,6 +28,7 @@ on:
       - "tests/fixtures/**"
       - "docs/spec/**"
       - "scripts/measure_latency.py"
+      - "scripts/ci-requirements.txt"
       - "gates/thresholds.toml"
       - ".github/workflows/binaries.yml"
   push:
@@ -38,6 +44,16 @@ concurrency:
   group: binaries-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# PIN REQUIRED (review S1). The manylinux2014 images run only by digest: the sha256 of each
+# repository's image manifest, as `docker buildx imagetools inspect
+# quay.io/pypa/manylinux2014_x86_64:<tag>` prints it ("Digest: sha256:..."); the same for
+# manylinux2014_aarch64. Note the tag next to each, and bump both deliberately, as with the
+# action pins. They are empty because quay.io was unreachable where this was written: the
+# "pinned by digest" step fails every Linux build until both are set.
+env:
+  MANYLINUX2014_X86_64_DIGEST: "" # tag: (unset)
+  MANYLINUX2014_AARCH64_DIGEST: "" # tag: (unset)
+
 jobs:
   build:
     name: build (${{ matrix.target }})
@@ -49,11 +65,13 @@ jobs:
         include:
           - target: linux-x64
             runner: ubuntu-24.04
-            container: quay.io/pypa/manylinux2014_x86_64
+            container: quay.io/pypa/manylinux2014_x86_64 # by digest only, see env
+            arch: x86_64
             executable: guardtrellis
           - target: linux-arm64
             runner: ubuntu-24.04-arm
-            container: quay.io/pypa/manylinux2014_aarch64
+            container: quay.io/pypa/manylinux2014_aarch64 # by digest only, see env
+            arch: aarch64
             executable: guardtrellis
           - target: darwin-arm64
             runner: macos-26
@@ -80,17 +98,45 @@ jobs:
       - name: Install uv (pinned, with hashes)
         run: |
           python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
+      # The conformance suite's own tests (a binary that echoes its input or allows
+      # everything must fail it) and build.py's (archives, glibc floor, link refusal).
+      # Not on Windows: run.py --command splits with POSIX shell quoting.
+      - name: Conformance and build self-tests
+        if: ${{ runner.os != 'Windows' }}
+        working-directory: sdk
+        run: |
+          uv run --frozen --group dev --python 3.12 \
+            python -m pytest -q -p no:cacheprovider ../tests/conformance ../packaging/binary
+      - name: The manylinux2014 image is pinned by digest
+        if: ${{ matrix.container != '' }}
+        env:
+          REPOSITORY: ${{ matrix.container }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          case "$ARCH" in
+            x86_64) name=MANYLINUX2014_X86_64_DIGEST digest="${MANYLINUX2014_X86_64_DIGEST:-}" ;;
+            aarch64) name=MANYLINUX2014_AARCH64_DIGEST digest="${MANYLINUX2014_AARCH64_DIGEST:-}" ;;
+            *) echo "::error::no manylinux2014 digest for arch '$ARCH'"; exit 1 ;;
+          esac
+          if ! printf '%s' "$digest" | grep -Eqx 'sha256:[0-9a-f]{64}'; then
+            echo "::error::$name is not set to sha256:<64 hex digits>; see PIN REQUIRED in binaries.yml"
+            exit 1
+          fi
+          echo "IMAGE=$REPOSITORY@$digest" >> "$GITHUB_ENV"
       # Reproducible archives: every entry is dated at the commit (SOURCE_DATE_EPOCH).
+      # The container runs as the runner's user (review S2), so what it writes into the
+      # checkout (sdk/.venv, build/, dist/) is the runner's for the steps after it.
       - name: Build, conformance-test and archive in manylinux2014
         if: ${{ matrix.container != '' }}
         env:
-          CONTAINER: ${{ matrix.container }}
           TARGET: ${{ matrix.target }}
         run: |
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
-          docker run --rm -e SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
-            -v "$PWD:/work" -w /work "$CONTAINER" \
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/home \
+            -e SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
+            -v "$PWD:/work" -w /work "$IMAGE" \
             bash packaging/binary/build-manylinux.sh "$TARGET"
+          test -w dist || { echo "::error::dist/ is not writable by the runner"; exit 1; }
       - name: Build, conformance-test and archive
         if: ${{ matrix.container == '' }}
         working-directory: sdk
@@ -105,10 +151,12 @@ jobs:
       - name: Hook round trip within the latency budget
         env:
           EXECUTABLE: dist/guardtrellis/${{ matrix.executable }}
+          LATENCY_DIR: dist/latency
         run: |
+          mkdir -p "$LATENCY_DIR"
           python scripts/measure_latency.py --cmd "$EXECUTABLE" --label frozen-onedir --sets 3 \
-            --out dist/latency.jsonl --evidence dist/latency.json --check
-          cat dist/latency.jsonl >> "$GITHUB_STEP_SUMMARY"
+            --out "$LATENCY_DIR/latency.jsonl" --evidence "$LATENCY_DIR/latency.json" --check
+          cat "$LATENCY_DIR/latency.jsonl" >> "$GITHUB_STEP_SUMMARY"
       - name: Conformance summary
         if: ${{ !cancelled() }}
         env:
@@ -126,8 +174,7 @@ jobs:
           path: |
             dist/guardtrellis-*
             dist/conformance-*.json
-            dist/latency.json
-            dist/latency.jsonl
+            dist/latency/
           if-no-files-found: error
 
   fuzz:

@@ -104,3 +104,15 @@ def test_sets_keep_the_lowest_p95_and_list_every_set(tmp_path, capsys):
     assert ml.main([*argv, "--sets", "3"]) == 0
     record = _record(capsys.readouterr().out)
     assert len(record["sets_p95_ms"]) == 3 and record["p95_ms"] == min(record["sets_p95_ms"])
+
+
+def test_a_relative_program_path_is_the_callers_not_the_temporary_homes(tmp_path, monkeypatch):
+    """binaries.yml passes dist/guardtrellis/guardtrellis; the runs start in a temporary
+    HOME, so the path is resolved against the directory the script was started in."""
+    program = tmp_path / "dist" / "fake_cli"
+    program.parent.mkdir()
+    program.write_text(f"#!{sys.executable}\nimport sys\nsys.stdin.buffer.read()\nprint('{{}}')\n")
+    program.chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    argv = ["--cmd", "dist/fake_cli", "--label", "x", "--runs", "1", "--warmup", "0"]
+    assert ml.main(argv) == 0
