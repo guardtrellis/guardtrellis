@@ -11,22 +11,42 @@ through GuardTrellis.
 
 Two tests in `sdk/tests/test_privacy.py` check it on every build:
 
-- **A source scan** parses every SDK source file. It fails on imports of network, process
-  and native-code modules (`socket`, `_socket`, `ssl`, `urllib`, `http.client`, `requests`,
-  `httpx`, `ftplib`, `smtplib`, `logging.handlers`, `multiprocessing.connection`,
-  `subprocess`, `ctypes` and others, also when vendored inside another package), on
-  connection calls, on `os.system`, `os.popen` and the `os.exec` and `os.spawn` families,
-  on every dynamic import (`importlib.import_module`, `__import__`), on `exec`, `eval` and
-  `compile`, and on those module names written as strings. The one allowed use is listed in
-  the test with its reason: the engine imports its own detector catalogue by its fixed name.
-- **A run-time test** runs the engine on every host event and policy, the audit log, the
-  JSON check, the editor protocol and the `check` command under Python's audit hooks, and
-  fails if any of them opens a socket, resolves a name or starts a process.
+- **A source scan** parses every SDK source file. It fails on:
+  - imports of network, process and native-code modules (`socket`, `_socket`, `ssl`,
+    `urllib`, `http.client`, `requests`, `httpx`, `ftplib`, `smtplib`, `wsgiref`,
+    `logging.handlers`, `logging.config`, `multiprocessing`, `subprocess`,
+    `_posixsubprocess`, `_winapi`, `posix`, `nt`, `ctypes` and others), also when vendored
+    inside another package;
+  - connection calls (`create_connection`, `getaddrinfo`, `urlopen` and the like);
+  - process starts: `os.system`, `os.popen`, `os.fork`, the `os.exec` and `os.spawn`
+    families, `asyncio.create_subprocess_exec` and `_shell`, and `ProcessPoolExecutor`;
+  - every dynamic import (`importlib.import_module`, also imported under another name,
+    `__import__`, `importlib.util` loaders, `pkgutil.resolve_name`), and `exec`, `eval` and
+    `compile`;
+  - those names, and the modules above, when written as strings and looked up through
+    `getattr` or `sys.modules`.
 
-What they cannot show. The source scan reads code without running it, so code written to
-evade it can get past, and it does not read the SDK's dependencies (`jsonschema` and
-`referencing`) or compiled code. The run-time test sees only the paths it runs. JSON Schema
-checks are set up never to fetch remote references, and the run-time test tries one.
+  The one allowed use is listed in the test with its reason: the engine imports its own
+  detector catalogue by its fixed name.
+- **A run-time test** runs, under Python's audit hooks, the engine on every host event and
+  policy, the audit log, the JSON check, the editor protocol, the `check` command, and the
+  library's `Guard` and `ToolGuard`, both synchronous and asynchronous. It fails if any of
+  them opens a network socket, resolves a name, loads a native library, forks or starts a
+  process. (The asynchronous calls' own local socket pair, which asyncio makes inside the
+  process, is not a network socket and is allowed.)
+
+What they cannot show:
+
+- The source scan reads code without running it. Code written to evade it gets past: an
+  attribute or module name computed at run time (`getattr(os, "sys" + "tem")`), a lookup
+  through `vars()`, `globals()` or `__dict__`, or code hidden in data.
+- Neither test reads the SDK's dependencies (`jsonschema` and `referencing`) or compiled
+  code. The run-time test sees what those do only on the paths it runs.
+- The run-time test sees only the paths it runs, in its own process: not what a forked
+  child would do.
+
+JSON Schema checks are set up never to fetch remote references, and the run-time test
+tries one.
 
 Outside GuardTrellis, the network is still involved:
 
@@ -61,9 +81,12 @@ exactly those entries.
 
 On Linux and macOS the folder is private to you (mode 0700) and the files are readable only by
 you (mode 0600). GuardTrellis tightens its own folder and files if they were looser, refuses a
-folder another user owns, and never writes through a symlink. A program that names its own
-log file in an existing folder keeps that folder's permissions: GuardTrellis never changes
-them, and refuses a folder others can write to unless it has the sticky bit (as `/tmp` has).
+folder another user owns, and never writes through a symlink. The log lives only in a
+folder that is yours and that no one else can write to: a program that names its own log
+file in an existing folder keeps that folder's permissions (GuardTrellis never changes them),
+and a folder that group or others can write to, `/tmp` included, is refused, because another
+user could create the log's file names there first. `guardtrellis doctor` says why it
+refused (`loose_directory`, `not_owner`, `symlink` and so on).
 On Windows the folder sits in your own profile and has its permissions. The log is not
 encrypted: anyone who can read your user account's files (an administrator, a backup) can
 read it.
