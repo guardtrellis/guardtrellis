@@ -33,15 +33,18 @@ def _real_home() -> Path:
 
 def _watched() -> list[Path]:
     home = _real_home()
+    # The files and directories GuardTrellis's install, hooks and audit could write. The
+    # rest of ~/.claude holds the running agents' own state, which changes by itself.
     names = [
-        ".claude",
-        ".codex",
-        ".cursor",
-        ".copilot",
+        ".claude/settings.json",
+        ".claude/settings.local.json",
+        ".codex/hooks.json",
+        ".codex/config.toml",
+        ".cursor/hooks.json",
+        ".copilot/hooks",
         ".config/guardtrellis",
         ".local/state/guardtrellis",
         ".local/share/guardtrellis",
-        ".github",
     ]
     paths = [home / name for name in names]
     paths += [

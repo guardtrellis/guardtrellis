@@ -270,21 +270,7 @@ def _run_hook(host: str, event: str, payload: dict) -> subprocess.CompletedProce
     return subprocess.run(args, input=json.dumps(payload).encode(), capture_output=True, timeout=30)
 
 
-def _hook_fixtures():
-    done = {"claude-code"}
-    return [
-        pytest.param(
-            path,
-            id=f"{path.parent.name}/{path.stem}",
-            marks=()
-            if path.parent.name in done
-            else pytest.mark.xfail(strict=True, reason="WS1.3 implements `guardtrellis hook`"),
-        )
-        for path in fixtures()
-    ]
-
-
-@pytest.mark.parametrize("path", _hook_fixtures())
+@pytest.mark.parametrize("path", fixtures(), ids=lambda p: f"{p.parent.name}/{p.stem}")
 def test_hook_command_answers_every_fixture_with_one_json_object(path):
     fixture = load(path)
     proc = _run_hook(fixture["host"], fixture["event"], fixture["payload"])
@@ -352,7 +338,6 @@ def _blocking_cases(secret: str):
     ]
 
 
-@pytest.mark.xfail(strict=True, reason="WS1.3 implements `guardtrellis hook`")
 def test_hook_command_blocks_a_secret_in_each_host_deny_shape_without_echoing_it():
     secret = _runtime_secret()
     failures = []

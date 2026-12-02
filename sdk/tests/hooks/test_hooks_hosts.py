@@ -1,0 +1,250 @@
+"""Codex, Copilot and Cursor hook contracts, each in its host's own response format."""
+
+from __future__ import annotations
+
+import json
+import random
+import string
+from typing import Any
+
+import pytest
+from hookutil import all_fixtures, load_fixture
+
+from guardtrellis.hooks import _base, codex, copilot
+from guardtrellis.models import Decision, DecisionAction
+
+
+def secret() -> str:
+    alphabet = string.ascii_letters + string.digits
+    return "ghp_" + "".join(random.SystemRandom().choice(alphabet) for _ in range(36))
+
+
+def base(relative: str, **changes: Any) -> dict[str, Any]:
+    return {**load_fixture(relative)["payload"], **changes}
+
+
+def clean(proc: Any, token: str) -> dict[str, Any]:
+    assert proc.returncode == 0, proc.stderr
+    assert token not in (proc.stdout + proc.stderr).decode()
+    lines = proc.stdout.decode().splitlines()
+    assert len(lines) == 1
+    out: dict[str, Any] = json.loads(lines[0])
+    return out
+
+
+EXPECTED_ALLOW = {
+    "codex": {},
+    "copilot": {},
+    "cursor": {
+        "beforeSubmitPrompt": {"continue": True},
+        "beforeReadFile": {"permission": "allow"},
+        "beforeTabFileRead": {"permission": "allow"},
+        "beforeShellExecution": {"permission": "allow"},
+        "beforeMCPExecution": {"permission": "allow"},
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "path",
+    [p for p in all_fixtures() if p.parent.name != "claude-code"],
+    ids=lambda p: f"{p.parent.name}/{p.stem}",
+)
+def test_every_golden_gets_the_hosts_allow(run_hook, path):
+    fixture = json.loads(path.read_text())
+    host, event = fixture["host"], fixture["event"]
+    flag = event.split(":")[0] if host == "copilot" else None
+    out = clean(run_hook(host, fixture["payload"], event=flag), "ghp_")
+    expected = EXPECTED_ALLOW[host]
+    assert out == expected.get(event, {})
+
+
+# --- Codex ------------------------------------------------------------------------------
+
+
+def test_codex_prompt_and_tool_call_with_a_secret_are_blocked(run_hook):
+    token = secret()
+    out = clean(run_hook("codex", base("codex/UserPromptSubmit.json", prompt=token)), token)
+    assert out["decision"] == "block" and "secret_github_classic (1)" in out["reason"]
+    event = base("codex/PreToolUse.json", tool_input={"command": f"git push https://{token}@x"})
+    out = clean(run_hook("codex", event), token)["hookSpecificOutput"]
+    assert out == {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": out["permissionDecisionReason"],
+    }
+
+
+@pytest.mark.parametrize(
+    "response",
+    ["export TOKEN={t}\nok", {"stdout": "TOKEN={t}", "exit_code": 0}],
+    ids=["text", "object"],
+)
+def test_codex_redacts_output_by_blocking_with_the_redacted_copy(run_hook, response):
+    token = secret()
+    filled = json.loads(json.dumps(response).replace("{t}", token))
+    out = clean(run_hook("codex", base("codex/PostToolUse.json", tool_response=filled)), token)
+    assert out["decision"] == "block"
+    assert "GuardTrellis redacted this tool output (secret_github_classic (1))" in out["reason"]
+    assert "[SECRET]" in out["reason"]
+    if isinstance(filled, str):
+        assert out["reason"].endswith("export TOKEN=[SECRET]\nok")
+    else:
+        assert json.loads(out["reason"].split("\n\n", 1)[1]) == {
+            "stdout": "TOKEN=[SECRET]",
+            "exit_code": 0,
+        }
+
+
+def _scan_error(*_: Any, **__: Any) -> Decision:
+    return Decision(
+        DecisionAction.BLOCK,
+        DecisionAction.BLOCK,
+        "agent-default",
+        "tool_output",
+        classes=(("scan_error", 1),),
+    )
+
+
+def test_codex_output_that_cannot_be_checked_is_withheld():
+    ctx = _base.Context(
+        "codex", "PostToolUse", "agent-default", _scan_error, str, redact_via="block_with_reason"
+    )
+    response, verdict = codex.handle(ctx, base("codex/PostToolUse.json"))
+    assert verdict.blocked and not verdict.redacted
+    assert response["decision"] == "block"
+    assert response["reason"].startswith("[GuardTrellis withheld this tool output")
+    assert "total 0" not in response["reason"]
+
+
+# --- Copilot ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "fixture,arguments",
+    [
+        ("copilot/preToolUse.json", lambda t: {"toolArgs": json.dumps({"command": f"echo {t}"})}),
+        ("copilot/preToolUse.json", lambda t: {"toolArgs": {"command": f"echo {t}"}}),
+        ("copilot/preToolUse.json", lambda t: {"toolArgs": f"not json {t}"}),
+        ("copilot/preToolUse.snake_case.json", lambda t: {"tool_input": {"command": t}}),
+        ("copilot/preToolUse.snake_case.json", lambda t: {"tool_input": json.dumps({"c": t})}),
+    ],
+    ids=["camel-string", "camel-object", "camel-text", "snake-object", "snake-string"],
+)
+def test_copilot_tool_arguments_with_a_secret_are_denied(run_hook, fixture, arguments):
+    token = secret()
+    event = base(fixture, **arguments(token))
+    out = clean(run_hook("copilot", event, event="preToolUse"), token)
+    assert out["permissionDecision"] == "deny"
+    assert "secret_github_classic" in out["permissionDecisionReason"]
+    if "snake" in fixture:
+        assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    else:
+        assert "hookSpecificOutput" not in out
+
+
+def test_copilot_event_comes_from_the_flag_or_the_snake_case_name(run_hook):
+    proc = run_hook("copilot", base("copilot/preToolUse.snake_case.json"))
+    assert clean(proc, "ghp_") == {}
+    mismatch = run_hook("copilot", base("copilot/preToolUse.snake_case.json"), event="postToolUse")
+    assert mismatch.returncode == 2
+    camel_without_flag = run_hook("copilot", base("copilot/preToolUse.json"))
+    assert camel_without_flag.returncode == 2
+    assert json.loads(camel_without_flag.stdout)["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize(
+    "fixture,result_key,type_key,text_key",
+    [
+        ("copilot/postToolUse.json", "toolResult", "resultType", "textResultForLlm"),
+        (
+            "copilot/postToolUse.snake_case.json",
+            "tool_result",
+            "result_type",
+            "text_result_for_llm",
+        ),
+    ],
+)
+def test_copilot_output_is_redacted_through_modified_result(
+    run_hook, fixture, result_key, type_key, text_key
+):
+    token = secret()
+    event = base(fixture, **{result_key: {type_key: "success", text_key: f"key={token} ok"}})
+    out = clean(run_hook("copilot", event, event="postToolUse"), token)
+    modified = out["modifiedResult"]
+    assert modified["resultType"] == "success"
+    assert modified["textResultForLlm"].startswith("key=[SECRET] ok")
+    assert "secret_github_classic" in modified["textResultForLlm"]
+
+
+def test_copilot_prompts_are_only_recorded(run_hook):
+    token = secret()
+    event = base("copilot/userPromptSubmitted.json", prompt=f"use {token}")
+    assert clean(run_hook("copilot", event, event="userPromptSubmitted"), token) == {}
+
+
+def test_copilot_output_warnings_never_resend_the_original_text():
+    def warn(*_: Any, **__: Any) -> Decision:
+        return Decision(
+            DecisionAction.WARN,
+            DecisionAction.WARN,
+            "audit",
+            "tool_output",
+            classes=(("secret", 1),),
+        )
+
+    ctx = _base.Context("copilot", "postToolUse", "audit", warn, str)
+    response, verdict = copilot.handle(ctx, base("copilot/postToolUse.json"))
+    assert verdict.action == "warn" and response == {}
+
+
+# --- Cursor -----------------------------------------------------------------------------
+
+
+def test_cursor_blocks_prompts_reads_shell_and_mcp_calls_with_a_secret(run_hook):
+    token = secret()
+    cases = [
+        ("cursor/beforeSubmitPrompt.json", {"prompt": f"use {token}"}),
+        ("cursor/beforeReadFile.json", {"content": f"TOKEN={token}\n"}),
+        ("cursor/beforeTabFileRead.json", {"content": f"const t = '{token}'"}),
+        ("cursor/beforeShellExecution.json", {"command": f"echo {token}"}),
+        ("cursor/beforeMCPExecution.json", {"tool_input": json.dumps({"token": token})}),
+    ]
+    for fixture, change in cases:
+        out = clean(run_hook("cursor", base(fixture, **change)), token)
+        if "Prompt" in fixture:
+            assert out["continue"] is False and "secret_github_classic" in out["user_message"]
+        else:
+            assert out["permission"] == "deny", fixture
+            assert "secret_github_classic" in out["user_message"]
+        if "Execution" in fixture:
+            assert out["agent_message"] == out["user_message"]
+
+
+def test_cursor_replaces_only_mcp_output(run_hook):
+    token = secret()
+    mcp = base("cursor/postToolUse__mcp.json", tool_output=json.dumps({"content": token, "n": 1}))
+    out = clean(run_hook("cursor", mcp), token)
+    assert out == {"updated_mcp_tool_output": {"content": "[SECRET]", "n": 1}}
+    shell = base("cursor/postToolUse.json", tool_output=json.dumps({"stdout": token}))
+    out = clean(run_hook("cursor", shell), token)
+    assert set(out) == {"additional_context"} and "secret_github_classic" in str(out)
+    after = base("cursor/afterShellExecution.json", output=f"{token}\n")
+    assert clean(run_hook("cursor", after), token) == {}
+
+
+def test_cursor_mcp_output_that_is_not_json_is_redacted_as_text(run_hook):
+    token = secret()
+    mcp = base("cursor/postToolUse__mcp.json", tool_output=f"plain {token}")
+    out = clean(run_hook("cursor", mcp), token)
+    assert out == {"updated_mcp_tool_output": "plain [SECRET]"}
+
+
+@pytest.mark.parametrize("tool", ["mcp__fs__read", "MCP:read", "read_file"])
+def test_cursor_tells_mcp_output_by_tool_name_or_server(run_hook, tool):
+    token = secret()
+    event = base("cursor/postToolUse__mcp.json", tool_name=tool, tool_output=json.dumps([token]))
+    if tool == "read_file":
+        event["mcp_server_name"] = "filesystem"
+    out = clean(run_hook("cursor", event), token)
+    assert out == {"updated_mcp_tool_output": ["[SECRET]"]}

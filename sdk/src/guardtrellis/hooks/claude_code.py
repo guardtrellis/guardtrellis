@@ -127,9 +127,7 @@ def handle(ctx: Context, payload: Mapping[str, Any]) -> tuple[dict[str, Any], Ve
         )
         if verdict.replaced:
             note = (
-                redaction_note(verdict)
-                if verdict.action == "redact"
-                else reason(verdict, "this tool output")
+                redaction_note(verdict) if verdict.redacted else reason(verdict, "this tool output")
             )
             output = _hook_output(
                 event, updatedToolOutput=verdict.replacement, additionalContext=note

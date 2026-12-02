@@ -1,0 +1,125 @@
+"""Codex: ``UserPromptSubmit``, ``PreToolUse`` and ``PostToolUse``
+(docs/spec/host-capabilities.md, "Codex").
+
+- **Prompts** are blocked with ``decision: "block"``; warnings go into the model's context.
+- **Before a tool runs** (``Bash``, ``apply_patch``, MCP and local tools), self-protection
+  reads shell commands and patch headers, the arguments are scanned, and a block is
+  ``permissionDecision: "deny"``.
+- **After a tool runs**, Codex cannot edit the result: ``decision: "block"`` replaces what
+  the model sees with the ``reason``. A redaction therefore travels as a block whose reason
+  is the redacted output (``redact_via: block_with_reason``); a block's reason is a notice.
+
+Hook errors let the tool run on Codex, and its hooks are trusted by their hash, so
+``guardtrellis install codex`` keeps the hook command byte-stable across upgrades.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from typing import Any
+
+from ._base import (
+    BadEvent,
+    Context,
+    Verdict,
+    check_output,
+    check_self,
+    check_text,
+    combine,
+    flatten,
+    notice,
+    reason,
+    redaction_note,
+    require,
+    warning,
+)
+
+NAME = "codex"
+EVENTS = ("UserPromptSubmit", "PreToolUse", "PostToolUse")
+
+
+def identify(payload: Mapping[str, Any], flag: str | None) -> str:
+    name = payload.get("hook_event_name")
+    if not isinstance(name, str) or (flag is not None and flag != name):
+        raise BadEvent()
+    if name not in EVENTS:
+        raise BadEvent("unknown_event")
+    return name
+
+
+def hint(payload: Mapping[str, Any] | None, flag: str | None) -> str | None:
+    name = (payload or {}).get("hook_event_name")
+    return name if isinstance(name, str) else flag
+
+
+def _deny(text: str) -> dict[str, Any]:
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": text,
+        }
+    }
+
+
+def _shown(value: Any) -> str:
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
+def handle(ctx: Context, payload: Mapping[str, Any]) -> tuple[dict[str, Any], Verdict]:
+    event = ctx.event
+    if event == "UserPromptSubmit":
+        verdict = check_text(ctx, require(payload, "prompt", str))
+        if verdict.blocked:
+            return {"decision": "block", "reason": reason(verdict, "this prompt")}, verdict
+        if verdict.action == "warn":
+            text = warning(verdict, "this prompt")
+            return {
+                "hookSpecificOutput": {"hookEventName": event, "additionalContext": text}
+            }, verdict
+        return {}, verdict
+
+    if event == "PreToolUse":
+        tool = require(payload, "tool_name", str)
+        arguments = require(payload, "tool_input", dict)
+        verdict = combine(check_self(ctx, tool, arguments), check_text(ctx, flatten(arguments)))
+        if verdict.blocked:
+            return _deny(reason(verdict, "this tool call")), verdict
+        if verdict.action == "warn":
+            return {"systemMessage": warning(verdict, "this tool call")}, verdict
+        return {}, verdict
+
+    if event == "PostToolUse":
+        tool = require(payload, "tool_name", str)
+        require(payload, "tool_input", dict)
+        if "tool_response" not in payload:
+            raise BadEvent()
+        verdict = check_output(ctx, payload["tool_response"], tool_name=tool)
+        if verdict.redacted:
+            text = f"{redaction_note(verdict)}\n\n{_shown(verdict.replacement)}"
+            return {"decision": "block", "reason": text}, verdict
+        if verdict.blocked:
+            text = f"{notice(verdict)} {reason(verdict, 'this tool output')}"
+            return {"decision": "block", "reason": text}, verdict
+        if verdict.action == "warn":
+            return {"systemMessage": warning(verdict, "this tool output")}, verdict
+        return {}, verdict
+
+    raise BadEvent("unknown_event")
+
+
+def fail_closed(
+    event: str | None, message: str, payload: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    """Codex's block for an event that could not be decided. On ``PostToolUse`` the block's
+    reason replaces the output the model sees."""
+    del payload
+    if event == "PreToolUse":
+        return _deny(message)
+    if event == "PostToolUse":
+        return {
+            "decision": "block",
+            "reason": f"[GuardTrellis withheld this tool output: {message}]",
+        }
+    return {"decision": "block", "reason": message}
