@@ -396,12 +396,8 @@ def test_cli_install_and_uninstall_in_a_child_process(env, tmp_path):
     hooks = json.loads((project / ".cursor" / "hooks.json").read_text())
     command = hooks["hooks"]["beforeSubmitPrompt"][0]["command"]
     argv = shlex.split(command)
-    assert argv[0] == os.path.abspath(sys.executable) and argv[1:5] == [
-        "-P",
-        "-E",
-        "-m",
-        "guardtrellis",
-    ]
+    # Review 1 (S1): isolated, so user site-packages and PYTHON* variables cannot load code.
+    assert argv[0] == os.path.abspath(sys.executable) and argv[1:4] == ["-I", "-m", "guardtrellis"]
     assert gt("install", "claude-code", "--scope", "bogus").returncode == 1
     assert gt("install").returncode == 2
     assert gt("upgrade", "--dry-run").returncode == 0
