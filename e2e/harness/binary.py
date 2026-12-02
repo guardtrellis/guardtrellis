@@ -1,7 +1,8 @@
 """The binary under test, how to run it, and which of its commands exist yet.
 
 ``--binary`` takes a path to a frozen binary or release candidate, or a command line. With
-none, the suite uses ``uv run --project sdk guardtrellis``. A ``uv run ... guardtrellis``
+none, the suite uses ``uv run --frozen --project sdk guardtrellis`` (``--frozen``: never
+re-lock). A ``uv run ... guardtrellis``
 command line is resolved once, before any test, to the console script it would run, so
 each hook call costs one process and ``install`` sees a real absolute path, as it would
 for an installed binary.
@@ -13,6 +14,7 @@ never used in CI, makes it a skip instead).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shlex
@@ -28,7 +30,7 @@ from typing import Any
 from . import REPO_ROOT, jsonutil
 from .sandbox import Sandbox, make_sandbox, remove_sandbox
 
-DEFAULT_BINARY = f"uv run --project {REPO_ROOT / 'sdk'} guardtrellis"
+DEFAULT_BINARY = f"uv run --frozen --project {REPO_ROOT / 'sdk'} guardtrellis"
 _WHICH = "import shutil, sys; sys.stdout.write(shutil.which('guardtrellis') or '')"
 HOSTS = ("claude-code", "codex", "copilot", "cursor")
 
@@ -63,6 +65,64 @@ class Result:
         return value if isinstance(value, dict) else None
 
 
+# --- Confinement: a read-only system around the scenario's root (root on Linux) ----------
+
+_CONFINE_SCRIPT = r"""
+set -e
+mount --bind "$GT_E2E_ROOT" "$GT_E2E_ROOT"
+mount -o remount,bind,ro /
+awk '{print $5}' /proc/self/mountinfo | sort -r | while read -r m; do
+  case "$m" in
+    /|"$GT_E2E_ROOT"|"$GT_E2E_ROOT"/*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/pts|/dev/mqueue) continue ;;
+  esac
+  mount -o remount,bind,ro "$m" 2>/dev/null || true
+done
+exec "$@"
+"""
+_CONFINE: bool | None = None
+CONFINED_WRITE = "Read-only file system"
+
+
+def confinement_available() -> bool:
+    """Whether hook and install runs get a read-only system with only the scenario's root
+    writable: on Linux, as root (agents run as root here), with ``unshare``. Elsewhere (a CI
+    runner's unprivileged user) writes outside are found by the outside-file search."""
+    global _CONFINE
+    if _CONFINE is None:
+        _CONFINE = False
+        if sys.platform.startswith("linux") and os.geteuid() == 0 and os.environ.get("GT_E2E_NO_CONFINE") != "1":
+            unshare = shutil.which("unshare")
+            if unshare:
+                import tempfile
+
+                with tempfile.TemporaryDirectory(prefix="gt-e2e-confine-") as probe:
+                    check = subprocess.run(
+                        confine(
+                            [
+                                "/bin/sh",
+                                "-c",
+                                'touch "$0/ok"; ! touch /proc/../gt-e2e-confine-escape 2>/dev/null',
+                                probe,
+                            ],
+                            Path(probe),
+                        ),
+                        capture_output=True,
+                        timeout=30,
+                        check=False,
+                    )
+                    _CONFINE = check.returncode == 0 and (Path(probe) / "ok").exists()
+    return _CONFINE
+
+
+def confine(argv: list[str], root: Path) -> list[str]:
+    """``argv`` run in a private mount namespace where every mount is read-only except
+    ``root`` (and /proc, /sys, /dev). A write outside fails with "Read-only file system"."""
+    return [
+        "unshare", "-m", "--propagation", "private", "--",
+        "/usr/bin/env", f"GT_E2E_ROOT={root}", "/bin/sh", "-c", _CONFINE_SCRIPT, "confine", *argv,
+    ]  # fmt: skip
+
+
 def spawn(
     argv: Sequence[str] | str,
     *,
@@ -73,6 +133,7 @@ def spawn(
     shell: bool = False,
     nonblocking_stdout: bool = False,
     read_delay: float = 0.0,
+    confine_to: Path | None = None,
 ) -> Result:
     """Run one process the way a host does: stdin written then closed, both streams
     captured, a hard timeout that kills it. A host that stops reading early (the event
@@ -81,7 +142,12 @@ def spawn(
     ``nonblocking_stdout`` gives the child a stdout pipe in non-blocking mode, as a host
     that shares its own non-blocking pipe does, and starts reading it only once the child
     has exited or ``read_delay`` seconds have passed, so a large answer meets a full pipe.
-    Reading stops at the timeout, which kills the child."""
+    Reading stops at the timeout, which kills the child.
+
+    ``confine_to`` (a scenario's root) runs the process with everything else read-only,
+    where that is available (``confinement_available``)."""
+    if confine_to is not None and not isinstance(argv, str) and confinement_available():
+        argv = confine(list(argv), confine_to)
     if nonblocking_stdout:
         return _spawn_nonblocking(argv, env=env, cwd=cwd, stdin=stdin, timeout=timeout, read_delay=read_delay)
     start = time.perf_counter()
@@ -200,6 +266,7 @@ class Binary:
     label: str
     features: dict[str, bool] = field(default_factory=dict)
     version_info: dict[str, Any] | None = None
+    _identity: str | None = field(default=None, repr=False)
 
     @classmethod
     def resolve(cls, spec: str | None) -> Binary:
@@ -234,7 +301,23 @@ class Binary:
             cwd=cwd or sandbox.project,
             stdin=stdin,
             timeout=timeout,
+            confine_to=sandbox.root,
         )
+
+    def identity(self) -> str | None:
+        """What this build is, for matching real-host evidence (the version string is the
+        same for every development build):
+
+        - a frozen binary: ``sha256:<digest of the file>``;
+        - a Python console script: the ``guardtrellis`` package its interpreter imports.
+          In a git checkout, ``git:<commit>``, with ``+dirty:<digest>`` of the package's
+          files when the checkout has changes under it; elsewhere ``tree:<digest>``.
+
+        None when it cannot be told (another command line): such a build matches no
+        evidence."""
+        if self._identity is None:
+            self._identity = _build_identity(self.argv) or ""
+        return self._identity or None
 
     def command_line(self, args: Sequence[str]) -> str:
         """A shell command line, as a host config holds it."""
@@ -291,6 +374,65 @@ class Binary:
 
     def has(self, feature: str) -> bool:
         return self.features.get(feature, False)
+
+
+def _digest_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _digest_tree(root: Path) -> str:
+    digest = hashlib.sha256()
+    for path in sorted(p for p in root.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
+        digest.update(path.relative_to(root).as_posix().encode() + b"\0")
+        digest.update(_digest_file(path).encode() + b"\n")
+    return digest.hexdigest()
+
+
+def _git(directory: Path, *args: str) -> str | None:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(directory), *args], capture_output=True, text=True, timeout=60, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+_FIND_PACKAGE = (
+    "import importlib.util, sys; s = importlib.util.find_spec('guardtrellis'); "
+    "sys.stdout.write(s.origin if s and s.origin else '')"
+)
+
+
+def _build_identity(argv: Sequence[str]) -> str | None:
+    if len(argv) != 1 or not Path(argv[0]).is_file():
+        return None
+    executable = Path(argv[0])
+    with executable.open("rb") as handle:
+        head = handle.read(512)
+    if not head.startswith(b"#!"):
+        return f"sha256:{_digest_file(executable)}"
+    interpreter = shlex.split(head[2:].splitlines()[0].decode("utf-8", errors="replace").strip())
+    if not interpreter:
+        return None
+    try:
+        found = subprocess.run(
+            [*interpreter, "-I", "-c", _FIND_PACKAGE], capture_output=True, text=True, timeout=120, check=False
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if not found:
+        return None
+    package = Path(found).resolve().parent
+    commit = _git(package, "rev-parse", "HEAD")
+    if commit is None:
+        return f"tree:{_digest_tree(package)}"
+    changed = _git(package, "status", "--porcelain", "--untracked-files=all", "--", ".")
+    return f"git:{commit}" + (f"+dirty:{_digest_tree(package)[:16]}" if changed else "")
 
 
 def python_for_scripts() -> str:

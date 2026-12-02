@@ -50,8 +50,6 @@ def cell(rows: list[dict[str, Any]]) -> str:
         return "-"
     if any(r["status"] == "fail" for r in rows):
         return "FAIL"
-    if any(r["status"] == "conflict" for r in rows):
-        return "spec conflict"
     if all(r["status"] == "xfail" for r in rows):
         return "pending"
     done = [r for r in rows if r["status"] != "xfail"]
@@ -73,15 +71,15 @@ def render_markdown(results: list[dict[str, Any]], meta: dict[str, Any]) -> str:
         f"seed {meta.get('seed')}, {meta.get('platform')}, {meta.get('date')}.",
         "",
         "Outcome of a planted secret per host event and policy: blocked, redacted, warned, "
-        "allowed, gap (the host cannot protect it; decision-table.md says so), spec conflict (the spec "
-        "contradicts itself; strict xfail) or FAIL. Counts are all scenarios in the row.",
+        "allowed, gap (the host cannot protect it; decision-table.md says so) or FAIL. "
+        "Counts are all scenarios in the row.",
         "",
-        "| Host | Event | Variant | " + " | ".join(POLICY_COLUMNS) + " | pass | fail | gap | conflict |",
-        "| --- | --- | --- | " + " | ".join("---" for _ in POLICY_COLUMNS) + " | ---: | ---: | ---: | ---: |",
+        "| Host | Event | Variant | " + " | ".join(POLICY_COLUMNS) + " | pass | fail | gap |",
+        "| --- | --- | --- | " + " | ".join("---" for _ in POLICY_COLUMNS) + " | ---: | ---: | ---: |",
     ]
     for (host, event, variant), group in sorted(grouped.items()):
         cells = [cell([r for r in group if r.get("policy") == p]) for p in POLICY_COLUMNS]
-        counts = [sum(1 for r in group if r["status"] == s) for s in ("pass", "fail", "gap", "conflict")]
+        counts = [sum(1 for r in group if r["status"] == s) for s in ("pass", "fail", "gap")]
         lines.append(
             f"| {host} | {event} | {variant} | " + " | ".join(cells) + " | " + " | ".join(map(str, counts)) + " |"
         )
@@ -109,12 +107,14 @@ def write_results_json(path: Path, results: list[dict[str, Any]], meta: dict[str
 
 
 def _real_host_evidence(
-    today: dt.date, max_age: int, directory: Path, binary_version: str | None, live: list[dict[str, Any]] | None = None
+    today: dt.date, max_age: int, directory: Path, identity: str | None, live: list[dict[str, Any]] | None = None
 ) -> tuple[dict[str, dict[str, str]], list[str]]:
     """``({host: {channel: "verified"}}, files used)`` from fresh evidence files for this
-    binary version (written by this run or an earlier one) and from this run's real-host
-    results. An entry counts only with its positive control passed; any failed entry for a
-    host and channel, in any file used, withdraws it."""
+    build (``binary_identity``, from ``Binary.identity()``: the file's digest or the git
+    commit; never the version string, which every development build shares), written by
+    this run or an earlier one, and from this run's real-host results. An entry counts only
+    with its positive control passed; any failed entry for a host and channel, in any file
+    used, withdraws it."""
     verified: dict[str, dict[str, str]] = defaultdict(dict)
     failed: set[tuple[str, str]] = set()
     used: list[str] = []
@@ -127,8 +127,8 @@ def _real_host_evidence(
             continue
         if measured > today or (today - measured).days > max_age:
             continue
-        if binary_version is None or data.get("binary_version") != binary_version:
-            continue  # evidence about another binary says nothing about this one
+        if identity is None or data.get("binary_identity") != identity:
+            continue  # evidence about another build says nothing about this one
         sources.append((path.name, str(data.get("host")), list(data.get("results", []))))
     if live:
         by_host: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -155,20 +155,42 @@ def _real_host_evidence(
 CHANNEL_KINDS = ("matrix", "fail-closed", "robustness")
 
 
+# Gap kinds that mean a channel is not protected on that host at all: one such row on any
+# of the channel's events leaves the channel at "none", whatever its other events show.
+HARD_GAP_KINDS = ("unprotected", "unenforced")
+
+
+def hard_gaps() -> dict[tuple[str, str], list[str]]:
+    """``{(host, channel): [gap texts]}`` for every hooked event of the channel that a
+    decision-table.md gap row of a ``HARD_GAP_KINDS`` kind names."""
+    from . import payloads, spec
+
+    found: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for variant in payloads.VARIANTS:
+        if variant.channel not in CHANNELS:
+            continue
+        for gap in spec.gaps_for(variant.host, variant.event_key, variant.tool_hint):
+            if gap.kind in HARD_GAP_KINDS:
+                note = f"{variant.event_key}: {gap.text}"
+                if note not in found[(variant.host, variant.channel)]:
+                    found[(variant.host, variant.channel)].append(note)
+    return dict(found)
+
+
 def coverage(
     results: list[dict[str, Any]],
     today: dt.date | None = None,
     evidence_dir: Path = EVIDENCE_DIR,
-    binary_version: str | None = None,
+    identity: str | None = None,
 ) -> dict[str, dict[str, dict[str, Any]]]:
-    """Per host and channel: the tier and exactly what it rests on."""
+    """Per host and channel: the tier and exactly what it rests on. A channel with an
+    unprotected or unenforced gap row on any of its events is "none"."""
     thresholds = _thresholds()
     hosts = thresholds["enforcement"]["hosts"]
     today = today or dt.date.today()
     live = [r for r in results if r.get("kind") == "real-host"]
-    real, used = _real_host_evidence(
-        today, int(thresholds["evidence"]["max_age_days"]), evidence_dir, binary_version, live
-    )
+    real, used = _real_host_evidence(today, int(thresholds["evidence"]["max_age_days"]), evidence_dir, identity, live)
+    holes = hard_gaps()
     by_cell: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for r in results:
         if r.get("kind") in CHANNEL_KINDS and r.get("channel") in CHANNELS:
@@ -178,12 +200,13 @@ def coverage(
         found[host] = {}
         for channel in CHANNELS:
             rows = by_cell.get((host, channel), [])
-            counts = {s: sum(1 for r in rows if r["status"] == s) for s in ("pass", "gap", "fail", "xfail", "conflict")}
+            counts = {s: sum(1 for r in rows if r["status"] == s) for s in ("pass", "gap", "fail", "xfail")}
             protecting = sum(
                 1 for r in rows if r["status"] == "pass" and r.get("protected", True) and r.get("kind") == "matrix"
             )
+            gaps = holes.get((host, channel), [])
             tier = "none"
-            if rows and counts["fail"] == counts["xfail"] == counts["conflict"] == 0 and protecting:
+            if rows and counts["fail"] == counts["xfail"] == 0 and protecting and not gaps:
                 tier = "contract-tested"
             verified = real.get(host, {}).get(channel) == "verified"
             if verified and tier == "contract-tested":
@@ -193,6 +216,7 @@ def coverage(
                 "scenarios": len(rows),
                 **counts,
                 "protecting_passes": protecting,
+                "hard_gaps": gaps,
                 "real_host": "verified" if verified else None,
                 "evidence": used if verified else [],
             }
@@ -203,11 +227,11 @@ def enforcement_matrix(
     results: list[dict[str, Any]],
     today: dt.date | None = None,
     evidence_dir: Path = EVIDENCE_DIR,
-    binary_version: str | None = None,
+    identity: str | None = None,
 ) -> dict[str, dict[str, str]]:
     return {
         host: {channel: cell["tier"] for channel, cell in channels.items()}
-        for host, channels in coverage(results, today, evidence_dir, binary_version).items()
+        for host, channels in coverage(results, today, evidence_dir, identity).items()
     }
 
 
@@ -215,7 +239,7 @@ def write_readiness(
     path: Path, results: list[dict[str, Any]], meta: dict[str, Any], evidence_dir: Path = EVIDENCE_DIR
 ) -> None:
     today = dt.date.today()
-    cells = coverage(results, today, evidence_dir, meta.get("version"))
+    cells = coverage(results, today, evidence_dir, meta.get("identity"))
     payload = {
         "measured_on": today.isoformat(),
         "commit": _commit(),
@@ -223,13 +247,15 @@ def write_readiness(
         "tier": meta.get("tier"),
         "binary": meta.get("binary"),
         "binary_version": meta.get("version"),
+        "binary_identity": meta.get("identity"),
         "metrics": {"matrix": {h: {c: cell["tier"] for c, cell in channels.items()} for h, channels in cells.items()}},
         "coverage": cells,
         "rules": (
             "contract-tested: every emulated matrix, fail-closed and robustness result for the host and channel "
-            "passed, none pending, and at least one matrix scenario passed protected; documented gaps never count. "
+            "passed, none pending, and at least one matrix scenario passed protected; documented gaps never count, "
+            "and an unprotected or unenforced gap row on any of the channel's events leaves it at none. "
             "verified: also a passing real-host result with a passing positive control, from this run or from a "
-            "fresh e2e/evidence file for the same binary version."
+            "fresh e2e/evidence file for the same build (binary_identity: the file's sha256 or the git commit)."
         ),
     }
     path.parent.mkdir(parents=True, exist_ok=True)

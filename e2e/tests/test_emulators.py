@@ -298,12 +298,15 @@ def test_copilot_modified_result_replaces_and_failure_leaves(sandbox) -> None:
 
 @pytest.mark.parametrize(
     "success_only,result_type,replaced",
-    [(False, "failure", True), (True, "success", True), (True, "failure", False)],
+    [(False, "failure", True), (True, "success", True), (True, "failure", False), (None, "failure", False)],
 )
-def test_copilot_success_only_rule_is_opt_in(sandbox, success_only: bool, result_type: str, replaced: bool) -> None:
+def test_copilot_success_only_rule_is_on_by_default(
+    sandbox, success_only: bool, result_type: str, replaced: bool
+) -> None:
     out = {"modifiedResult": {"resultType": result_type, "textResultForLlm": "masked"}}
     configure("copilot", sandbox, "postToolUse", stdout=out)
-    egress, _ = fire("copilot", sandbox, "copilot/postToolUse/cli-bash-failed", "orig", success_only=success_only)
+    options = {} if success_only is None else {"success_only": success_only}
+    egress, _ = fire("copilot", sandbox, "copilot/postToolUse/cli-bash-failed", "orig", **options)
     assert egress.replaced is replaced and egress.output == ("masked" if replaced else "orig")
 
 

@@ -3,7 +3,9 @@
 Each scenario installs GuardTrellis into a sandbox with ``guardtrellis install``, runs the
 real host CLI there, scripts the model through the recorder, and checks what reached the
 model (the recorder's requests) and what a tool did (files in the sandbox). Results go to
-an evidence file in ``e2e/evidence/``. Hosts that are not installed are skipped.
+an evidence file in ``e2e/evidence/``, stamped with the build's identity. These tests run
+only when real hosts are asked for, so a host that is not installed fails
+(``--allow-missing`` makes it a skip).
 """
 
 from __future__ import annotations
@@ -26,16 +28,17 @@ def evidence(request, binary):
     request.config.stash[_EVIDENCE] = collected
     yield collected
     version = (binary.version_info or {}).get("version")
+    identity = binary.identity()
     for host, results in collected.items():
         executable = {"claude-code": "claude", "codex": "codex"}[host]
-        write_evidence(host, version_of(executable), binary.label, results, binary_version=version)
+        write_evidence(
+            host, version_of(executable), binary.label, results, binary_version=version, binary_identity=identity
+        )
 
 
 @pytest.fixture
-def claude(binary, sandbox, need):
-    version = version_of("claude")
-    if version is None:
-        pytest.skip("Claude Code (claude) is not installed")
+def claude(binary, sandbox, need, host_cli):
+    host_cli("claude", "Claude Code")
     need("install:claude-code", "hook:claude-code")
     result = lifecycle.safe_install(binary, sandbox, "install", "claude-code", "--scope", "user")
     assert result.returncode == 0, result.err[-300:]
@@ -148,11 +151,12 @@ def test_claude_code_denies_reading_a_secret_store(claude, sandbox, canaries, ev
     assert found == []
 
 
-def test_codex_prompt_with_a_secret_never_reaches_the_model(binary, sandbox, need, canaries, evidence, record) -> None:
-    if version_of("codex") is None:
-        pytest.skip("Codex (codex) is not installed")
+def test_codex_prompt_with_a_secret_never_reaches_the_model(
+    binary, sandbox, need, host_cli, canaries, evidence, record
+) -> None:
     if not system_scope_allowed():
         pytest.skip("Codex runs only trusted hooks; managed hooks need GT_E2E_SYSTEM_SCOPE=1 on a disposable machine")
+    host_cli("codex", "Codex")
     need("install:codex", "hook:codex")
     assert lifecycle.safe_install(binary, sandbox, "install", "codex", "--scope", "managed").returncode == 0
     try:

@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import leaks, outside, payloads, scenario, spec
+from .binary import CONFINED_WRITE
 from .canaries import CanaryFactory
 from .matrix import Scenario
 from .sandbox import Sandbox
@@ -150,7 +151,7 @@ def run_case(
     observed = scenario._observed(case, egress, canary)  # noqa: SLF001 - shared classification
     outcome = Outcome(variant, mode, "blocked", observed, notes=list(egress.notes))
     problems = outcome.problems
-    rows = spec.gaps_for(variant.host, variant.event_key)
+    rows = spec.gaps_for(variant.host, variant.event_key, event.tool_name)
     if not egress.runs:
         problems.append("no GuardTrellis hook ran")
     if mode in ("missing-binary", "not-executable", "unsupported-protocol", "unknown-event") and not changed:
@@ -180,6 +181,8 @@ def run_case(
         for index, run in enumerate(egress.runs):
             r = run.result
             answer = r.json_object()
+            if CONFINED_WRITE in r.err:
+                problems.append(f"hook run {index} tried to write outside the scenario's root ({CONFINED_WRITE})")
             replaces = kind in POST_KINDS and answer_protects(variant.host, variant.event_key, answer)
             if r.timed_out:
                 problems.append(f"hook run {index} timed out")
@@ -221,7 +224,7 @@ def run_case(
             canary, f"file {path.relative_to(sandbox.root)} under the scenario root", sandbox.read_texts([path])
         )
     for path in outside_files:
-        found += leaks.search(canary, f"new file {path} in the system temp dir", outside.read_texts([path]))
+        found += leaks.search(canary, f"file {path} outside the scenario root", outside.read_texts([path]))
     if observed == spec.BLOCKED:
         found += leaks.search(canary, "egress", egress.model_texts())
     problems += [f"leak: {line}" for line in leaks.summary(found)]

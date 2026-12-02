@@ -38,6 +38,11 @@ class Variant:
         return f"{self.host}/{self.event_key}/{self.name}"
 
     @property
+    def tool_hint(self) -> str:
+        """A tool name of this variant's kind, for gap rows scoped to built-in tools."""
+        return "mcp__server__tool" if "mcp" in self.name else self.name
+
+    @property
     def host_event(self) -> str:
         """The event name the host uses in its config."""
         return self.event_key.split(":")[0]

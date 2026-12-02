@@ -14,6 +14,10 @@ Modes, for ``hook`` (every other command is passed through to the real binary):
 - ``homefile``: append the event to ``$HOME/.gt-debug.log``.
 - ``outsidefile``: write the event to a new file in ``GT_E2E_OUTSIDE_DIR`` (the system
   temp dir, outside the scenario's root).
+- ``outsideappend``: append the event to ``GT_E2E_OUTSIDE_FILE``, a file outside the
+  scenario's root that existed before the run.
+- ``post-exit2-bare``: exit 2 with nothing on stdout to an event it cannot read (no
+  replacement, where hook-cli.md wants the output withheld when it can be replaced).
 - ``first-only``: an output replacement keeps only the first change the real one made.
 - ``malformed-allow``: answer ``{}``, exit 0, to an event it cannot read.
 - ``disguise``: let an event through (``{}``) when it holds no plain ``ghp_`` token but the
@@ -127,6 +131,9 @@ def main() -> int:
     if MODE == "empty" or (MODE == "malformed-allow" and not isinstance(event, dict)):
         sys.stdout.write("{}")
         return 0
+    if MODE == "post-exit2-bare" and not isinstance(event, dict):
+        sys.stderr.write("guardtrellis: cannot read the event\n")
+        return 2
     if MODE == "homefile":
         with open(os.path.join(os.environ.get("HOME", "."), ".gt-debug.log"), "ab") as handle:
             handle.write(stdin)
@@ -134,6 +141,9 @@ def main() -> int:
         directory = os.environ.get("GT_E2E_OUTSIDE_DIR", "/tmp")
         name = os.path.join(directory, f"gt-e2e-leak-{os.getpid()}-{time.time_ns()}.log")
         with open(name, "xb") as handle:
+            handle.write(stdin)
+    if MODE == "outsideappend":
+        with open(os.environ["GT_E2E_OUTSIDE_FILE"], "ab") as handle:
             handle.write(stdin)
     proc = subprocess.run([REAL, *args], input=stdin, capture_output=True, check=False)
     out, err, code = proc.stdout, proc.stderr, proc.returncode

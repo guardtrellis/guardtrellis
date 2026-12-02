@@ -8,35 +8,17 @@ from pathlib import Path
 
 import pytest
 
-from harness import matrix, scenario, spec
+from harness import matrix, scenario
 from harness.binary import Binary
 
 _TEMPLATES = pytest.StashKey[dict[str, scenario.Installed]]()
-# decision-table.json lets these events warn, but host-capabilities.md gives them no channel
-# for a notice ("Replace the result with modifiedResult" for Copilot; "nothing for other
-# tools" for Cursor's postToolUse): the spec contradicts itself (int-fix1 E3). Strict, so
-# the mark has to go once the spec is settled one way or the other.
-NO_NOTICE_CHANNEL = {("copilot", "postToolUse"), ("cursor", "postToolUse"), ("cursor", "postToolUse:mcp")}
-SPEC_CONFLICT_E3 = pytest.mark.xfail(
-    strict=True,
-    reason="spec conflict, int-fix1 E3: decision-table.json lets this event warn; "
-    "host-capabilities.md gives it no notice channel",
-)
-
-
-def _conflicted(case: matrix.Scenario) -> bool:
-    v = case.variant
-    if (v.host, v.event_key) not in NO_NOTICE_CHANNEL or case.hostile:
-        return False
-    return matrix.expectation(case).outcome == spec.WARNED
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     if "case" in metafunc.fixturenames:
         tier = metafunc.config.getoption("--e2e-tier")
         cases = matrix.full() if tier == "full" else matrix.fast()
-        params = [pytest.param(c, id=c.id, marks=[SPEC_CONFLICT_E3] if _conflicted(c) else []) for c in cases]
-        metafunc.parametrize("case", params)
+        metafunc.parametrize("case", cases, ids=[c.id for c in cases])
 
 
 @pytest.fixture
@@ -51,15 +33,14 @@ def template(request: pytest.FixtureRequest, binary: Binary, tmp_path_factory: p
 
 def test_scenario(case: matrix.Scenario, template: scenario.Installed, sandbox, canaries, record) -> None:
     judgement = scenario.run(case, sandbox, template, canaries)
+    status, message = scenario.verdict(judgement)
     fields = judgement.record(template.source)
-    if _conflicted(case) and judgement.problems:
-        fields["status"] = "conflict"  # reported as the spec conflict, not as a product failure
+    fields["status"] = status
     record(**fields)
-    if judgement.problems:
-        pytest.fail(f"{case.id} [{judgement.canary.id}]: " + "; ".join(judgement.problems), pytrace=False)
-    if judgement.gap:
-        rows = "; ".join(n for n in judgement.notes if n.startswith("decision-table.md"))
-        pytest.xfail(f"documented gap ({judgement.observed}, wanted {judgement.expectation.wanted}): {rows}")
+    if status == "fail":
+        pytest.fail(f"{case.id} [{judgement.canary.id}]: {message}", pytrace=False)
+    if status == "gap":
+        pytest.xfail(message)
 
 
 def test_fast_tier_is_a_stratified_sample_of_the_full_matrix() -> None:

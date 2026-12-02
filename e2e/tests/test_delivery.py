@@ -39,7 +39,7 @@ TARGETS = {
 def _install_sh() -> Path:
     path = Path(os.environ.get("GT_E2E_INSTALL_SH") or REPO_ROOT / "install" / "install.sh")
     if not path.is_file():
-        pytest.xfail(f"awaiting WS1.5: {path} not in this checkout (set GT_E2E_INSTALL_SH)")
+        pytest.fail(f"the installer is missing: {path} (WS1.5 ships install/install.sh)", pytrace=False)
     return path
 
 

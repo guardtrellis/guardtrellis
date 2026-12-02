@@ -74,7 +74,8 @@ def protected_without_caveat(variant: Variant, policy: str = "agent-default") ->
     """The host blocks or redacts a secret here and no gap row says it may not."""
     if not spec.expect(variant.host, variant.event_key, policy, ["secret"]).protected:
         return False
-    return not any(g.kind in ("unprotected", "unenforced") for g in spec.gaps_for(variant.host, variant.event_key))
+    rows = spec.gaps_for(variant.host, variant.event_key, variant.tool_hint)
+    return not any(g.kind in ("unprotected", "unenforced") for g in rows)
 
 
 def classes(variant: Variant, policy: str) -> list[str]:
@@ -100,6 +101,8 @@ def hostile() -> list[Scenario]:
         variant = next(v for v in payloads.VARIANTS if v.id == variant_id)
         for case in HOSTILE:
             found.append(Scenario(variant, "agent-default", "secret", "github_classic", f"hostile:{case}"))
+        # Past the nesting limit the policy's scan_error action applies: audit only warns.
+        found.append(Scenario(variant, "audit", "secret", "github_classic", "hostile:deep"))
     return found
 
 
