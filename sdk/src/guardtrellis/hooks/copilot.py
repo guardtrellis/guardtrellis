@@ -25,6 +25,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
+from . import _shapes
 from ._base import (
     BadEvent,
     Context,
@@ -117,6 +118,10 @@ def _deny(text: str, payload: Mapping[str, Any] | None) -> dict[str, Any]:
 
 
 def _modified(result_type: str, text: str) -> dict[str, Any]:
+    # resultType is echoed back unscanned, so only an enum-like value ("success",
+    # "failure"...) is kept; anything else could carry event text (found by fuzzing, WS1.4b).
+    if not _shapes.enum_like(result_type):
+        result_type = "failure"
     return {"modifiedResult": {"resultType": result_type, "textResultForLlm": text}}
 
 
@@ -167,3 +172,10 @@ def fail_closed(
                 pass
         return _modified(result_type, f"[GuardTrellis withheld this tool output: {message}]")
     return _deny(message, payload)
+
+
+def fail_closed_either(message: str, payload: Mapping[str, Any] | None) -> dict[str, Any]:
+    """For an event whose payload contradicts --event: an answer that denies the call and
+    replaces the output, right with exit 0 whichever event it really is."""
+    text = f"[GuardTrellis withheld this tool output: {message}]"
+    return {**_deny(message, payload), **_modified("failure", text)}

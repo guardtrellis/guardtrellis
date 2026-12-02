@@ -246,3 +246,122 @@ def test_review_s4_strings_under_media_keys_are_scanned(run_hook, response):
     out = strict(proc.stdout)
     assert "updatedToolOutput" in out.get("hookSpecificOutput", {}), out
     assert token not in proc.stdout.decode()
+
+
+# --- Review 2 (S3): screenshots pass; text next to them is still scanned -------------------
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR"
+
+
+def screenshot(size: int) -> str:
+    """Base64 of a PNG-signed blob of ``size`` bytes (random bytes after the header)."""
+    body = PNG + random.SystemRandom().randbytes(size - len(PNG))
+    return base64.b64encode(body).decode()
+
+
+def test_review2_s3_a_5_mb_read_screenshot_passes_unredacted(run_hook):
+    image = screenshot(5 * 1024 * 1024)
+    response = {"type": "image", "file": {"base64": image, "type": "image/png", "originalSize": 1}}
+    proc = run_hook("claude-code", claude_post(response, tool="Read"), event="PostToolUse")
+    assert proc.returncode == 0 and strict(proc.stdout) == {}
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        lambda data: {
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": data},
+        },
+        lambda data: {"type": "image", "data": data, "mimeType": "image/png"},
+    ],
+    ids=["content-block", "mcp-image"],
+)
+def test_review2_s3_a_secret_beside_a_screenshot_is_still_caught(run_hook, block):
+    token = secret()
+    image = screenshot(2 * 1024 * 1024)
+    content = [{"type": "text", "text": f"key {token}"}, block(image)]
+    proc = run_hook("claude-code", claude_post(content), event="PostToolUse")
+    out = strict(proc.stdout)["hookSpecificOutput"]["updatedToolOutput"]
+    assert token not in proc.stdout.decode()
+    assert out[0]["text"] == "key [SECRET]"
+    assert image in proc.stdout.decode()  # The pixels are passed back untouched.
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        lambda t: {
+            "type": "image",
+            "file": {"base64": base64.b64encode(t.encode()).decode(), "type": "image/png"},
+        },
+        lambda t: {
+            "type": "image",
+            "data": base64.b64encode(t.encode()).decode(),
+            "mimeType": "image/png",
+        },
+        lambda t: {"type": "text", "base64": screenshot(64)[:20] + " " + t},
+    ],
+    ids=["encoded-text-as-read-image", "encoded-text-as-mcp-image", "not-an-image-block"],
+)
+def test_review2_s3_only_real_image_bytes_are_skipped(run_hook, block):
+    token = secret()
+    proc = run_hook("claude-code", claude_post(block(token)), event="PostToolUse")
+    out = strict(proc.stdout)
+    assert "updatedToolOutput" in out.get("hookSpecificOutput", {}), out
+    assert token not in proc.stdout.decode()
+
+
+# --- WS1.4b fuzz finding: nothing unscanned is echoed --------------------------------------
+
+
+@pytest.mark.parametrize(
+    "fixture,key,shape",
+    [
+        ("copilot/postToolUse.json", "toolResult", ("resultType", "textResultForLlm")),
+        (
+            "copilot/postToolUse.snake_case.json",
+            "tool_result",
+            ("result_type", "text_result_for_llm"),
+        ),
+    ],
+)
+def test_copilot_never_echoes_an_unscanned_result_type(run_hook, fixture, key, shape):
+    token = secret()
+    payload = load_fixture(fixture)["payload"]
+    payload[key] = {shape[0]: token, shape[1]: f"value {secret()}"}
+    proc = run_hook("copilot", payload, event="postToolUse")
+    out = strict(proc.stdout)
+    assert token not in proc.stdout.decode()
+    assert out["modifiedResult"]["resultType"] == "failure"
+
+
+def test_fail_closed_shapes_echo_only_known_keys(inprocess, monkeypatch):
+    from guardtrellis import engine
+
+    def broken(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("engine failed")
+
+    monkeypatch.setattr(engine, "decide", broken)
+    key = "AKIA" + "QWERTYUIOPASDF7G"
+    event = claude_post({key: {"created": 1}, "content": [{"type": "text", "text": "x"}]})
+    status, streams = inprocess("claude-code", event, event="PostToolUse")
+    text = streams.stdout.getvalue().decode()
+    assert status == 0 and key not in text and "GuardTrellis withheld" in text
+
+
+def test_blocked_shapes_keep_unknown_keys_only_when_scanned_clean():
+    from guardtrellis.hooks import _base
+    from guardtrellis.models import Decision, DecisionAction
+
+    def decide(text: str, **_: Any) -> Decision:
+        bad = "AKIA" in text or "scan" in text
+        action = DecisionAction.BLOCK if bad else DecisionAction.ALLOW
+        classes = (("scan_error", 1),) if bad else ()
+        return Decision(action, action, "agent-default", "tool_output", classes=classes)
+
+    ctx = _base.Context("claude-code", "PostToolUse", "agent-default", decide, str)
+    value = {"AKIAQWERTYUIOPASDF7G": "scan", "plain_key": "scan", "content": "scan"}
+    verdict = _base.check_output(ctx, value)
+    assert verdict.action == "block"
+    assert set(verdict.replacement) == {"plain_key", "content"}

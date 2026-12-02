@@ -9,6 +9,7 @@ finding codes and counts only, never matched text, lengths or positions.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
@@ -214,17 +215,75 @@ class _Leaf:
         return self.text if self.key is None else f"{self.key}: {self.text}"
 
 
+_SIGNATURES = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a")
+_BASE64 = re.compile(r"[A-Za-z0-9+/=\r\n]+")
+
+
+def _image_bytes(value: object) -> bool:
+    """Whether ``value`` is base64 of an image (PNG, JPEG, GIF or WebP by its signature)."""
+    import base64
+    import binascii
+
+    if not isinstance(value, str) or len(value) < 16:
+        return False
+    try:
+        head = base64.b64decode(value[:64], validate=False)
+    except (binascii.Error, ValueError):
+        return False
+    is_image = head.startswith(_SIGNATURES) or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")
+    return is_image and _BASE64.fullmatch(value) is not None
+
+
+def _pixels(value: Any) -> set[tuple[int, str]]:
+    """(container id, key) of every image's pixel data: a block with ``type: "image"`` whose
+    ``source`` (``media_type``), ``file`` (``type``) or own ``mimeType`` says ``image/*``,
+    and whose data really are image bytes. Recognised by structure, never by key name
+    alone; text detectors cannot read pixels."""
+    found: set[tuple[int, str]] = set()
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, list):
+            stack.extend(item)
+            continue
+        if not isinstance(item, Mapping):
+            continue
+        stack.extend(item.values())
+        if item.get("type") != "image":
+            continue
+        places: list[tuple[Any, str, Any]] = [
+            (item.get("source"), "data", "media_type"),
+            (item.get("file"), "base64", "type"),
+            (item, "data", "mimeType"),
+            (item, "data", "media_type"),
+        ]
+        for holder, key, kind_key in places:
+            if not isinstance(holder, Mapping):
+                continue
+            kind = holder.get(kind_key)
+            if (
+                isinstance(kind, str)
+                and kind.startswith("image/")
+                and _image_bytes(holder.get(key))
+            ):
+                found.add((id(holder), key))
+    return found
+
+
 def _walk(value: Any) -> tuple[list[_Leaf], list[str], set[str]]:
     """String leaves (with the key that holds each), the keys of nested containers, and
     every key."""
     leaves: list[_Leaf] = []
     keys: list[str] = []
     every: set[str] = set()
+    pixels = _pixels(value)
     stack: list[tuple[Path, str | None, Any, Mapping[str, Any] | None]] = [((), None, value, None)]
     while stack:
         path, key, item, parent = stack.pop()
         if isinstance(item, str):
-            # Every string, whatever its key: decoding base64 is the detectors' job.
+            if parent is not None and key is not None and (id(parent), key) in pixels:
+                continue  # An image's pixels: nothing a text detector can read.
+            # Every other string, whatever its key: decoding base64 is the detectors' job.
             leaves.append(_Leaf(path, key, item))
         elif isinstance(item, Mapping):
             if key is not None:
@@ -340,13 +399,19 @@ def check_output(
 
 
 def _clean_keys(ctx: Context, keys: set[str]) -> set[str]:
-    """The keys a blocked replacement may keep: letter-only names, and others whose own
-    scan finds nothing. Any error keeps none of the others."""
+    """The keys a blocked replacement may echo: known ones, and others whose scan finds
+    nothing (all of them in one scan when that is clean). Any error keeps none of the
+    others."""
     from . import _shapes
 
     clean = {key for key in keys if _shapes.safe_key(key)}
+    unknown = sorted(keys - clean)
+    if not unknown:
+        return clean
     try:
-        for key in keys - clean:
+        if ctx.decide("\n".join(unknown)).action.value in ("allow", "log"):
+            return clean | set(unknown)
+        for key in unknown:
             if ctx.decide(key).action.value in ("allow", "log"):
                 clean.add(key)
     except Exception:

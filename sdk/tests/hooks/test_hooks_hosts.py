@@ -147,7 +147,15 @@ def test_copilot_event_comes_from_the_flag_or_the_snake_case_name(run_hook):
     proc = run_hook("copilot", base("copilot/preToolUse.snake_case.json"))
     assert clean(proc, "ghp_") == {}
     mismatch = run_hook("copilot", base("copilot/preToolUse.snake_case.json"), event="postToolUse")
-    assert mismatch.returncode == 2
+    # Review 2 (N4): which event it is cannot be told, so the answer denies the call and
+    # replaces the output, and is safe with exit 0 either way.
+    either = json.loads(mismatch.stdout)
+    assert mismatch.returncode == 0
+    assert either["permissionDecision"] == "deny" and "modifiedResult" in either
+    reverse = run_hook("copilot", base("copilot/postToolUse.snake_case.json"), event="preToolUse")
+    either = json.loads(reverse.stdout)
+    assert reverse.returncode == 0
+    assert either["permissionDecision"] == "deny" and "modifiedResult" in either
     camel_without_flag = run_hook("copilot", base("copilot/preToolUse.json"))
     assert camel_without_flag.returncode == 2
     assert json.loads(camel_without_flag.stdout)["permissionDecision"] == "deny"

@@ -286,6 +286,13 @@ class _Run:
         """Answer an event that could not be decided with the host's block."""
         if isinstance(failure, _Unread) and self.payload is None:
             self.payload = _sniff(failure.head) or None
+        either = getattr(self.module, "fail_closed_either", None)
+        if either is not None and self.args.event is not None and self.known() is None:
+            # The payload contradicts --event: answer so that exit 0 is right either way.
+            _stderr(f"{failure.outcome}; failing closed")
+            self.answer(either(failure.message, self.payload))
+            self.audit(None, failure.outcome, "block")
+            return 0
         response = self.placeholder(failure.message)
         _stderr(f"{failure.outcome}; failing closed")
         self.answer(response)
