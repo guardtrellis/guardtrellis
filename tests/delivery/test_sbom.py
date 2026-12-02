@@ -214,7 +214,7 @@ def test_binary_sbom(
         LOCK, archive, VERSION, target="linux-x64", python="3.12.8", pyinstaller=True
     )
     assert again == doc, "same inputs, same SBOM"
-    errors = sorted(_schemas.cyclonedx_validator(request.config.cache).iter_errors(doc), key=str)
+    errors = sorted(_schemas.cyclonedx_validator(request.config).iter_errors(doc), key=str)
     assert errors == []
 
 
@@ -228,9 +228,7 @@ def test_wheel_sbom_validates(tmp_path: Path, request: pytest.FixtureRequest) ->
         "properties"
     ]
     assert not any(c["name"] in ("cpython", "pyinstaller") for c in doc["components"])
-    assert (
-        sorted(_schemas.cyclonedx_validator(request.config.cache).iter_errors(doc), key=str) == []
-    )
+    assert sorted(_schemas.cyclonedx_validator(request.config).iter_errors(doc), key=str) == []
 
 
 def test_schema_check_catches_a_broken_sbom(archive: Path, request: pytest.FixtureRequest) -> None:
@@ -238,7 +236,7 @@ def test_schema_check_catches_a_broken_sbom(archive: Path, request: pytest.Fixtu
         LOCK, archive, VERSION, target="linux-x64", python="3.12.8", pyinstaller=True
     )
     doc["components"][0]["hashes"] = [{"alg": "SHA-999", "content": "x"}]
-    assert list(_schemas.cyclonedx_validator(request.config.cache).iter_errors(doc))
+    assert list(_schemas.cyclonedx_validator(request.config).iter_errors(doc))
 
 
 def test_vsix_sbom_nests_the_binary(
@@ -275,9 +273,7 @@ def test_vsix_sbom_nests_the_binary(
     assert {c["name"] for c in binary["components"]} == RUNTIME | {"cpython", "pyinstaller"}
     root = next(d for d in doc["dependencies"] if d["ref"] == "ext@0.3.0")
     assert root["dependsOn"] == ["left-pad@1.3.0", "guardtrellis-binary@0.3.0"]
-    assert (
-        sorted(_schemas.cyclonedx_validator(request.config.cache).iter_errors(doc), key=str) == []
-    )
+    assert sorted(_schemas.cyclonedx_validator(request.config).iter_errors(doc), key=str) == []
     with pytest.raises(gt_targets.ReleaseError):
         gt_sbom.vsix_sbom(npm, vsix, VERSION, "linux-x64", "not-hex")
 

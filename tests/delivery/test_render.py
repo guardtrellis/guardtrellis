@@ -152,7 +152,7 @@ def test_scoop_manifest_pins_the_windows_build(rendered: Path, release) -> None:
 def test_scoop_manifest_matches_the_published_schema(
     rendered: Path, request: pytest.FixtureRequest
 ) -> None:
-    validator = _schemas.validator("scoop", request.config.cache)
+    validator = _schemas.validator("scoop", request.config)
     manifest = json.loads((rendered / "scoop" / "guardtrellis.json").read_text())
     errors = sorted(validator.iter_errors(manifest), key=str)
     assert errors == []
@@ -218,7 +218,7 @@ def test_winget_manifests_match_the_published_schemas(
     rendered: Path, request: pytest.FixtureRequest, kind: str
 ) -> None:
     manifest_version = CONFIG.section("winget")["manifest_version"]
-    validator = _schemas.validator(f"winget-{kind}-{manifest_version}", request.config.cache)
+    validator = _schemas.validator(f"winget-{kind}-{manifest_version}", request.config)
     doc = winget_files(rendered)[kind]
     assert sorted(validator.iter_errors(doc), key=str) == []
     broken = dict(doc, PackageIdentifier="no dots here")
