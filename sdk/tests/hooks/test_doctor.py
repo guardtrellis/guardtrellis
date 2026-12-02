@@ -173,3 +173,47 @@ def test_review2_n1_doctor_accepts_a_policy_upgrade_kept(loc):
     put(loc, "codex", "user")  # upgrade keeps the policy
     found = checks(loc, ["codex"])
     assert "codex entries" not in found or found["codex entries"].ok
+
+
+# --- Host CLIs are found on a cleaned PATH, never in the current directory (int-fix 1) ---
+
+
+def _fake_cli(directory: Path, name: str, marker: Path, version: str = "9.9.9") -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    script = directory / name
+    # Shell builtins only: the PATH under test may hold no directory with touch in it.
+    script.write_text(f"#!/bin/sh\n: > '{marker}'\necho '{version}'\n")
+    script.chmod(0o755)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts as fake CLIs")
+@pytest.mark.parametrize("entry", ["", ".", "repo", "CWD"], ids=["empty", "dot", "relative", "cwd"])
+def test_doctor_never_runs_a_host_cli_planted_in_the_repository(tmp_path, monkeypatch, entry):
+    repo = tmp_path / "repo"
+    marker = tmp_path / "PLANTED_RAN"
+    _fake_cli(repo, "claude", marker)
+    monkeypatch.chdir(tmp_path if entry == "repo" else repo)
+    path_entry = str(repo) if entry == "CWD" else entry
+    monkeypatch.setenv("PATH", os.pathsep.join([path_entry, "/nonexistent-gt-bin"]))
+    assert doctor.run_version(["claude", "--version"]) is None
+    assert not marker.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts as fake CLIs")
+def test_doctor_runs_a_host_cli_from_an_absolute_path_entry(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    marker = tmp_path / "RAN"
+    _fake_cli(bin_dir, "codex", marker, "codex-cli 0.98.0")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", os.pathsep.join([".", str(bin_dir)]))
+    assert doctor.run_version(["codex", "--version"]) == "codex-cli 0.98.0"
+    assert marker.exists()
+
+
+def test_on_windows_only_exe_and_cmd_in_absolute_entries_count(tmp_path, monkeypatch):
+    seen: list[str] = []
+    monkeypatch.setattr(doctor.sys, "platform", "win32")
+    monkeypatch.setattr(doctor.os.path, "isfile", lambda path: seen.append(path) or False)
+    monkeypatch.setenv("PATH", os.pathsep.join(["C:\\\\Tools", "relative", ".", ""]))
+    assert doctor.find_executable("claude") is None
+    assert [os.path.basename(p.replace("\\\\", "/")) for p in seen] == ["claude.exe", "claude.cmd"]
