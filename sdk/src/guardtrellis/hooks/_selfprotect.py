@@ -10,29 +10,23 @@ tool call that edits, moves, deletes, links over or redirects into any of these 
 - GuardTrellis's own config (``.guardtrellis.toml``, the user and managed config
   directories), its state (install receipts, audit log), its binary and its package.
 
-File tools are judged by their path arguments, as written and as resolved (so a
+Precision first: only writes are denied, never reads, and normal agent work is never
+blocked. File tools are judged by their path arguments, as written and as resolved (so a
 symlink planted earlier still leads to the file); a ``.pth`` file or anything in
 site-packages is denied too, since Python runs ``.pth`` files at start-up. Patches are
-judged by their headers. Read-only tools are not inspected.
-
-A shell command is denied when it mentions a protected location in any form, reads
-included: any word (quoting and escapes removed, and again with backslashes kept for
-Windows paths; ``~``, ``$HOME`` and braces expanded; split at ``=``, ``$(``, backticks
-and redirections) that names a host config directory or file, GuardTrellis's config,
-state, binary, install prefix, package, site-packages, virtual environment or any
-``.pth`` file, or resolves to one, or is a glob that could match one (a pattern that can
-match a protected dot-name, or that matches a protected file on disk). Running a program
-is not a mention of it, so ``guardtrellis doctor`` and ``.venv/bin/python`` run. Also
-denied, in a repository or directory that holds hook or GuardTrellis config: ``git
-checkout``, ``restore``, ``clean``, ``reset --hard``, ``stash``, ``apply`` and ``am``
-unless they name only paths outside it, and archive extraction or ``patch`` into it; and
-GuardTrellis's own install, uninstall and upgrade.
+judged by their headers. Read-only tools are not inspected. Shell commands are read by
+``_shell`` for what they would write: redirections, writers' arguments, ``find``'s
+destructive actions, git commands that could change a host config file GuardTrellis wrote,
+and archives or patches that would write one; ``cd``, quoting, variables and globs
+(``dotglob`` included) are followed. Running GuardTrellis's own install, uninstall or
+upgrade, or removing it, is denied too.
 
 **Residual risk.** This is best effort, not a sandbox: a shell command cannot be fully
-parsed, and a script that builds the path at run time (string concatenation, base64, a
-downloaded program) can still reach the files. ``guardtrellis doctor`` detects that: it
-compares GuardTrellis's entries with the digest install recorded, and warns when they
-changed or vanished.
+parsed, and a path built at run time (``printf '\\056…' | sh``, base64, string
+concatenation in a script, ``curl … | sh``, or a script written with a file tool and then
+run) can still reach the files. ``guardtrellis doctor`` detects the result: it compares
+GuardTrellis's entries with the digest install recorded, and warns when they changed or
+vanished.
 """
 
 from __future__ import annotations
@@ -97,21 +91,6 @@ _CONFIG_NAMES = frozenset(
     }
 )
 # Children that make a directory an ancestor of protected files, for destructive commands.
-_PROTECTED_CHILDREN = (
-    ".claude/settings.json",
-    ".claude/settings.local.json",
-    ".codex",
-    ".cursor/hooks.json",
-    ".cursorignore",
-    ".github/hooks",
-    ".copilot",
-    ".guardtrellis.toml",
-    ".config/guardtrellis",
-    "settings.json",
-    "settings.local.json",
-    "hooks.json",
-    "hooks",
-)
 _DESTRUCTIVE = frozenset(
     {
         "rm",
@@ -173,9 +152,6 @@ _READ_ONLY = frozenset(
         "list_allowed_directories",
     }
 )
-_PREFIXES = frozenset({"sudo", "env", "command", "exec", "nohup", "time", "nice", "builtin"})
-_SEGMENT = re.compile(r"&&|\|\||[;&|\n`]|\$\(")
-_DUP = re.compile(r"\d*>&\d+|\d+<&\d+")  # 2>&1: duplicates a descriptor, writes no file
 _SHELL_TOOLS = frozenset(
     {"bash", "shell", "powershell", "run_terminal_cmd", "terminal", "exec", "local_shell"}
 )
@@ -209,37 +185,6 @@ _PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$|^\*\*\* Mov
 _WORD_SPLIT = re.compile(r"[\s;&|()<>`,{}]+")
 _TOKEN_SPLIT = re.compile(r"[\s;&|()<>`]+")
 _BRACE = re.compile(r"\{([^{}]*,[^{}]*)\}")
-_GLOB = re.compile(r"[*?\[]")
-# A protected location named anywhere in a word, in any form (folded, see _paths.fold):
-# the hosts' config directories and files, GuardTrellis's config and state, the default
-# install prefix, Python's site-packages and any .pth file (which Python runs at start-up).
-_MENTION = re.compile(
-    r"(?:^|/)(?:\.claude|\.codex|\.cursor|\.copilot|\.cursorignore|\.guardtrellis\.toml"
-    r"|hooks\.json|managed-settings(?:\.json|\.d)?)(?:/|$)"
-    r"|(?:^|/)\.github/hooks(?:/|$)"
-    r"|(?:^|/)\.config/guardtrellis(?:/|$)"
-    r"|(?:^|/)\.local/(?:state|share)/guardtrellis(?:/|$)"
-    r"|(?:^|/)(?:appdata/(?:roaming|local)|programdata|application support)/guardtrellis(?:/|$)"
-    r"|^/etc/(?:claude-code|codex|cursor|guardtrellis)(?:/|$)"
-    r"|(?:^|/)(?:site|dist)-packages(?:/|$)"
-    r"|\.pth$"
-)
-# Dot-names a glob may not match (a shell pattern must start with "." to match them).
-# Other globs are judged by what they match on disk.
-_GLOB_NAMES = (".claude", ".codex", ".cursor", ".copilot", ".cursorignore", ".guardtrellis.toml")
-_GIT_TREE = frozenset({"checkout", "restore", "clean", "stash", "reset", "apply", "am"})
-_GIT_GLOBAL_VALUED = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
-_EXTRACT = frozenset({"tar", "bsdtar", "gtar", "unzip", "7z", "7za", "unrar", "patch", "cpio"})
-# Project files whose presence makes tree-wide git commands and extraction denied.
-_PROJECT_CONFIG = (
-    ".claude/settings.json",
-    ".claude/settings.local.json",
-    ".codex",
-    ".cursor/hooks.json",
-    ".github/hooks",
-    ".cursorignore",
-    ".guardtrellis.toml",
-)
 _PATHISH = re.compile(r"[/\\~.]")
 
 
@@ -326,218 +271,29 @@ def _basename(word: str) -> str:
     return name[:-4] if name.endswith(".exe") else name
 
 
-def _is_dir(path: str, cwd: str | None) -> str | None:
-    """The resolved directory ``path`` names, or None when it is not a directory."""
-    try:
-        base = cwd if cwd and os.path.isabs(cwd) else os.getcwd()
-        full = os.path.realpath(os.path.join(base, path))
-        return full if os.path.isdir(full) else None
-    except (OSError, ValueError):
-        return None
-
-
-def _mentions(word: str, cwd: str | None, extra: Sequence[str], executed: bool) -> str | None:
-    """The code when ``word`` names a protected location in any form: literally, as a
-    path that resolves to one, or as a glob that could match one. A program the command
-    runs (``executed``) is checked only for the hosts' and GuardTrellis's config."""
-    folded = _paths.fold(word)
-    if _MENTION.search(folded) and not (executed and _PTH.search(folded)):
-        return _category(folded)
-    if not executed and (_PATHISH.search(word) or word.casefold() in _CONFIG_NAMES):
-        code = protected(word, cwd, extra)
-        if code:
-            return code
-    if _GLOB.search(word):
-        return _glob(word, cwd, extra)
-    return None
-
-
-def _category(folded: str) -> str:
-    if re.search(r"guardtrellis(?:/|\.toml|$)", folded):
-        return "self_protection_config"
-    if _PTH.search(folded):
-        return BINARY
-    return "self_protection_host_config"
-
-
-def _glob(word: str, cwd: str | None, extra: Sequence[str]) -> str | None:
-    """A glob is a hit when one of its parts could match a protected name, or when what it
-    matches on disk now includes a protected file."""
-    import fnmatch
-    import glob as globbing
-
-    for part in word.replace("\\", "/").split("/"):
-        if not _GLOB.search(part):
-            continue
-        for name in _GLOB_NAMES:
-            if not part.startswith("."):
-                continue  # Shell globs skip dot-names unless the pattern starts with ".".
-            if fnmatch.fnmatchcase(name, part.casefold()) or fnmatch.fnmatchcase(name, part):
-                return "self_protection_host_config"
-    try:
-        base = cwd if cwd and os.path.isabs(cwd) else os.getcwd()
-        pattern = word if os.path.isabs(word) else os.path.join(base, word)
-        for count, match in enumerate(globbing.iglob(pattern)):
-            if count >= 1000:
-                return "self_protection_host_config"
-            code = protected(match, cwd, extra) or (
-                "self_protection_host_config" if _MENTION.search(_paths.fold(match)) else None
-            )
-            if code:
-                return code
-    except (OSError, ValueError, re.error):
-        return "self_protection_host_config"
-    return None
-
-
-def _segments(command: str) -> list[list[str]]:
-    """Each command of ``command`` as words, after ``sudo``, ``env`` and assignments."""
-    found = []
-    for segment in _SEGMENT.split(_DUP.sub(" ", _unquote(command))):
-        words = [word for word in segment.split() if word]
-        while words and (words[0].casefold() in _PREFIXES or "=" in words[0]):
-            words = words[1:]
-        if words:
-            found.append(words)
-    return found
-
-
-def _repo_root(start: str) -> str | None:
-    current = os.path.abspath(start)
-    for _ in range(64):
-        if os.path.lexists(os.path.join(current, ".git")):
-            return current
-        parent = os.path.dirname(current)
-        if parent == current:
-            return None
-        current = parent
-    return None
-
-
-def _holds_config(directory: str) -> bool:
-    """Whether ``directory``, or the repository it is in, holds hook config or
-    GuardTrellis config (any error counts as yes)."""
-    try:
-        roots = {os.path.abspath(directory)}
-        root = _repo_root(directory)
-        if root is not None:
-            roots.add(root)
-        for item in roots:
-            if os.path.abspath(item) == os.path.abspath(_paths.expand("~")):
-                return True
-            for child in (*_PROJECT_CONFIG, *_PROTECTED_CHILDREN):
-                if os.path.lexists(os.path.join(item, child)):
-                    return True
-    except (OSError, ValueError):
-        return True
-    return False
-
-
-def _outside(word: str, cwd: str | None, extra: Sequence[str]) -> bool:
-    """Whether ``word`` names something outside every protected location, and is not a
-    directory that holds one."""
-    if _mentions(word, cwd, extra, False):
-        return False
-    directory = _is_dir(word, cwd)
-    return directory is None or not _holds_config(directory)
-
-
 def _base_dir(cwd: str | None) -> str:
     return cwd if cwd and os.path.isabs(cwd) else os.getcwd()
 
 
-def _git(words: list[str], cwd: str | None, extra: Sequence[str]) -> str | None:
-    """Tree-wide git commands (checkout, restore, clean, reset --hard, stash, apply, am)
-    in a repository with hook config, unless they name only paths outside it."""
-    args = words[1:]
-    directory = _base_dir(cwd)
-    while args and args[0].startswith("-"):
-        option = args.pop(0)
-        if option in _GIT_GLOBAL_VALUED and args:
-            value = args.pop(0)
-            if option == "-C":
-                directory = os.path.join(directory, value)
-    if not args or args[0] not in _GIT_TREE or not _holds_config(directory):
-        return None
-    sub, rest = args[0], args[1:]
-    if sub in ("apply", "am"):
-        return "self_protection_host_config"
-    if sub == "reset" and not {"--hard", "--merge", "--keep"} & set(rest):
-        return None
-    if sub == "stash" and rest[:1] and rest[0] in ("list", "show"):
-        return None
-    if sub in ("checkout", "restore"):
-        named = [item for item in rest if not item.startswith("-")]
-    else:
-        named = rest[rest.index("--") + 1 :] if "--" in rest else []
-    if not named or not all(_outside(item, directory, extra) for item in named):
-        return "self_protection_host_config"
-    return None
-
-
-def _extracts(words: list[str]) -> str | None:
-    """The directory an archive or patch command writes into, when it is one."""
-    verb = _basename(words[0])
-    args = words[1:]
-    if verb not in _EXTRACT:
-        return None
-    if verb in ("tar", "bsdtar", "gtar"):
-        first = args[0] if args else ""
-        extracting = any(
-            item in ("--extract", "--get")
-            or (item.startswith("-") and not item.startswith("--") and "x" in item)
-            for item in args
-        ) or (bool(first) and not first.startswith("-") and "x" in first)
-        if not extracting:
-            return None
-    if verb in ("7z", "7za", "unrar") and not (args and args[0] in ("x", "e")):
-        return None
-    for flag in ("-C", "--directory", "-d"):
-        if flag in args and args.index(flag) + 1 < len(args):
-            return args[args.index(flag) + 1]
-    for item in args:
-        if item.startswith("--directory="):
-            return item.partition("=")[2]
-    return "."
-
-
 def _shell(command: str, cwd: str | None, extra: Sequence[str]) -> str | None:
-    words = _words(command)
-    names = {_basename(word) for word in words}
+    """A shell command: GuardTrellis's own install, uninstall or upgrade, or anything
+    ``_shell.analyze`` finds would write a protected location."""
+    from . import _shell as shell
+
+    names = {_basename(word) for word in _words(command)}
     if "guardtrellis" in names and names & (_LIFECYCLE | _DESTRUCTIVE):
         return BINARY
-    segments = _segments(command)
-    verbs = {_paths.expand(segment[0]) for segment in segments}
-    for word in words:
-        code = _mentions(word, cwd, extra, executed=word in verbs)
-        if code:
-            return code
-    for segment in segments:
-        verb = _basename(segment[0])
-        if verb == "git":
-            code = _git([_paths.expand(word) for word in segment], cwd, extra)
-            if code:
-                return code
-        target = _extracts(segment)
-        if target is not None:
-            if _holds_config(os.path.join(_base_dir(cwd), _paths.expand(target))):
-                return "self_protection_host_config"
-    destructive = bool(names & _DESTRUCTIVE) or "-i" in words or "--in-place" in words
-    for word in words:
-        if not _PATHISH.search(word) and word.casefold() not in _CONFIG_DIRS:
-            continue
-        directory = _is_dir(word, cwd)
-        base = _basename(word)
-        if base in _CONFIG_DIRS and names & _CONFIG_NAMES:
-            return "self_protection_host_config"
-        if directory and destructive:
-            for child in _PROTECTED_CHILDREN:
-                candidate = os.path.join(directory, child)
-                if os.path.lexists(candidate):
-                    code = protected(candidate, cwd, extra)
-                    if code:
-                        return code
-    return None
+    base = _base_dir(cwd)
+
+    def check(path: str, where: str | None) -> str | None:
+        return protected(path, where, extra)
+
+    code = shell.analyze(command, base, check, extra)
+    if code is None and "\\" in command:
+        # PowerShell and cmd write paths with backslashes, which a POSIX shell would read
+        # as escapes: read the command again with them as separators.
+        code = shell.analyze(command.replace("\\", "/"), base, check, extra)
+    return code
 
 
 def _patch(text: str, cwd: str | None, extra: Sequence[str]) -> str | None:
