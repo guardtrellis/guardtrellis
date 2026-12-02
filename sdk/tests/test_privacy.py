@@ -5,13 +5,12 @@ what is stored locally and what these checks can and cannot show."""
 from __future__ import annotations
 
 import ast
-import io
 import json
+import os
 import re
 import subprocess
 import sys
 import textwrap
-import tokenize
 from collections import Counter
 from pathlib import Path
 
@@ -39,12 +38,15 @@ ALLOWLIST: dict[tuple[str, str], tuple[int, str]] = {
 FORBIDDEN_MODULES = frozenset(
     {
         "_ctypes",
+        "_posixsubprocess",
         "_socket",
         "_ssl",
+        "_winapi",
         "aiohttp",
         "asyncio.subprocess",
         "asyncssh",
         "cffi",
+        "concurrent.futures.process",
         "ctypes",
         "ftplib",
         "grpc",
@@ -54,11 +56,12 @@ FORBIDDEN_MODULES = frozenset(
         "imaplib",
         "logging.config",
         "logging.handlers",
-        "multiprocessing.connection",
-        "multiprocessing.managers",
+        "multiprocessing",
         "nntplib",
+        "nt",
         "paramiko",
         "poplib",
+        "posix",
         "pty",
         "requests",
         "runpy",
@@ -73,6 +76,7 @@ FORBIDDEN_MODULES = frozenset(
         "webbrowser",
         "websocket",
         "websockets",
+        "wsgiref",
         "xmlrpc",
     }
 )
@@ -87,6 +91,7 @@ DYNAMIC_IMPORTS = frozenset(
         "module_from_spec",
         "exec_module",
         "load_module",
+        "resolve_name",
     }
 )
 # Calls that open a connection without importing one of the modules above by name.
@@ -105,11 +110,17 @@ CONNECTION_CALLS = frozenset(
         "urlopen",
     }
 )
-# os functions that start another program.
-OS_PROCESS = re.compile(r"system|popen|startfile|exec[lv]p?e?|spawn[lv]p?e?|posix_spawnp?")
-# The names the plan lists, also caught as bare tokens wherever code (not prose) says them.
-GREP_NAMES = frozenset({"socket", "urllib", "requests", "httpx"})
-_MODULE_PATH = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
+# Names that start processes from modules that are otherwise fine (asyncio,
+# concurrent.futures), wherever they are used or imported.
+PROCESS_NAMES = frozenset(
+    {"create_subprocess_exec", "create_subprocess_shell", "ProcessPoolExecutor"}
+)
+# os functions that start another program or process.
+OS_PROCESS = re.compile(
+    r"system|popen|startfile|fork|forkpty|exec[lv]p?e?|spawn[lv]p?e?|posix_spawnp?"
+)
+# Names whose value as a string, given to getattr, reaches one of the above.
+RISKY_ATTRIBUTES = CODE_BUILTINS | DYNAMIC_IMPORTS | CONNECTION_CALLS | PROCESS_NAMES
 
 
 def _forbidden_module(name: str) -> str | None:
@@ -121,16 +132,6 @@ def _forbidden_module(name: str) -> str | None:
             if candidate in FORBIDDEN_MODULES:
                 return candidate
     return None
-
-
-def _docstrings(tree: ast.AST) -> set[int]:
-    ids = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
-            body = node.body
-            if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
-                ids.add(id(body[0].value))
-    return ids
 
 
 def _os_aliases(tree: ast.AST) -> set[str]:
@@ -148,12 +149,27 @@ def _called_name(node: ast.Call) -> str:
     return func.attr if isinstance(func, ast.Attribute) else ""
 
 
+def _is_sys_modules(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "modules"
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "sys"
+    )
+
+
+def _text(node: ast.AST | None) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
 def network_uses(source: str) -> list[tuple[int, str]]:
     """Each use of a network, process, dynamic-import or code-running API in ``source``,
-    as (line, what)."""
+    as (line, what). A module name in a string counts only where it is looked up: given to
+    getattr or sys.modules (an import call counts whatever its argument)."""
     uses: list[tuple[int, str]] = []
     tree = ast.parse(source)
-    docstrings = _docstrings(tree)
     os_names = _os_aliases(tree)
     for node in ast.walk(tree):
         line = getattr(node, "lineno", 0)
@@ -169,6 +185,10 @@ def network_uses(source: str) -> list[tuple[int, str]]:
                     uses.append((line, f"import {found}"))
                 elif module in os_names and OS_PROCESS.fullmatch(item.name):
                     uses.append((line, f"starts a process: os.{item.name}"))
+                elif item.name in DYNAMIC_IMPORTS:
+                    uses.append((line, f"dynamic import: {item.name}"))
+                elif item.name in PROCESS_NAMES:
+                    uses.append((line, f"starts a process: {item.name}"))
         elif isinstance(node, ast.Call):
             name = _called_name(node)
             if name in DYNAMIC_IMPORTS:
@@ -176,15 +196,23 @@ def network_uses(source: str) -> list[tuple[int, str]]:
             elif name in CONNECTION_CALLS:
                 uses.append((line, f"connection call: {name}"))
             elif name == "getattr" and len(node.args) >= 2:
-                attribute = node.args[1]
-                if not (isinstance(attribute, ast.Constant) and isinstance(attribute.value, str)):
+                target = _text(node.args[1])
+                owner = node.args[0]
+                on_os = isinstance(owner, ast.Name) and owner.id in os_names
+                if target is None:
                     continue
-                target = attribute.value
-                if (
-                    target in CODE_BUILTINS | DYNAMIC_IMPORTS | CONNECTION_CALLS
-                    or OS_PROCESS.fullmatch(target)
-                ):
+                if target in RISKY_ATTRIBUTES or (on_os and OS_PROCESS.fullmatch(target)):
                     uses.append((line, f"getattr of {target}"))
+                elif found := _forbidden_module(target):
+                    uses.append((line, f"getattr of module {found}"))
+            elif isinstance(node.func, ast.Attribute) and _is_sys_modules(node.func.value):
+                target = _text(node.args[0]) if node.args else None
+                if target and (found := _forbidden_module(target)):
+                    uses.append((line, f"sys.modules lookup of {found}"))
+        elif isinstance(node, ast.Subscript) and _is_sys_modules(node.value):
+            target = _text(node.slice)
+            if target and (found := _forbidden_module(target)):
+                uses.append((line, f"sys.modules lookup of {found}"))
         elif isinstance(node, ast.Attribute):
             value = node.value
             if isinstance(value, ast.Name) and value.id in os_names:
@@ -194,30 +222,13 @@ def network_uses(source: str) -> list[tuple[int, str]]:
                 uses.append((line, "dynamic import: __import__"))
             elif node.attr in {"exec", "eval"}:  # builtins.exec; compile is re.compile too
                 uses.append((line, f"runs code: {node.attr}"))
-        elif isinstance(node, ast.Name) and node.id in CODE_BUILTINS:
-            uses.append((line, f"runs code: {node.id}"))
-        elif (
-            isinstance(node, ast.Constant)
-            and isinstance(node.value, str)
-            and id(node) not in docstrings
-            and _MODULE_PATH.fullmatch(node.value)
-            and (found := _forbidden_module(node.value))
-        ):
-            uses.append((line, f"module name in a string: {found}"))
-    # The grep: bare names in code tokens, so prose in comments and docstrings is not code.
-    tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
-    for index, token in enumerate(tokens):
-        if token.type != tokenize.NAME:
-            continue
-        following = tokens[index + 1 : index + 3]
-        dotted_client = (
-            token.string == "http"
-            and len(following) == 2
-            and following[0].string == "."
-            and following[1].string == "client"
-        )
-        if token.string in GREP_NAMES or dotted_client:
-            uses.append((token.start[0], f"name {token.string}"))
+            elif node.attr in PROCESS_NAMES:
+                uses.append((line, f"starts a process: {node.attr}"))
+        elif isinstance(node, ast.Name):
+            if node.id in CODE_BUILTINS:
+                uses.append((line, f"runs code: {node.id}"))
+            elif node.id in PROCESS_NAMES:
+                uses.append((line, f"starts a process: {node.id}"))
     return sorted(set(uses))
 
 
@@ -300,9 +311,26 @@ def test_every_allowlist_entry_has_a_reason() -> None:
         "from os import system",
         "import os\ngetattr(os, 'system')('curl x')",
         "import ctypes\nctypes.CDLL(None)",
-        "requests = load()\nrequests.get('x')",
-        "def f(socket): return socket",
-        "x = http.client",
+        # Process starts an honest change could add (re-review, nit 5).
+        "from importlib import import_module as load\nload(name)",
+        "import importlib.util as u\nu.spec_from_file_location('m', 'p')",
+        "import multiprocessing\nmultiprocessing.Process(target=print).start()",
+        "from multiprocessing import Process",
+        "from concurrent.futures import ProcessPoolExecutor",
+        "import concurrent.futures\nconcurrent.futures.ProcessPoolExecutor()",
+        "import concurrent.futures.process",
+        "import asyncio\nasyncio.create_subprocess_exec('curl')",
+        "import asyncio\nasyncio.create_subprocess_shell('curl x')",
+        "import posix\nposix.system('x')",
+        "import nt",
+        "import _posixsubprocess",
+        "import _winapi",
+        "from wsgiref.simple_server import make_server",
+        "import os\npid = os.fork()",
+        "import os\nos.forkpty()",
+        "import pkgutil\npkgutil.resolve_name('socket:socket')",
+        "mod = getattr(package, 'socket')",
+        "import sys\nsys.modules.get('socket')",
     ],
 )
 def test_the_check_catches_a_planted_use(planted: str) -> None:
@@ -322,6 +350,16 @@ def test_the_check_catches_a_planted_use(planted: str) -> None:
         "import platform\nplatform.system()",
         "import logging\nlogger = logging.getLogger(__name__)",
         "import os\nos.path.join('a', 'b')",
+        # Detector-like code that only names schemes and options (re-review, nit 5).
+        "SCHEMES = ('http', 'https')",
+        "def secure(scheme):\n    return scheme in ('http', 'https')",
+        "OPTIONS = {'sslmode', 'ssl'}",
+        "KIND = 'pty'",
+        "import platform\ngetattr(platform, 'system')()",
+        "requests = []\nrequests.append(1)",
+        "def f(socket): return socket",
+        "from concurrent.futures import ThreadPoolExecutor",
+        "import asyncio\nasyncio.run(main())",
     ],
 )
 def test_the_check_ignores_harmless_code_and_prose(harmless: str) -> None:
@@ -333,6 +371,11 @@ def test_the_check_ignores_harmless_code_and_prose(harmless: str) -> None:
 _WATCHED = (
     "socket.",
     "subprocess.",
+    "_posixsubprocess.",
+    "_winapi.CreateProcess",
+    "ctypes.dlopen",
+    "os.fork",
+    "os.forkpty",
     "os.system",
     "os.exec",
     "os.posix_spawn",
@@ -351,8 +394,11 @@ _RUNTIME = textwrap.dedent(
     events = []
     WATCHED = {watched!r}
     def hook(event, args):
-        if event.startswith(WATCHED):
-            events.append(event)
+        if not event.startswith(WATCHED):
+            return
+        if event == "socket.__new__" and len(args) > 1 and args[1] == 1:
+            return  # AF_UNIX: asyncio's own self-pipe, not a network connection
+        events.append(event)
     sys.addaudithook(hook)
 
     import random, string, tempfile
@@ -391,14 +437,34 @@ _RUNTIME = textwrap.dedent(
     source.write_text(texts[0] + "\\n" + texts[1])
     _cli.main(["check", "--file", str(source), "--stage", "input", "--policy", "privacy",
                "--format", "json"])
+    import asyncio
+    from guardtrellis import Guard, PIIScanner, SecretScanner, ToolGuard
+    guard = Guard(input_scanners=[SecretScanner(), PIIScanner()],
+                  tool_scanners=[SecretScanner()])
+    for text in texts:
+        guard.scan(text)
+        asyncio.run(guard.ascan(text))
+        guard.run(text, lambda prompt: "ok " + prompt)
+        asyncio.run(guard.arun(text, lambda prompt: "ok"))
+    tools = ToolGuard({{"t": {{"type": "object"}}}}, argument_scanners=[SecretScanner()])
+    arguments = json.dumps({{"a": texts[0]}})
+    tools.validate("t", arguments)
+    asyncio.run(tools.avalidate("t", arguments))
     sdk_events = sorted(set(events))
-    import socket
-    socket.socket().close()  # the control: the hook does see a socket
+    # The controls: the hook sees each kind it watches.
+    import ctypes, os, socket
+    socket.socket().close()
+    ctypes.CDLL(None)
+    pid = os.fork()
+    if pid == 0:
+        os._exit(0)
+    os.waitpid(pid, 0)
     sys.stderr.write("RESULT " + json.dumps([sdk_events, sorted(set(events))]) + "\\n")
     """
 )
 
 
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="the fork control needs os.fork")
 def test_the_sdk_opens_no_socket_and_starts_no_process_at_run_time() -> None:
     script = _RUNTIME.format(watched=_WATCHED)
     result = subprocess.run(
@@ -408,7 +474,8 @@ def test_the_sdk_opens_no_socket_and_starts_no_process_at_run_time() -> None:
     line = [item for item in result.stderr.splitlines() if item.startswith("RESULT ")][-1]
     sdk_events, with_control = json.loads(line.removeprefix("RESULT "))
     assert sdk_events == []
-    assert "socket.__new__" in with_control  # the hook works: it would have seen one
+    # The hook works: it saw the controls' socket, native library and fork.
+    assert {"socket.__new__", "ctypes.dlopen", "os.fork"} <= set(with_control)
 
 
 # --- The no-telemetry statement ----------------------------------------------------------
@@ -462,3 +529,8 @@ def test_the_statement_says_what_the_checks_show_and_cannot(privacy: str) -> Non
 def test_the_statement_says_what_the_counts_count(privacy: str) -> None:
     assert "`over_cap: 1` means there were more" in privacy and "listed findings" in privacy
     assert "how many times it was found" not in privacy
+
+
+def test_the_statement_says_shared_folders_are_refused(privacy: str) -> None:
+    assert "`/tmp` included" in privacy and "loose_directory" in privacy
+    assert "sticky bit (as" not in privacy
