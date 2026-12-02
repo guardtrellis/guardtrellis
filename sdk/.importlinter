@@ -1,0 +1,71 @@
+# Layering contracts for the guardtrellis package, checked by import-linter.
+# Run from sdk/:  uv run --frozen lint-imports --no-cache
+# CI runs it in .github/workflows/platform.yml (job `scripts`); tests/structure plants a
+# violation in a copy of the package to prove each contract still fires.
+#
+# The layers, bottom up (docs: the platform plan, "How it works"):
+#   data      detectors (pattern data) and the modules that only hold data or
+#             detection helpers: models, policies (the decision table), and the
+#             secret-format helpers. They import nothing above them.
+#   above     everything else: the guard and scanners, the engine, the protocol,
+#             the hooks, the CLI, config, audit and testing.
+#
+# Every top-level module must be named in the first contract (`exhaustive`), so a new
+# module cannot escape the layering by being left out. A module in parentheses is
+# optional: it may not exist yet (WS1.1 adds _secret_formats and _pii_checksums).
+#
+# Import graph when this was written (feat/ws1-integration at 3ec1143), all kept:
+#   models -> policies (a lazy import for severities); policies imports nothing;
+#   _stripe_keys, _connection_strings, guard, json_check -> models;
+#   scanners -> guard, models, _stripe_keys, _connection_strings;
+#   engine -> policies, models, guard, scanners, _stripe_keys, _connection_strings;
+#   protocol -> guard, json_check, models, scanners, tools, and the package root
+#   (a lazy import for __version__); _cli -> the package root; __main__ -> _cli.
+# The engine also loads guardtrellis.detectors.catalogue with importlib, which no
+# import graph can see.
+
+[importlinter]
+root_package = guardtrellis
+
+[importlinter:contract:data-layer]
+name = Detectors and data modules import nothing above them
+type = layers
+containers =
+    guardtrellis
+exhaustive = true
+layers =
+    __main__ : _cli : cli : hooks : protocol : engine : scanners : guard : json_check : tools : config : audit : testing
+    detectors : models : policies : _stripe_keys : _connection_strings : (_secret_formats) : (_pii_checksums)
+
+[importlinter:contract:detectors-leaf]
+name = Detectors import nothing else from guardtrellis
+type = forbidden
+source_modules =
+    guardtrellis.detectors
+forbidden_modules =
+    guardtrellis.*
+
+[importlinter:contract:scanners]
+name = Scanners do not import the engine, the CLI or the hooks
+type = forbidden
+source_modules =
+    guardtrellis.scanners
+forbidden_modules =
+    guardtrellis.engine
+    guardtrellis.cli
+    guardtrellis._cli
+    guardtrellis.__main__
+    guardtrellis.hooks
+
+[importlinter:contract:core-below-cli]
+name = The engine, policies and protocol do not import the CLI or the hooks
+type = forbidden
+source_modules =
+    guardtrellis.engine
+    guardtrellis.policies
+    guardtrellis.protocol
+forbidden_modules =
+    guardtrellis.cli
+    guardtrellis._cli
+    guardtrellis.__main__
+    guardtrellis.hooks
