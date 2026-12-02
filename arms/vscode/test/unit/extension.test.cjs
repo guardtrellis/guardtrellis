@@ -51,10 +51,8 @@ test('open and changed documents are checked automatically and reported by code'
   const { spawn } = fakeSpawn(t, binaryAnswers(request => ({
     action: 'block', findings: [{ code: 'zz_future_detector', start: 0, end: request.text.length }],
   })));
-  const { mock, events } = (() => {
-    const activated = activate(t);
-    return { mock: activated.mock, events: activated.mock.events };
-  })();
+  const { mock } = activate(t);
+  const { events } = mock;
   const document = createDocument({ uri: Uri.file('/work/project/fictional.txt'), text: 'FICTIONAL VALUE' });
   events.open.fire(document);
   await new Promise(resolve => setTimeout(resolve, 600));

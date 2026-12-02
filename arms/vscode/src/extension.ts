@@ -604,8 +604,9 @@ export function activate(context: vscode.ExtensionContext): void {
           {
             modal: true,
             detail: 'GuardTrellis writes .github/hooks/guardtrellis.json in this project. It names this '
-              + 'computer\'s GuardTrellis binary by absolute path. Commit the file only if your '
-              + 'collaborators use the same path.',
+              + 'computer\'s GuardTrellis binary by absolute path, which changes when the extension '
+              + 'updates: run this command again after an update, or Copilot will deny tool calls '
+              + 'until you do. Commit the file only if your collaborators use the same path.',
           },
           'Apply',
         );
