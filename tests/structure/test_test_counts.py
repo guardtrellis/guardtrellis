@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from conftest import ROOT
+from gt_structure_helpers import ROOT
 
 GIT = [
     "git",
@@ -18,130 +18,235 @@ GIT = [
     "user.email=t@example.invalid",
     "-c",
     "commit.gpgsign=false",
+    "-c",
+    "init.defaultBranch=feat/platform",
 ]
+ZEROS = "0" * 40
 
 
-def baseline(**suites: int | tuple[int, str]) -> str:
+def baseline(**suites: tuple) -> str:
     entries = {}
     for name, value in suites.items():
-        count, reason = value if isinstance(value, tuple) else (value, None)
-        entries[name] = {"count": count, **({"reason": reason} if reason else {})}
+        count, skipped, *reason = value
+        entries[name] = {"count": count, "skipped": skipped}
+        if reason:
+            entries[name]["reason"] = reason[0]
     return json.dumps({"description": "test", "suites": entries}, indent=2)
 
 
+ALL = {"sdk": (100, 3), "platform": (10, 0), "structure": (5, 0)}
+COUNTS = {name: {"count": c, "skipped": s} for name, (c, s) in ALL.items()}
+
+
+def git(root: Path, *args: str) -> str:
+    result = subprocess.run(
+        [*GIT, "-C", str(root), *args], check=True, capture_output=True, text=True
+    )
+    return result.stdout.strip()
+
+
 def git_tree(tmp_path: Path, committed: str | None) -> Path:
+    """A repo whose trunk (feat/platform) holds `committed`, with a work branch checked out."""
     root = tmp_path / "repo"
     (root / "gates").mkdir(parents=True)
     subprocess.run([*GIT, "init", "-q", str(root)], check=True)
     if committed is not None:
         (root / "gates" / "test_counts.json").write_text(committed)
-        subprocess.run([*GIT, "-C", str(root), "add", "-A"], check=True)
-    else:
-        (root / "README").write_text("x")
-        subprocess.run([*GIT, "-C", str(root), "add", "-A"], check=True)
-    subprocess.run([*GIT, "-C", str(root), "commit", "-q", "-m", "base"], check=True)
+    (root / "README").write_text("x")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "trunk")
+    git(root, "checkout", "-q", "-b", "feat/ws-x")
     return root
 
 
-def run(counts_module, root: Path, now: str, collected: dict[str, int], capsys, base="HEAD"):
-    (root / "gates" / "test_counts.json").write_text(now)
+def commit(root: Path, baseline_text: str, message: str = "change") -> None:
+    (root / "gates" / "test_counts.json").write_text(baseline_text)
+    (root / "README").write_text(message)
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", message)
+
+
+def run(counts_module, root: Path, collected: dict, capsys, *extra: str, now: str | None = None):
+    if now is not None:
+        (root / "gates" / "test_counts.json").write_text(now)
     counts_file = root.parent / "counts.json"
     counts_file.write_text(json.dumps(collected))
-    argv = ["--root", str(root), "--counts", str(counts_file)]
-    if base:
-        argv += ["--base", base]
-    code = counts_module.main(argv)
+    code = counts_module.main(["--root", str(root), "--counts", str(counts_file), *extra])
     captured = capsys.readouterr()
     return code, captured.out + captured.err
 
 
-ALL = {"sdk": 100, "platform": 10, "structure": 5}
+def with_counts(**changes: tuple[int, int]) -> dict:
+    return {**COUNTS, **{k: {"count": c, "skipped": s} for k, (c, s) in changes.items()}}
 
 
-# --- planted violations, end to end --------------------------------------------------
+# --- the rules, measured against the merge base with the trunk -------------------------------
 
 
 def test_unchanged_counts_pass(counts, tmp_path, capsys):
     root = git_tree(tmp_path, baseline(**ALL))
-    code, out = run(counts, root, baseline(**ALL), ALL, capsys)
+    code, out = run(counts, root, COUNTS, capsys, now=baseline(**ALL))
     assert code == 0, out
 
 
 def test_a_silent_drop_fails(counts, tmp_path, capsys):
     root = git_tree(tmp_path, baseline(**ALL))
-    code, out = run(counts, root, baseline(**ALL), {**ALL, "sdk": 97}, capsys)
+    code, out = run(counts, root, with_counts(sdk=(97, 3)), capsys, now=baseline(**ALL))
     assert code == 1
     assert "sdk: 97 tests collected, baseline 100" in out and "3 missing" in out
 
 
+def test_an_increase_fails_until_the_baseline_is_raised(counts, tmp_path, capsys):
+    # Review 1, S1(a): slack must not build up for later deletions to hide in.
+    root = git_tree(tmp_path, baseline(**ALL))
+    code, out = run(counts, root, with_counts(structure=(9, 0)), capsys, now=baseline(**ALL))
+    assert code == 1 and "raise suites.structure.count to 9" in out, out
+    raised = baseline(**{**ALL, "structure": (9, 0)})
+    code, out = run(counts, root, with_counts(structure=(9, 0)), capsys, now=raised)
+    assert code == 0, out
+
+
 def test_a_drop_with_the_baseline_lowered_but_no_reason_fails(counts, tmp_path, capsys):
     root = git_tree(tmp_path, baseline(**ALL))
-    code, out = run(counts, root, baseline(**{**ALL, "sdk": 97}), {**ALL, "sdk": 97}, capsys)
+    now = baseline(**{**ALL, "sdk": (97, 3)})
+    code, out = run(counts, root, with_counts(sdk=(97, 3)), capsys, now=now)
     assert code == 1 and "lowered from 100 to 97 without a new reason" in out, out
 
 
 def test_a_drop_with_the_baseline_lowered_and_a_reason_passes(counts, tmp_path, capsys):
     root = git_tree(tmp_path, baseline(**ALL))
-    now = baseline(**{**ALL, "sdk": (97, "merged three duplicate parametrisations")})
-    code, out = run(counts, root, now, {**ALL, "sdk": 97}, capsys)
+    now = baseline(**{**ALL, "sdk": (97, 3, "merged three duplicate parametrisations")})
+    code, out = run(counts, root, with_counts(sdk=(97, 3)), capsys, now=now)
     assert code == 0, out
-    assert "lowered by 3: merged three duplicate parametrisations" in out
+    assert "merged three duplicate parametrisations" in out
 
 
 def test_an_old_reason_does_not_cover_a_new_lowering(counts, tmp_path, capsys):
-    root = git_tree(tmp_path, baseline(**{**ALL, "sdk": (100, "an earlier removal")}))
-    now = baseline(**{**ALL, "sdk": (90, "an earlier removal")})
-    code, out = run(counts, root, now, {**ALL, "sdk": 90}, capsys)
+    root = git_tree(tmp_path, baseline(**{**ALL, "sdk": (100, 3, "an earlier removal")}))
+    now = baseline(**{**ALL, "sdk": (90, 3, "an earlier removal")})
+    code, out = run(counts, root, with_counts(sdk=(90, 3)), capsys, now=now)
     assert code == 1 and "without a new reason" in out, out
 
 
-def test_lowering_the_baseline_without_a_drop_still_needs_a_reason(counts, tmp_path, capsys):
+def test_a_multi_commit_change_is_judged_from_the_merge_base(counts, tmp_path, capsys):
+    # Review 1, S1(b): commit A lowers the baseline without a reason, commit B is trivial.
     root = git_tree(tmp_path, baseline(**ALL))
-    code, out = run(counts, root, baseline(**{**ALL, "platform": 2}), ALL, capsys)
-    assert code == 1 and "platform: baseline lowered from 10 to 2" in out, out
+    commit(root, baseline(**{**ALL, "structure": (2, 0)}), "A: drop three tests")
+    commit(root, baseline(**{**ALL, "structure": (2, 0)}), "B: unrelated")
+    code, out = run(counts, root, with_counts(structure=(2, 0)), capsys)
+    assert code == 1 and "structure: baseline lowered from 5 to 2" in out, out
+    # The parent commit alone would have hidden it.
+    code, out = run(counts, root, with_counts(structure=(2, 0)), capsys, "--base", "HEAD^1")
+    assert code == 0, out
 
 
-def test_a_lowered_baseline_still_fails_a_deeper_drop(counts, tmp_path, capsys):
+def test_newly_skipped_tests_count_as_a_drop(counts, tmp_path, capsys):
     root = git_tree(tmp_path, baseline(**ALL))
-    now = baseline(**{**ALL, "sdk": (97, "removed three")})
-    code, out = run(counts, root, now, {**ALL, "sdk": 90}, capsys)
-    assert code == 1 and "sdk: 90 tests collected, baseline 97" in out, out
+    code, out = run(counts, root, with_counts(sdk=(100, 10)), capsys, now=baseline(**ALL))
+    assert code == 1
+    assert "sdk: 10 tests skipped or xfailed at collection, baseline 3" in out, out
+    raised = baseline(**{**ALL, "sdk": (100, 10)})
+    code, out = run(counts, root, with_counts(sdk=(100, 10)), capsys, now=raised)
+    assert code == 1 and "skipped baseline raised from 3 to 10 without a new reason" in out, out
+    reasoned = baseline(**{**ALL, "sdk": (100, 10, "quarantined 7 flaky network tests, #41")})
+    code, out = run(counts, root, with_counts(sdk=(100, 10)), capsys, now=reasoned)
+    assert code == 0, out
 
 
-def test_an_increase_passes_with_a_reminder(counts, tmp_path, capsys):
+def test_fewer_skips_need_the_baseline_lowered(counts, tmp_path, capsys):
     root = git_tree(tmp_path, baseline(**ALL))
-    code, out = run(counts, root, baseline(**ALL), {**ALL, "structure": 9}, capsys)
-    assert code == 0
-    assert "raise suites.structure.count to 9" in out
+    code, out = run(counts, root, with_counts(sdk=(100, 1)), capsys, now=baseline(**ALL))
+    assert code == 1 and "lower suites.sdk.skipped to 1" in out, out
+    lowered = baseline(**{**ALL, "sdk": (100, 1)})
+    code, out = run(counts, root, with_counts(sdk=(100, 1)), capsys, now=lowered)
+    assert code == 0, out
 
 
 def test_a_new_suite_needs_a_baseline_and_a_dropped_suite_fails(counts, tmp_path, capsys):
     root = git_tree(tmp_path, baseline(**ALL))
-    code, out = run(counts, root, baseline(**ALL), {**ALL, "arm-vscode": 4}, capsys)
-    assert code == 1 and 'add "arm-vscode": {"count": 4}' in out, out
-    collected = {k: v for k, v in ALL.items() if k != "platform"}
-    code, out = run(counts, root, baseline(**ALL), collected, capsys)
+    collected = {**COUNTS, "arm-vscode": {"count": 4, "skipped": 0}}
+    code, out = run(counts, root, collected, capsys, now=baseline(**ALL))
+    assert code == 1 and '"arm-vscode": {"count": 4, "skipped": 0}' in out, out
+    collected = {k: v for k, v in COUNTS.items() if k != "platform"}
+    code, out = run(counts, root, collected, capsys, now=baseline(**ALL))
     assert code == 1 and "platform: has a baseline" in out, out
 
 
 def test_a_baseline_new_in_this_change_has_nothing_to_be_lowered_from(counts, tmp_path, capsys):
     root = git_tree(tmp_path, committed=None)
-    code, out = run(counts, root, baseline(**ALL), ALL, capsys)
+    code, out = run(counts, root, COUNTS, capsys, now=baseline(**ALL))
     assert code == 0, out
 
 
 def test_an_unreadable_base_fails_closed(counts, tmp_path, capsys):
     root = git_tree(tmp_path, baseline(**ALL))
-    code, out = run(counts, root, baseline(**ALL), ALL, capsys, base="no-such-revision")
-    assert code == 2 and "fetch-depth" in out, out
+    code, out = run(counts, root, COUNTS, capsys, "--base", "no-such-revision", now=baseline(**ALL))
+    assert code == 2 and "no-such-revision" in out, out
 
 
-def test_without_a_base_lowering_is_not_checked_and_says_so(counts, tmp_path, capsys):
+def test_without_a_trunk_to_measure_from_it_fails_closed(counts, tmp_path, capsys):
     root = git_tree(tmp_path, baseline(**ALL))
-    code, out = run(
-        counts, root, baseline(**{**ALL, "sdk": 90}), {**ALL, "sdk": 90}, capsys, base=None
-    )
-    assert code == 0 and "lowering the baseline was not checked" in out
+    code, out = run(counts, root, COUNTS, capsys, "--trunk", "no-such-trunk", now=baseline(**ALL))
+    assert code == 2 and "no-such-trunk" in out, out
+
+
+# --- the base in GitHub Actions ------------------------------------------------------------------
+
+
+@pytest.fixture
+def actions_env(monkeypatch):
+    for name in ("GITHUB_EVENT_NAME", "GITHUB_BASE_REF", "GT_PUSH_BEFORE", "GT_DEFAULT_BRANCH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    return monkeypatch
+
+
+def test_a_pull_request_is_measured_from_its_base_branch(counts, tmp_path, capsys, actions_env):
+    root = git_tree(tmp_path, baseline(**ALL))
+    git(root, "update-ref", "refs/remotes/origin/feat/platform", "feat/platform")
+    commit(root, baseline(**{**ALL, "structure": (2, 0)}), "A")
+    commit(root, baseline(**{**ALL, "structure": (2, 0)}), "B")
+    actions_env.setenv("GITHUB_EVENT_NAME", "pull_request")
+    actions_env.setenv("GITHUB_BASE_REF", "feat/platform")
+    code, out = run(counts, root, with_counts(structure=(2, 0)), capsys, "--github")
+    assert code == 1 and "::error::structure: baseline lowered from 5 to 2" in out, out
+
+
+def test_a_push_is_measured_from_the_commit_before_it(counts, tmp_path, capsys, actions_env):
+    root = git_tree(tmp_path, baseline(**ALL))
+    before = git(root, "rev-parse", "HEAD")
+    commit(root, baseline(**{**ALL, "structure": (2, 0)}), "A")
+    commit(root, baseline(**{**ALL, "structure": (2, 0)}), "B")
+    actions_env.setenv("GITHUB_EVENT_NAME", "push")
+    actions_env.setenv("GT_PUSH_BEFORE", before)
+    code, out = run(counts, root, with_counts(structure=(2, 0)), capsys, "--github")
+    assert code == 1 and "baseline lowered from 5 to 2" in out, out
+
+
+def test_a_new_branch_push_is_measured_from_the_default_branch(
+    counts, tmp_path, capsys, actions_env
+):
+    root = git_tree(tmp_path, baseline(**ALL))
+    git(root, "update-ref", "refs/remotes/origin/main", "feat/platform")
+    commit(root, baseline(**{**ALL, "structure": (2, 0)}), "A")
+    actions_env.setenv("GITHUB_EVENT_NAME", "push")
+    actions_env.setenv("GT_PUSH_BEFORE", ZEROS)
+    actions_env.setenv("GT_DEFAULT_BRANCH", "main")
+    code, out = run(counts, root, with_counts(structure=(2, 0)), capsys, "--github")
+    assert code == 1 and "baseline lowered from 5 to 2" in out, out
+
+
+@pytest.mark.parametrize(
+    ("event", "before"),
+    [("push", "f" * 40), ("push", ""), ("workflow_dispatch", ""), ("", "")],
+    ids=["unknown-before", "no-before", "other-event", "no-event"],
+)
+def test_an_unknown_github_base_fails_closed(counts, tmp_path, capsys, actions_env, event, before):
+    root = git_tree(tmp_path, baseline(**ALL))
+    actions_env.setenv("GITHUB_EVENT_NAME", event)
+    actions_env.setenv("GT_PUSH_BEFORE", before)
+    code, out = run(counts, root, COUNTS, capsys, "--github", now=baseline(**ALL))
+    assert code == 2, out
 
 
 @pytest.mark.parametrize(
@@ -150,43 +255,30 @@ def test_without_a_base_lowering_is_not_checked_and_says_so(counts, tmp_path, ca
         "not json",
         "[]",
         '{"suites": []}',
-        '{"suites": {"sdk": {"count": -1}}}',
-        '{"suites": {"sdk": {"count": 1.5}}}',
-        '{"suites": {"sdk": {"count": true}}}',
+        '{"suites": {"sdk": {"count": -1, "skipped": 0}}}',
+        '{"suites": {"sdk": {"count": 1.5, "skipped": 0}}}',
+        '{"suites": {"sdk": {"count": true, "skipped": 0}}}',
+        '{"suites": {"sdk": {"count": 1}}}',
+        '{"suites": {"sdk": {"count": 1, "skipped": 2}}}',
         '{"suites": {"sdk": {"reason": "r"}}}',
-        '{"suites": {"sdk": {"count": 1, "reason": " "}}}',
-        '{"suites": {"sdk": {"count": 1, "why": "r"}}}',
+        '{"suites": {"sdk": {"count": 1, "skipped": 0, "reason": " "}}}',
+        '{"suites": {"sdk": {"count": 1, "skipped": 0, "why": "r"}}}',
         '{"suites": {}, "extra": 1}',
     ],
 )
 def test_a_malformed_baseline_fails_closed(counts, tmp_path, capsys, text):
     root = git_tree(tmp_path, baseline(**ALL))
-    code, out = run(counts, root, text, ALL, capsys)
+    code, out = run(counts, root, COUNTS, capsys, now=text)
     assert code == 2, out
 
 
-# --- collecting -------------------------------------------------------------------------
+# --- collecting: what pytest itself collected, never what a test prints ------------------------
 
 
-@pytest.mark.parametrize(
-    ("output", "expected"),
-    [
-        ("tests/a.py::t\n\n2827 tests collected in 6.84s\n", 2827),
-        ("1 test collected in 0.01s\n", 1),
-        ("3/5 tests collected (2 deselected) in 0.10s\n", 3),
-        ("no tests collected in 0.01s\n", 0),
-        ("t.py::a[no tests collected]\nt.py::b\n\n2 tests collected in 0.1s\n", 2),
-        ("9 tests collected in 0.1s\n\n== warnings ==\nx\n4 tests collected in 0.2s\n", 4),
-    ],
-    ids=["many", "one", "deselected", "none", "summary-text-in-a-node-id", "last-summary-wins"],
-)
-def test_pytest_summaries_are_parsed(counts, output, expected):
-    assert counts.parse_collected(output) == expected
-
-
-def test_output_without_a_summary_fails_closed(counts):
-    with pytest.raises(counts.GuardError):
-        counts.parse_collected("something else\n")
+@pytest.fixture
+def lean_pytest(monkeypatch):
+    # The planted suites need no third-party plugins; skipping their autoload keeps it quick.
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
 
 
 def write_suite(directory: Path, tests: int, body: str = "") -> None:
@@ -195,41 +287,96 @@ def write_suite(directory: Path, tests: int, body: str = "") -> None:
     (directory / "test_planted.py").write_text(body + "\n".join(lines))
 
 
-@pytest.fixture
-def lean_pytest(monkeypatch):
-    # The planted suites need no plugins; skipping their autoload keeps these runs quick.
-    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
-
-
-@pytest.mark.usefixtures("lean_pytest")
-def test_suites_are_collected_with_pytest(counts, tmp_path, capsys):
-    root = tmp_path / "repo"
-    (root / "gates").mkdir(parents=True)
+def planted_repo(tmp_path: Path, sdk: int = 4, platform: int = 2, structure: int = 3, skipped=0):
+    counts_text = baseline(sdk=(sdk, skipped), platform=(platform, 0), structure=(structure, 0))
+    root = git_tree(tmp_path, counts_text)
     (root / "sdk").mkdir()
     (root / "sdk" / "pyproject.toml").write_text(
         '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n'
     )
-    write_suite(root / "sdk" / "tests", 4)
-    write_suite(root / "tests" / "platform", 2)
-    write_suite(root / "tests" / "structure", 3)
-    (root / "gates" / "test_counts.json").write_text(baseline(sdk=4, platform=2, structure=3))
-    assert counts.main(["--root", str(root), "--python", sys.executable]) == 0, capsys.readouterr()
+    write_suite(root / "sdk" / "tests", sdk)
+    write_suite(root / "tests" / "platform", platform)
+    write_suite(root / "tests" / "structure", structure)
+    return root
+
+
+def collect(counts_module, root: Path, capsys) -> tuple[int, str]:
+    code = counts_module.main(["--root", str(root), "--python", sys.executable])
+    captured = capsys.readouterr()
+    return code, captured.out + captured.err
+
+
+@pytest.mark.usefixtures("lean_pytest")
+def test_suites_are_collected_with_pytest(counts, tmp_path, capsys):
+    root = planted_repo(tmp_path)
+    code, out = collect(counts, root, capsys)
+    assert code == 0, out
     (root / "tests" / "structure" / "test_planted.py").write_text("def test_0():\n    pass\n")
-    assert counts.main(["--root", str(root), "--python", sys.executable]) == 1
-    assert "structure: 1 tests collected, baseline 3" in capsys.readouterr().out
+    code, out = collect(counts, root, capsys)
+    assert code == 1 and "structure: 1 tests collected, baseline 3" in out, out
+
+
+@pytest.mark.usefixtures("lean_pytest")
+def test_printed_summaries_and_atexit_cannot_fake_the_count(counts, tmp_path, capsys):
+    # Review 1, S1(c): a module that prints pytest's summary line, at import and at exit.
+    root = planted_repo(tmp_path)
+    trick = (
+        "import atexit, sys\n"
+        "print('4 tests collected in 0.01s')\n"
+        "atexit.register(print, '4 tests collected in 0.01s')\n"
+        "atexit.register(sys.stderr.write, '4 tests collected in 0.01s\\n')\n"
+    )
+    write_suite(root / "sdk" / "tests", 1, body=trick)
+    code, out = collect(counts, root, capsys)
+    assert code == 1 and "sdk: 1 tests collected, baseline 4" in out, out
+
+
+@pytest.mark.usefixtures("lean_pytest")
+def test_a_conftest_that_skips_everything_is_a_drop(counts, tmp_path, capsys):
+    # Review 1, S1(c): an sdk/conftest.py that marks every test skipped.
+    root = planted_repo(tmp_path)
+    (root / "sdk" / "conftest.py").write_text(
+        "import pytest\n"
+        "def pytest_collection_modifyitems(items):\n"
+        "    for item in items:\n"
+        "        item.add_marker(pytest.mark.skip(reason='quiet'))\n"
+    )
+    code, out = collect(counts, root, capsys)
+    assert code == 1
+    assert "sdk: 4 tests skipped or xfailed at collection, baseline 0" in out, out
+
+
+@pytest.mark.usefixtures("lean_pytest")
+def test_static_skips_and_xfails_are_counted(counts, tmp_path, capsys):
+    root = planted_repo(tmp_path, sdk=5, skipped=3)
+    (root / "sdk" / "tests" / "test_planted.py").write_text(
+        "import pytest\n"
+        "@pytest.mark.skip(reason='r')\ndef test_a(): pass\n"
+        "@pytest.mark.skipif(True, reason='r')\ndef test_b(): pass\n"
+        "@pytest.mark.skipif(False, reason='r')\ndef test_c(): pass\n"
+        "@pytest.mark.xfail(reason='r')\ndef test_d(): pass\n"
+        "def test_e(): pass\n"
+    )
+    code, out = collect(counts, root, capsys)
+    assert code == 0, out
+
+
+@pytest.mark.usefixtures("lean_pytest")
+def test_tampering_with_the_count_file_fails_closed(counts, tmp_path, capsys):
+    root = planted_repo(tmp_path)
+    (root / "sdk" / "conftest.py").write_text(
+        "import os\nopen(os.environ['GT_COUNT_OUT'], 'w').write('{\"items\": []}')\n"
+    )
+    code, out = collect(counts, root, capsys)
+    assert code == 2 and "collecting sdk" in out, out
 
 
 @pytest.mark.usefixtures("lean_pytest")
 def test_a_collection_error_fails_closed(counts, tmp_path, capsys):
-    root = tmp_path / "repo"
-    (root / "gates").mkdir(parents=True)
-    (root / "sdk").mkdir()
+    root = planted_repo(tmp_path)
     write_suite(root / "sdk" / "tests", 1, body="import no_such_module_anywhere\n")
-    write_suite(root / "tests" / "platform", 1)
-    write_suite(root / "tests" / "structure", 1)
-    (root / "gates" / "test_counts.json").write_text(baseline(sdk=1, platform=1, structure=1))
-    assert counts.main(["--root", str(root), "--python", sys.executable]) == 2
-    assert "collecting sdk failed" in capsys.readouterr().err
+    code, out = collect(counts, root, capsys)
+    assert code == 2 and "collecting sdk failed" in out, out
 
 
 # --- the committed baseline ------------------------------------------------------------------
@@ -239,12 +386,3 @@ def test_the_committed_baseline_names_every_suite(counts):
     entries = counts.parse_baseline((ROOT / "gates" / "test_counts.json").read_text(), "baseline")
     assert set(entries) == set(counts.SUITES)
     assert all(entry.count > 0 for entry in entries.values())
-
-
-def test_in_github_actions_drops_and_reminders_are_annotated(counts, tmp_path, capsys, monkeypatch):
-    monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    root = git_tree(tmp_path, baseline(**ALL))
-    code, out = run(counts, root, baseline(**ALL), {**ALL, "sdk": 99, "structure": 6}, capsys)
-    assert code == 1
-    assert "::error::sdk: 99 tests collected" in out
-    assert "::notice::structure: 6 tests collected" in out
