@@ -20,8 +20,8 @@ through (Copilot).
 
 from __future__ import annotations
 
-import json
 import os
+import re
 import sys
 import threading
 import time
@@ -96,16 +96,15 @@ class _Responder:
         self.lock = threading.Lock()
         self.sent = False
 
-    def send(self, response: Mapping[str, Any]) -> bool | None:
+    def send(self, line: str) -> bool | None:
         """True when written, False when writing failed, None when already answered."""
-        line = json.dumps(response, ensure_ascii=True, separators=(",", ":")) + "\n"
         with self.lock:
             if self.sent:
                 return None
             self.sent = True
             try:
                 stdout = sys.stdout.buffer
-                stdout.write(line.encode("ascii"))
+                stdout.write((line + "\n").encode("ascii"))
                 stdout.flush()
             except Exception:
                 return False
@@ -120,36 +119,58 @@ def _stderr(message: str) -> None:
         pass
 
 
+class _Unread(_Failure):
+    """The event could not be read or parsed; ``head`` is what was read of it, for
+    working out which tool it was about (never echoed)."""
+
+    def __init__(self, outcome: str, message: str | None = None, head: bytes = b""):
+        super().__init__(outcome, message)
+        self.head = head
+
+
 def _read() -> bytes:
     stdin = sys.stdin
     try:
         if stdin is None or stdin.isatty():
-            raise _Failure("bad_event", "GuardTrellis got no event on stdin")
+            raise _Unread("bad_event", "GuardTrellis got no event on stdin")
         raw = stdin.buffer.read(MAX_EVENT_BYTES + 1)
     except _Failure:
         raise
     except Exception:
-        raise _Failure("bad_event") from None
+        raise _Unread("bad_event") from None
     if not isinstance(raw, bytes):
-        raise _Failure("bad_event")
+        raise _Unread("bad_event")
     if len(raw) > MAX_EVENT_BYTES:
-        raise _Failure("too_large", "GuardTrellis did not read this event: it is over 16 MiB")
+        raise _Unread(
+            "too_large", "GuardTrellis did not read this event: it is over 16 MiB", raw[:_SNIFF]
+        )
     return raw
 
 
-def _reject_constant(_: str) -> Any:
-    raise ValueError("non-finite number")
-
-
 def _load(raw: bytes) -> dict[str, Any]:
+    from ..hooks import _json
+
     try:
-        text = raw.removeprefix(_BOM).decode("utf-8")
-        payload = json.loads(text, parse_constant=_reject_constant)
-    except (ValueError, RecursionError):
-        raise _Failure("bad_event") from None
+        payload = _json.loads(raw.removeprefix(_BOM).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise _Unread("bad_event", head=raw[:_SNIFF]) from None
     if not isinstance(payload, dict):
-        raise _Failure("bad_event")
+        raise _Unread("bad_event", head=raw[:_SNIFF])
     return payload
+
+
+_SNIFF = 1 << 20
+_FIELD = re.compile(r'"(hook_event_name|tool_name|toolName)"\s*:\s*"([A-Za-z0-9_:.\-]{1,128})"')
+
+
+def _sniff(head: bytes) -> dict[str, Any]:
+    """The event and tool names an unreadable event seems to carry, to shape the
+    placeholder that replaces its output (a built-in tool's shape). Never trusted to
+    decide anything."""
+    found: dict[str, Any] = {}
+    for match in _FIELD.finditer(head.decode("utf-8", "replace")):
+        found.setdefault(match.group(1), match.group(2))
+    return found
 
 
 def _cwd(payload: Mapping[str, Any] | None) -> str | None:
@@ -186,11 +207,14 @@ class _Run:
         self.event: str | None = None
         self.policy = args.policy or "agent-default"
         self.audit_enabled = True
+        self.last: Mapping[str, Any] = {}
+        self.parsed = False
 
     def elapsed_ms(self) -> float:
         return (time.perf_counter() - self.started) * 1000.0
 
     def hint(self) -> str | None:
+        """The event as best known: identified, named by --event, or guessed."""
         if self.event is not None:
             return self.event
         if self.module is None:
@@ -201,21 +225,72 @@ class _Run:
         except Exception:
             return None
 
-    def fail(self, failure: _Failure) -> int:
-        """Answer an event that could not be decided: the host's block, exit 2."""
-        response: Mapping[str, Any]
+    def known(self) -> str | None:
+        """The event named by the payload or by --event, never a guess from content: an
+        --event that a parsed payload contradicts is not known."""
+        if self.event is not None:
+            return self.event
+        if self.args.event is None or self.module is None:
+            return None
+        try:
+            named = self.module.hint(self.payload, None) if self.parsed else None
+            flagged = self.module.hint(self.payload if self.parsed else None, self.args.event)
+        except Exception:
+            return None
+        if named is not None and named != flagged:
+            return None
+        return flagged if isinstance(flagged, str) else None
+
+    def placeholder(self, message: str) -> Mapping[str, Any]:
+        """The host's fail-closed answer for this event: from the payload, else from what
+        could be sniffed of it, else the host's minimal block."""
+        generic = {"decision": "block", "reason": message}
         if self.module is None:
-            response = {"decision": "block", "reason": failure.message}
-        else:
+            return generic
+        for payload in (self.payload, None):
             try:
-                response = self.module.fail_closed(self.hint(), failure.message, self.payload)
+                found = self.module.fail_closed(self.hint(), message, payload)
+                from ..hooks import _json
+
+                _json.dumps(found)
+                return dict(found)
             except Exception:
-                response = {"decision": "block", "reason": failure.message}
+                continue
+        return generic
+
+    def answer(self, response: Mapping[str, Any]) -> tuple[bool | None, bool]:
+        """Write ``response``, or the placeholder when it cannot be encoded. Returns
+        (written, whether the placeholder replaced it)."""
+        from ..hooks import _json
+
+        try:
+            line = _json.dumps(response)
+            fallback = False
+        except Exception:
+            fallback = True
+            response = self.placeholder("GuardTrellis could not encode its answer")
+            try:
+                line = _json.dumps(response)
+            except Exception:
+                line = '{"decision":"block","reason":"GuardTrellis failed closed"}'
+        self.last = response
+        return self.responder.send(line), fallback
+
+    def status(self, response: Mapping[str, Any]) -> int:
+        """Exit 0 when the answer replaces tool output of a known event (hosts read stdout
+        only on exit 0, and after a tool ran exit 2 does not block), else 2."""
+        known = self.known()
+        return 0 if known is not None and _replaces_output(self.args.host, known, response) else 2
+
+    def fail(self, failure: _Failure) -> int:
+        """Answer an event that could not be decided with the host's block."""
+        if isinstance(failure, _Unread) and self.payload is None:
+            self.payload = _sniff(failure.head) or None
+        response = self.placeholder(failure.message)
         _stderr(f"{failure.outcome}; failing closed")
-        self.responder.send(response)
+        self.answer(response)
         self.audit(None, failure.outcome, "block")
-        replaced = self.event is not None and _replaces_output(self.args.host, self.event, response)
-        return 0 if replaced else 2
+        return self.status(self.last)
 
     def audit(self, decision: Any, outcome: str, action: str | None) -> None:
         from . import _audit
@@ -233,8 +308,8 @@ class _Run:
 
 
 # Fail-closed answers that replace tool output take effect only with exit 0: on exit 2 the
-# hosts ignore stdout, and after a tool ran exit 2 does not block. So these exit 0, but only
-# for an event that was identified; a guessed event keeps exit 2.
+# hosts ignore stdout, and after a tool ran exit 2 does not block. So these exit 0 for an
+# event named by its payload or by --event; a guessed event keeps exit 2.
 _REPLACING_KEYS = ("updatedToolOutput", "modifiedResult", "updated_mcp_tool_output")
 
 
@@ -250,18 +325,13 @@ def _replaces_output(host: str | None, event: str | None, response: Mapping[str,
 def _deadline(run: _Run, seconds: float, exit: Callable[[int], Any]) -> threading.Timer:
     def expire() -> None:
         failure = _Failure("timeout", "GuardTrellis ran out of time checking this event")
-        response: Mapping[str, Any] = {"decision": "block", "reason": failure.message}
-        if run.module is not None:
-            try:
-                response = run.module.fail_closed(run.hint(), failure.message, run.payload)
-            except Exception:
-                pass
-        if run.responder.send(response) is None:
+        response = run.placeholder(failure.message)
+        written, _ = run.answer(response)
+        if written is None:
             return
         _stderr("timeout; failing closed")
         run.audit(None, "timeout", "block")
-        replaced = run.event is not None and _replaces_output(run.args.host, run.event, response)
-        exit(0 if replaced else 2)
+        exit(run.status(run.last))
 
     timer = threading.Timer(seconds, expire)
     timer.daemon = True
@@ -319,6 +389,7 @@ def _decide(run: _Run) -> int:
     assert module is not None
     try:
         run.payload = _load(_read())
+        run.parsed = True
         run.event = module.identify(run.payload, run.args.event)
     except BadEvent as error:
         return run.fail(_Failure(error.outcome))
@@ -353,9 +424,13 @@ def _decide(run: _Run) -> int:
         response, verdict = module.handle(ctx, run.payload)
     except BadEvent as error:
         return run.fail(_Failure(error.outcome))
-    written = run.responder.send(response)
+    written, fallback = run.answer(response)
     if written is None:
         return 2  # The deadline answered first.
+    if fallback:
+        _stderr("error; failing closed")
+        run.audit(None, "error", "block")
+        return run.status(run.last)
     decision = verdict.decision
     enforced = None
     if decision is None or decision.action.value != verdict.action:

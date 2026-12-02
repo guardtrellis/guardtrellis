@@ -35,9 +35,6 @@ __all__ = [
 _SEVERITY = {"allow": 0, "log": 1, "warn": 2, "redact": 3, "block": 4}
 # Actions that let the text through unchanged.
 _PASS = ("allow", "log", "warn")
-# String leaves holding encoded media, which no detector reads as text.
-_MEDIA_KEYS = ("base64",)
-_MEDIA_TYPES = ("image", "audio")
 
 
 class BadEvent(Exception):
@@ -149,26 +146,29 @@ def require(payload: Mapping[str, Any], key: str, kind: type | tuple[type, ...])
 
 def parse_json_text(value: str) -> Any:
     """A JSON string's value when it holds a JSON object or array, else the string itself
-    (hosts pass some tool arguments and outputs as JSON text)."""
+    (hosts pass some tool arguments and outputs as JSON text). Text that is not JSON
+    GuardTrellis will read (too deep, ``NaN``) stays text, and is scanned as text."""
+    from . import _json
+
     stripped = value.strip()
     if stripped[:1] in ("{", "["):
         try:
-            return json.loads(stripped, parse_constant=_reject_constant)
-        except (ValueError, RecursionError):
+            return _json.loads(stripped)
+        except _json.JSONError:
             return value
     return value
-
-
-def _reject_constant(_: str) -> Any:
-    raise ValueError("non-finite number")
 
 
 # --- Text extraction ---------------------------------------------------------------------
 
 
 def _scalar(value: Any) -> str | None:
+    from ._json import Number
+
     if isinstance(value, str):
         return value
+    if isinstance(value, Number):
+        return value.text
     if isinstance(value, bool) or value is None:
         return None
     if isinstance(value, int | float):
@@ -214,16 +214,6 @@ class _Leaf:
         return self.text if self.key is None else f"{self.key}: {self.text}"
 
 
-def _media(parent: Mapping[str, Any], key: str) -> bool:
-    if key in _MEDIA_KEYS:
-        return True
-    if key != "data":
-        return False
-    kind = parent.get("type")
-    mime = parent.get("mimeType", parent.get("mime_type", parent.get("media_type")))
-    return kind in _MEDIA_TYPES or (isinstance(mime, str) and mime.split("/")[0] in _MEDIA_TYPES)
-
-
 def _walk(value: Any) -> tuple[list[_Leaf], list[str], set[str]]:
     """String leaves (with the key that holds each), the keys of nested containers, and
     every key."""
@@ -234,8 +224,8 @@ def _walk(value: Any) -> tuple[list[_Leaf], list[str], set[str]]:
     while stack:
         path, key, item, parent = stack.pop()
         if isinstance(item, str):
-            if not (parent is not None and key is not None and _media(parent, key)):
-                leaves.append(_Leaf(path, key, item))
+            # Every string, whatever its key: decoding base64 is the detectors' job.
+            leaves.append(_Leaf(path, key, item))
         elif isinstance(item, Mapping):
             if key is not None:
                 keys.append(key)

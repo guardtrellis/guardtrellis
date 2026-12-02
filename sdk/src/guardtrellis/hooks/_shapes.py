@@ -15,6 +15,8 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from ._json import Number
+
 # Keys whose values are a schema's enum (Read's "type": "text", Grep's "mode"...).
 _ENUM_KEYS = frozenset({"type", "mode", "resultType", "result_type", "kind", "codeText", "status"})
 _ENUM_VALUE = re.compile(r"[A-Za-z][A-Za-z_-]{0,31}")
@@ -83,6 +85,10 @@ def _blank(
     if isinstance(value, int) and not isinstance(value, bool) and abs(value) >= _LARGE:
         # Long numbers can be card or phone numbers; counts and line numbers stay.
         return 0
+    if isinstance(value, Number):
+        mantissa = re.split("[eE]", value.text)[0]
+        if sum(char.isdigit() for char in mantissa) >= len(str(_LARGE)):
+            return 0
     return value
 
 
@@ -99,3 +105,49 @@ def blocked(value: Any, tool_name: str | None, text: str, *, keep: Keep | None =
         return text
     keep = keep or safe_key
     return _blank(value, None, (), _first_text_path(value, keep), text, keep)
+
+
+# Claude Code built-in tools' output shapes (golden: sdk/tests/hooks/fixtures), for a
+# placeholder when the event could not be read and its own output is not at hand.
+_TEMPLATES: dict[str, Any] = {
+    "Read": {
+        "type": "text",
+        "file": {"filePath": "", "content": "", "numLines": 1, "startLine": 1, "totalLines": 1},
+    },
+    "Bash": {"stdout": "", "stderr": "", "interrupted": False, "isImage": False},
+    "Grep": {"mode": "content", "numFiles": 0, "filenames": [], "content": "", "numLines": 0},
+    "Glob": {"filenames": [], "durationMs": 0, "numFiles": 0, "truncated": False},
+    "WebFetch": {
+        "bytes": 0,
+        "code": 200,
+        "codeText": "OK",
+        "result": "",
+        "durationMs": 0,
+        "url": "",
+    },
+    "Edit": {
+        "filePath": "",
+        "oldString": "",
+        "newString": "",
+        "originalFile": "",
+        "structuredPatch": [],
+        "userModified": False,
+        "replaceAll": False,
+    },
+    "Write": {
+        "type": "update",
+        "filePath": "",
+        "content": "",
+        "structuredPatch": [],
+        "originalFile": "",
+    },
+}
+
+
+def placeholder(tool_name: str | None, text: str) -> Any:
+    """A replacement carrying ``text`` in a built-in tool's shape, or ``text`` itself
+    (accepted for MCP output) when the tool is not a known built-in."""
+    template = _TEMPLATES.get(tool_name or "")
+    if template is None:
+        return text
+    return blocked(template, tool_name, text)

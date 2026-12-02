@@ -9,8 +9,9 @@
 - **Shell commands and MCP calls** are checked by self-protection and scanned; a block is
   ``permission: "deny"`` with ``user_message`` and ``agent_message``, a warning is
   ``permission: "allow"`` with the notice in both.
-- **Tool output**: only MCP output can be replaced (``updated_mcp_tool_output``); other
-  output can only be warned about, and shell output only recorded.
+- **Tool output**: only MCP output can be replaced (``updated_mcp_tool_output``). Which
+  ``postToolUse`` is MCP output is not documented, so every one is decided as MCP output;
+  Cursor ignores the replacement for its own tools. Shell output is only recorded.
 
 Only documented response fields are written: for permission hooks Cursor treats a schema
 mismatch as a block. ``failClosed: true`` in the hook config makes a crash or a timeout
@@ -49,13 +50,6 @@ EVENTS = (
     "afterShellExecution",
 )
 MCP_OUTPUT = "postToolUse:mcp"
-_MCP_PREFIXES = ("mcp:", "mcp__", "mcp_")
-
-
-def _is_mcp(payload: Mapping[str, Any]) -> bool:
-    tool = payload.get("tool_name")
-    named = isinstance(tool, str) and tool.casefold().startswith(_MCP_PREFIXES)
-    return named or "mcp_server_name" in payload
 
 
 def identify(payload: Mapping[str, Any], flag: str | None) -> str:
@@ -64,18 +58,19 @@ def identify(payload: Mapping[str, Any], flag: str | None) -> str:
         raise BadEvent()
     if name not in EVENTS:
         raise BadEvent("unknown_event")
-    if name == "postToolUse" and _is_mcp(payload):
-        return MCP_OUTPUT
-    return name
+    return _key(name)
+
+
+def _key(name: str) -> str:
+    """Which output is MCP output is not documented (tool names are unconfirmed), so every
+    ``postToolUse`` is decided as MCP output, the stricter row: a redundant
+    ``updated_mcp_tool_output`` costs nothing, a missing one would leak."""
+    return MCP_OUTPUT if name == "postToolUse" else name
 
 
 def hint(payload: Mapping[str, Any] | None, flag: str | None) -> str | None:
-    payload = payload or {}
-    name = payload.get("hook_event_name")
-    name = name if isinstance(name, str) else flag
-    if name == "postToolUse" and _is_mcp(payload):
-        return MCP_OUTPUT
-    return name
+    name = flag if flag is not None else (payload or {}).get("hook_event_name")
+    return _key(name) if isinstance(name, str) else None
 
 
 def _deny(text: str) -> dict[str, Any]:
