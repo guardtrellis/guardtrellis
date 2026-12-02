@@ -284,3 +284,48 @@ def test_cursor_tool_output_findings_always_reach_the_agent(run_hook, tool, poli
         assert out["updated_mcp_tool_output"] == {"stdout": "TOKEN=[SECRET]"}
     else:
         assert "updated_mcp_tool_output" not in out
+
+
+# --- Patches: added lines are read without their "+" (e2e E5) ---------------------------
+
+
+def _wrapped_b64(text: str, width: int) -> str:
+    import base64
+
+    encoded = base64.b64encode(text.encode()).decode()
+    return "\n".join(encoded[i : i + width] for i in range(0, len(encoded), width))
+
+
+@pytest.mark.parametrize("width", [64, 76])
+def test_codex_apply_patch_with_a_wrapped_base64_secret_is_denied(run_hook, width):
+    # Each added line starts with "+", a base64 character too, so the encoded pass read
+    # every line one character off and the token inside went unseen.
+    token = secret()
+    body = _wrapped_b64(f"config:\n  github: {token}\n" + "padding line for wrapping\n" * 6, width)
+    added = "\n".join("+" + line for line in body.split("\n"))
+    patch = f"*** Begin Patch\n*** Add File: notes.txt\n{added}\n*** End Patch\n"
+    event = base("codex/PreToolUse.json", tool_name="apply_patch", tool_input={"command": patch})
+    out = clean(run_hook("codex", event), token)
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert (
+        "secret_encoded_github_classic (1)" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    )
+
+
+def test_a_plain_secret_on_an_added_line_is_counted_once(run_hook):
+    token = secret()
+    patch = f"*** Begin Patch\n*** Add File: a.env\n+TOKEN={token}\n*** End Patch\n"
+    event = base("codex/PreToolUse.json", tool_name="apply_patch", tool_input={"command": patch})
+    out = clean(run_hook("codex", event), token)
+    assert "secret_github_classic (1)" in out["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+def test_a_unified_diff_in_a_prompt_is_read_without_its_markers(run_hook):
+    token = secret()
+    body = _wrapped_b64(f"github: {token}\n" + "more padding for the wrap\n" * 5, 64)
+    diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +1,9 @@\n" + "\n".join(
+        "+" + line for line in body.split("\n")
+    )
+    event = base("claude-code/UserPromptSubmit.json", prompt=f"apply this:\n{diff}\n")
+    out = clean(run_hook("claude-code", event), token)
+    assert out["decision"] == "block"
