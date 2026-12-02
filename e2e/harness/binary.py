@@ -208,7 +208,12 @@ class Binary:
             )
             found["upgrade"] = self.run(["upgrade", "--dry-run"], sandbox).returncode == 0
             doctor = self.run(["doctor", "--json"], sandbox)
-            found["doctor"] = doctor.returncode in (0, 1) and doctor.json_object() is not None
+            report = doctor.json_object() if doctor.returncode in (0, 1) else None
+            found["doctor"] = report is not None
+            checks = {c.get("name"): c for c in (report or {}).get("checks", []) if isinstance(c, dict)}
+            config = checks.get("config", {})
+            found["config"] = bool(config) and "not in this build" not in str(config.get("message", ""))
+            found["audit"] = "audit" in checks
             helped = self.run(["fingerprint", "--help"], sandbox)
             found["fingerprint"] = helped.returncode == 0 and b"fingerprint" in helped.stdout
             self.features = found

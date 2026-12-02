@@ -8,7 +8,7 @@ from harness import spec
 
 
 def test_probe_reports_every_command(binary, record) -> None:
-    expected = {"version", "check_protocol", "uninstall", "upgrade", "doctor", "fingerprint"}
+    expected = {"version", "check_protocol", "uninstall", "upgrade", "doctor", "fingerprint", "config", "audit"}
     expected |= {f"{c}:{h}" for c in ("hook", "install") for h in spec.hosts()}
     assert set(binary.features) == expected
     record(
