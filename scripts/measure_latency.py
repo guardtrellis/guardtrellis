@@ -3,10 +3,11 @@
 
 Each run starts a fresh process, pipes in one 10 KB event (gates/thresholds.toml,
 [latency] event_bytes), and waits for the answer and the exit: a Claude Code PostToolUse
-event whose Bash output is ordinary source text, so the whole scan runs and the answer is
-an allow. 50 runs after 3 warm-ups; p50 and p95 of the wall time, the budget for this OS,
-and the child's CPU time, which a busy machine does not inflate. --sets N repeats the whole
-measurement and keeps the set with the lowest p95, for runners shared with other jobs.
+event whose Bash output is ordinary source text, part of it non-ASCII, so the whole scan
+runs, normalised view included, and the answer is an allow. 50 runs after 3 warm-ups; p50
+and p95 of the wall time, the budget for this OS, and the child's CPU time, which a busy
+machine does not inflate. --sets N repeats the whole measurement and reports the set with
+the median p95 (listing every set's), so one lucky set cannot pass the gate.
 
     measure_latency.py --cmd "python -m guardtrellis" --label interpreter
     measure_latency.py --cmd dist/guardtrellis/guardtrellis --label frozen-onedir \\
@@ -38,12 +39,18 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
-_LINE = "def handler(request):  # route the request to the matching service and log it\n"
+# Ordinary source, one line in two with non-ASCII text: the scan then builds its
+# normalised view too, the costlier path (review nit 6). Nothing here is a finding.
+_LINE = (
+    "def handler(request):  # route the request to the matching service and log it\n"
+    "    greet(\"Grüße, café, naïve résumé, 東京, Ελληνικά\")  # localised greeting\n"
+)
 
 
 def event_text(size: int) -> bytes:
     """A Claude Code PostToolUse event of exactly ``size`` bytes, the Bash output padded
-    with ordinary source text (no credential, so the scan reads everything and allows)."""
+    with ordinary source text, part of it non-ASCII (no credential, so the scan reads
+    everything and allows)."""
     payload: dict[str, Any] = {
         "session_id": "latency",
         "transcript_path": "/tmp/latency/transcript.jsonl",
@@ -58,7 +65,8 @@ def event_text(size: int) -> bytes:
 
     def encoded(stdout: str) -> bytes:
         payload["tool_response"]["stdout"] = stdout
-        return json.dumps(payload).encode("utf-8")
+        # UTF-8, as the hosts send it (JSON.stringify does not escape non-ASCII).
+        return json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
     room = size - len(encoded(""))
     if room < 0:
@@ -169,6 +177,19 @@ def _write(path: Path, text: str) -> None:
         raise
 
 
+def _append(path: Path, text: str) -> None:
+    """Add ``text`` to the end of ``path`` by rewriting it with :func:`_write`, so the
+    append, too, never goes through a link (review nit 5)."""
+    if path.is_symlink() or path.parent.is_symlink():
+        raise OSError(f"{path} or its directory is a symbolic link; refusing to write")
+    before = ""
+    if path.exists():
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        with os.fdopen(os.open(path, flags), encoding="utf-8") as handle:
+            before = handle.read()
+    _write(path, before + text)
+
+
 def merge_evidence(
     path: Path, record: dict[str, Any], today: dt.date, commit: str
 ) -> dict[str, Any]:
@@ -216,7 +237,7 @@ def main(argv: list[str] | None = None) -> int:
         "--sets",
         type=int,
         default=1,
-        help="repeat the whole measurement; report the set with the lowest p95 (shared runners)",
+        help="repeat the whole measurement; report the set with the median p95",
     )
     parser.add_argument("--out", type=Path, help="append the JSON line to this file")
     parser.add_argument("--evidence", type=Path, help="merge into this latency.json")
@@ -232,7 +253,8 @@ def main(argv: list[str] | None = None) -> int:
         except RuntimeError as error:
             print(f"measure_latency: {error}", file=sys.stderr)
             return 2
-    timing = min(sets, key=lambda item: item["p95_ms"])
+    # The median set by p95 (review nit 6): the best of several flattered the gate.
+    timing = sorted(sets, key=lambda item: item["p95_ms"])[len(sets) // 2]
     if len(sets) > 1:
         timing = {**timing, "sets_p95_ms": [item["p95_ms"] for item in sets]}
     record = {
@@ -250,8 +272,7 @@ def main(argv: list[str] | None = None) -> int:
     line = json.dumps(record)
     print(line)
     if args.out:
-        with args.out.open("a", encoding="utf-8") as handle:
-            handle.write(line + "\n")
+        _append(args.out, line + "\n")
     if args.evidence:
         merge_evidence(args.evidence, record, dt.date.today(), _commit())
     return 1 if args.check and not record["within_budget"] else 0

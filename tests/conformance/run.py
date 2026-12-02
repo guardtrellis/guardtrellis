@@ -681,6 +681,26 @@ def report(command: list[str], version: str | None, outcomes: list[Outcome]) -> 
     }
 
 
+def _write_report(path: Path, text: str) -> None:
+    """Replace ``path`` with ``text`` by a temporary file renamed into place, never writing
+    through a link at the path or its directory (review nit 5)."""
+    if path.is_symlink() or path.parent.is_symlink():
+        raise OSError(f"{path} or its directory is a symbolic link; refusing to write")
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            if hasattr(os, "fchmod"):
+                os.fchmod(handle.fileno(), 0o644)  # mkstemp makes it 0600
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Hold a guardtrellis binary to docs/spec.")
     target = parser.add_mutually_exclusive_group(required=True)
@@ -721,7 +741,11 @@ def main(argv: list[str] | None = None) -> int:
     summary = ", ".join(f"{counts[status]} {status}" for status in ("passed", "failed", "skipped"))
     print(f"conformance: {summary}")
     if args.report is not None:
-        args.report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        try:
+            _write_report(args.report, json.dumps(result, indent=2) + "\n")
+        except OSError as error:
+            print(f"conformance: {error}", file=sys.stderr)
+            return 2
     failed = counts["failed"] or (counts["skipped"] and not args.allow_skips)
     return 1 if failed else 0
 
