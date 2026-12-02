@@ -245,8 +245,9 @@ def gaps() -> tuple[Gap, ...]:
 
 
 def gaps_for(host: str, event_key: str) -> tuple[Gap, ...]:
-    base = event_key.split(":")[0]
-    return tuple(g for g in gaps() if g.host in (host, "*") and (event_key in g.events or base in g.events))
+    # Exact keys: Cursor's "Shell output is not redacted" is about postToolUse for its own
+    # tools, not about MCP output (postToolUse:mcp), which can be replaced.
+    return tuple(g for g in gaps() if g.host in (host, "*") and event_key in g.events)
 
 
 # --- Hook failure semantics (host-capabilities.md, "What follows for the arms") ----------
