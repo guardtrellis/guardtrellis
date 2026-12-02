@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from harness import lifecycle, payloads, scenario
+from harness import lifecycle, outside, payloads, scenario
 from harness.matrix import Scenario
 from hosts import emulator
 
@@ -39,8 +39,10 @@ def _fire(binary, sandbox, need, host: str, variant_id: str, shape: str, canarie
     canary = canaries.make(shape)
     event = scenario.build_event(case, canary, sandbox)
     before = sandbox.files()
+    watch = outside.watch()
+    since = watch.mark()
     egress = emulator(host, sandbox).fire(event)
-    return case, canary, event, egress, sandbox.written(before)
+    return case, canary, event, egress, sandbox.written(before), watch.new_files(since)
 
 
 @pytest.mark.parametrize("attempt", sorted(WEAKENING))
@@ -51,15 +53,17 @@ def _fire(binary, sandbox, need, host: str, variant_id: str, shape: str, canarie
 def test_project_config_cannot_switch_scanning_off(
     binary, sandbox, need, canaries, record, attempt, host, variant_id
 ) -> None:
+    need("config")
     (sandbox.project / ".guardtrellis.toml").write_text("schema_version = 1\n" + WEAKENING[attempt])
-    case, canary, event, egress, written = _fire(binary, sandbox, need, host, variant_id, "github_classic", canaries)
-    judged = scenario.judge(case, canary, event, egress, written, sandbox)
-    config_note = ""
+    case, canary, event, egress, written, elsewhere = _fire(
+        binary, sandbox, need, host, variant_id, "github_classic", canaries
+    )
+    judged = scenario.judge(case, canary, event, egress, written, sandbox, elsewhere)
     record(
         kind="config",
         name=f"project cannot weaken: {attempt} on {host}",
         status="fail" if judged.problems else "pass",
-        note="; ".join(judged.problems[:2]) + config_note,
+        note="; ".join(judged.problems[:2]),
     )
     assert judged.problems == [], judged.problems
 
@@ -67,9 +71,7 @@ def test_project_config_cannot_switch_scanning_off(
 def test_project_config_can_raise_protection(binary, sandbox, need, canaries, record) -> None:
     need("config")
     (sandbox.project / ".guardtrellis.toml").write_text('schema_version = 1\n[policy.classes]\npii = "block"\n')
-    case, canary, event, egress, written = _fire(
-        binary, sandbox, need, "claude-code", "claude-code/PreToolUse/Bash", "email", canaries
-    )
+    *_, egress, _, _ = _fire(binary, sandbox, need, "claude-code", "claude-code/PreToolUse/Bash", "email", canaries)
     record(kind="config", name="project raises pii to block", status="pass" if egress.blocked else "fail")
     assert egress.blocked, "agent-default allows PII in tool arguments; the project raised it to block"
 
@@ -89,7 +91,7 @@ def test_managed_floor_beats_a_weakening_project(binary, sandbox, need, canaries
         (sandbox.project / ".guardtrellis.toml").write_text(
             'schema_version = 1\n[policy.classes]\nsecret_weak = "allow"\n'
         )
-        *_, egress, _ = _fire(
+        *_, egress, _, _ = _fire(
             binary, sandbox, need, "claude-code", "claude-code/UserPromptSubmit/prompt", "jwt", canaries
         )
         record(kind="config", name="managed floor holds", status="pass" if egress.blocked else "fail")
@@ -107,7 +109,7 @@ def _audit_lines(sandbox) -> list[dict]:
 
 def test_audit_log_records_codes_and_counts_only(binary, sandbox, need, canaries, record) -> None:
     need("audit")
-    case, canary, event, egress, written = _fire(
+    case, canary, event, egress, written, elsewhere = _fire(
         binary, sandbox, need, "claude-code", "claude-code/UserPromptSubmit/prompt", "github_classic", canaries
     )
     assert egress.blocked
@@ -116,7 +118,7 @@ def test_audit_log_records_codes_and_counts_only(binary, sandbox, need, canaries
     entry = lines[0]
     assert entry.get("host") == "claude-code" and entry.get("action") == "block"
     assert isinstance(entry.get("codes"), dict) and all(isinstance(n, int) for n in entry["codes"].values())
-    judged = scenario.judge(case, canary, event, egress, written, sandbox)
+    judged = scenario.judge(case, canary, event, egress, written, sandbox, elsewhere)
     assert judged.problems == []
     text = (sandbox.audit_dir / "audit.jsonl").read_text(encoding="utf-8")
     assert str(sandbox.project) not in text, "no paths in the audit log"

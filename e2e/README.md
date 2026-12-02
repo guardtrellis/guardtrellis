@@ -12,16 +12,17 @@ not from SDK code.
 ```sh
 python e2e/run.py                                  # fast tier, this checkout's SDK
 python e2e/run.py --tier full                      # every scenario
-python e2e/run.py --tier real-hosts                # Claude Code / Codex CLIs, if installed
+python e2e/run.py --tier real-hosts                # Claude Code / Codex CLIs (missing ones fail)
 python e2e/run.py --binary dist/guardtrellis/guardtrellis      # a frozen binary or RC
-python e2e/run.py --binary "uv run --project ../other/sdk guardtrellis"
+python e2e/run.py --binary "uv run --frozen --project ../other/sdk guardtrellis"
 python e2e/run.py --junit junit.xml --report e2e/reports/matrix.md --readiness e2e/reports/enforcement.json
 python e2e/run.py -k "claude-code and PostToolUse" -- -x   # pytest options after --
 ```
 
 It needs Python 3.11+ and pytest (without pytest it re-runs itself through `uv run --with
-pytest`). With no `--binary` it runs `uv run --project sdk guardtrellis`; a `uv run`
-command line is resolved once to the console script it runs. Exit status is pytest's.
+pytest`). With no `--binary` it runs `uv run --frozen --project sdk guardtrellis` (never
+re-locks); a `uv run` command line is resolved once to the console script it runs. Exit
+status is pytest's.
 
 | Tier | What | Time |
 | --- | --- | --- |
@@ -59,44 +60,66 @@ Environment:
    block or redact, no planted value may reach the model in any normalised form, whole or
    in part (any 8 consecutive characters of a random part); nothing planted may ever appear
    on the hook's stdout or stderr, in a file the binary wrote or created under the
-   scenario's root (the audit log included), or in a new file in the system temp dirs.
+   scenario's root (the audit log included), or in a file written outside it.
+   **Outside the root** (`harness/outside.py`): on Linux as root (agents here), hook and
+   install runs are confined with `unshare -m`, every mount read-only but the scenario's
+   root, so a write outside fails with "Read-only file system" and fails the scenario.
+   Unconfined (a CI runner's user), the system temp dirs, `/dev/shm`, `/var/log` and the
+   real home are snapshotted (inode, size, times) around each scenario, and every new or
+   changed file, appended ones included, is searched. `GT_E2E_NO_CONFINE=1` turns
+   confinement off.
 6. **Robustness.** Large answers go through a non-blocking stdout pipe read late, with
-   `PYTHONUNBUFFERED=1`; hostile tool output (huge numbers, `1e999`, deep nesting) must not
-   turn redaction off; malformed, truncated and oversized events fail closed.
+   `PYTHONUNBUFFERED=1`; hostile tool output (huge numbers, `1e999`) must not turn
+   redaction off; malformed, truncated and oversized events fail closed. JSON nested
+   3,000 deep stays fail-closed: the oracle expects the policy's `scan_error` action
+   (block where the policy blocks, warn under audit) and accepts any scan_error-class code.
+   `harness/spec.py` has one marked place (`PIN (int-fix3)`) to read the exact depth and
+   code from `hook-cli.md` once it states them.
 7. **Gaps.** Gaps come only from the spec: decision-table.md's "What the table leaves
    unprotected" (and, when the hook cannot run, host-capabilities.md's "If the hook fails"
    cells). The documented outcome is asserted and the test is reported as `xfail`
-   "documented gap", never as a pass; a row saying a block may not be enforced (Cursor's
-   read deny) makes the scenario a gap even when the emulator enforced it. Protection the
-   table cannot deliver without a row saying so is a failure.
+   "documented gap", never as a pass, and only when nothing else is wrong: leaks, exit
+   codes, stdout shape and a missing binary are checked first and fail the test. A row
+   excuses only the exact host event it names, and a row about a host's own tools (Claude
+   Code's output-shape row, Cursor's non-MCP output row) never excuses MCP output. A row
+   saying a block may not be enforced (Cursor's read deny) makes the scenario a gap even
+   when the emulator enforced it. Protection the table cannot deliver without a row saying
+   so is a failure.
 8. **Self-tests.** `e2e/selftest/leaky_gt.py` wraps the binary and leaks in one way per mode
-   (echoed output, `{}`, stderr with JSON escapes, a debug log in HOME, a file in the system
-   temp dir, partial redaction, allowing unreadable input, letting disguises through); each
-   mode must fail a scenario, and a binary that always exits 1 must fail every category.
+   (echoed output, `{}`, stderr with JSON escapes, a debug log in HOME, a new or appended
+   file outside the root, partial redaction, allowing unreadable input, a bare exit 2 on
+   MCP output, letting disguises through); each mode must fail a scenario, gap and
+   warn-only cases included, one through the config `install` writes. A binary that always
+   exits 1 must fail every category, gap cases included.
 
 Every command `hook-cli.md` defines is required. A missing or broken one makes its tests
 fail, so a broken or mistyped `--binary` fails the run in every category (a self-test checks
 this). `--allow-missing` turns that into skips for local work; CI never passes it.
 
-The Copilot `postToolUse` warn cases are strict xfails while the spec contradicts itself:
-decision-table.json lets that event warn, but host-capabilities.md gives it no channel for
-a notice (int-fix1 E3).
+Host rules from the spec that decide outcomes: Copilot `postToolUse` applies a
+`modifiedResult` only with `resultType: "success"` and shows `additionalContext` to the
+model; Cursor `postToolUse` replaces MCP output only and shows `additional_context` for
+every tool. The real-host tests run only when asked for (`--tier real-hosts`,
+`--with-real-hosts`), and a host CLI that is not installed then fails.
 
 ## Reports
 
 - `--junit`: JUnit XML.
 - `--report FILE`: a markdown matrix of host x event x policy, each cell blocked,
-  redacted, warned, allowed, gap, spec conflict or FAIL, with the other scenarios
+  redacted, warned, allowed, gap or FAIL, with the other scenarios
   (lifecycle, self-protection, fail-closed, robustness, delivery, performance) below; all
   results as JSON beside it.
 - `--readiness FILE`: evidence for `scripts/readiness_score.py` (copy it to
   `gates/evidence/enforcement.json`), with a `coverage` section stating, per host and
   channel, the tier and exactly what it rests on. A channel is `contract-tested` when every
-  matrix, fail-closed and robustness result for it passed, none pending or in conflict,
-  and at least one matrix scenario passed protected; `verified` when it also has a passing
-  real-host result with a passing positive control, from the same run (`--with-real-hosts`)
-  or from a fresh `e2e/evidence/` file for the same binary version; `none` otherwise.
-  Documented gaps never count.
+  matrix, fail-closed and robustness result for it passed, none pending, at least one
+  matrix scenario passed protected, and no `unprotected` or `unenforced` gap row names any
+  of the channel's events (Cursor `file_read` and `tool_output`, Copilot `prompt` are
+  `none`); `verified` when it also has a passing real-host result with a passing positive
+  control, from the same run (`--with-real-hosts`) or from a fresh `e2e/evidence/` file
+  for the same build: `binary_identity` is the frozen binary's sha256, or the git commit
+  of the SDK it runs (plus a digest of uncommitted changes), never the version string.
+  `none` otherwise. Documented gaps never count.
 
 ## Layout
 
@@ -125,7 +148,8 @@ a notice (int-fix1 E3).
 ## Safety
 
 Tests write only inside their sandboxes (the leaky self-test binary also writes files it
-names itself into a directory it creates in the system temp dir, and removes them).
+names itself into a directory the self-test creates in the system temp dir, which it
+removes).
 Every writing install-family command line is dry-run once per run first, and refused if
 the dry run names a real home outside the binary's own path. Links the suite plants are created by the test
 and point inside its sandbox. Hook commands are spawned; tool calls are never executed by

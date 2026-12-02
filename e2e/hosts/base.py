@@ -184,6 +184,7 @@ class Emulator(ABC):
             timeout=timeout,
             nonblocking_stdout=self.nonblocking_stdout,
             read_delay=self.read_delay,
+            confine_to=self.sandbox.root,
         )
         return HookRun(handler, result)
 

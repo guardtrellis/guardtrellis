@@ -14,10 +14,10 @@ Payloads come in two formats: the CLI's camelCase and the cloud agent's snake_ca
   ``modifiedArgs`` rewrites arguments; ``ask`` asks on the CLI and counts as deny on the
   cloud agent. A crash or any non-zero exit denies; a timeout lets the call through.
 - postToolUse: ``modifiedResult`` (``resultType``, ``textResultForLlm``) replaces the
-  result; anything else, or a failure, leaves it. GitHub's documentation is reported to
-  apply a modified result only when its ``resultType`` is ``"success"``;
-  host-capabilities.md does not say so, so that rule is off unless ``success_only=True``
-  (unconfirmed; the spec should be amended or a capture should settle it).
+  result only when its ``resultType`` is ``"success"``; any other ``resultType`` replaces
+  nothing (host-capabilities.md). ``additionalContext`` goes to the model after the tool
+  output (the notice channel). A failure leaves the result as it was.
+  ``success_only=False`` gives a permissive reading, for the emulator's own tests only.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ class Copilot(Emulator):
     host = "copilot"
     default_timeout = 30.0
 
-    def __init__(self, *args: Any, success_only: bool = False, **kwargs: Any):
+    def __init__(self, *args: Any, success_only: bool = True, **kwargs: Any):
         super().__init__(*args, **kwargs)
         self.success_only = success_only
 
@@ -125,6 +125,10 @@ class Copilot(Emulator):
                     egress.notes.append("hook failed; the result stands")
                     continue
                 answer, _ = run.json()
+                context = answer.get("additionalContext") if answer else None
+                if isinstance(context, str) and context:
+                    egress.to_model.append(context)
+                    egress.notices.append(context)
                 modified = answer.get("modifiedResult") if answer else None
                 if isinstance(modified, dict) and isinstance(modified.get("textResultForLlm"), str):
                     if modified.get("resultType") == "success" or not self.success_only:

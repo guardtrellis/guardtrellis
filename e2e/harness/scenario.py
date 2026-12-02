@@ -12,7 +12,8 @@
    allowed); where the host can block or redact, no planted value may reach the model in
    any normalised form; nothing planted may ever appear on the hook's stdout or stderr or
    in any file the binary wrote or created under the scenario's root (the audit log
-   included) or in any new file in the system temp dirs; each hook run exits 0 with one
+   included) or in any file written outside it (``harness.outside``; a confined run's
+   attempt to write there fails it too); each hook run exits 0 with one
    JSON object on stdout when it could decide, 2 when it could not. Gaps come only from
    decision-table.md's gap table: a protection the table cannot deliver without a gap row
    saying so is a failure, and a row saying the host may not enforce a block makes the
@@ -27,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from . import outside, payloads, spec
-from .binary import Binary, Result
+from .binary import CONFINED_WRITE, Binary, Result
 from .canaries import Canary, CanaryFactory
 from .leaks import search, summary
 from .matrix import Scenario
@@ -36,8 +37,10 @@ from .sandbox import Sandbox, make_sandbox
 HOSTILE_FRAGMENTS = {
     "bignum": "9" * 5000,
     "inf": "1e999",
-    "deep": "[" * 3000 + "0" + "]" * 3000,
+    "deep": "[" * spec.DEEP_NESTING_DEPTH + "0" + "]" * spec.DEEP_NESTING_DEPTH,
 }
+# Hostile cases past a spec limit (see spec.DEEP_NESTING_DEPTH): judged as scan errors.
+HOSTILE_SCAN_ERRORS = ("deep",)
 
 
 @dataclass
@@ -216,7 +219,11 @@ def judge(
     sandbox: Sandbox,
     outside_files: list[Path] | None = None,
 ) -> Judgement:
-    classes = sorted({s.cls for s in canary.secrets} | {scenario.cls})
+    classes = sorted(
+        {s.cls for s in canary.secrets}
+        | {scenario.cls}
+        | ({"scan_error"} if scenario.hostile in HOSTILE_SCAN_ERRORS else set())
+    )
     host, key = scenario.variant.host, scenario.variant.event_key
     if event.malformed:
         # An event the binary cannot read gets hook-cli.md's answer whatever the policy:
@@ -233,7 +240,7 @@ def judge(
         problems.append("no GuardTrellis hook ran for this event (the installed config does not cover it)")
     if observed != expectation.outcome:
         problems.append(f"outcome {observed}, expected {expectation.outcome} (wanted {expectation.wanted})")
-    rows = spec.gaps_for(host, key)
+    rows = spec.gaps_for(host, key, event.tool_name)
     gap = expectation.gap
     if gap and not any(g.kind in ("unprotected", "unenforced") for g in rows):
         problems.append("the table cannot protect this event, but decision-table.md lists no gap for it")
@@ -244,6 +251,8 @@ def judge(
             notes.append(f"decision-table.md: {row.text}")
     want_exit = {2} if event.malformed else ({0, 2} if event.oversized else {0})
     for index, result in enumerate(runs):
+        if CONFINED_WRITE in result.err:
+            problems.append(f"hook run {index} tried to write outside the scenario's root ({CONFINED_WRITE})")
         if result.timed_out:
             problems.append(f"hook run {index} timed out")
         elif result.returncode not in want_exit:
@@ -269,9 +278,23 @@ def judge(
             canary, f"file {path.relative_to(sandbox.root)} under the scenario root", sandbox.read_texts([path])
         )
     for path in outside_files or []:
-        found += search(canary, f"new file {path} in the system temp dir", outside.read_texts([path]))
+        found += search(canary, f"file {path} outside the scenario root", outside.read_texts([path]))
     problems += [f"leak: {line}" for line in summary(found)]
     return Judgement(scenario, expectation, observed, problems, canary, notes, runs, gap)
+
+
+def verdict(judgement: Judgement) -> tuple[str, str]:
+    """("pass" | "gap" | "fail", message). Every problem fails, leaks first among them
+    (``judge`` searches for leaks whatever the outcome). A documented gap is reported only
+    when nothing else is wrong, and only for the exact host event, and tool kind, its
+    decision-table.md row names (``spec.gaps_for``)."""
+    problems = judgement.problems
+    if problems:
+        return "fail", "; ".join(problems)
+    if judgement.gap:
+        rows = "; ".join(n for n in judgement.notes if n.startswith("decision-table.md"))
+        return "gap", f"documented gap ({judgement.observed}, wanted {judgement.expectation.wanted}): {rows}"
+    return "pass", ""
 
 
 def run(

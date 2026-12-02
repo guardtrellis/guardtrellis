@@ -171,6 +171,21 @@ class Gap:
     # the emulator checks (an output shape, a path-only event); "failure": only when the
     # hook fails; "unhooked": no event at all.
     kind: str
+    # Tools the row is about: "" for every tool, "builtin" for a host's own tools only (the
+    # Claude Code shape row: host-capabilities.md says "MCP output is not schema-checked";
+    # Cursor's "Shell and other non-MCP tool output is not redacted").
+    tools: str = ""
+
+    def covers(self, event_key: str, tool: str | None = None) -> bool:
+        """The row names exactly this event (and, for a built-in-only row, a built-in tool)."""
+        if event_key not in self.events:
+            return False
+        return not (self.tools == "builtin" and is_mcp_tool(tool))
+
+
+def is_mcp_tool(tool: str | None) -> bool:
+    """MCP tools as each host names them (``mcp__server__tool``; Cursor ``MCP:tool``)."""
+    return bool(tool) and (str(tool).startswith("mcp__") or str(tool).startswith("MCP:"))
 
 
 _HOST_NAMES = {
@@ -187,12 +202,13 @@ _HOST_NAMES = {
 GAP_RULES: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
     ("claude-code", "failed tool's error text", ("PostToolUseFailure",), "unprotected"),
     ("claude-code", "judged after it is read", ("PreToolUse:Read",), "limit"),
-    ("claude-code", "does not match a built-in tool's output shape", ("PostToolUse",), "limit"),
+    ("claude-code", "does not match a built-in tool's output shape", ("PostToolUse",), "limit:builtin"),
     ("codex", "Hosted tools", (), "unhooked"),
     ("copilot", "Prompts are not checked", ("userPromptSubmitted",), "unprotected"),
     ("copilot", "failed tool's error text", (), "unhooked"),
     ("copilot", "hook timeout lets the tool call through", ("preToolUse",), "failure"),
-    ("cursor", "Shell output is not redacted", ("afterShellExecution", "postToolUse"), "unprotected"),
+    # postToolUse here is Cursor's own tools; MCP output (postToolUse:mcp) can be replaced.
+    ("cursor", "non-MCP tool output is not redacted", ("afterShellExecution", "postToolUse"), "unprotected:builtin"),
     ("cursor", "failed tool's error text", (), "unhooked"),
     ("cursor", "denied file read may still happen", ("beforeReadFile",), "unenforced"),
     ("cursor", "edit hook config with Cursor's own edit tool", (), "unhooked"),
@@ -240,14 +256,16 @@ def gaps() -> tuple[Gap, ...]:
         if len(rules) != 1:
             raise AssertionError(f"gap row for {host} matches {len(rules)} rules: {text!r}")
         _, _, events, kind = rules[0]
-        found.append(Gap(host, text, because, events, kind))
+        kind, _, tools = kind.partition(":")
+        found.append(Gap(host, text, because, events, kind, tools))
     return tuple(found)
 
 
-def gaps_for(host: str, event_key: str) -> tuple[Gap, ...]:
-    # Exact keys: Cursor's "Shell output is not redacted" is about postToolUse for its own
-    # tools, not about MCP output (postToolUse:mcp), which can be replaced.
-    return tuple(g for g in gaps() if g.host in (host, "*") and event_key in g.events)
+def gaps_for(host: str, event_key: str, tool: str | None = None) -> tuple[Gap, ...]:
+    """Gap rows naming exactly this host event and, when the row is about built-in tools,
+    this tool. Cursor's "Shell output is not redacted" is about postToolUse for its own
+    tools, not postToolUse:mcp; Claude Code's shape row is not about MCP output."""
+    return tuple(g for g in gaps() if g.host in (host, "*") and g.covers(event_key, tool))
 
 
 # --- Hook failure semantics (host-capabilities.md, "What follows for the arms") ----------
@@ -349,6 +367,14 @@ def failure_cell(host: str, event_key: str) -> str:
 
 
 # --- hook-cli.md numbers ---------------------------------------------------------------
+
+# PIN (int-fix3): hook-cli.md is to state the maximum JSON nesting depth of an event and the
+# scan_error code for deeper input. Until it does, the integrator's decision stands: input
+# nested this deep is past the limit and fails closed as a scan_error (the policy's
+# scan_error action), and any scan_error-class code is accepted. When the spec has them,
+# read them here as max_event_bytes() reads the size limit, and check the code.
+DEEP_NESTING_DEPTH = 3000
+DEEP_NESTING_CODE: str | None = None
 
 
 @cache

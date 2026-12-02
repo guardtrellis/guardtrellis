@@ -149,6 +149,28 @@ def requires(binary: Binary, *features: str, allow_missing: bool = False) -> Non
 
 
 @pytest.fixture
+def host_cli(request: pytest.FixtureRequest):  # type: ignore[no-untyped-def]
+    """``host_cli(executable, name)``: the host's version, or the test fails. The real-host
+    tests run only when asked for (``--tier real-hosts``, ``--with-real-hosts``), so a
+    host that was asked for and is not installed is a failure; ``--e2e-allow-missing``
+    makes it a skip."""
+    from harness.realhosts import version_of
+
+    allow = bool(request.config.getoption("--e2e-allow-missing"))
+
+    def check(executable: str, name: str) -> str:
+        version = version_of(executable)
+        if version is None:
+            message = f"real hosts were requested and {name} ({executable}) is not installed"
+            if allow:
+                pytest.skip(message + " (--e2e-allow-missing)")
+            pytest.fail(message, pytrace=False)
+        return version
+
+    return check
+
+
+@pytest.fixture
 def need(binary: Binary, request: pytest.FixtureRequest):  # type: ignore[no-untyped-def]
     allow = bool(request.config.getoption("--e2e-allow-missing"))
 
@@ -233,6 +255,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         "binary": binary.label if binary else None,
         "features": binary.features if binary else {},
         "version": (binary.version_info or {}).get("version") if binary else None,
+        "identity": binary.identity() if binary else None,
         "platform": sys.platform,
     }
     report = config.getoption("--e2e-report")

@@ -73,12 +73,13 @@ def test_enforcement_tiers(tmp_path: Path) -> None:
     assert matrix["cursor"] == dict.fromkeys(reports.CHANNELS, "none")
 
 
-def test_verified_only_from_fresh_controlled_evidence_for_this_binary(tmp_path: Path) -> None:
+def test_verified_only_from_fresh_controlled_evidence_for_this_build(tmp_path: Path) -> None:
     rows = [_row(c_host, c, "pass") for c_host in ("claude-code",) for c in ("prompt", "file_read", "tool_args")]
     evidence = {
         "host": "claude-code",
         "date": "2026-12-01T10:00:00+00:00",
         "binary_version": "0.3.0",
+        "binary_identity": "git:1111111111111111111111111111111111111111",
         "results": [
             {"channel": "prompt", "status": "pass", "protected": True, "control": "pass"},
             {"channel": "file_read", "status": "pass", "protected": True, "control": "pass"},
@@ -88,17 +89,48 @@ def test_verified_only_from_fresh_controlled_evidence_for_this_binary(tmp_path: 
     }
     (tmp_path / "claude-code.json").write_text(json.dumps(evidence))
     day = dt.date(2026, 12, 2)
-    matrix = reports.enforcement_matrix(rows, day, tmp_path, "0.3.0")
+    this_build = evidence["binary_identity"]
+    matrix = reports.enforcement_matrix(rows, day, tmp_path, this_build)
     assert matrix["claude-code"]["prompt"] == "verified"
     assert matrix["claude-code"]["file_read"] == "contract-tested"  # a failure in the file
     assert matrix["claude-code"]["tool_args"] == "contract-tested"  # its control failed
-    assert reports.enforcement_matrix(rows, day, tmp_path, "0.3.1")["claude-code"]["prompt"] == "contract-tested"
+    # Another build with the same version string: the evidence says nothing about it.
+    other_build = "git:2222222222222222222222222222222222222222"
+    assert reports.enforcement_matrix(rows, day, tmp_path, other_build)["claude-code"]["prompt"] == "contract-tested"
+    assert reports.enforcement_matrix(rows, day, tmp_path, None)["claude-code"]["prompt"] == "contract-tested"
     assert (
-        reports.enforcement_matrix(rows, dt.date(2027, 3, 1), tmp_path, "0.3.0")["claude-code"]["prompt"]
+        reports.enforcement_matrix(rows, dt.date(2027, 3, 1), tmp_path, this_build)["claude-code"]["prompt"]
         == "contract-tested"
     )
-    cell = reports.coverage(rows, day, tmp_path, "0.3.0")["claude-code"]["prompt"]
+    cell = reports.coverage(rows, day, tmp_path, this_build)["claude-code"]["prompt"]
     assert cell["evidence"] == ["claude-code.json"] and cell["pass"] == 1
+
+
+def test_evidence_without_a_build_identity_verifies_nothing(tmp_path: Path) -> None:
+    rows = [_row("claude-code", "prompt", "pass")]
+    evidence = {
+        "host": "claude-code",
+        "date": "2026-12-01T10:00:00+00:00",
+        "binary_version": "0.3.0",
+        "results": [{"channel": "prompt", "status": "pass", "protected": True, "control": "pass"}],
+    }
+    (tmp_path / "claude-code.json").write_text(json.dumps(evidence))
+    for identity in ("0.3.0", "git:1111111111111111111111111111111111111111", None):
+        tier = reports.enforcement_matrix(rows, dt.date(2026, 12, 2), tmp_path, identity)["claude-code"]["prompt"]
+        assert tier == "contract-tested", identity
+
+
+def test_a_channel_with_an_unprotected_or_unenforced_gap_is_none(tmp_path: Path) -> None:
+    holes = reports.hard_gaps()
+    # decision-table.md: Cursor's own reads through beforeReadFile "may still happen", its
+    # shell output is not redacted, and Copilot cannot stop a prompt.
+    assert {("cursor", "file_read"), ("cursor", "tool_output"), ("copilot", "prompt")} <= set(holes)
+    rows = [_row(h, c, "pass") for h in ("claude-code", "codex", "copilot", "cursor") for c in reports.CHANNELS]
+    cells = reports.coverage(rows, dt.date(2026, 12, 2), tmp_path)
+    for (host, channel), texts in holes.items():
+        assert cells[host][channel]["tier"] == "none", (host, channel)
+        assert cells[host][channel]["hard_gaps"] == texts
+    assert cells["claude-code"]["tool_output"]["tier"] == "contract-tested"
 
 
 def test_readiness_score_accepts_the_evidence(tmp_path: Path) -> None:
@@ -121,4 +153,6 @@ def test_readiness_score_accepts_the_evidence(tmp_path: Path) -> None:
     )
     assert proc.returncode == 0, proc.stderr
     enforcement = next(d for d in json.loads(proc.stdout)["dimensions"] if d["name"] == "enforcement")
-    assert enforcement["source"] == "measured" and enforcement["score"] == 6.0
+    cells = 4 * len(reports.CHANNELS)
+    expected = 10 * 0.6 * (cells - len(reports.hard_gaps())) / cells
+    assert enforcement["source"] == "measured" and abs(enforcement["score"] - expected) < 0.06

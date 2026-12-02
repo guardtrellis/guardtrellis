@@ -133,8 +133,16 @@ class CodexDriver:
 
 
 def write_evidence(
-    host: str, version: str | None, binary: str, results: list[dict[str, Any]], *, binary_version: str | None = None
+    host: str,
+    version: str | None,
+    binary: str,
+    results: list[dict[str, Any]],
+    *,
+    binary_version: str | None = None,
+    binary_identity: str | None = None,
 ) -> Path:
+    """One evidence file. Readiness matches it to a build on ``binary_identity``
+    (``Binary.identity()``), never on the version string alone."""
     today = dt.date.today().isoformat()
     system = f"{platform.system().lower()}-{platform.machine().lower()}"
     EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
@@ -147,6 +155,7 @@ def write_evidence(
         "date": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
         "binary": binary,
         "binary_version": binary_version,
+        "binary_identity": binary_identity,
         "results": results,
     }
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
