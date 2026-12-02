@@ -124,7 +124,12 @@ on a planted violation in `tests/structure/`:
   with a new `reason` for that suite, judged from the merge base (a pull request) or the
   commit before the push, so a later commit cannot hide it. Locally, the integrator runs
   `uv run --frozen --project sdk python scripts/check_test_counts.py`, which measures from
-  `git merge-base HEAD feat/platform`.
+  `git merge-base HEAD feat/platform`. Until the wave reaches `feat/platform`, whose tip has
+  no baseline yet, pass `--trunk <the last integration branch that has one>` (the guard warns
+  when the base has no baseline). Exact counts mean every change that adds tests also edits
+  this protected file, and parallel branches meet there: the integrator settles it at merge.
+  A test whose skip depends on the machine (root, a local corpus, an environment variable)
+  is listed under its suite's `varies`, which also needs a new reason.
 
 A wave gate needs a green nightly run on the gate commit. During the local phase, the
 integrator runs the same steps locally and records the result in the gate issue draft.

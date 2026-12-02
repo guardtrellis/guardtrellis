@@ -176,6 +176,8 @@ def test_a_baseline_new_in_this_change_has_nothing_to_be_lowered_from(counts, tm
     root = git_tree(tmp_path, committed=None)
     code, out = run(counts, root, COUNTS, capsys, now=baseline(**ALL))
     assert code == 0, out
+    # Review 2, N1: say so, rather than pass quietly.
+    assert "has no gates/test_counts.json, so lowering was not checked" in out, out
 
 
 def test_an_unreadable_base_fails_closed(counts, tmp_path, capsys):
@@ -377,6 +379,88 @@ def test_a_collection_error_fails_closed(counts, tmp_path, capsys):
     write_suite(root / "sdk" / "tests", 1, body="import no_such_module_anywhere\n")
     code, out = collect(counts, root, capsys)
     assert code == 2 and "collecting sdk failed" in out, out
+
+
+VARIES = "tests/test_planted.py::test_env"
+
+
+def varies_repo(tmp_path: Path, entry: dict, base_entry: dict | None = None) -> Path:
+    """A planted sdk suite whose test_env is skipped only when GT_PLANTED_SKIP is set."""
+
+    def text(sdk_entry: dict) -> str:
+        suites = {"sdk": sdk_entry, "platform": {"count": 1, "skipped": 0}}
+        suites["structure"] = {"count": 1, "skipped": 0}
+        return json.dumps({"suites": suites})
+
+    root = git_tree(tmp_path, text(base_entry or {"count": 2, "skipped": 0}))
+    (root / "sdk").mkdir()
+    (root / "sdk" / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n'
+    )
+    write_suite(
+        root / "sdk" / "tests",
+        1,
+        body="import os, pytest\n"
+        "@pytest.mark.skipif(bool(os.environ.get('GT_PLANTED_SKIP')), reason='env')\n"
+        "def test_env(): pass\n",
+    )
+    write_suite(root / "tests" / "platform", 1)
+    write_suite(root / "tests" / "structure", 1)
+    (root / "gates" / "test_counts.json").write_text(text(entry))
+    return root
+
+
+@pytest.mark.usefixtures("lean_pytest")
+def test_an_environment_dependent_skip_is_listed_and_not_counted(
+    counts, tmp_path, capsys, monkeypatch
+):
+    # Review of the merge: a test skipped only as root, or only without a local corpus,
+    # must not make the count differ between CI and the integrator's machine.
+    entry = {"count": 2, "skipped": 0, "varies": {VARIES: "skipped when GT_PLANTED_SKIP is set"}}
+    entry["reason"] = "test_env depends on the environment"
+    root = varies_repo(tmp_path, entry)
+    for value in ("", "1"):
+        monkeypatch.setenv("GT_PLANTED_SKIP", value)
+        code, out = collect(counts, root, capsys)
+        assert code == 0, out
+
+
+@pytest.mark.usefixtures("lean_pytest")
+def test_without_the_listing_an_environment_skip_shows(counts, tmp_path, capsys, monkeypatch):
+    root = varies_repo(tmp_path, {"count": 2, "skipped": 0})
+    monkeypatch.setenv("GT_PLANTED_SKIP", "1")
+    code, out = collect(counts, root, capsys)
+    assert code == 1 and "sdk: 1 tests skipped or xfailed at collection, baseline 0" in out, out
+
+
+@pytest.mark.usefixtures("lean_pytest")
+def test_listing_a_test_as_environment_dependent_needs_a_new_reason(counts, tmp_path, capsys):
+    entry = {"count": 2, "skipped": 0, "varies": {VARIES: "skipped when GT_PLANTED_SKIP is set"}}
+    root = varies_repo(tmp_path, entry)
+    code, out = collect(counts, root, capsys)
+    assert code == 1 and "sdk: varies gained" in out and "without a new reason" in out, out
+
+
+@pytest.mark.usefixtures("lean_pytest")
+def test_a_stale_environment_listing_fails(counts, tmp_path, capsys):
+    gone = "tests/test_planted.py::test_gone"
+    entry = {"count": 2, "skipped": 0, "varies": {gone: "r"}, "reason": "listed"}
+    root = varies_repo(tmp_path, entry)
+    code, out = collect(counts, root, capsys)
+    assert code == 1 and f"{gone} is listed under varies but not collected" in out, out
+
+
+@pytest.mark.parametrize(
+    "varies",
+    [[], {"tests/a.py::t": ""}, {"tests/a.py::t": 1}, {"": "r"}, "x"],
+    ids=["list", "blank-reason", "number", "blank-node", "string"],
+)
+def test_a_malformed_environment_listing_fails_closed(counts, tmp_path, capsys, varies):
+    root = git_tree(tmp_path, baseline(**ALL))
+    text = json.loads(baseline(**ALL))
+    text["suites"]["sdk"]["varies"] = varies
+    code, out = run(counts, root, COUNTS, capsys, now=json.dumps(text))
+    assert code == 2, out
 
 
 # --- the committed baseline ------------------------------------------------------------------
