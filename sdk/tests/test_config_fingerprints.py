@@ -316,3 +316,81 @@ def test_creating_the_salt_never_writes_through_a_planted_link(tmp_path):
     assert not target.exists()
     assert (user_dir / "fingerprint-salt").is_symlink()
     assert [p.name for p in user_dir.iterdir()] == ["fingerprint-salt"]
+
+
+# --- Review 2: the salt race and symlinked config directories ----------------------------------
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX modes")
+@pytest.mark.parametrize("mode", [0o777, 0o770, 0o707])
+def test_a_salt_directory_others_can_write_is_refused(tmp_path, mode):
+    user_dir = tmp_path / "open"
+    user_dir.mkdir()
+    user_dir.chmod(mode)
+    with pytest.raises(FingerprintError, match="other users can write"):
+        fingerprint(token(), user_dir=user_dir)
+    assert list(user_dir.iterdir()) == []
+
+
+def test_a_temporary_salt_swapped_for_a_link_is_never_used(tmp_path, monkeypatch):
+    # Between writing the new salt and linking it into place, someone swaps the temporary
+    # file for a link to a file whose content they know.
+    user_dir = tmp_path / "u"
+    known = tmp_path / "known-salt"
+    known.write_text("0" * 64 + "\n")
+    known.chmod(0o600)
+    real_fsync = os.fsync
+    swapped = []
+
+    def swap(descriptor):
+        real_fsync(descriptor)
+        for entry in user_dir.iterdir():
+            if entry.name.startswith(".fingerprint-salt.") and not swapped:
+                entry.unlink()
+                entry.symlink_to(known)
+                swapped.append(entry)
+
+    monkeypatch.setattr(fp.os, "fsync", swap)
+    with pytest.raises(FingerprintError, match="could not be created safely"):
+        fingerprint(token(), user_dir=user_dir)
+    monkeypatch.undo()
+    assert swapped
+    assert known.stat().st_nlink == 1 and known.read_text() == "0" * 64 + "\n"
+    assert not os.path.lexists(user_dir / "fingerprint-salt")
+
+
+def test_link_rules_for_config_directories():
+    from guardtrellis.config.fingerprints import _link_acceptable
+
+    class Info:
+        def __init__(self, uid, mode):
+            self.st_uid, self.st_mode = uid, mode
+
+    link, private = Info(1000, 0o120777), Info(1000, 0o040700)
+    assert _link_acceptable(link, private, 1000)
+    assert not _link_acceptable(Info(1001, 0o120777), private, 1000)  # someone else's link
+    assert not _link_acceptable(link, Info(1001, 0o040700), 1000)  # into their directory
+    assert not _link_acceptable(link, Info(1000, 0o040770), 1000)  # others can write it
+    assert not _link_acceptable(link, Info(1000, 0o100600), 1000)  # not a directory
+    # Root owns the system's files, so for root no link can show it is root's own.
+    assert not _link_acceptable(Info(0, 0o120777), Info(0, 0o040700), 0)
+
+
+def test_a_symlinked_config_directory_the_user_owns_is_followed(tmp_path, monkeypatch):
+    # Dotfile managers link ~/.config into a repository of the user's own.
+    dotfiles = tmp_path / "dotfiles" / "config"
+    dotfiles.mkdir(parents=True)
+    dotfiles.chmod(0o700)
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".config").symlink_to(dotfiles, target_is_directory=True)
+    user_dir = home / ".config" / "guardtrellis"
+    if os.getuid() == 0:
+        with pytest.raises(FingerprintError, match="link"):
+            fingerprint(token(), user_dir=user_dir)
+        assert list(dotfiles.iterdir()) == []
+    monkeypatch.setattr(fp, "_link_acceptable", lambda link, target, uid: True)
+    value = token()
+    first = fingerprint(value, user_dir=user_dir)
+    assert (dotfiles / "guardtrellis" / "fingerprint-salt").is_file()
+    assert fingerprint(value, user_dir=user_dir) == first

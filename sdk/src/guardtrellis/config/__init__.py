@@ -87,6 +87,33 @@ policy choice, locks, excludes, fingerprints and switches are ignored.
   and checks protection on the path as written and as resolved, ignoring case and
   Windows name quirks (see ``_paths``).
 
+**Accepted by design.**
+
+- An excluded read skips the ``pii``, ``invisible`` and ``sensitive_path`` checks. So
+  hidden-character checks do not run on excluded third-party directories such as
+  ``vendor/**``; only credentials are always scanned.
+- ``excludes_cover_secrets = true`` reopens the path race that excludes otherwise close:
+  the path is checked after the host read the file, so a link swapped back to a plain file
+  in between can pass a credential file's content unscanned. The managed config opts into
+  that explicitly, and doctor says so.
+
+**Known limits, for the Wave 3 security review.**
+
+- The managed-file trust check reads POSIX mode bits, not ACLs: a Linux ``setfacl`` entry
+  granting a named user write while the owning group is root's, or a macOS ``chmod +a``
+  entry, is not seen. Only an administrator can create either.
+- On Windows only plain access-allowed entries (type 0) are read: object and callback
+  entries are skipped, and inherit-only entries are ignored. Neither the parsing nor the
+  default DACLs of ``C:\\`` and ``C:\\ProgramData`` have been tested on a real machine.
+  The world-writable stop and the owner checks for project roots and project files are
+  POSIX-only, so on Windows another user can plant a project in a shared folder (which,
+  after the project rules above, can only raise actions or fail to parse).
+- macOS default permissions are unverified: were ``/Library/Application Support``
+  group-writable by ``admin``, every managed config there would be untrusted (it would
+  only tighten).
+- Running as root, no symbolic link to a config directory is followed for the salt, since
+  ownership cannot tell root's own config from the system's.
+
 Nothing here is read when no file exists: ``load_effective`` then returns the built-in
 policy unchanged, and the engine behaves exactly as without a config.
 """
