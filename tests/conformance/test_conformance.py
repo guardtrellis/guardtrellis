@@ -128,3 +128,19 @@ def test_expectations_follow_the_decision_table():
                 for cls in table["policies"][policy][spec["kind"]]:
                     action = conformance.resolve(table, policy, host, event, cls)
                     assert action in ("log", "allow") or action in shapes, (host, event, action)
+
+
+def test_the_report_is_never_written_through_a_planted_link(tmp_path, capsys):
+    """Review nit 5: --report used write_text, which follows a link at the report path."""
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+    report = tmp_path / "report.json"
+    report.symlink_to(victim)
+    argv = [*_fake(tmp_path, ALLOW_EVERYTHING), "--only", "^version[.]json$"]
+    assert conformance.main([*argv, "--report", str(report)]) == 2
+    assert victim.read_text(encoding="utf-8") == "keep" and report.is_symlink()
+    assert "symbolic link" in capsys.readouterr().err
+    real = tmp_path / "real.json"
+    real.write_text("old", encoding="utf-8")
+    assert conformance.main([*argv, "--report", str(real)]) == 0
+    assert json.loads(real.read_text(encoding="utf-8"))["counts"]["passed"] == 1
