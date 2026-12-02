@@ -62,14 +62,15 @@ class UnsafeInstall(AssertionError):
 
 def safe_install(binary: Binary, sandbox: Sandbox, command: str, host: str | None, *args: str) -> Result:
     argv = [command, *([host] if host else []), *args]
-    if "--dry-run" not in args:
+    key = (*binary.argv, *argv)
+    if "--dry-run" not in args and key not in _VETTED:
         dry = binary.run([*argv, "--dry-run"], sandbox)
         shown = dry.text + dry.err
+        for part in binary.argv:  # the binary's own path may sit under a real home
+            shown = shown.replace(part, "<binary>")
         for home in real_homes():
-            if (
-                str(home) not in ("/", str(sandbox.root))
-                and f"{home}{os.sep}" in shown
-                and str(sandbox.root) not in shown
-            ):
+            if str(home) != "/" and f"{home}{os.sep}" in shown:
                 raise UnsafeInstall(f"`{command} --dry-run` names the real home {home}; not running it")
+        if dry.returncode == 0:
+            _VETTED.add(key)
     return binary.run(argv, sandbox)

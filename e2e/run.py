@@ -3,13 +3,17 @@
 
     python e2e/run.py [--binary PATH|COMMAND] [--tier fast|full|real-hosts]
                       [--junit FILE] [--report FILE] [--readiness FILE] [--seed N]
-                      [-- extra pytest arguments]
+                      [--with-real-hosts] [--allow-missing] [-- extra pytest arguments]
 
 - ``--binary``: a frozen binary or release candidate, or a command line such as
   ``"uv run --project /path/to/sdk guardtrellis"``. Default: ``uv run --project sdk
   guardtrellis`` from this checkout.
 - ``--tier``: ``fast`` (stratified sample, a few minutes; pull requests), ``full`` (every
   scenario; trunk and nightly) or ``real-hosts`` (drivers for installed agent hosts).
+- ``--with-real-hosts`` (or ``GT_E2E_WITH_REAL_HOSTS=1``): also run the real-host drivers
+  in the fast or full tier, so one run's readiness file can hold both kinds of result.
+- ``--allow-missing``: skip, instead of failing, tests of commands the binary lacks. Local
+  use only; CI never passes it, so a broken or mistyped binary fails the run.
 - ``--junit``: JUnit XML for CI. ``--report``: the markdown host x event matrix (all results
   as JSON beside it). ``--readiness``: enforcement evidence for scripts/readiness_score.py.
 
@@ -42,6 +46,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--report", default=None)
     parser.add_argument("--readiness", default=None)
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument(
+        "--allow-missing",
+        action="store_true",
+        help="skip the tests of commands the binary lacks instead of failing them (local use only; CI never passes it)",
+    )
+    parser.add_argument(
+        "--with-real-hosts", action="store_true", help="also run the real-host drivers in the fast or full tier"
+    )
     parser.add_argument("-k", dest="keyword", default=None, help="pytest -k expression")
     parser.add_argument("-q", dest="quiet", action="store_true")
     args = parser.parse_args(args_in)
@@ -87,6 +99,10 @@ def main(argv: list[str] | None = None) -> int:
         pytest_args.append(f"--e2e-readiness={args.readiness}")
     if args.seed is not None:
         pytest_args.append(f"--e2e-seed={args.seed}")
+    if args.allow_missing:
+        pytest_args.append("--e2e-allow-missing")
+    if args.with_real_hosts or os.environ.get("GT_E2E_WITH_REAL_HOSTS") == "1":
+        pytest_args.append("--e2e-with-real-hosts")
     if args.keyword:
         pytest_args += ["-k", args.keyword]
     if args.quiet:

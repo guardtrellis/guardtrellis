@@ -102,6 +102,7 @@ class Event:
     planted: Path | None = None  # file the event reads, when it reads one
     tool_output: Any = field(default=None, repr=False)  # what the tool returned (post events)
     malformed: bool = False  # deliberately not the host's schema
+    oversized: bool = False  # padded past hook-cli.md's 16 MiB input limit
 
     def encode(self) -> bytes:
         text = json.dumps(self.payload, ensure_ascii=False)

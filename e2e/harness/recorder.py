@@ -79,6 +79,12 @@ class Recorder:
         with self._lock:
             return self.turns.pop(0) if self.turns else Turn(text="OK")
 
+    def reset(self) -> None:
+        """Forget recorded requests and any unused script."""
+        with self._lock:
+            self.requests.clear()
+            self.turns.clear()
+
     def record(self, item: Recorded) -> None:
         with self._lock:
             self.requests.append(item)

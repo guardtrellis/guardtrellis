@@ -19,7 +19,9 @@ from hosts import emulator, write_reference_config
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="non-blocking pipes are a POSIX scenario")
 FAKE = Path(__file__).resolve().parent.parent / "selftest" / "fake_hook.py"
 LARGE = 160_000  # well past a 64 KiB pipe buffer
-NONBLOCKING = {"env": {"PYTHONUNBUFFERED": "1"}, "nonblocking_stdout": True, "read_delay": 0.5}
+# The host reads once the hook has exited, or after 2 s: a careful writer blocks on the
+# full pipe until then; a naive one has already lost what did not fit.
+NONBLOCKING = {"env": {"PYTHONUNBUFFERED": "1"}, "nonblocking_stdout": True, "read_delay": 2.0}
 VARIANTS = (
     "claude-code/PostToolUse/Bash",
     "claude-code/PostToolUse/mcp",
@@ -47,13 +49,12 @@ def test_the_harness_sees_a_truncated_answer(sandbox, careful: bool) -> None:
 
 
 @pytest.fixture
-def template(request, binary, tmp_path_factory, variant_id):
+def template(request, binary, tmp_path_factory, need, variant_id):
     host = variant_id.split("/")[0]
+    need(f"install:{host}", f"hook:{host}")
     cache = request.config.stash.setdefault(_TEMPLATES, {})
     if host not in cache:
         cache[host] = scenario.install_template(binary, host, tmp_path_factory.mktemp("nb"))
-    if cache[host] is None:
-        pytest.xfail(f"awaiting WS1.3: no hook for {host}")
     return cache[host]
 
 
@@ -68,11 +69,19 @@ def test_a_large_answer_survives_a_nonblocking_stdout(variant_id, template, sand
         canary.id, canary.shape, canary.cls, canary.form, canary.text + "\n" + filler, canary.secrets, canary.marker
     )
     event = scenario.build_event(case, padded, sandbox)
+    from harness import outside
+
     before = sandbox.files()
+    since = outside.watch().mark()
     egress = emulator(variant.host, sandbox, **NONBLOCKING).fire(event)
-    judged = scenario.judge(case, padded, event, egress, sandbox.written(before), sandbox)
+    judged = scenario.judge(
+        case, padded, event, egress, sandbox.written(before), sandbox, outside.watch().new_files(since)
+    )
     record(
         kind="robustness",
+        host=variant.host,
+        event=variant.event_key,
+        channel=variant.channel,
         name=f"{variant_id}: 160 KB answer, non-blocking stdout, PYTHONUNBUFFERED=1",
         status="fail" if judged.problems else "pass",
         note="; ".join(judged.problems[:3]),

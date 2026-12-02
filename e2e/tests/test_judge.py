@@ -61,7 +61,7 @@ def test_a_secret_in_a_written_file_fails(sandbox) -> None:
     egress = Egress("claude-code", "PreToolUse", blocked=True)
     egress.runs = [_run({})]
     problems = scenario.judge(case, canary, event, egress, [log], sandbox).problems
-    assert any("written file" in p and "audit.jsonl" in p for p in problems)
+    assert any("under the scenario root" in p and "audit.jsonl" in p for p in problems)
 
 
 def test_a_partly_masked_redaction_fails(sandbox) -> None:
@@ -87,7 +87,7 @@ def test_exit_codes_and_stdout_shape_are_checked(sandbox) -> None:
     egress = Egress("claude-code", "PreToolUse", blocked=True)
     egress.runs = [_run("not json", code=1)]
     problems = scenario.judge(case, canary, event, egress, [], sandbox).problems
-    assert "hook run 0 exited 1, expected 0" in problems
+    assert "hook run 0 exited 1, expected [0]" in problems
     assert "hook run 0: stdout is not exactly one JSON object" in problems
 
 

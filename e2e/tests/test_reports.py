@@ -44,6 +44,18 @@ def test_markdown_shows_outcomes_gaps_and_failures() -> None:
     assert "p95 200 ms" in text and "## Failures" in text
 
 
+def test_fail_closed_and_robustness_failures_withdraw_a_channel(tmp_path: Path) -> None:
+    rows = [_row("claude-code", "tool_output", "pass")]
+    assert (
+        reports.enforcement_matrix(rows, dt.date(2026, 12, 2), tmp_path)["claude-code"]["tool_output"]
+        == "contract-tested"
+    )
+    for kind in ("fail-closed", "robustness"):
+        extra = {"kind": kind, "host": "claude-code", "channel": "tool_output", "status": "fail", "name": "x"}
+        tier = reports.enforcement_matrix([*rows, extra], dt.date(2026, 12, 2), tmp_path)["claude-code"]["tool_output"]
+        assert tier == "none", kind
+
+
 def test_enforcement_tiers(tmp_path: Path) -> None:
     rows = [
         _row("claude-code", "prompt", "pass"),
@@ -61,29 +73,39 @@ def test_enforcement_tiers(tmp_path: Path) -> None:
     assert matrix["cursor"] == dict.fromkeys(reports.CHANNELS, "none")
 
 
-def test_verified_only_from_fresh_passing_real_host_evidence(tmp_path: Path) -> None:
-    rows = [_row("claude-code", "prompt", "pass"), _row("claude-code", "file_read", "pass")]
+def test_verified_only_from_fresh_controlled_evidence_for_this_binary(tmp_path: Path) -> None:
+    rows = [_row(c_host, c, "pass") for c_host in ("claude-code",) for c in ("prompt", "file_read", "tool_args")]
     evidence = {
         "host": "claude-code",
         "date": "2026-12-01T10:00:00+00:00",
+        "binary_version": "0.3.0",
         "results": [
-            {"channel": "prompt", "status": "pass", "protected": True},
-            {"channel": "file_read", "status": "pass", "protected": True},
-            {"channel": "file_read", "status": "fail", "protected": True},
+            {"channel": "prompt", "status": "pass", "protected": True, "control": "pass"},
+            {"channel": "file_read", "status": "pass", "protected": True, "control": "pass"},
+            {"channel": "file_read", "status": "fail", "protected": True, "control": "pass"},
+            {"channel": "tool_args", "status": "pass", "protected": True, "control": "fail"},
         ],
     }
     (tmp_path / "claude-code.json").write_text(json.dumps(evidence))
-    matrix = reports.enforcement_matrix(rows, dt.date(2026, 12, 2), tmp_path)
+    day = dt.date(2026, 12, 2)
+    matrix = reports.enforcement_matrix(rows, day, tmp_path, "0.3.0")
     assert matrix["claude-code"]["prompt"] == "verified"
-    assert matrix["claude-code"]["file_read"] == "contract-tested"
-    stale = reports.enforcement_matrix(rows, dt.date(2027, 3, 1), tmp_path)
-    assert stale["claude-code"]["prompt"] == "contract-tested"
+    assert matrix["claude-code"]["file_read"] == "contract-tested"  # a failure in the file
+    assert matrix["claude-code"]["tool_args"] == "contract-tested"  # its control failed
+    assert reports.enforcement_matrix(rows, day, tmp_path, "0.3.1")["claude-code"]["prompt"] == "contract-tested"
+    assert (
+        reports.enforcement_matrix(rows, dt.date(2027, 3, 1), tmp_path, "0.3.0")["claude-code"]["prompt"]
+        == "contract-tested"
+    )
+    cell = reports.coverage(rows, day, tmp_path, "0.3.0")["claude-code"]["prompt"]
+    assert cell["evidence"] == ["claude-code.json"] and cell["pass"] == 1
 
 
 def test_readiness_score_accepts_the_evidence(tmp_path: Path) -> None:
     rows = [_row(h, c, "pass") for h in ("claude-code", "codex", "copilot", "cursor") for c in reports.CHANNELS]
     evidence_dir = tmp_path / "evidence"
-    reports.write_readiness(evidence_dir / "enforcement.json", rows, {"tier": "fast", "binary": "b"})
+    real_host_dir = tmp_path / "no-real-host-evidence"  # never the checkout's e2e/evidence
+    reports.write_readiness(evidence_dir / "enforcement.json", rows, {"tier": "fast", "binary": "b"}, real_host_dir)
     proc = subprocess.run(
         [
             sys.executable,
