@@ -127,8 +127,9 @@ class ClaudeCode(Emulator):
             if answer.get("continue") is False:
                 egress.blocked = True
                 egress.to_user.append(str(answer.get("stopReason", "")))
-            if isinstance(answer.get("systemMessage"), str):
+            if isinstance(answer.get("systemMessage"), str) and answer["systemMessage"]:
                 egress.to_user.append(answer["systemMessage"])
+                egress.notices.append(answer["systemMessage"])
             specific = answer.get("hookSpecificOutput")
             if isinstance(specific, dict) and specific.get("hookEventName") != name:
                 egress.notes.append("hookSpecificOutput without a matching hookEventName; ignored")

@@ -55,7 +55,8 @@ def cell(rows: list[dict[str, Any]]) -> str:
     done = [r for r in rows if r["status"] != "xfail"]
     pick = [r for r in done if r.get("cls") == "secret" and r.get("form") == "plain"] or done
     first = pick[0]
-    return "gap" if first["status"] == "gap" else str(first.get("observed") or first.get("expected"))
+    shown = "gap" if first["status"] == "gap" else str(first.get("observed") or first.get("expected"))
+    return shown if first.get("cls") == "secret" else f"{shown} ({first.get('cls')})"
 
 
 def render_markdown(results: list[dict[str, Any]], meta: dict[str, Any]) -> str:

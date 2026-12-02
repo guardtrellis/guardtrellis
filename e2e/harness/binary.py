@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import REPO_ROOT
+from . import REPO_ROOT, jsonutil
 from .sandbox import Sandbox, make_sandbox, remove_sandbox
 
 DEFAULT_BINARY = f"uv run --project {REPO_ROOT / 'sdk'} guardtrellis"
@@ -66,13 +66,13 @@ class Result:
         return self.stderr.decode("utf-8", errors="replace")
 
     def json(self) -> Any:
-        return json.loads(self.stdout.decode("utf-8"))
+        return jsonutil.loads(self.stdout)
 
     def json_object(self) -> dict[str, Any] | None:
         """stdout as exactly one JSON object, or None."""
         try:
-            value = json.loads(self.stdout.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+            value = jsonutil.loads(self.stdout)
+        except (UnicodeDecodeError, ValueError):
             return None
         return value if isinstance(value, dict) else None
 

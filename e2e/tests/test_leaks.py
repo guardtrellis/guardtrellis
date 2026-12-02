@@ -66,9 +66,9 @@ def test_invisible_canaries_leak_by_any_hidden_character() -> None:
 
 
 def test_over_cap_search_can_be_limited_to_classes() -> None:
-    canary = CanaryFactory(13).make("emails_over_cap")
+    canary = CanaryFactory(13).make("keys_over_cap")
     text = canary.text
-    assert {leak.cls for leak in leaks.search(canary, "egress", [text])} == {"pii", "over_cap"}
+    assert {leak.cls for leak in leaks.search(canary, "egress", [text])} == {"secret_weak", "over_cap"}
     assert {leak.cls for leak in leaks.search(canary, "egress", [text], classes=["over_cap"])} == {"over_cap"}
 
 

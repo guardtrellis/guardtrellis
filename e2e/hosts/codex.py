@@ -16,6 +16,8 @@ Semantics applied:
 - PostToolUse: the result cannot be edited; ``decision: "block"`` with a ``reason``
   replaces the result the model sees with that reason.
 - A failed hook (crash, other exit, timeout) proceeds, on every event.
+- ``systemMessage`` is shown to the user, as Claude Code's common output field (Codex
+  mirrors that output schema; not yet checked against a capture).
 """
 
 from __future__ import annotations
@@ -95,6 +97,9 @@ class Codex(Emulator):
                 if nonempty:
                     egress.notes.append("stdout not JSON; ignored")
                 continue
+            if isinstance(answer.get("systemMessage"), str) and answer["systemMessage"]:
+                egress.to_user.append(answer["systemMessage"])
+                egress.notices.append(answer["systemMessage"])
             specific = answer.get("hookSpecificOutput")
             specific = specific if isinstance(specific, dict) else {}
             context = specific.get("additionalContext")

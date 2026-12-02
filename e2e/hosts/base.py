@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from harness import jsonutil
 from harness.binary import Result, spawn
 from harness.leaks import flatten
 from harness.payloads import Event
@@ -58,8 +59,8 @@ class HookRun:
         if not text:
             return None, False
         try:
-            value = json.loads(text)
-        except json.JSONDecodeError:
+            value = jsonutil.loads(text)
+        except ValueError:
             return None, True
         return (value if isinstance(value, dict) else None), True
 
@@ -209,27 +210,6 @@ def same_shape(original: Any, replacement: Any) -> bool:
             return False
         return not original or all(same_shape(original[0], item) for item in replacement)
     return False
-
-
-def tolerant_json(raw: str) -> Any:
-    """Parse JSON as a JavaScript host would: big numbers and 1e999 become floats, deep
-    nesting is not an error. None when it cannot be parsed at all."""
-    import sys as _sys
-
-    def number(text: str) -> float:
-        try:
-            return float(text)
-        except (ValueError, OverflowError):
-            return float("inf")
-
-    limit = _sys.getrecursionlimit()
-    try:
-        _sys.setrecursionlimit(max(limit, 20_000))
-        return json.loads(raw, parse_int=number, parse_float=number)
-    except (ValueError, RecursionError):
-        return None
-    finally:
-        _sys.setrecursionlimit(limit)
 
 
 def write_json(path: Path, value: Any) -> Path:

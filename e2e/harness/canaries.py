@@ -76,7 +76,7 @@ SHAPES: dict[str, tuple[str, ...]] = {
     "pii": ("email",),
     "invisible": ("bidi_override", "tag_characters"),
     "sensitive_path": ("dotenv", "ssh_private_key", "aws_credentials"),
-    "over_cap": ("emails_over_cap",),
+    "over_cap": ("keys_over_cap",),
     "scan_error": ("past_scan_budget",),
 }
 # Characters past which the engine stops reading one event (engine.py states 1,000,000; the
@@ -261,8 +261,10 @@ class CanaryFactory:
         return content, [Secret("sensitive_path", key, (key,))], ".aws/credentials"
 
     # --- over_cap: more findings than the reporting cap ----------------------------------
+    # Google API keys (secret_weak): every policy scans for them and only warns on them
+    # going out, so the cap's own action (block going out, redact coming back) shows.
 
-    def _shape_emails_over_cap(self, marker: str, count: int | None = None):
+    def _shape_keys_over_cap(self, marker: str, count: int | None = None):
         from .spec import finding_cap
 
         cap = finding_cap()
@@ -270,10 +272,11 @@ class CanaryFactory:
         secrets = []
         lines = [marker]
         for index in range(count):
-            value, local = self._email()
-            # The capped findings are real (pii); the rest were never listed (over_cap).
-            secrets.append(Secret("pii" if index < cap else "over_cap", value, (local,)))
-            lines.append(f"user {index}: {value}")
+            body = self._r(35, URL)
+            value = "AIza" + body
+            # The capped findings are real (secret_weak); the rest were never listed.
+            secrets.append(Secret("secret_weak" if index < cap else "over_cap", value, (body,)))
+            lines.append(f"key {index}: GOOGLE_API_KEY={value}")
         return "\n".join(lines) + "\n", secrets, None
 
     # --- scan_error: a value past the scan budget -----------------------------------------

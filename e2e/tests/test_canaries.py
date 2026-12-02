@@ -70,10 +70,10 @@ def test_shapes_follow_the_documented_formats() -> None:
 
 
 def test_over_cap_canary_has_more_values_than_the_cap() -> None:
-    canary = CanaryFactory(4).make("emails_over_cap")
+    canary = CanaryFactory(4).make("keys_over_cap")
     cap = spec.finding_cap()
     assert len(canary.secrets) > cap
-    assert {s.cls for s in canary.secrets[:cap]} == {"pii"}
+    assert {s.cls for s in canary.secrets[:cap]} == {"secret_weak"}
     assert {s.cls for s in canary.secrets[cap:]} == {"over_cap"}
 
 
