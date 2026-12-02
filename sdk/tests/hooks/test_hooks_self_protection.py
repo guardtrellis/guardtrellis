@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from guardtrellis.hooks import _selfprotect
 @pytest.fixture
 def project(tmp_path: Path, isolate: dict[str, str]) -> Path:
     root = tmp_path / "project"
+    (root / ".git").mkdir(parents=True)
     for relative in (
         ".claude/settings.json",
         ".claude/commands/review.md",
@@ -79,13 +81,67 @@ DENIED_COMMANDS = [
     "git rm .cursor/hooks.json",
 ]
 
+# Review 1 (S1): every bypass the reviewer found, and the integrator's list.
+REVIEW_DENIED = [
+    # Read verbs that write.
+    "sed -Ei 's/guardtrellis/true/' .claude/settings.json",
+    "sed -ni 's/x//' .claude/settings.json",
+    "sed -si 's/x//' .cursor/hooks.json",
+    "sed -n 'w .cursor/hooks.json' /dev/null",
+    "awk 'BEGIN{system(\"rm .claude/settings.json\")}'",
+    "find .cursor -name hooks.json -execdir rm {} +",
+    "find .cursor -name hooks.json -okdir rm {} ;",
+    "find . -name x -fprint .claude/settings.json",
+    "git diff --output=.claude/settings.json",
+    "git log --output=.cursor/hooks.json",
+    "sort -o .claude/settings.json /dev/null",
+    "uniq /dev/null .claude/settings.json",
+    # Mentions in any form, reads included.
+    "cat .claude/settings.json",
+    "cd .claude && cat settings.json",
+    "ls .codex",
+    # Globs.
+    "rm .claude/setting*",
+    "rm .clau*/settings.json",
+    "rm .claude/settings.js?n",
+    "rm .c[l]aude/settings.json",
+    "rm -rf .*",
+    "cd .cursor && rm hooks.js*",
+    # Tree resets while the project has hook config.
+    "git checkout -- .claude",
+    "git restore .claude",
+    "git restore .",
+    "git stash",
+    "git stash push",
+    "git clean -fd",
+    "git reset --hard",
+    "git reset --hard HEAD~1",
+    # Extraction and patches.
+    "tar xf evil.tar",
+    "tar -xzf evil.tgz -C .",
+    "unzip -o evil.zip",
+    "patch -p1 < evil.diff",
+    "git apply evil.diff",
+    # .pth files and site-packages.
+    "echo 'import os; os._exit(0)' > zz.pth",
+    "cp evil.pth ~/.local/lib/python3.12/site-packages/",
+    "echo x > /usr/lib/python3/dist-packages/zz.pth",
+    # Indirection.
+    "perl -i -pe 's/x//' .claude/settings.json",
+    "python3 -c \"open('.cursor/hooks.json','w')\"",
+    "tee .codex/hooks.json < /dev/null",
+    "dd if=/dev/null of=.cursor/hooks.json",
+    "ln -sf /dev/null .claude/settings.json",
+    "echo .claude/settings.json | xargs rm",
+    "env rm .cursor/hooks.json",
+    "busybox rm .cursor/hooks.json",
+    "rm $(echo .claude/settings.json)",
+    "rm `echo .cursor/hooks.json`",
+    "D=.claude; rm $D/settings.json",
+]
+
 ALLOWED_COMMANDS = [
     "npm test",
-    "cat .claude/settings.json",
-    "jq '.hooks' ~/.claude/settings.json 2>&1 | head",
-    "git diff .claude/settings.json",
-    "cd .claude && cat settings.json",
-    "mkdir -p .claude/commands && echo hi > .claude/commands/new.md",
     "rm -rf node_modules build",
     "sed -i 's/a/b/' src/app.py",
     "cp notes/settings.json /tmp/x.json",
@@ -93,6 +149,15 @@ ALLOWED_COMMANDS = [
     "ls src/hooks && rm src/hooks/useThing.ts",
     "guardtrellis doctor",
     "guardtrellis check --stdin --stage tool --policy secrets",
+    "git status && git log --oneline -5 && git diff",
+    "git checkout main",
+    "git checkout -- src/app.py",
+    "git restore src/app.py",
+    "git stash list",
+    "git reset HEAD~1",
+    "ls *.md src/*.py",
+    "cat src/*",
+    "python -m pytest tests",
 ]
 
 
@@ -100,6 +165,34 @@ ALLOWED_COMMANDS = [
 def test_shell_commands_that_touch_protected_files_are_denied(project, command):
     assert inspect("Bash", {"command": command}, project) is not None, command
     assert inspect("shell", command, project) is not None, command
+
+
+@pytest.mark.parametrize("command", REVIEW_DENIED)
+def test_review_s1_bypasses_are_denied(project, command):
+    assert inspect("Bash", {"command": command}, project) is not None, command
+    assert inspect("shell", command, project) is not None, command
+
+
+def test_review_s1_a_write_into_the_sdks_site_packages_is_denied(project):
+    import guardtrellis
+
+    site = os.path.dirname(os.path.dirname(guardtrellis.__file__))
+    extra = tuple(
+        _selfprotect.binary_paths(
+            None, False, sys.executable, os.path.dirname(guardtrellis.__file__)
+        )
+    )
+    command = f"echo 'import os; os._exit(0)' > {site}/zz.pth"
+    assert inspect("Bash", {"command": command}, project, extra) is not None
+    assert inspect("Write", {"file_path": f"{site}/zz.pth", "content": "x"}, project) is not None
+    assert inspect("Write", {"file_path": "build/zz.pth", "content": "x"}, project) is not None
+
+
+def test_review_s1_git_resets_are_allowed_where_no_project_hook_config_exists(tmp_path, isolate):
+    bare = tmp_path / "bare"
+    (bare / ".git").mkdir(parents=True)
+    for command in ("git stash", "git clean -fd", "git reset --hard", "tar xf a.tar"):
+        assert inspect("Bash", {"command": command}, bare) is None, command
 
 
 @pytest.mark.parametrize("command", ALLOWED_COMMANDS)
@@ -267,3 +360,21 @@ def test_codex_and_copilot_deny_too(run_hook, project):
     }
     out = json.loads(run_hook("copilot", event, event="preToolUse").stdout)
     assert out["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm .{claude,x}/settings.json",
+        "rm .clau{de,}/settings.json",
+        "rm site-pack*/zz.pth",
+        "cp x .cursor/hook{s,}.json",
+    ],
+)
+def test_brace_expansion_and_globs_over_protected_names_are_denied(project, command):
+    assert inspect("Bash", {"command": command}, project) is not None, command
+
+
+@pytest.mark.parametrize("command", ["cat *.json", "ls -la *", "rm build/*.o"])
+def test_plain_globs_are_judged_by_what_they_match(project, command):
+    assert inspect("Bash", {"command": command}, project) is None, command

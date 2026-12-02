@@ -199,16 +199,33 @@ def targets(host: str, scope: str, loc: Locations) -> list[Target]:
 
 def binary_argv() -> list[str]:
     """How a hook should run this GuardTrellis: the frozen binary, the console script, or
-    this interpreter with ``-m guardtrellis`` (``-P -E`` so a project's own files and
-    environment cannot shadow the package). Paths are absolute but not resolved, so a
-    stable link (``<prefix>/bin/guardtrellis``) survives upgrades."""
+    this interpreter with ``-m guardtrellis`` isolated (``_isolation``) so a project's own
+    files, environment and user site-packages cannot shadow the package. Paths are
+    absolute but not resolved, so a stable link (``<prefix>/bin/guardtrellis``) survives
+    upgrades."""
     if getattr(sys, "frozen", False):
         return [os.path.abspath(sys.executable)]
     argv0 = sys.argv[0] if sys.argv else ""
     name = os.path.basename(argv0).casefold()
     if name in ("guardtrellis", "guardtrellis.exe") and os.path.isfile(argv0):
         return [os.path.abspath(argv0)]
-    return [os.path.abspath(sys.executable), "-P", "-E", "-m", "guardtrellis"]
+    return [os.path.abspath(sys.executable), *_isolation(), "-m", "guardtrellis"]
+
+
+def _isolation() -> list[str]:
+    """``-I`` (no user site-packages, no PYTHON* variables, no current directory on the
+    path), unless the package itself lives in user site-packages, where ``-I`` could not
+    import it: then ``-P -E``."""
+    import site
+
+    package = os.path.dirname(os.path.abspath(__file__))
+    try:
+        user = os.path.abspath(site.getusersitepackages())
+    except (AttributeError, OSError):
+        user = ""
+    if user and (package + os.sep).startswith(user + os.sep):
+        return ["-P", "-E"]
+    return ["-I"]
 
 
 def _quote(argv: Sequence[str], windows: bool) -> str:
