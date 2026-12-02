@@ -38,10 +38,11 @@ DEFAULT_BACKUPS = 5
 MIN_MAX_BYTES = MAX_LINE_BYTES
 MAX_MAX_BYTES = 1024**3
 MAX_BACKUPS = 100
-# The longest a record waits for the log's lock (a hook's whole p95 budget is 150 ms, and a
-# record may wait twice). Past it, a POSIX append goes ahead without the lock, as O_APPEND
-# makes each write whole; Windows skips the record instead (see _APPEND_NEEDS_LOCK).
-LOCK_WAIT_S = 0.1
+# The longest a record waits for the log's lock (a hook's whole p95 budget is 150 ms on
+# POSIX, 300 ms on Windows, and a record may wait twice). Past it, a POSIX append goes ahead
+# without the lock, as O_APPEND makes each write whole; Windows skips the record instead (see
+# _APPEND_NEEDS_LOCK), so it waits longer. Readers hold the lock only to open their files.
+LOCK_WAIT_S = 0.3 if sys.platform == "win32" else 0.1
 # The most of one file a reader takes, from its end.
 MAX_READ_BYTES = 64 * 1024 * 1024
 
@@ -140,19 +141,20 @@ def _own(fd: int, info: os.stat_result, mode: int) -> None:
         os.fchmod(fd, mode)
 
 
-def _check_directory(fd: int, info: os.stat_result, *, tighten: bool) -> None:
-    """A directory GuardTrellis made, or its own default one, is made private (0700). Any
-    other is never re-permissioned: it must be ours, and others may not write to it unless
-    it has the sticky bit (as /tmp has), where they cannot rename or remove our files."""
+def _check_directory(fd: int, info: os.stat_result, *, mine: bool, write: bool) -> None:
+    """The log lives only in a directory the user owns that no one else can write to. One
+    GuardTrellis made, or its own default one (``mine``), is made private (0700) by a
+    writer. Any other is never re-permissioned, and is refused when group or others can
+    write to it, sticky bit or not: in /tmp another user could create our names first."""
     if not _POSIX_OWNER:
         return
     if info.st_uid != os.geteuid():
         raise _Failure("not_owner")
     mode = stat.S_IMODE(info.st_mode)
-    if tighten:
-        if mode != 0o700:
+    if mine:
+        if write and mode != 0o700:
             os.fchmod(fd, 0o700)
-    elif mode & 0o022 and not mode & stat.S_ISVTX:
+    elif mode & 0o022:
         raise _Failure("loose_directory")
 
 
@@ -200,8 +202,7 @@ class _Directory:
             info = os.fstat(fd)
             if not stat.S_ISDIR(info.st_mode):
                 raise _Failure("not_directory")
-            if self.write:
-                _check_directory(fd, info, tighten=created or self.dedicated)
+            _check_directory(fd, info, mine=created or self.dedicated, write=self.write)
         except BaseException:
             os.close(fd)
             raise
@@ -252,7 +253,7 @@ class _Directory:
 
 
 def _open_file(directory: _Directory, name: str, *, write: bool) -> int:
-    """A regular file in the directory: for appending (created 0600, ours, one link), or
+    """A regular file of ours in the directory: for appending (created 0600, one link), or
     for reading."""
     flags = (os.O_RDWR | os.O_APPEND | os.O_CREAT) if write else os.O_RDONLY
     fd = directory.open(name, flags)
@@ -264,6 +265,8 @@ def _open_file(directory: _Directory, name: str, *, write: bool) -> int:
             if _POSIX_OWNER and info.st_nlink != 1:
                 raise _Failure("linked")
             _own(fd, info, 0o600)
+        elif _POSIX_OWNER and info.st_uid != os.geteuid():
+            raise _Failure("not_owner")
     except BaseException:
         os.close(fd)
         raise
@@ -437,29 +440,71 @@ def _read_tail(fd: int) -> bytes:
     return data[data.find(b"\n") + 1 :] if start else data
 
 
-def read_files(path: Path) -> Generator[bytes, None, None]:
+def _names(name: str) -> list[str]:
+    return [name, *(f"{name}.{index}" for index in range(1, MAX_BACKUPS + 1))]
+
+
+def read_files(path: Path, *, dedicated: bool = False) -> Generator[bytes, None, None]:
     """The contents of the log's files, newest first: the current file, then .1, .2 and
-    so on. Nothing when the log does not exist. Raises OSError for a symlinked or
-    unreadable file. Reads under the shared lock, so no rotation moves a file between
-    reads and none is read twice (unless a stalled holder keeps the lock past LOCK_WAIT_S)."""
+    so on. Nothing when the log does not exist. Raises OSError for a folder or file that a
+    writer would refuse, or one that cannot be read.
+
+    Every file is opened under the shared lock, and read and handed out after it is
+    released: a rotation cannot make a file appear twice, and no writer waits while the
+    caller parses. (On Windows an open file cannot be renamed, so a rotation then waits for
+    the reader; appends do not.)"""
     if not path.is_absolute():
         raise _Failure("relative_path")
     try:
-        directory = _Directory(path.parent, write=False)
+        directory = _Directory(path.parent, write=False, dedicated=dedicated)
     except FileNotFoundError:
         return
-    with directory, _locked(directory, path.name, exclusive=False, create=False):
-        names = [path.name, *(f"{path.name}.{index}" for index in range(1, MAX_BACKUPS + 1))]
-        for name in names:
-            try:
-                fd = _open_file(directory, name, write=False)
-            except FileNotFoundError:
-                continue
+    fds: list[int] = []
+    try:
+        with directory, _locked(directory, path.name, exclusive=False, create=False):
+            for name in _names(path.name):
+                try:
+                    fds.append(_open_file(directory, name, write=False))
+                except FileNotFoundError:
+                    continue
+        while fds:
+            fd = fds.pop(0)
             try:
                 data = _read_tail(fd)
             finally:
                 os.close(fd)
             yield data
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def problem(path: Path, *, dedicated: bool = False) -> str | None:
+    """Why a record could not be written at ``path``, as a fixed reason, or None. Looks
+    without creating or changing anything; a missing folder is no problem (it is created)."""
+    if not path.is_absolute():
+        return "relative_path"
+    try:
+        directory = _Directory(path.parent, write=False, dedicated=dedicated)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        return failure_reason(error)
+    with directory:
+        for name in [path.name + LOCK_SUFFIX, *_names(path.name)]:
+            try:
+                fd = _open_file(directory, name, write=False)
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                return failure_reason(error)
+            try:
+                if _POSIX_OWNER and name in (path.name, path.name + LOCK_SUFFIX):
+                    if os.fstat(fd).st_nlink != 1:
+                        return "linked"
+            finally:
+                os.close(fd)
+    return None
 
 
 # --- Reporting a failure ------------------------------------------------------------------
@@ -468,7 +513,7 @@ _warned = False
 _warned_lock = threading.Lock()
 
 
-def _reason(error: BaseException) -> str:
+def failure_reason(error: BaseException) -> str:
     if isinstance(error, _Failure):
         return error.reason
     if isinstance(error, OSError) and isinstance(error.errno, int):
@@ -488,7 +533,7 @@ def warn_once(error: BaseException) -> None:
         _warned = True
     with suppress(Exception):
         sys.stderr.write(
-            f"guardtrellis: audit record not written ({_reason(error)}); "
+            f"guardtrellis: audit record not written ({failure_reason(error)}); "
             "later audit failures in this process are not reported\n"
         )
         sys.stderr.flush()

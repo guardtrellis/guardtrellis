@@ -484,33 +484,93 @@ def test_the_dedicated_default_directory_is_tightened(
 
 
 @pytest.mark.skipif(not POSIX, reason="POSIX permissions")
-@pytest.mark.parametrize("mode", [0o755, 0o750, 0o711, 0o700, 0o1777, 0o1770])
+@pytest.mark.parametrize("mode", [0o755, 0o750, 0o711, 0o700, 0o1755])
 def test_an_existing_directory_it_did_not_create_keeps_its_mode(log: Path, mode: int) -> None:
-    # Such as path= under /tmp or a home folder: never re-permissioned, sticky bit kept.
+    # Such as path= under a home folder: never re-permissioned.
     log.parent.mkdir(parents=True)
     log.parent.chmod(mode)
     try:
         assert _record(log)
         assert stat.S_IMODE(log.parent.stat().st_mode) == mode
         assert stat.S_IMODE(log.stat().st_mode) == 0o600
+        assert audit.location_problem(path=log) is None
     finally:
         log.parent.chmod(0o700)
 
 
+SHARED_MODES = [0o777, 0o775, 0o757, 0o720, 0o702, 0o770, 0o1777, 0o1770, 0o1757]
+
+
 @pytest.mark.skipif(not POSIX, reason="POSIX permissions")
-@pytest.mark.parametrize("mode", [0o777, 0o775, 0o757, 0o720, 0o702])
-def test_an_existing_directory_others_can_write_is_refused(
+@pytest.mark.parametrize("mode", SHARED_MODES)
+def test_a_folder_others_can_write_is_refused_sticky_or_not(
     log: Path, mode: int, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    # /tmp included: with the sticky bit others still create our names first.
     log.parent.mkdir(parents=True)
     log.parent.chmod(mode)
     try:
+        assert audit.location_problem(path=log) == "loose_directory"
         assert not _record(log)
         assert stat.S_IMODE(log.parent.stat().st_mode) == mode
         assert list(log.parent.iterdir()) == []
     finally:
         log.parent.chmod(0o700)
     assert "loose_directory" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX permissions")
+@pytest.mark.parametrize("mode", SHARED_MODES)
+def test_readers_refuse_a_folder_others_can_write(log: Path, mode: int) -> None:
+    assert _record(log)
+    log.parent.chmod(mode)
+    try:
+        with pytest.raises(OSError, match="loose_directory"):
+            audit.last_records(5, path=log)
+        with pytest.raises(OSError, match="loose_directory"):
+            audit.counts_by_action(path=log)
+    finally:
+        log.parent.chmod(0o700)
+
+
+def test_location_problem_names_why_without_writing(tmp_path: Path) -> None:
+    missing = tmp_path / "new" / "audit.jsonl"
+    assert audit.location_problem(path=missing) is None  # it will be created
+    assert not missing.parent.exists()
+    assert audit.location_problem(path=Path("relative.jsonl")) == "relative_path"
+    log = tmp_path / "logs" / "audit.jsonl"
+    assert _record(log)
+    assert audit.location_problem(path=log) is None
+    real = log.with_name("real.jsonl")
+    log.rename(real)
+    _symlink(log, real)
+    assert audit.location_problem(path=log) == "symlink"
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX permissions")
+def test_location_problem_accepts_a_loose_default_folder_it_will_tighten(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    folder = audit.default_path().parent
+    folder.mkdir(parents=True)
+    folder.chmod(0o775)
+    assert audit.location_problem() is None
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o775  # looking changes nothing
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX permissions")
+def test_an_explicit_path_equal_to_the_default_gets_the_default_rules(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    log = audit.default_path()
+    log.parent.mkdir(parents=True)
+    log.parent.chmod(0o775)
+    assert _record(Path(str(log)))
+    assert stat.S_IMODE(log.parent.stat().st_mode) == 0o700
 
 
 @pytest.mark.skipif(not POSIX, reason="POSIX permissions")
@@ -574,6 +634,18 @@ def test_a_fifo_or_hard_link_is_refused(log: Path) -> None:
     os.link(other, log)
     assert not _record(log)
     assert other.read_bytes() == b""
+
+
+@pytest.mark.skipif(not ROOT, reason="needs another user's file")
+def test_readers_refuse_another_users_file_in_the_folder(log: Path) -> None:
+    for _ in range(30):
+        assert _record(log, max_bytes=4096)
+    planted = log.parent / "audit.jsonl.3"
+    planted.write_bytes(log.read_bytes().replace(b'"block"', b'"allow"'))
+    os.chown(planted, 65534, 65534)
+    with pytest.raises(OSError, match="not_owner"):
+        audit.counts_by_action(path=log)
+    assert audit.location_problem(path=log) == "not_owner"
 
 
 @pytest.mark.skipif(not ROOT, reason="needs another user's directory")
@@ -867,6 +939,39 @@ def test_counts_by_action_over_every_file(log: Path) -> None:
     assert audit.counts_by_action(path=log) == {"block": 20, "allow": 40}
 
 
+@pytest.mark.parametrize("appends_need_lock", [False, True], ids=["posix", "windows-path"])
+def test_writers_are_not_blocked_while_a_reader_parses(
+    log: Path, monkeypatch: pytest.MonkeyPatch, appends_need_lock: bool
+) -> None:
+    assert _record(log, max_bytes=4096, backups=100)
+    line = log.stat().st_size
+    for index in range(100):  # several full files, and the current one nearly full
+        assert _record(log, max_bytes=4096, backups=100, duration_ms=index)
+    while log.stat().st_size + line <= 4096:
+        assert _record(log, max_bytes=4096, backups=100)
+    rotated = len(list(log.parent.glob("audit.jsonl.*")))
+    monkeypatch.setattr(_store, "_APPEND_NEEDS_LOCK", appends_need_lock)
+    monkeypatch.setattr(_store, "LOCK_WAIT_S", 0.2)
+    timings: list[float] = []
+    real_parse = audit._parse
+
+    def slow_parse(data: bytes) -> list[audit.AuditRecord]:
+        # However long parsing takes, a hook recording meanwhile neither waits nor fails,
+        # and still rotates the full log.
+        if not timings:
+            started = time.monotonic()
+            assert _record(log, max_bytes=4096, backups=100, duration_ms=7777)
+            timings.append(time.monotonic() - started)
+        return real_parse(data)
+
+    monkeypatch.setattr(audit, "_parse", slow_parse)
+    counts = audit.counts_by_action(path=log)
+    assert timings and timings[0] < 0.1
+    if not appends_need_lock:  # (Windows cannot rename a file a reader has open)
+        assert len(list(log.parent.glob("audit.jsonl.*"))) == rotated + 1
+    assert sum(counts.values()) >= 100
+
+
 def test_the_readers_never_count_a_file_twice_across_a_rotation(
     log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -944,6 +1049,7 @@ def test_public_api() -> None:
         "counts_by_action",
         "default_path",
         "last_records",
+        "location_problem",
         "record",
     }
     for name in audit.__all__:
