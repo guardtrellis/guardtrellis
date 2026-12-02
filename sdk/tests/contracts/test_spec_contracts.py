@@ -357,7 +357,6 @@ def test_hook_command_blocks_a_secret_in_each_host_deny_shape_without_echoing_it
     assert not failures, failures
 
 
-@pytest.mark.xfail(strict=True, reason="WS1.3 implements `guardtrellis version --json`")
 def test_version_json_lists_protocol_1():
     proc = subprocess.run(
         [sys.executable, "-m", "guardtrellis", "version", "--json"], capture_output=True, timeout=30
