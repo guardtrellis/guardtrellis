@@ -10,6 +10,9 @@ taken from the runner image, so `run:` scripts are judged the same in CI and loc
 The archives are cached in $GT_TOOLS_DIR (default ~/.cache/guardtrellis-tools) and
 re-verified on every run.
 
+It also fails a `uses:` that names an action by tag or branch instead of a 40-hex commit
+SHA (local ./ actions excepted).
+
 Usage:  python scripts/check_workflows.py [--root DIR] [--tools-dir DIR] [FILE ...]
 With no FILE, lints every .github/workflows/*.yml and *.yaml under the root.
 Exit codes: 0 clean, 1 actionlint found problems, 2 the check could not run.
@@ -22,6 +25,7 @@ import hashlib
 import io
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -137,9 +141,12 @@ def fetch(asset: Asset, directory: Path) -> Path:
         source = bundle.extractfile(member) if member.isfile() else None
         if source is None:
             raise ToolError(f"{asset.member} in {archive.name} is not a regular file")
-        with source, binary.open("wb") as target:
+        # Written beside it, then swapped in, so a run that is executing the old copy is
+        # never handed a half-written file (ETXTBSY).
+        with source, tempfile.NamedTemporaryFile(dir=binary.parent, delete=False) as target:
             shutil.copyfileobj(source, target)
-    binary.chmod(0o755)
+    Path(target.name).chmod(0o755)
+    os.replace(target.name, binary)
     return binary
 
 
@@ -149,6 +156,27 @@ def workflow_files(root: Path) -> list[Path]:
     if not files:
         raise ToolError(f"no workflow files in {directory}")
     return files
+
+
+_USES = re.compile(r"^\s*(?:-\s+)?uses:\s*([^\s#]+)")
+_PINNED = re.compile(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}")
+
+
+def unpinned_actions(files: list[Path], root: Path) -> list[str]:
+    """`uses:` lines that name an action by tag or branch instead of a commit SHA. A tag
+    can be moved under the workflow; Dependabot keeps the SHA pins current."""
+    problems = []
+    for path in files:
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            found = _USES.match(line)
+            if not found:
+                continue
+            ref = found.group(1).strip("\"'")
+            if ref.startswith("./") or _PINNED.fullmatch(ref):
+                continue
+            where = path.relative_to(root) if path.is_relative_to(root) else path
+            problems.append(f"{where}:{number}: uses: not pinned to a 40-hex commit SHA")
+    return problems
 
 
 def lint(
@@ -187,6 +215,11 @@ def main(argv: list[str] | None = None) -> int:
     output = (result.stdout + result.stderr).strip()
     if output:
         print(output)
+    unpinned = unpinned_actions(files, root)
+    for problem in unpinned:
+        print(problem)
+    if result.returncode == 0 and unpinned:
+        return 1
     if result.returncode == 0:
         print(
             f"actionlint {ACTIONLINT_VERSION} (shellcheck {SHELLCHECK_VERSION}): "

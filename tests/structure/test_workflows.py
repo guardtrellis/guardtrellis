@@ -7,7 +7,7 @@ import hashlib
 from pathlib import Path
 
 import pytest
-from conftest import ROOT, skip_or_fail
+from gt_structure_helpers import ROOT, skip_or_fail
 
 GOOD = """\
 name: good
@@ -81,6 +81,36 @@ def test_a_planted_mistake_fails(workflows, tmp_path, tools, capsys, content, me
     code, out = run(workflows, root, tools, capsys)
     assert code == 1, out
     assert "bad.yaml" in out and message in out, out
+
+
+@pytest.mark.parametrize(
+    ("uses", "ok"),
+    [
+        ("actions/checkout@v7", False),
+        ("actions/checkout@main", False),
+        ("actions/checkout@3d3c42e", False),
+        ("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", True),
+        ("github/codeql-action/init@3d3c42e5aac5ba805825da76410c181273ba90b1", True),
+        ("./.github/actions/local", True),
+    ],
+)
+def test_actions_must_be_pinned_to_a_commit(workflows, tmp_path, tools, capsys, uses, ok):
+    # Review 1, N11: a tag or branch can be moved under the workflow.
+    content = GOOD.replace('- run: echo "fine"', f"- uses: {uses}")
+    code, out = run(workflows, make_root(tmp_path, {"pin.yml": content}), tools, capsys)
+    if ok:
+        assert "not pinned" not in out, out
+    else:
+        assert code == 1 and "pin.yml:9: uses: not pinned to a 40-hex commit SHA" in out, out
+
+
+def test_the_binary_is_replaced_not_rewritten_in_place(workflows, tools):
+    # Review 1, N10: a run executing the cached binary must not see it truncated.
+    asset = workflows._pinned(workflows.ACTIONLINT, "actionlint")
+    first = workflows.fetch(asset, tools)
+    inode = first.stat().st_ino
+    second = workflows.fetch(asset, tools)
+    assert second == first and second.stat().st_ino != inode
 
 
 def test_no_workflows_fails_closed(workflows, tmp_path, tools, capsys):
