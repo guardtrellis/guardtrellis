@@ -3,9 +3,17 @@
 Every text of the secret corpus (tests/_secret_corpus.py, once detection has landed) and of
 the evaluation corpora under evaluation/ is decided by the engine and recorded, on many host
 events and every policy, and also handed carelessly to every caller-controlled field. Then
-every log file's bytes are searched, case-insensitively, for each value, its tokens and their
-normalised forms: the engine's view, NFKC, JSON-escaped, percent-, HTML- and
-backslash-decoded, and base64-decoded.
+every log file is checked two ways:
+
+- each line parses and every string in it is from the closed vocabulary (table hosts and
+  their events, kinds, policies, actions, outcomes, catalogue codes, the SDK version), which
+  catches content of any length in any field;
+- case-insensitively, no 8-character window of any value, or of its normalised forms (the
+  engine's view, NFKC, JSON-escaped, percent-, HTML-, backslash- and base64-decoded), occurs
+  in the log bytes, so no substring of 8 or more characters of a value leaked.
+
+A test-only patch that leaks the last 8 characters of each secret through the writer must
+fail both checks.
 """
 
 from __future__ import annotations
@@ -13,6 +21,7 @@ from __future__ import annotations
 import base64
 import binascii
 import codecs
+import dataclasses
 import html
 import importlib
 import json
@@ -21,7 +30,7 @@ import time
 import unicodedata
 import urllib.parse
 import warnings
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -174,34 +183,114 @@ def _needles(texts: Iterable[str]) -> set[str]:
 
 
 def _vocabulary() -> str:
-    """Every string the writer may emit by construction: a needle inside it is not a leak."""
-    words: set[str] = set(audit.FIELDS) | set(audit.OUTCOMES)
-    words |= {"unknown", "unknown_code", "audit_truncated", guardtrellis.__version__}
+    """Everything the writer may emit by construction: every vocabulary word, and real
+    lines with each word in its field (so the JSON around it is covered). A window inside
+    this text is not a leak."""
+    words: set[str] = set(audit.FIELDS) | set(audit.OUTCOMES) | _allowed_codes()
+    words |= {"unknown", guardtrellis.__version__}
     words |= set(policies.ACTIONS) | set(policies.EVENT_KINDS) | set(policies.policy_names())
-    for host, events in policies.load_table()["host_events"].items():
+    hosts: Mapping[str, Mapping[str, Any]] = policies.load_table()["host_events"]
+    for host, events in hosts.items():
         words.add(host)
         words |= set(events)
-    words |= set(engine._catalogue()[0]) | {"scanner_error", "scan_budget_exceeded", "over_cap"}
-    words.add(_record.format_time(FROZEN_NOW))
-    return "\n".join(sorted(words)).lower()
+    base: dict[str, Any] = {
+        "schema": audit.SCHEMA_VERSION,
+        "time": _record.format_time(FROZEN_NOW),
+        "sdk_version": guardtrellis.__version__,
+        "host": "claude-code",
+        "event": "PreToolUse",
+        "kind": "tool_args",
+        "policy": "agent-default",
+        "action": "block",
+        "codes": (),
+        "duration_ms": 1.0,
+        "outcome": "ok",
+    }
+    variants: list[dict[str, Any]] = [{"host": "unknown", "event": "unknown"}]
+    for host, events in hosts.items():
+        variants += [{"host": host, "event": event} for event in [*events, "unknown"]]
+    for name, values in (
+        ("kind", policies.EVENT_KINDS),
+        ("policy", policies.policy_names()),
+        ("action", policies.ACTIONS),
+        ("outcome", audit.OUTCOMES),
+    ):
+        variants += [{name: value} for value in [*values, "unknown"]]
+    codes = sorted(_allowed_codes())
+    variants += [{"codes": ((code, 1),)} for code in codes]
+    variants.append({"codes": tuple((code, 1) for code in codes)})
+    lines = "".join(
+        _record.encode(audit.AuditRecord(**{**base, **variant})).decode() for variant in variants
+    )
+    return ("\n".join(sorted(words)) + "\n" + lines + lines).lower()
 
 
-class _Searcher:
-    """Exact case-insensitive substring search of many needles in a small haystack."""
-
-    def __init__(self, haystack: bytes):
-        self.text = haystack.decode("utf-8", errors="replace").lower()
-        self.grams = {self.text[i : i + MIN_NEEDLE] for i in range(len(self.text))}
-
-    def leaks(self, needles: Iterable[str]) -> list[str]:
-        return sorted(
-            needle
-            for needle in needles
-            if needle[:MIN_NEEDLE] in self.grams and needle in self.text
-        )
+def _allowed_codes() -> set[str]:
+    return set(engine._catalogue()[0]) | {
+        "scanner_error",
+        "scan_budget_exceeded",
+        "over_cap",
+        "finding_limit_exceeded",
+        "unknown_code",
+        "audit_truncated",
+    }
 
 
-# --- The test -----------------------------------------------------------------------------
+def _vocabulary_problems(raw: bytes) -> list[str]:
+    """Lines that do not parse, or hold a string outside the closed vocabulary. The
+    problems name fields and line numbers, never values."""
+    hosts: Mapping[str, Mapping[str, Any]] = policies.load_table()["host_events"]
+    allowed = {
+        "kind": set(policies.EVENT_KINDS),
+        "policy": set(policies.policy_names()),
+        "action": set(policies.ACTIONS),
+        "outcome": set(audit.OUTCOMES),
+    }
+    codes = _allowed_codes()
+    problems: list[str] = []
+    for number, line in enumerate(raw.split(b"\n")[:-1], 1):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            problems.append(f"line {number}: not JSON")
+            continue
+        if not isinstance(record, dict) or set(record) != set(audit.FIELDS):
+            problems.append(f"line {number}: fields")
+            continue
+        events = hosts.get(record["host"], {})
+        checks = {
+            "schema": record["schema"] == audit.SCHEMA_VERSION,
+            "time": record["time"] == _record.format_time(FROZEN_NOW),
+            "sdk_version": record["sdk_version"] == guardtrellis.__version__,
+            "host": record["host"] in hosts or record["host"] == "unknown",
+            "event": record["event"] in events or record["event"] == "unknown",
+            "codes": isinstance(record["codes"], dict)
+            and set(record["codes"]) <= codes
+            and all(type(count) is int for count in record["codes"].values()),
+            "duration_ms": type(record["duration_ms"]) is float,
+        }
+        for name, values in allowed.items():
+            checks[name] = record[name] in values or record[name] == "unknown"
+        problems.extend(f"line {number}: {name}" for name, ok in checks.items() if not ok)
+    return problems
+
+
+def _leaked_windows(raw: bytes, needles: Iterable[str], vocabulary: str) -> set[str]:
+    """Every 8-character window of a needle that occurs in ``raw`` (case-insensitively) and
+    is not part of the vocabulary the writer may emit: any leaked substring of 8 or more
+    characters contains one."""
+    text = raw.decode("utf-8", errors="replace").lower()
+    grams = {text[i : i + MIN_NEEDLE] for i in range(len(text) - MIN_NEEDLE + 1)}
+    hits: set[str] = set()
+    for needle in needles:
+        for i in range(len(needle) - MIN_NEEDLE + 1):
+            window = needle[i : i + MIN_NEEDLE]
+            if window in grams and window not in vocabulary:
+                hits.add(window)
+    return hits
+
+
+# --- Driving the corpus through the engine into the log ----------------------------------
 
 
 def _combinations() -> list[tuple[str, str]]:
@@ -210,9 +299,10 @@ def _combinations() -> list[tuple[str, str]]:
     ]
 
 
-@pytest.fixture(scope="module")
-def driven(corpus: list[str], tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, int, int]:
-    log = tmp_path_factory.mktemp("audit") / "logs" / "audit.jsonl"
+def _drive(
+    texts: list[str], log: Path, on_text: Callable[[str], None] | None = None
+) -> tuple[int, int]:
+    """Decide and record every text; returns (record calls, records written)."""
     combos = _combinations()
     names = policies.policy_names()
     outcomes = sorted(audit.OUTCOMES)
@@ -223,7 +313,9 @@ def driven(corpus: list[str], tmp_path_factory: pytest.TempPathFactory) -> tuple
     calls = written = 0
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(_record, "_now", lambda: FROZEN_NOW)
-        for index, text in enumerate(corpus):
+        for index, text in enumerate(texts):
+            if on_text is not None:
+                on_text(text)
             host, event = combos[index % len(combos)]
             policy = names[(index // len(combos)) % len(names)]
             runs = [(host, event, policy), ("claude-code", "UserPromptSubmit", "privacy")]
@@ -265,18 +357,34 @@ def driven(corpus: list[str], tmp_path_factory: pytest.TempPathFactory) -> tuple
                 action="block",
                 **settings,
             )
+    return calls, written
+
+
+@pytest.fixture(scope="module")
+def driven(corpus: list[str], tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, int, int]:
+    log = tmp_path_factory.mktemp("audit") / "logs" / "audit.jsonl"
+    calls, written = _drive(corpus, log)
     return log, calls, written
 
 
+@pytest.fixture(scope="module")
+def needles(corpus: list[str]) -> set[str]:
+    return _needles(corpus)
+
+
 def _log_bytes(log: Path) -> tuple[bytes, int]:
-    files = sorted(log.parent.iterdir())
+    files = sorted(item for item in log.parent.iterdir() if not item.name.endswith(".lock"))
     return b"".join(item.read_bytes() for item in files), len(files)
 
 
-def test_the_corpus_is_the_whole_corpus(corpus: list[str]) -> None:
+# --- The tests ----------------------------------------------------------------------------
+
+
+def test_the_corpus_is_the_whole_corpus(corpus: list[str], needles: set[str]) -> None:
     jsonl = list(EVALUATION.rglob("*.jsonl"))
     assert len(jsonl) >= 14
     assert len(corpus) > 500
+    assert len(needles) > 3000
     if (TESTS / "_secret_corpus.py").exists():
         module = importlib.import_module("_secret_corpus")
         for case in module.evasion_cases():  # the disguised forms are in
@@ -287,47 +395,86 @@ def test_every_record_was_written_and_rotation_kept_them(driven: tuple[Path, int
     log, calls, written = driven
     assert written == calls
     raw, files = _log_bytes(log)
-    assert files > 2  # the search covers rotated files as well as the current one
+    assert files > 2  # the checks cover rotated files as well as the current one
     assert raw.count(b"\n") == calls
     assert sum(audit.counts_by_action(path=log).values()) == calls
 
 
-def test_no_corpus_value_or_normalised_form_reaches_any_log(
-    corpus: list[str], driven: tuple[Path, int, int], capsys: pytest.CaptureFixture[str]
+def test_every_line_is_from_the_closed_vocabulary(driven: tuple[Path, int, int]) -> None:
+    raw, _ = _log_bytes(driven[0])
+    assert _vocabulary_problems(raw) == []
+
+
+def test_no_8_character_window_of_any_value_reaches_any_log(
+    driven: tuple[Path, int, int], needles: set[str], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    log, _, _ = driven
-    raw, _ = _log_bytes(log)
+    raw, _ = _log_bytes(driven[0])
     vocabulary = _vocabulary()
-    needles = {needle for needle in _needles(corpus) if needle not in vocabulary}
-    assert len(needles) > 3000
-    searcher = _Searcher(raw)
-    leaks = searcher.leaks(needles)
-    assert leaks == [], f"{len(leaks)} corpus values reached the audit log"
+    leaked = _leaked_windows(raw, needles, vocabulary)
+    assert not leaked, f"{len(leaked)} windows of corpus values reached the audit log"
     stderr = capsys.readouterr().err.encode()
-    assert _Searcher(stderr).leaks(needles) == []
+    assert not _leaked_windows(stderr, needles, vocabulary)
 
 
-def test_the_search_finds_a_planted_leak(corpus: list[str], driven: tuple[Path, int, int]) -> None:
-    log, _, _ = driven
+@pytest.mark.parametrize("field", ["event", "codes"])
+def test_a_partial_leak_through_the_writer_fails_both_checks(
+    corpus: list[str],
+    needles: set[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+) -> None:
+    """Mutation: the writer appends the last 8 characters of the secret it saw to a field,
+    in a shape the record type accepts."""
+    current = {"text": ""}
+    planted: set[str] = set()
+    real_build = _record.build
+
+    def leaky_build(decision: Any, **arguments: Any) -> tuple[audit.AuditRecord, bytes]:
+        record, line = real_build(decision, **arguments)
+        tokens = re.findall(r"[A-Za-z0-9]{8,}", current["text"])
+        if decision is None or not decision.findings or not tokens:
+            return record, line
+        tail = max(tokens, key=len)[-MIN_NEEDLE:]
+        if field == "event":
+            record = dataclasses.replace(record, event=f"{record.event}:{tail}")
+        else:
+            record = dataclasses.replace(record, codes=(*record.codes, ("x" + tail.lower(), 1)))
+        planted.add(tail.lower())
+        return record, _record.encode(record)
+
+    monkeypatch.setattr(_record, "build", leaky_build)
+    log = tmp_path / "logs" / "audit.jsonl"
+    calls, written = _drive(corpus[:300], log, on_text=lambda text: current.update(text=text))
+    assert written == calls and len(planted) > 20
     raw, _ = _log_bytes(log)
+    assert _vocabulary_problems(raw), "the closed-vocabulary check missed the leak"
+    vocabulary = _vocabulary()
+    leaked = _leaked_windows(raw, needles, vocabulary)
+    expected = {tail for tail in planted if tail not in vocabulary}
+    assert expected and expected <= leaked, "the window search missed a planted tail"
+
+
+def test_the_window_search_finds_planted_forms(
+    corpus: list[str], driven: tuple[Path, int, int]
+) -> None:
+    raw, _ = _log_bytes(driven[0])
     vocabulary = _vocabulary()
     disguised = [text for text in corpus if engine.normalize(text) is not None]
     assert disguised, "the corpus has disguised forms"
-    sample = [*corpus[:50], *disguised[:50]]
-    needles = {needle for needle in _needles(sample) if needle not in vocabulary}
-    assert _Searcher(raw).leaks(needles) == []
     planted_any = 0
-    for text in sample:
+    for text in [*corpus[:50], *disguised[:50]]:
         view = engine.normalize(text)
         for form in (
             json.dumps({"x": text}),  # JSON-escaped, as a careless field would carry it
             text.upper(),
             view.text if view else text,
         ):
-            if len(form) < MIN_NEEDLE or form.lower() in vocabulary:
+            core = re.findall(r"[A-Za-z0-9]{8,}", form)
+            if not core or core[0].lower() in vocabulary:
                 continue
-            planted = form.encode("utf-8", errors="replace")
-            # In real log lines, at the end of the log as a leak would be.
-            assert _Searcher(raw[-4096:] + planted).leaks(needles), "a planted value went unseen"
+            # A fragment, at the end of real log lines, as a leak would be.
+            planted = core[0][-MIN_NEEDLE:].encode()
+            assert _leaked_windows(raw[-4096:] + planted, _needles([text]), vocabulary)
             planted_any += 1
-    assert planted_any > 100
+    assert planted_any > 50
