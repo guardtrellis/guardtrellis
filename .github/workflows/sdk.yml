@@ -1,20 +1,30 @@
 name: sdk
 
 # Ported from the SDK's own CI (sdk/.github/workflows/ci.yml at e45c759) with the same steps,
-# run from sdk/. Which jobs run depends on the event, to keep private-repo minutes in budget
-# (docs/runbook.md, "CI and its cost"). For the full matrix on a branch, run this workflow
-# by hand on it (Actions > sdk > Run workflow).
+# run from sdk/. Which matrix runs depends on the event, so pull requests stay fast
+# (docs/runbook.md, "CI and its cost"):
+#   pull request         Linux, Python 3.12
+#   push to the trunk    Linux, Python 3.11 to 3.14 (feat/platform, and main)
+#   nightly              the trunk, only if it changed in the last 30 hours: Linux 3.11 to
+#                        3.14, macOS and Windows on 3.12
+#   run by hand          that full matrix, on the chosen branch (Actions > sdk > Run workflow)
+# GitHub starts scheduled runs from the default branch's copy of this file, so the nightly
+# begins once this file is on main; it then checks out the trunk named in TRUNK.
+# Required check names: keep `test (ubuntu-latest, 3.12)` stable.
 
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [feat/platform, main]
   schedule:
     - cron: "30 20 * * *" # 02:00 IST
   workflow_dispatch:
 
 permissions:
   contents: read
+
+env:
+  TRUNK: feat/platform
 
 concurrency:
   group: sdk-${{ github.event_name }}-${{ github.ref }}
@@ -27,11 +37,14 @@ jobs:
     outputs:
       matrix: ${{ steps.pick.outputs.matrix }}
       skip: ${{ steps.pick.outputs.skip }}
+      ref: ${{ steps.pick.outputs.ref }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 50
+          # Empty means the event's own commit; the nightly takes the trunk's tip.
+          ref: ${{ github.event_name == 'schedule' && env.TRUNK || '' }}
       - id: pick
         env:
           EVENT: ${{ github.event_name }}
@@ -40,17 +53,23 @@ jobs:
           linux_all='{"include":[{"os":"ubuntu-latest","python":"3.11"},{"os":"ubuntu-latest","python":"3.12"},{"os":"ubuntu-latest","python":"3.13"},{"os":"ubuntu-latest","python":"3.14"}]}'
           full='{"include":[{"os":"ubuntu-latest","python":"3.11"},{"os":"ubuntu-latest","python":"3.12"},{"os":"ubuntu-latest","python":"3.13"},{"os":"ubuntu-latest","python":"3.14"},{"os":"macos-26","python":"3.12"},{"os":"windows-2025","python":"3.12"}]}'
           skip=false
+          ref=""
           case "$EVENT" in
             pull_request) m="$linux_one" ;;
             push) m="$linux_all" ;;
             schedule)
-              # 30 hours, not 24, so a late cron run never skips a day's commits.
+              # Every cell tests the same trunk commit, even if the trunk moves mid-run.
               m="$full"
+              ref="$(git rev-parse HEAD)"
+              # 30 hours, not 24, so a late cron run never skips a day's commits.
               if [ -z "$(git log -1 --since='30 hours ago' --format=%H)" ]; then skip=true; fi ;;
             *) m="$full" ;;
           esac
-          echo "matrix=$m" >> "$GITHUB_OUTPUT"
-          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          {
+            echo "matrix=$m"
+            echo "skip=$skip"
+            echo "ref=$ref"
+          } >> "$GITHUB_OUTPUT"
 
   test:
     name: test (${{ matrix.os }}, ${{ matrix.python }})
@@ -72,6 +91,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          ref: ${{ needs.plan.outputs.ref }}
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: ${{ matrix.python }}
