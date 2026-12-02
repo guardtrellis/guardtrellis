@@ -14,9 +14,13 @@ import stat
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import BinaryIO, Literal, cast
+from typing import TYPE_CHECKING, BinaryIO, Literal, cast
 
-from . import Action, Guard, PIIScanner, Result, SecretScanner, Stage, __version__
+from . import __version__
+from .models import Action, Result, Stage
+
+if TYPE_CHECKING:
+    from .scanners import PIIScanner, SecretScanner
 
 MAX_BYTES = 400_000
 MAX_CHARS = 100_000
@@ -244,6 +248,11 @@ def _read(config: _Config) -> str:
 
 
 def _scan(config: _Config, text: str) -> Result:
+    # Imported here, not at the top: every command starts in this module, and the hook
+    # path must not load the scanners (or asyncio) before it has read its event.
+    from .guard import Guard
+    from .scanners import PIIScanner, SecretScanner
+
     secret = SecretScanner(action=Action.BLOCK, connection_strings=config.connection_strings)
     scanners: list[SecretScanner | PIIScanner] = [secret]
     if config.policy == "privacy":
