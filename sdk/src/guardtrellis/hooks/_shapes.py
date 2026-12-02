@@ -18,6 +18,13 @@ from typing import Any
 # Keys whose values are a schema's enum (Read's "type": "text", Grep's "mode"...).
 _ENUM_KEYS = frozenset({"type", "mode", "resultType", "result_type", "kind", "codeText", "status"})
 _ENUM_VALUE = re.compile(r"[A-Za-z][A-Za-z_-]{0,31}")
+
+
+def enum_like(value: object) -> bool:
+    """A short value made of letters, "_" and "-", as a schema's enum values are."""
+    return isinstance(value, str) and _ENUM_VALUE.fullmatch(value) is not None
+
+
 _LARGE = 1_000_000
 # Keys a replacement may keep without a scan: a letter, then letters and at most two
 # digits (``filePath``, ``base64``), as built-in tools name theirs. Tokens have more.
