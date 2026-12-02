@@ -91,9 +91,13 @@ def test_private_key_redaction_covers_entire_envelope_and_preserves_suffix():
 
 
 def test_missing_key_footer_redacts_to_end():
+    # The 0.2.1 behaviour, kept by legacy-0.2. The default profile bounds the envelope to
+    # the body that follows the header (tests/test_detection_review_fixes.py).
     text = "prefix -----BEGIN EC PRIVATE KEY-----\nfake\ntrailing content"
+    legacy = SecretScanner(action=Action.REDACT, profile="legacy-0.2")
+    assert Guard(input_scanners=[legacy]).scan(text).text == "prefix [SECRET]"
     assert Guard(input_scanners=[SecretScanner(action=Action.REDACT)]).scan(text).text == (
-        "prefix [SECRET]"
+        "prefix [SECRET]\ntrailing content"
     )
 
 

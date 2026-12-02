@@ -46,18 +46,17 @@ budget is redacted rather than blocked. ``audit`` warns, as it does for every cl
 from __future__ import annotations
 
 import bisect
-import importlib
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache
-from types import MappingProxyType
-from typing import Any, cast
 
 from . import policies
 from ._connection_strings import ConnectionStringLimitError, find_connection_strings
+from ._secret_formats import shared_views
 from ._stripe_keys import StripeKeyLimitError, find_stripe_keys
+from .detectors.limits import MAX_CHUNK_CHARS, MAX_MATCH_CHARS
 from .guard import FINDING_LIMIT_EXCEEDED, MAX_FINDINGS, OVER_CAP, Scanner, capped_findings
 from .models import Action, Check, Decision, DecisionAction, Finding, Stage
 from .scanners import InvisibleScanner, PIIScanner, SecretScanner
@@ -77,10 +76,11 @@ __all__ = [
     "resolve_action",
 ]
 
-CHUNK_CHARS = 100_000
-# Matches shorter than this are always seen whole, with context, by some window. Set it
-# to at least the longest match a detector makes plus one; issue #5 requires 16,400.
-OVERLAP_CHARS = 16_400
+# Connection-string and Stripe detection refuse longer input, so no window is longer.
+CHUNK_CHARS = MAX_CHUNK_CHARS
+# Matches shorter than this are always seen whole, with context, by some window: the
+# longest match a detector makes plus one, and never under the 16,400 issue #5 requires.
+OVERLAP_CHARS = max(16_400, MAX_MATCH_CHARS + 1)
 # The most characters one call scans, of the text and of its view. Past it the input fails
 # closed (scan_budget_exceeded, class scan_error): blocked, or degraded where a host cannot
 # block, never allowed.
@@ -552,9 +552,11 @@ def _scan_view(
     found: Found,
     cut: bool,
     text_end: int,
+    defer: frozenset[str] = frozenset(),
 ) -> None:
     """Scan one view. ``cut`` says the view stops before the text does (the scan budget),
-    so its end is an edge like a window's; ``text_end`` is the original text's length."""
+    so its end is an edge like a window's; ``text_end`` is the original text's length.
+    ``defer`` names detectors whose disguised private keys the view pass measures."""
     blocks = _KeyBlocks(view)
     sizes: dict[int, list[tuple[Detector, Scanner]]] = {}
     for detector, scanner in detectors:
@@ -580,6 +582,7 @@ def _scan_view(
                     found,
                     cut=cut,
                     text_end=text_end,
+                    defer=defer,
                 )
 
 
@@ -596,6 +599,7 @@ def _take(
     *,
     cut: bool,
     text_end: int,
+    defer: frozenset[str] = frozenset(),
 ) -> None:
     """Record one window's findings. A finding counts only where the window shows a
     character on each side of it (or the text's own edge), so a window edge can neither
@@ -626,6 +630,10 @@ def _take(
             continue  # no character before it here; an earlier window shows one
         through_end = False
         if item.code in _KEY_BLOCK_CODES:
+            if detector in defer and _KEY_HEADER.match(view, start) is None:
+                # A disguised key, found here only because the scanner normalises internally.
+                # This pass cannot see its footer; the view pass finds and measures it.
+                continue
             end = blocks.end(start, edge if end == window_end else end)
             through_end = cut and end == edge
         elif end == window_end and (window_end < edge or cut):
@@ -680,14 +688,17 @@ def find(text: str, detectors: Sequence[Detector], *, stage: Stage = Stage.INPUT
     """Run ``detectors`` over ``text`` and its normalised view, in windows of CHUNK_CHARS
     overlapping by OVERLAP_CHARS, up to MAX_SCAN_CHARS. Window sizes are not a public
     choice: a smaller overlap would miss secrets at window edges."""
-    return _find(
-        text,
-        detectors,
-        stage=stage,
-        chunk_chars=CHUNK_CHARS,
-        overlap_chars=OVERLAP_CHARS,
-        scan_chars=MAX_SCAN_CHARS,
-    )
+    # One normalised view per text, shared by the secret and PII scanners, and dropped
+    # when the scan ends so nothing scanned outlives it.
+    with shared_views():
+        return _find(
+            text,
+            detectors,
+            stage=stage,
+            chunk_chars=CHUNK_CHARS,
+            overlap_chars=OVERLAP_CHARS,
+            scan_chars=MAX_SCAN_CHARS,
+        )
 
 
 def _find(
@@ -720,6 +731,12 @@ def _find(
             end = min(end, boundary)
     prefix = prefix[:end]
     cut = end < len(text)
+    # The view pass reads the same prefix, so it covers every disguised key the raw pass sees.
+    defer = (
+        frozenset(detector.name for detector, _ in folded)
+        if view is not None and view.text
+        else frozenset()
+    )
     _scan_view(
         prefix,
         lambda start, stop: (start, stop),
@@ -730,6 +747,7 @@ def _find(
         found=found,
         cut=cut,
         text_end=len(text),
+        defer=defer,
     )
     if view is not None and view.text:
         _scan_view(
@@ -759,67 +777,12 @@ def _find(
 # --- Code to class ----------------------------------------------------------------------
 
 
-# WS1.2 SHIM, remove at merge: WS1.1 provides guardtrellis.detectors.catalogue (PR #15).
-# Used only while that module does not exist. It lists the codes this branch's scanners
-# emit with the classes WS1.1's catalogue gives them, and falls back the same way.
-_SHIM_CLASS_BY_CODE: Mapping[str, str] = MappingProxyType(
-    {
-        **dict.fromkeys(
-            (
-                "secret_github_classic",
-                "secret_github_fine_grained",
-                "secret_aws_access_key_id",
-                "secret_private_key",
-                "secret_postgresql_uri",
-                "secret_mongodb_uri",
-                "secret_stripe_secret_test",
-                "secret_stripe_secret_live",
-                "secret_stripe_restricted_test",
-                "secret_stripe_restricted_live",
-                "literal_match",
-            ),
-            "secret",
-        ),
-        **dict.fromkeys(("pii_email", "pii_phone", "pii_ssn"), "pii"),
-        "invisible_control": "invisible",
-        "coverage_partial_encoded": "coverage_partial",
-        "finding_limit_exceeded": "over_cap",
-        **dict.fromkeys(
-            (
-                "invalid_text_type",
-                "text_limit_exceeded",
-                "scanner_error",
-                "scanner_timeout",
-                "connection_string_configuration_error",
-                "connection_string_limit_exceeded",
-                "stripe_key_limit_exceeded",
-            ),
-            "scan_error",
-        ),
-    }
-)
-
-
-def _shim_finding_class(code: str) -> str:
-    known = _SHIM_CLASS_BY_CODE.get(code)
-    if known is not None:
-        return known
-    if code.startswith("secret_"):
-        return "secret"
-    return "pii" if code.startswith("pii_") else "scan_error"
-
-
 @cache
 def _catalogue() -> tuple[Mapping[str, str], Callable[[str], str]]:
-    """WS1.1's CLASS_BY_CODE and finding_class, or the shim while they do not exist."""
-    name = "guardtrellis.detectors.catalogue"
-    try:
-        module: Any = importlib.import_module(name)
-    except ModuleNotFoundError as error:
-        if error.name != name:
-            raise
-        return _SHIM_CLASS_BY_CODE, _shim_finding_class
-    return module.CLASS_BY_CODE, cast(Callable[[str], str], module.finding_class)
+    """WS1.1's CLASS_BY_CODE and finding_class (imported on first use)."""
+    from .detectors import catalogue
+
+    return catalogue.CLASS_BY_CODE, catalogue.finding_class
 
 
 def _default_classifier() -> Callable[[str], str]:

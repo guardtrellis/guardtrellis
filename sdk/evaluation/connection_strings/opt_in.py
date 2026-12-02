@@ -93,10 +93,15 @@ class RecordingGuard:
     def __init__(self, policy):
         if policy not in base.POLICIES:
             raise ValueError("Unknown policy")
-        scanners = [SecretScanner(connection_strings=True)]
+        scanners = [SecretScanner(connection_strings=True, profile="legacy-0.2")]
         if policy == "tool_return":
             # Preserve the recipe's ordered blocking literal and PII policies.
-            scanners.extend([LiteralScanner(["internal-only"], action=Action.BLOCK), PIIScanner()])
+            scanners.extend(
+                [
+                    LiteralScanner(["internal-only"], action=Action.BLOCK),
+                    PIIScanner(profile="legacy-0.2"),
+                ]
+            )
         self.delegate = Guard(retrieval_scanners=scanners, max_chars=handoff.MAX_RETURN_CHARS)
         self.result = None
         self.calls = 0

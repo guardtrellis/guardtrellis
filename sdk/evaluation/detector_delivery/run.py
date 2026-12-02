@@ -218,10 +218,13 @@ def worker(cell):
     profile = CELLS[cell][1]
     guard = Guard(
         retrieval_scanners=[
-            SecretScanner(action=Action.BLOCK, connection_strings=profile == "opt_in"),
+            SecretScanner(
+                action=Action.BLOCK, connection_strings=profile == "opt_in", profile="legacy-0.2"
+            ),
             PIIScanner(
                 action=Action.REDACT,
                 phone_mode="formatted" if profile == "opt_in" else "contiguous",
+                profile="legacy-0.2",
             ),
         ],
         max_chars=contract.MAX_INPUT_CHARS,

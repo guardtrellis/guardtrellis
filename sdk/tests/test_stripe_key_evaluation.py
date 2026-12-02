@@ -21,9 +21,14 @@ CANARY = "NeverIncludeThisPrivateStripePayload84"
 
 
 def guard(profile):
-    scanners = [SecretScanner(action=Action.REDACT if profile == "secret_redact" else Action.BLOCK)]
+    scanners = [
+        SecretScanner(
+            action=Action.REDACT if profile == "secret_redact" else Action.BLOCK,
+            profile="legacy-0.2",
+        )
+    ]
     if profile == "handoff":
-        scanners.append(PIIScanner())
+        scanners.append(PIIScanner(profile="legacy-0.2"))
     return Guard(retrieval_scanners=scanners, max_chars=contract.MAX_INPUT_CHARS)
 
 

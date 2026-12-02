@@ -43,6 +43,16 @@ def recipe(name):
 
 decoded_query = recipe("decoded_query")
 decoded_contact = recipe("decoded_contact")
+# This evaluation's own copy of the shipped helper keeps its scanners, order and limits
+# on the 0.2.1 detectors (legacy-0.2), so the frozen comparison keeps measuring them.
+decoded_contact.SECRET_POLICY = Guard(
+    tool_scanners=[SecretScanner(profile="legacy-0.2")],
+    max_chars=decoded_contact.MAX_EMAIL_CHARS,
+)
+decoded_contact.PII_POLICY = Guard(
+    tool_scanners=[PIIScanner(formats=["email", "phone"], profile="legacy-0.2")],
+    max_chars=decoded_contact.MAX_EMAIL_CHARS,
+)
 
 
 def unique_object(pairs):
@@ -202,7 +212,10 @@ class Observation:
 class RecordingGuard(Guard):
     def __init__(self, observation):
         super().__init__(
-            tool_scanners=[SecretScanner(), PIIScanner(formats=["email", "phone"])],
+            tool_scanners=[
+                SecretScanner(profile="legacy-0.2"),
+                PIIScanner(formats=["email", "phone"], profile="legacy-0.2"),
+            ],
             max_chars=decoded_query.MAX_QUERY_CHARS,
         )
         self.observation = observation
@@ -219,7 +232,10 @@ def observe(case, profile):
         if profile == "raw_serialized":
             validator = ToolGuard(
                 {"contact": SCHEMA},
-                argument_scanners=[SecretScanner(), PIIScanner(formats=["email", "phone"])],
+                argument_scanners=[
+                    SecretScanner(profile="legacy-0.2"),
+                    PIIScanner(formats=["email", "phone"], profile="legacy-0.2"),
+                ],
                 max_chars=4096,
                 max_depth=2,
             )

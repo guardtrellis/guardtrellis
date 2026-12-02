@@ -129,10 +129,10 @@ def measure_sync(case):
     dimensions = {"max_chars": 100_000}
     if case.kind == "text":
         text = ("plain text " * 10_001)[: case.size]
-        scanners = [PIIScanner(), InvisibleScanner()]
+        scanners = [PIIScanner(profile="legacy-0.2"), InvisibleScanner()]
     elif case.kind == "pii":
         text = ("demo@example.org " * case.size).ljust(100_000, ".")
-        scanners = [PIIScanner()]
+        scanners = [PIIScanner(profile="legacy-0.2")]
         dimensions["email_occurrences"] = case.size
     elif case.kind == "literal":
         text = "a" * 100_000
