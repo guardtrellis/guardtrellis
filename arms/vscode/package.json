@@ -1,23 +1,45 @@
 {
   "name": "guardtrellis-vscode",
   "displayName": "GuardTrellis for VS Code",
-  "description": "Check drafts and files locally with GuardTrellis privacy, secret, and validation policies.",
-  "version": "0.1.0",
-  "publisher": "SahilMathur",
+  "description": "Check drafts, files and open editors locally with GuardTrellis secret, privacy and validation policies.",
+  "version": "0.2.1",
+  "publisher": "guardtrellis-publisher-placeholder",
   "license": "SEE LICENSE IN LICENSE.txt",
   "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/guardtrellis/guardtrellis.git",
+    "directory": "arms/vscode"
+  },
   "engines": {
     "vscode": "^1.100.0"
   },
-  "categories": ["Other"],
-  "keywords": ["privacy", "draft", "redaction", "secrets", "json schema"],
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "privacy",
+    "secrets",
+    "redaction",
+    "copilot",
+    "json schema"
+  ],
   "preview": true,
   "icon": "assets/icon.png",
   "main": "./out/extension.js",
-  "extensionKind": ["ui"],
+  "extensionKind": [
+    "ui"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "capabilities": {
-    "untrustedWorkspaces": { "supported": false },
-    "virtualWorkspaces": { "supported": false }
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
   },
   "contributes": {
     "commands": [
@@ -30,6 +52,11 @@
         "command": "guardtrellis.checkSetup",
         "category": "GuardTrellis",
         "title": "Check Setup"
+      },
+      {
+        "command": "guardtrellis.setupCopilot",
+        "category": "GuardTrellis",
+        "title": "Set Up GitHub Copilot Hooks"
       },
       {
         "command": "guardtrellis.checkWithPolicy",
@@ -77,11 +104,38 @@
     "configuration": {
       "title": "GuardTrellis",
       "properties": {
-        "guardtrellis.pythonPath": {
+        "guardtrellis.binaryPath": {
           "type": "string",
           "default": "",
           "scope": "machine",
-          "description": "Absolute path to the Python executable in your dedicated GuardTrellis virtual environment."
+          "markdownDescription": "Absolute path to a `guardtrellis` executable. Used only when this installation has no bundled binary (the platform-specific extension includes one). Set it in User Settings; paths inside a workspace folder are refused."
+        },
+        "guardtrellis.autoCheck.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "markdownDescription": "Check open files automatically after changes and saves, and list findings in the Problems panel by finding code."
+        },
+        "guardtrellis.autoCheck.policy": {
+          "type": "string",
+          "enum": [
+            "secrets",
+            "privacy"
+          ],
+          "enumDescriptions": [
+            "Report supported secrets.",
+            "Report supported secrets and personal details."
+          ],
+          "default": "secrets",
+          "scope": "machine",
+          "markdownDescription": "Policy for automatic checks. `privacy` also reports supported personal details."
+        },
+        "guardtrellis.autoCheck.maxFileSize": {
+          "type": "number",
+          "default": 1000000,
+          "minimum": 0,
+          "scope": "machine",
+          "markdownDescription": "Files larger than this many UTF-8 bytes are not checked automatically."
         },
         "guardtrellis.jsonSchema": {
           "type": "object",
@@ -104,15 +158,26 @@
       }
     }
   },
+  "files": [
+    "out/*.js",
+    "assets/icon.png",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE.txt",
+    "NOTICE",
+    "PRIVACY.md",
+    "SUPPORT.md"
+  ],
   "scripts": {
-    "build": "tsc --project tsconfig.json",
+    "generate": "node scripts/generate-protocol-types.cjs",
+    "build": "node scripts/generate-protocol-types.cjs --check && tsc --project tsconfig.json",
     "lint": "tsc --project tsconfig.json --noEmit",
-    "test": "npm run build && node --test test/policy.test.cjs",
+    "test": "npm run build && node --test \"test/unit/*.test.cjs\"",
+    "test:conformance": "npm run build && node test/run-conformance.cjs",
     "test:host": "npm run build && node scripts/test-host.cjs",
     "test:restricted": "npm run build && node scripts/test-host.cjs --restricted",
     "test:package": "node scripts/test-host.cjs --vsix",
-    "package:review": "npm run build && node scripts/package.cjs --review",
-    "package:release": "npm run build && node scripts/package.cjs"
+    "check:inventory": "node scripts/check-inventory.cjs"
   },
   "devDependencies": {
     "@types/node": "22.20.7",

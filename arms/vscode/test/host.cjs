@@ -1,8 +1,10 @@
 const assert = require('node:assert/strict');
 const { setTimeout: delay } = require('node:timers/promises');
 const vscode = require('vscode');
+const manifest = require('../package.json');
+const { githubToken, privateKey } = require('./fixtures/secrets.cjs');
 
-const extensionId = process.env.GUARDTRELLIS_TEST_EXTENSION_ID || 'SahilMathur.guardtrellis-vscode';
+const extensionId = process.env.GUARDTRELLIS_TEST_EXTENSION_ID || `${manifest.publisher}.${manifest.name}`;
 const settings = 'guardtrellis';
 const previewScheme = 'guardtrellis-preview';
 const prepare = 'guardtrellis.prepareDraft';
@@ -73,6 +75,20 @@ async function chooseInCommand(command, choices) {
   }
 }
 
+async function waitFor(condition, what, attempts = 200) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (condition()) {
+      return;
+    }
+    await delay(50);
+  }
+  assert.fail(`Timed out waiting for ${what}`);
+}
+
+function guardTrellisDiagnostics(uri) {
+  return vscode.languages.getDiagnostics(uri).filter(diagnostic => diagnostic.source === 'GuardTrellis');
+}
+
 async function run() {
   const extension = vscode.extensions.getExtension(extensionId);
   if (process.env.GUARDTRELLIS_TEST_RESTRICTED === '1') {
@@ -85,10 +101,10 @@ async function run() {
 
   assert.ok(extension, `Extension ${extensionId} is installed`);
   assert.equal(vscode.workspace.isTrusted, true);
-  const python = process.env.GUARDTRELLIS_TEST_PYTHON;
-  assert.ok(python, 'Set GUARDTRELLIS_TEST_PYTHON to a dedicated Python interpreter with the pinned SDK');
+  // Empty when the installed VSIX carries its own binary; otherwise the binary to configure.
+  const binary = process.env.GUARDTRELLIS_TEST_BINARY || '';
   const configuration = vscode.workspace.getConfiguration(settings);
-  const originalPath = configuration.inspect('pythonPath')?.globalValue;
+  const originalPath = configuration.inspect('binaryPath')?.globalValue;
   const originalJsonSchema = configuration.inspect('jsonSchema')?.globalValue;
   const originalToolName = configuration.inspect('toolName')?.globalValue;
   const originalToolSchema = configuration.inspect('toolSchema')?.globalValue;
@@ -96,7 +112,9 @@ async function run() {
   const clipboardSentinel = 'GuardTrellis host test clipboard sentinel';
 
   try {
-    await configuration.update('pythonPath', python, vscode.ConfigurationTarget.Global);
+    if (binary) {
+      await configuration.update('binaryPath', binary, vscode.ConfigurationTarget.Global);
+    }
     await vscode.env.clipboard.writeText(clipboardSentinel);
 
     // The synthetic source contains an unselected prefix that must not enter the review.
@@ -147,7 +165,7 @@ async function run() {
     await assertPreviewEmpty(toInvalidate);
     process.stdout.write('PASS editing the source clears its previous checked draft\n');
 
-    const syntheticSecret = '-----BEGIN PRIVATE KEY-----\nSYNTHETIC TEST DATA\n-----END PRIVATE KEY-----';
+    const syntheticSecret = privateKey();
     const blocked = await openSource(syntheticSecret);
     select(blocked);
     await vscode.commands.executeCommand(prepare);
@@ -177,17 +195,44 @@ async function run() {
     assertNoPreviewTabs();
     process.stdout.write('PASS invalid selections are ignored and a new blocked check discards the previous draft\n');
 
-    await configuration.update('pythonPath', 'relative-path-is-invalid', vscode.ConfigurationTarget.Global);
-    const withInvalidRuntime = await vscode.window.showTextDocument(clean.document);
-    select(withInvalidRuntime);
-    await vscode.commands.executeCommand(prepare);
-    assertNoPreviewTabs();
-    await vscode.commands.executeCommand(copy);
-    assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
-    await configuration.update('pythonPath', python, vscode.ConfigurationTarget.Global);
+    if (binary) {
+      // Only without a bundled binary does the configured path matter.
+      await configuration.update('binaryPath', 'relative-path-is-invalid', vscode.ConfigurationTarget.Global);
+      const withInvalidBinary = await vscode.window.showTextDocument(clean.document);
+      select(withInvalidBinary);
+      await vscode.commands.executeCommand(prepare);
+      assertNoPreviewTabs();
+      await vscode.commands.executeCommand(copy);
+      assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
+      await configuration.update('binaryPath', binary, vscode.ConfigurationTarget.Global);
+    }
     await vscode.commands.executeCommand(checkSetup);
     assertNoPreviewTabs();
-    process.stdout.write('PASS invalid runtime withholds output and setup check opens no preview\n');
+    process.stdout.write('PASS invalid binary path withholds output and setup check opens no preview\n');
+
+    // Automatic checks: a credential in an open editor shows up in the Problems panel by
+    // finding code, never by value, and goes away when the text is fixed.
+    const token = githubToken();
+    const watched = await openSource(`const token = "${token}";\n`);
+    await waitFor(() => guardTrellisDiagnostics(watched.document.uri).length > 0, 'an automatic-check diagnostic');
+    const reported = guardTrellisDiagnostics(watched.document.uri);
+    for (const diagnostic of reported) {
+      assert.equal(diagnostic.message.includes(token), false, 'A diagnostic must not echo the value');
+      assert.match(String(diagnostic.code), /^[a-z][a-z0-9_]*$/);
+    }
+    const tokenStart = watched.document.getText().indexOf(token);
+    const located = reported.find(diagnostic => diagnostic.severity === vscode.DiagnosticSeverity.Error);
+    assert.ok(located, 'The credential is reported as an error');
+    assert.deepEqual(
+      [located.range.start.character, located.range.end.character],
+      [tokenStart, tokenStart + token.length],
+    );
+    assert.equal(await watched.edit(builder => builder.replace(
+      new vscode.Range(watched.document.positionAt(tokenStart), watched.document.positionAt(tokenStart + token.length)),
+      'redacted',
+    )), true);
+    await waitFor(() => guardTrellisDiagnostics(watched.document.uri).length === 0, 'the diagnostic to clear');
+    process.stdout.write('PASS automatic checks report a credential by code in the Problems panel and clear when fixed\n');
 
     const sourcePrefix = 'Owner: ';
     const email = 'mira@example.org';
@@ -264,7 +309,7 @@ async function run() {
     if (extension.isActive) {
       await vscode.commands.executeCommand(discard);
     }
-    await configuration.update('pythonPath', originalPath, vscode.ConfigurationTarget.Global);
+    await configuration.update('binaryPath', originalPath, vscode.ConfigurationTarget.Global);
     await configuration.update('jsonSchema', originalJsonSchema, vscode.ConfigurationTarget.Global);
     await configuration.update('toolName', originalToolName, vscode.ConfigurationTarget.Global);
     await configuration.update('toolSchema', originalToolSchema, vscode.ConfigurationTarget.Global);

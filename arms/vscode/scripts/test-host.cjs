@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { downloadAndUnzipVSCode, runTests } = require('@vscode/test-electron');
 const manifest = require('../package.json');
+const { vscodeCli } = require('./vscode-cli.cjs');
 
 const root = path.resolve(__dirname, '..');
 const hostTests = path.join(root, 'test', 'host.cjs');
@@ -21,8 +22,9 @@ async function main(args) {
   if (args.length && !restricted && !vsix) {
     throw new Error('Usage: test:host, test:restricted, or test:package -- <path.vsix>');
   }
-  if (!restricted && !path.isAbsolute(process.env.GUARDTRELLIS_TEST_PYTHON || '')) {
-    throw new Error('Set GUARDTRELLIS_TEST_PYTHON to the absolute path of the pinned Python runtime.');
+  // A VSIX built for this platform carries its own binary; other runs need one named here.
+  if (!restricted && !vsix && !path.isAbsolute(process.env.GUARDTRELLIS_TEST_BINARY || '')) {
+    throw new Error('Set GUARDTRELLIS_TEST_BINARY to the absolute path of a guardtrellis binary.');
   }
   if (vsix) {
     await fs.access(vsix);
@@ -42,6 +44,7 @@ async function main(args) {
   const testEnv = {
     GUARDTRELLIS_TEST_EXTENSION_ID: extensionId,
     GUARDTRELLIS_TEST_RESTRICTED: restricted ? '1' : '0',
+    GUARDTRELLIS_TEST_BINARY: vsix ? '' : process.env.GUARDTRELLIS_TEST_BINARY || '',
   };
 
   try {
@@ -69,13 +72,8 @@ async function main(args) {
     }));
 
     if (vsix) {
-      const executableDir = path.dirname(executable);
-      const appDir = process.platform === 'darwin'
-        ? path.resolve(executableDir, '../Resources/app')
-        : path.resolve(executableDir, 'resources/app');
-      run(executable, [
-        path.join(appDir, 'out', 'cli.js'), ...profileArgs, '--install-extension', vsix,
-      ], { ...process.env, ELECTRON_RUN_AS_NODE: '1' });
+      const cli = vscodeCli(path.resolve(executable), [...profileArgs, '--install-extension', vsix]);
+      run(cli.command, cli.args, cli.options.env);
       await fs.access(path.join(extensions, 'extensions.json'));
     }
 

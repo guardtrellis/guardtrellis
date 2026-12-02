@@ -1,7 +1,11 @@
 GuardTrellis for VS Code
 
-This extension invokes the separately installed GuardTrellis Python SDK,
-which is distributed under the Apache License, Version 2.0.
+This extension calls the GuardTrellis command-line binary, distributed under the Apache
+License, Version 2.0.
 https://github.com/guardtrellis/guardtrellis
 
-The VSIX does not redistribute the Python SDK or its dependencies.
+Platform-specific builds of this extension include that binary in bin/guardtrellis/. It is a
+self-contained build of the GuardTrellis Python package and the software it needs to run:
+the CPython runtime (Python Software Foundation License) and the Python packages the
+GuardTrellis package depends on, each under its own licence. The CycloneDX software bill of
+materials published next to each build lists every bundled component and its licence.
