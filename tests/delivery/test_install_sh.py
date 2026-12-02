@@ -19,7 +19,7 @@ from _release import (
     host_target,
     read_receipt,
 )
-from _sandbox import FAKE_CURL, Sandbox, tool_or_skip
+from _sandbox import FAKE_CURL, Sandbox, tool_or_skip, write_executable
 
 pytestmark = pytest.mark.skipif(ON_WINDOWS, reason="install.sh is for macOS and Linux")
 
@@ -148,15 +148,19 @@ def test_source_copy_pins_nothing() -> None:
     assert "GT_SHA256SUMS_SHA256='' # @rendered sha256sums" in text
 
 
-def test_a_fake_tool_never_writes_through_a_linked_system_tool(
-    sandbox: Sandbox, tmp_path: Path
-) -> None:
+def test_a_fake_tool_never_writes_through_a_linked_tool(sandbox: Sandbox, tmp_path: Path) -> None:
+    """The cause of a real incident: a fake written over a link to a system tool."""
     real = tmp_path / "real-tool"
     real.write_text("#!/bin/sh\necho real\n")
+    real.chmod(0o644)
     (sandbox.bin / "tool").symlink_to(real)
-    sandbox.fake("tool", "#!/bin/sh\necho fake\n")
+    with pytest.raises(RuntimeError, match="already in the sandbox"):
+        sandbox.fake("tool", "#!/bin/sh\necho fake\n")
+    with pytest.raises(FileExistsError):
+        write_executable(sandbox.bin / "tool", "#!/bin/sh\necho fake\n")
     assert real.read_text() == "#!/bin/sh\necho real\n"
-    assert not (sandbox.bin / "tool").is_symlink()
+    assert oct(real.stat().st_mode & 0o777) == "0o644"
+    assert (sandbox.bin / "tool").is_symlink()
 
 
 # --- offline installs that succeed -------------------------------------------------------

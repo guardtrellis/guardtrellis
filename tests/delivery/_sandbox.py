@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -14,8 +13,9 @@ import pytest
 # simply not linked. sysctl is linked only for real-platform runs on macOS, so faked Darwin
 # platforms never see the host's answer.
 SYSTEM_TOOLS = [
-    "awk", "cat", "chmod", "cp", "date", "grep", "gzip", "ln", "ls", "mkdir", "mktemp",
-    "mv", "openssl", "rm", "sed", "sha256sum", "shasum", "tar", "tr",
+    "awk", "cat", "chmod", "cp", "date", "dirname", "find", "grep", "gzip", "id", "ln", "ls",
+    "mkdir", "mktemp", "mv", "openssl", "readlink", "rm", "rmdir", "sed", "sha256sum",
+    "shasum", "tar", "tr",
 ]  # fmt: skip
 
 
@@ -36,13 +36,18 @@ def tool_or_skip(name: str, reason: str) -> str:
     return path
 
 
-def _write_exec(path: Path, text: str) -> Path:
-    # Replace, never write through: the entry may be a link to a real system tool.
-    if path.is_symlink() or path.exists():
-        path.unlink()
-    with open(path, "x", encoding="utf-8", newline="\n") as handle:
+def write_executable(path: Path, text: str) -> Path:
+    """Create a new executable file. Never replaces, follows or chmods anything else.
+
+    O_CREAT|O_EXCL fails on any existing entry, a symlink included, so this can only ever
+    write a file it has just created; the mode is set on that file's own descriptor.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o755)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+        if hasattr(os, "fchmod"):
+            os.fchmod(handle.fileno(), 0o755)
         handle.write(text)
-    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return path
 
 
@@ -107,13 +112,19 @@ class Sandbox:
                 raise RuntimeError(f"{name} is needed by the delivery tests")
             return
         target = self.bin / name
-        if not target.exists():
-            target.symlink_to(found)
+        if os.path.lexists(target):
+            raise RuntimeError(f"{name} is already in the sandbox; link or fake a tool once")
+        target.symlink_to(found)
 
     def fake(self, name: str, text: str | None = None) -> Path:
+        """A fake tool in the sandbox's own bin. Refuses a name that is already there, so
+        a fake can never land on a link to a real tool."""
         if text is None:
             text = FAKE_LOGGER.format(name=name, upper=name.upper())
-        return _write_exec(self.bin / name, text)
+        target = self.bin / name
+        if os.path.lexists(target):
+            raise RuntimeError(f"{name} is already in the sandbox; link or fake a tool once")
+        return write_executable(target, text)
 
     def fake_uname(self, system: str, machine: str) -> None:
         self.fake("uname", FAKE_UNAME)
