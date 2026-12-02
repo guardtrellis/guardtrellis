@@ -1,0 +1,279 @@
+"""Fail closed: for every host event, an event the hook cannot decide gets the host's block
+or deny response where the event allows one, and exit status 2 (docs/spec/hook-cli.md).
+
+Each host event is run through at least five malformed cases (invalid JSON, not an object,
+a missing field, a wrong type, invalid UTF-8, empty input, an unknown event, an oversized
+event, unreadable stdin), an exception inside the engine and an engine scan error, and the
+internal deadline. A runtime-generated credential is planted in each payload, and must
+never reach stdout or stderr.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import random
+import string
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+from hookutil import Streams, load_fixture
+
+from guardtrellis import cli, engine
+from guardtrellis.cli import hook
+from guardtrellis.hooks import _paths
+from guardtrellis.models import Decision, DecisionAction
+
+
+def _secret() -> str:
+    alphabet = string.ascii_letters + string.digits
+    return "ghp_" + "".join(random.SystemRandom().choice(alphabet) for _ in range(36))
+
+
+SECRET = _secret()
+
+
+def _deny_cc(out: dict[str, Any]) -> bool:
+    return out.get("hookSpecificOutput", {}).get("permissionDecision") == "deny"
+
+
+def _replaced(key: str) -> Callable[[dict[str, Any]], bool]:
+    return lambda out: key in out.get("hookSpecificOutput", out)
+
+
+# host -> event key -> (fixture, field to break, check of the event's own fail-closed shape).
+# A check of None means the event cannot block (the response is advisory or empty).
+EVENTS: dict[str, dict[str, tuple[str, str, Callable[[dict[str, Any]], bool] | None]]] = {
+    "claude-code": {
+        "UserPromptSubmit": (
+            "UserPromptSubmit",
+            "prompt",
+            lambda out: out.get("decision") == "block",
+        ),
+        "PreToolUse": ("PreToolUse", "tool_input", _deny_cc),
+        "PreToolUse:Read": ("PreToolUse__Read", "tool_input", _deny_cc),
+        "PostToolUse": ("PostToolUse", "tool_name", _replaced("updatedToolOutput")),
+        "PostToolUseFailure": ("PostToolUseFailure", "error", None),
+    },
+}
+# What a host answers when it cannot even tell which event it got.
+GENERIC: dict[str, Callable[[dict[str, Any]], bool]] = {
+    "claude-code": lambda out: out.get("decision") == "block",
+}
+# Hosts whose camelCase payloads carry no event name: the hook config passes --event.
+FLAG_EVENT = {"copilot"}
+
+
+def rows() -> list[tuple[str, str]]:
+    return [(host, event) for host, events in EVENTS.items() for event in events]
+
+
+def _event(host: str, event: str) -> tuple[dict[str, Any], str | None]:
+    fixture, _, _ = EVENTS[host][event]
+    payload = load_fixture(f"{host}/{fixture}.json")["payload"]
+    planted = {**payload, "planted": SECRET}
+    flag = event.split(":")[0] if host in FLAG_EVENT else None
+    return planted, flag
+
+
+def _broken(host: str, event: str, case: str) -> tuple[bytes, str | None]:
+    payload, flag = _event(host, event)
+    field = EVENTS[host][event][1]
+    if case == "invalid_json":
+        return b'{"prompt": "' + SECRET.encode() + b'", ', flag
+    if case == "not_object":
+        return json.dumps([payload]).encode(), flag
+    if case == "missing_field":
+        return json.dumps({k: v for k, v in payload.items() if k != field}).encode(), flag
+    if case == "wrong_type":
+        return json.dumps({**payload, field: 12345}).encode(), flag
+    if case == "invalid_utf8":
+        return json.dumps(payload).encode()[:-1] + b',"x":"\xff\xfe"}', flag
+    if case == "empty":
+        return b"", flag
+    if case == "unknown_event":
+        if flag is not None:
+            return json.dumps(payload).encode(), "notAnEvent"
+        return json.dumps({**payload, "hook_event_name": "NotAnEvent"}).encode(), flag
+    if case == "non_finite":
+        return json.dumps(payload).encode()[:-1] + b',"n":NaN}', flag
+    raise AssertionError(case)
+
+
+CASES = [
+    "invalid_json",
+    "not_object",
+    "missing_field",
+    "wrong_type",
+    "invalid_utf8",
+    "empty",
+    "unknown_event",
+    "non_finite",
+]
+# Cases after which the hook still knows the event, and so answers in its own shape.
+KNOWN_EVENT = {"missing_field", "wrong_type"}
+
+
+def _check(host: str, event: str, case: str, proc: Any, known: bool) -> None:
+    assert proc.returncode == 2, (host, event, case, proc.stderr)
+    text = (proc.stdout + proc.stderr).decode(errors="replace")
+    assert SECRET not in text
+    lines = proc.stdout.decode().splitlines()
+    assert len(lines) == 1
+    out = json.loads(lines[0])
+    assert isinstance(out, dict)
+    check = EVENTS[host][event][2] if known else GENERIC[host]
+    if check is not None:
+        assert check(out), (host, event, case, out)
+    assert proc.stderr.startswith(b"guardtrellis: ") and proc.stderr.count(b"\n") == 1
+
+
+@pytest.mark.parametrize("case", CASES)
+@pytest.mark.parametrize("host,event", rows())
+def test_malformed_events_fail_closed_with_exit_2(run_hook, host, event, case):
+    data, flag = _broken(host, event, case)
+    proc = run_hook(host, data, event=flag)
+    _check(host, event, case, proc, case in KNOWN_EVENT)
+
+
+@pytest.mark.parametrize("host,event", rows())
+def test_an_oversized_event_is_not_read_and_fails_closed(run_hook, host, event):
+    payload, flag = _event(host, event)
+    data = json.dumps({**payload, "pad": "x" * hook.MAX_EVENT_BYTES}).encode()
+    proc = run_hook(host, data, event=flag)
+    _check(host, event, "oversized", proc, False)
+    assert b"too_large" in proc.stderr
+
+
+@pytest.mark.skipif(os.name == "nt", reason="closes the child's descriptor 0")
+@pytest.mark.parametrize("host", sorted(EVENTS))
+def test_unreadable_stdin_fails_closed(env, tmp_path, host):
+    flag = ["--event", "preToolUse"] if host in FLAG_EVENT else []
+    proc = subprocess.run(
+        [sys.executable, "-m", "guardtrellis", "hook", host, "--protocol", "1", *flag],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        env=env,
+        cwd=tmp_path,
+        timeout=60,
+        preexec_fn=lambda: os.close(0),
+    )
+    assert proc.returncode == 2 and len(proc.stdout.splitlines()) == 1
+
+
+@pytest.mark.parametrize("host", sorted(EVENTS))
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--protocol", "2"],
+        [],
+        ["--protocol", "1", "--policy", "lenient"],
+        ["--protocol", "1", "--frobnicate"],
+        ["--protocol", "1", "--protocol", "1"],
+    ],
+)
+def test_bad_arguments_fail_closed_before_reading(monkeypatch, isolate, host, argv):
+    payload, flag = _event(host, next(iter(EVENTS[host])))
+    streams = Streams(json.dumps(payload).encode())
+    for name in ("stdin", "stdout", "stderr"):
+        wrapper = io.TextIOWrapper(getattr(streams, name), encoding="utf-8", write_through=True)
+        monkeypatch.setattr(sys, name, wrapper)
+    status = cli.main(["hook", host, *argv, *(["--event", flag] if flag else [])])
+    assert status == 2 and streams.stdin.tell() == 0
+    out = streams.output()
+    assert GENERIC[host](out) or EVENTS[host][next(iter(EVENTS[host]))][2] is None
+
+
+def test_an_unknown_host_blocks_generically_with_exit_2(run_hook):
+    proc = run_hook("notepad", {"prompt": SECRET})
+    assert proc.returncode == 2 and json.loads(proc.stdout)["decision"] == "block"
+    assert SECRET.encode() not in proc.stdout + proc.stderr
+
+
+def _raise(*_: Any, **__: Any) -> Any:
+    raise RuntimeError(f"engine exploded near {SECRET}")
+
+
+@pytest.mark.parametrize("host,event", rows())
+def test_an_exception_inside_the_engine_fails_closed(monkeypatch, inprocess, host, event):
+    monkeypatch.setattr(engine, "decide", _raise)
+    monkeypatch.setattr(engine, "resolve_action", _raise)
+    monkeypatch.setattr(_paths, "sensitive", _raise)
+    payload, flag = _event(host, event)
+    status, streams = inprocess(host, payload, event=flag)
+    assert status == 2
+    out = streams.output()
+    check = EVENTS[host][event][2]
+    if check is not None:
+        assert check(out), out
+    assert SECRET not in (streams.stdout.getvalue() + streams.stderr.getvalue()).decode()
+    assert streams.stderr.getvalue() == b"guardtrellis: error; failing closed\n"
+
+
+def _scan_error(text: str, **kwargs: Any) -> Decision:
+    del text
+    return Decision(
+        action=DecisionAction.BLOCK,
+        wanted=DecisionAction.BLOCK,
+        policy="agent-default",
+        kind="tool_output",
+        classes=(("scan_error", 1),),
+        host=kwargs.get("host"),
+        event=kwargs.get("event"),
+    )
+
+
+@pytest.mark.parametrize("host,event", rows())
+def test_an_engine_scan_error_is_a_decision_that_blocks(monkeypatch, inprocess, host, event):
+    monkeypatch.setattr(engine, "decide", _scan_error)
+    payload, flag = _event(host, event)
+    status, streams = inprocess(host, payload, event=flag)
+    out = streams.output()
+    check = EVENTS[host][event][2]
+    if event == "PreToolUse:Read":
+        # Decided by path rules alone: the engine's content scan is not consulted.
+        assert status == 0 and out == {}
+        return
+    assert status == 0
+    if check is not None:
+        assert check(out), out
+    assert SECRET not in streams.stdout.getvalue().decode()
+
+
+@pytest.mark.parametrize("host,event", rows())
+def test_the_internal_deadline_answers_with_the_hosts_block(env, tmp_path, host, event):
+    payload, flag = _event(host, event)
+    script = (
+        "import sys, time\n"
+        "from guardtrellis import engine\n"
+        "from guardtrellis.cli import hook\n"
+        "hook.DEADLINE_SECONDS = 0.5\n"
+        "def slow(*a, **k):\n"
+        "    time.sleep(60)\n"
+        "engine.decide = slow\n"
+        "engine.resolve_action = slow\n"
+        "from guardtrellis.hooks import _paths\n"
+        "_paths.sensitive = slow\n"
+        "sys.exit(hook.main(sys.argv[1:]))\n"
+    )
+    argv = [host, "--protocol", "1", *(["--event", flag] if flag else [])]
+    started = time.monotonic()
+    proc = subprocess.run(
+        [sys.executable, "-c", script, *argv],
+        input=json.dumps(payload).encode(),
+        capture_output=True,
+        env=env,
+        cwd=tmp_path,
+        timeout=60,
+    )
+    assert time.monotonic() - started < 30
+    assert proc.returncode == 2 and b"timeout" in proc.stderr
+    out = json.loads(proc.stdout)
+    check = EVENTS[host][event][2]
+    if check is not None:
+        assert check(out), out

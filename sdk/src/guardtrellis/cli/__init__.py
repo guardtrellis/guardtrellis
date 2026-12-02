@@ -20,7 +20,7 @@ from collections.abc import Sequence
 __all__ = ["COMMANDS", "main"]
 
 # Commands other than check; each lives in a module of the same name, imported on use.
-COMMANDS = ("version",)
+COMMANDS = ("hook", "version")
 
 
 def _protocol_requested(args: Sequence[str]) -> bool:
@@ -31,6 +31,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run one command and return its exit status."""
     args = list(sys.argv[1:] if argv is None else argv)
     command = args[0] if args else None
+    if command == "hook":
+        from . import hook
+
+        return hook.main(args[1:])
     if command == "version":
         from . import version
 

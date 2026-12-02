@@ -1,0 +1,447 @@
+"""What every host contract shares: the event context, verdicts, text extraction, tool output
+redaction that keeps the output's shape, and the wording of reasons.
+
+Decisions come from ``guardtrellis.engine`` through ``Context.decide`` and
+``Context.resolve``; nothing here restates the decision table. Reasons and notices name
+finding codes and counts only, never matched text, lengths or positions.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from ..models import Decision
+
+__all__ = [
+    "BadEvent",
+    "Context",
+    "Verdict",
+    "check_output",
+    "check_path",
+    "check_self",
+    "check_text",
+    "combine",
+    "flatten",
+    "notice",
+    "reason",
+    "require",
+]
+
+# The decision table's severity order (docs/spec/decision-table.json, "severity").
+_SEVERITY = {"allow": 0, "log": 1, "warn": 2, "redact": 3, "block": 4}
+# Actions that let the text through unchanged.
+_PASS = ("allow", "log", "warn")
+# String leaves holding encoded media, which no detector reads as text.
+_MEDIA_KEYS = ("base64",)
+_MEDIA_TYPES = ("image", "audio")
+
+
+class BadEvent(Exception):
+    """The event cannot be decided: ``outcome`` is the audit outcome (``bad_event``,
+    ``unknown_event``). Carries no payload text."""
+
+    def __init__(self, outcome: str = "bad_event"):
+        super().__init__(outcome)
+        self.outcome = outcome
+
+
+@dataclass(frozen=True)
+class Context:
+    """One hook event: the host, its decision-table event key, the policy in force and the
+    engine calls bound to the effective config."""
+
+    host: str
+    event: str
+    policy: str
+    decide_text: Callable[..., Decision]
+    resolve_classes: Callable[..., str]
+    cwd: str | None = None
+    project_root: str | None = None
+    redact_via: str | None = None
+    protected: tuple[str, ...] = ()
+
+    def decide(self, text: str, *, file_path: str | None = None) -> Decision:
+        return self.decide_text(text, host=self.host, event=self.event, file_path=file_path)
+
+    def resolve(self, classes: Sequence[str], *, event: str | None = None) -> str:
+        return str(self.resolve_classes(classes, host=self.host, event=event or self.event))
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """What GuardTrellis does with one event: the fitted ``action`` and the policy's
+    ``wanted`` one, finding codes with counts, the engine decision for the audit log (None
+    for path and self-protection rules), and for tool output the value the model should
+    see instead (``replacement``, when ``replaced``)."""
+
+    action: str
+    wanted: str
+    codes: tuple[tuple[str, int], ...] = ()
+    decision: Decision | None = field(default=None, repr=False)
+    rule: str = "scan"
+    classes: tuple[tuple[str, int], ...] = ()
+    replacement: Any = field(default=None, repr=False)
+    replaced: bool = False
+
+    @property
+    def blocked(self) -> bool:
+        return self.action == "block"
+
+    def counts(self) -> dict[str, int]:
+        return dict(self.codes)
+
+
+ALLOW = Verdict("allow", "allow")
+
+
+def _from_decision(decision: Decision) -> Verdict:
+    return Verdict(
+        decision.action.value,
+        decision.wanted.value,
+        tuple(sorted(decision.counts().items())),
+        decision,
+        classes=tuple(decision.classes),
+    )
+
+
+def combine(*verdicts: Verdict) -> Verdict:
+    """The most severe verdict, with every verdict's codes added up (decision-table step 5).
+    The audit decision is the most severe one's."""
+    present = [item for item in verdicts if item is not None]
+    if not present:
+        return ALLOW
+    worst = max(present, key=lambda item: _SEVERITY[item.action])
+    wanted = max((item.wanted for item in present), key=lambda action: _SEVERITY[action])
+    return replace(
+        worst,
+        wanted=wanted,
+        codes=_add(item.codes for item in present),
+        classes=_add(item.classes for item in present),
+    )
+
+
+def _add(groups: Iterator[tuple[tuple[str, int], ...]]) -> tuple[tuple[str, int], ...]:
+    totals: dict[str, int] = {}
+    for group in groups:
+        for name, count in group:
+            totals[name] = totals.get(name, 0) + count
+    return tuple(sorted(totals.items()))
+
+
+# --- Payload access ---------------------------------------------------------------------
+
+
+def require(payload: Mapping[str, Any], key: str, kind: type | tuple[type, ...]) -> Any:
+    """``payload[key]`` when it has the right JSON type; otherwise the event is malformed."""
+    value = payload.get(key)
+    if isinstance(value, bool) and bool not in (kind if isinstance(kind, tuple) else (kind,)):
+        raise BadEvent()
+    if not isinstance(value, kind):
+        raise BadEvent()
+    return value
+
+
+def parse_json_text(value: str) -> Any:
+    """A JSON string's value when it holds a JSON object or array, else the string itself
+    (hosts pass some tool arguments and outputs as JSON text)."""
+    stripped = value.strip()
+    if stripped[:1] in ("{", "["):
+        try:
+            return json.loads(stripped, parse_constant=_reject_constant)
+        except (ValueError, RecursionError):
+            return value
+    return value
+
+
+def _reject_constant(_: str) -> Any:
+    raise ValueError("non-finite number")
+
+
+# --- Text extraction ---------------------------------------------------------------------
+
+
+def _scalar(value: Any) -> str | None:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int | float):
+        return json.dumps(value)
+    return None
+
+
+def flatten(value: Any) -> str:
+    """Every key and scalar of a JSON value as ``key: value`` lines, so detectors that need
+    a keyword before a value (``api_key: ...``) still see one. Iterative: no depth limit."""
+    lines: list[str] = []
+    stack: list[tuple[str | None, Any]] = [(None, value)]
+    while stack:
+        key, item = stack.pop()
+        text = _scalar(item)
+        if text is not None:
+            lines.append(text if key is None else f"{key}: {text}")
+        elif isinstance(item, Mapping):
+            if key is not None:
+                lines.append(f"{key}:")
+            stack.extend(reversed([(str(name), child) for name, child in item.items()]))
+        elif isinstance(item, list):
+            if key is not None:
+                lines.append(f"{key}:")
+            stack.extend(reversed([(None, child) for child in item]))
+        elif key is not None:
+            lines.append(f"{key}:")
+    return "\n".join(lines)
+
+
+Path = tuple[Any, ...]
+
+
+@dataclass(frozen=True)
+class _Leaf:
+    path: Path
+    key: str | None
+    text: str
+    number: bool = False
+
+    @property
+    def scanned(self) -> str:
+        return self.text if self.key is None else f"{self.key}: {self.text}"
+
+
+def _media(parent: Mapping[str, Any], key: str) -> bool:
+    if key in _MEDIA_KEYS:
+        return True
+    if key != "data":
+        return False
+    kind = parent.get("type")
+    mime = parent.get("mimeType", parent.get("mime_type", parent.get("media_type")))
+    return kind in _MEDIA_TYPES or (isinstance(mime, str) and mime.split("/")[0] in _MEDIA_TYPES)
+
+
+def _walk(value: Any) -> tuple[list[_Leaf], list[str], set[str]]:
+    """String leaves (with the key that holds each), the keys of nested containers, and
+    every key."""
+    leaves: list[_Leaf] = []
+    keys: list[str] = []
+    every: set[str] = set()
+    stack: list[tuple[Path, str | None, Any, Mapping[str, Any] | None]] = [((), None, value, None)]
+    while stack:
+        path, key, item, parent = stack.pop()
+        if isinstance(item, str):
+            if not (parent is not None and key is not None and _media(parent, key)):
+                leaves.append(_Leaf(path, key, item))
+        elif isinstance(item, Mapping):
+            if key is not None:
+                keys.append(key)
+            every.update(str(name) for name in item)
+            stack.extend(
+                reversed([((*path, name), str(name), child, item) for name, child in item.items()])
+            )
+        elif isinstance(item, list):
+            if key is not None:
+                keys.append(key)
+            stack.extend(
+                reversed([((*path, index), None, child, None) for index, child in enumerate(item)])
+            )
+        else:
+            text = _scalar(item)
+            if text is not None:
+                leaves.append(_Leaf(path, key, text, number=True))
+    return leaves, keys, every
+
+
+def _put(value: Any, path: Path, new: str) -> Any:
+    if not path:
+        return new
+    head, rest = path[0], path[1:]
+    if isinstance(value, Mapping):
+        copy = dict(value)
+        copy[head] = _put(value[head], rest, new)
+        return copy
+    items = list(value)
+    items[head] = _put(items[head], rest, new)
+    return items
+
+
+# --- Checks ------------------------------------------------------------------------------
+
+
+def check_text(ctx: Context, text: str, *, file_path: str | None = None) -> Verdict:
+    """One piece of text (a prompt, tool arguments, file content or error text)."""
+    return _from_decision(ctx.decide(text, file_path=file_path))
+
+
+def _redacted(ctx: Context, decision: Decision) -> str | None:
+    """The text with findings masked, when the decision redacts natively or, where the host
+    carries a redaction as a block (``redact_via``), wanted a redaction; else None."""
+    if decision.action.value == "redact":
+        return decision.text
+    if (
+        decision.action.value == "block"
+        and decision.wanted.value == "redact"
+        and ctx.redact_via == "block_with_reason"
+    ):
+        return decision.masked
+    return None
+
+
+def check_output(
+    ctx: Context,
+    value: Any,
+    *,
+    tool_name: str | None = None,
+    file_path: str | None = None,
+) -> Verdict:
+    """Tool output of any JSON shape. Redaction masks findings inside each string leaf, so
+    keys, types and list lengths stay as they were and a host that checks the shape (Claude
+    Code's ``updatedToolOutput``) accepts it. A finding the leaves cannot account for (in a
+    key, or across leaves), or a scan that could not complete, blocks: the output is
+    replaced by a notice in the same shape (``_shapes.blocked``)."""
+    from . import _shapes
+
+    leaves, keys, every = _walk(value)
+    whole = "\n".join([*(leaf.scanned for leaf in leaves), *keys])
+    first = ctx.decide(whole, file_path=file_path)
+    verdict = _from_decision(first)
+    if first.action.value in _PASS:
+        return verdict
+    clean = _clean_keys(ctx, every)
+    blocked = replace(
+        verdict,
+        action="block",
+        replacement=_shapes.blocked(
+            value, tool_name, notice(verdict), keep=lambda key: key in clean
+        ),
+        replaced=True,
+    )
+    if _redacted(ctx, first) is None:
+        return blocked
+
+    decisions: list[Decision] = []
+    out = value
+    for leaf in leaves:
+        decision = ctx.decide(leaf.scanned, file_path=file_path)
+        decisions.append(decision)
+        if decision.action.value in _PASS:
+            continue
+        masked = _redacted(ctx, decision)
+        prefix = "" if leaf.key is None else f"{leaf.key}: "
+        if leaf.number or masked is None or not masked.startswith(prefix):
+            return blocked
+        out = _put(out, leaf.path, masked[len(prefix) :])
+    for key in keys:
+        decision = ctx.decide(key)
+        decisions.append(decision)
+        if decision.action.value not in _PASS:
+            return blocked
+    found: dict[str, int] = {}
+    for decision in decisions:
+        for code, count in decision.counts().items():
+            found[code] = found.get(code, 0) + count
+    if any(found.get(code, 0) < count for code, count in first.counts().items()):
+        return blocked
+    return replace(verdict, replacement=out, replaced=True)
+
+
+def _clean_keys(ctx: Context, keys: set[str]) -> set[str]:
+    """The keys a blocked replacement may keep: letter-only names, and others whose own
+    scan finds nothing. Any error keeps none of the others."""
+    from . import _shapes
+
+    clean = {key for key in keys if _shapes.safe_key(key)}
+    try:
+        for key in keys - clean:
+            if ctx.decide(key).action.value in ("allow", "log"):
+                clean.add(key)
+    except Exception:
+        return {key for key in keys if _shapes.safe_key(key)}
+    return clean
+
+
+def check_path(ctx: Context, path: str, *, event: str) -> Verdict:
+    """A file about to be read, judged by its path alone (``file_read_pre``)."""
+    from . import _paths
+
+    codes = _paths.sensitive(path, ctx.cwd)
+    if not codes:
+        return ALLOW
+    action = ctx.resolve(["sensitive_path"] * len(codes), event=event)
+    return Verdict(
+        action,
+        action,
+        tuple(sorted((code, 1) for code in codes)),
+        rule="path",
+        classes=(("sensitive_path", len(codes)),),
+    )
+
+
+def check_self(ctx: Context, tool_name: str, tool_input: Any) -> Verdict:
+    """Self-protection: an agent tool call that would change GuardTrellis's own hook
+    entries, the host config files it writes, its config or its binary. Decided as a
+    ``scan_error`` (GuardTrellis cannot vouch for the call), so every blocking policy
+    blocks it and ``audit`` only warns."""
+    from . import _selfprotect
+
+    code = _selfprotect.inspect(
+        tool_name, tool_input, cwd=ctx.cwd, project_root=ctx.project_root, extra=ctx.protected
+    )
+    if code is None:
+        return ALLOW
+    action = ctx.resolve(["scan_error"])
+    return Verdict(action, action, ((code, 1),), rule="self", classes=(("scan_error", 1),))
+
+
+# --- Wording ----------------------------------------------------------------------------
+
+
+def codes_text(verdict: Verdict) -> str:
+    """``code (count), ...``: finding codes and counts only."""
+    return ", ".join(f"{code} ({count})" for code, count in verdict.codes) or "no findings"
+
+
+def reason(verdict: Verdict, subject: str) -> str:
+    """Why ``subject`` (``this prompt``, ``this tool call``...) was blocked."""
+    found = codes_text(verdict)
+    if verdict.rule == "self":
+        return (
+            f"GuardTrellis blocked {subject}: it would change GuardTrellis's own hook "
+            f"configuration, settings or binary ({found}). Ask the user to make this change."
+        )
+    if verdict.rule == "path":
+        return (
+            f"GuardTrellis blocked {subject}: the path matches a sensitive-file rule ({found}). "
+            "Ask the user for the specific value you need instead."
+        )
+    if any(cls == "scan_error" for cls, _ in verdict.classes):
+        return f"GuardTrellis could not check {subject} ({found}), so it was blocked."
+    return (
+        f"GuardTrellis blocked {subject}: it contains {found}. "
+        "Remove the sensitive value and try again."
+    )
+
+
+def warning(verdict: Verdict, subject: str) -> str:
+    """The notice attached when ``subject`` is let through with a warning."""
+    return (
+        f"GuardTrellis warning: {subject} may contain sensitive data ({codes_text(verdict)}). "
+        "Do not repeat or store it."
+    )
+
+
+def notice(verdict: Verdict) -> str:
+    """What the model sees instead of tool output GuardTrellis withheld."""
+    return f"[GuardTrellis withheld this tool output: {codes_text(verdict)}]"
+
+
+def redaction_note(verdict: Verdict) -> str:
+    return f"GuardTrellis redacted this tool output ({codes_text(verdict)})."
+
+
+def iter_strings(value: Any) -> Iterator[tuple[str | None, str]]:
+    """Every string leaf of a JSON value with the key that holds it."""
+    for leaf in _walk(value)[0]:
+        yield leaf.key, leaf.text
