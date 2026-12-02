@@ -1,5 +1,5 @@
-"""Module launcher for the core local-policy CLI."""
+"""Module launcher: ``python -m guardtrellis`` runs the ``guardtrellis`` command."""
 
-from ._cli import main
+from .cli import run
 
-raise SystemExit(main())
+run()

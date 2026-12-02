@@ -305,7 +305,7 @@ def measure_scan_cost(runs: int = 15) -> dict[str, Any]:
         "ms_per_100k": elapsed,
         "budget_ms_per_100k": budget,
         "within_budget": None if budget is None else elapsed <= budget,
-        # Not what a Guard does today: an engine that wraps its run in shared_views().
+        # A Guard shares one view per run itself since WS1.4b, so this now matches the above.
         "ms_per_100k_with_shared_views": round(shared() * 100_000 / len(text), 1),
         # Bounded by the SDK suite, independent of the machine.
         "view_to_raw": round(samples["view"] / samples["raw"], 3),

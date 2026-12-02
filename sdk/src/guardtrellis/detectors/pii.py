@@ -18,13 +18,15 @@ PATTERNS = {
         r"@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.){1,8}"
         r"[A-Za-z]{2,63}(?![\w@-])"
     ),
-    "phone": re.compile(r"(?<![\w+])\+[1-9][0-9]{7,14}(?!\w)"),
+    # Every format starts with its first character (class) and checks the boundary just
+    # after it ("[0-9](?<![...][0-9])" rather than "(?<![...])[0-9]"): the same matches,
+    # but the regex engine can skip ahead to candidate characters.
+    "phone": re.compile(r"\+(?<![\w+]\+)[1-9][0-9]{7,14}(?!\w)"),
+    # The area number is not 000, 666 or 9xx: "(?!000|666|9[0-9]{2})[0-9]{3}" before the
+    # dash is "[0-8][0-9]{2}(?<!000)(?<!666)", since the three characters are digits.
     "ssn": re.compile(
-        r"(?<!\w)(?!000|666|9[0-9]{2})[0-9]{3}-(?!00)[0-9]{2}-(?!0000)[0-9]{4}(?!\w)"
+        r"[0-8](?<!\w[0-8])[0-9]{2}(?<!000)(?<!666)-(?!00)[0-9]{2}-(?!0000)[0-9]{4}(?!\w)"
     ),
-    # The formats below start with their first character class and check the boundary
-    # just after it ("[0-9](?<![...][0-9])" rather than "(?<![...])[0-9]"): the same
-    # matches, but the regex engine can skip ahead to candidate characters.
     "card": re.compile(
         r"[0-9](?<![\w+\-.][0-9])"
         r"(?:[0-9]{3}(?P<sep>[ \-]?)[0-9]{4}(?P=sep)[0-9]{4}(?P=sep)[0-9]{1,7}"

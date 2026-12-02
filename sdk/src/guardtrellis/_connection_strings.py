@@ -112,6 +112,8 @@ def _has_password(text: str, start: int, end: int, *, postgresql: bool) -> bool:
 def find_connection_strings(text: str, *, extended: bool = False) -> Iterator[Finding]:
     if len(text) > MAX_TEXT_CHARS:
         raise ConnectionStringLimitError
+    if "://" not in text:
+        return  # every candidate ends with it; a substring test skips the regex scan
     start_pattern = _START_EXTENDED if extended else _START
     cursor, attempts = 0, 0
     wrapper = None

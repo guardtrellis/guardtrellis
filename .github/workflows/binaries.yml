@@ -1,0 +1,157 @@
+name: binaries
+
+# WS1.4b: the one-folder `guardtrellis` binary for every target in packaging/targets.toml,
+# each built on its own OS (PyInstaller cannot cross-build), then
+#   - smoke-tested with the conformance suite (tests/conformance; Wave 2 arms must pass it),
+#   - timed: a 10 KB hook round trip, 50 runs (best p95 of 3 such sets), within [latency]
+#     (150 ms on Linux and macOS, 300 ms on Windows), and
+#   - archived under the name packaging/targets.toml gives it.
+# Linux targets build inside manylinux2014 (glibc 2.17) through `docker run`: JavaScript
+# actions cannot run in a glibc 2.17 container, and build.py refuses a bundle that needs a
+# newer glibc. Signing, attestation and publishing are Wave 4's release workflow.
+# The nightly run also fuzzes the event parsers far longer than the SDK suite does.
+# No job-level `if:`: a skipped job reports success under the same check name.
+
+on:
+  pull_request:
+    paths:
+      - "sdk/src/**"
+      - "sdk/uv.lock"
+      - "sdk/pyproject.toml"
+      - "packaging/**"
+      - "tests/conformance/**"
+      - "tests/fixtures/**"
+      - "docs/spec/**"
+      - "scripts/measure_latency.py"
+      - "gates/thresholds.toml"
+      - ".github/workflows/binaries.yml"
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 22 * * *" # 04:11 IST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: binaries-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+            container: quay.io/pypa/manylinux2014_x86_64
+            executable: guardtrellis
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            container: quay.io/pypa/manylinux2014_aarch64
+            executable: guardtrellis
+          - target: darwin-arm64
+            runner: macos-26
+            container: ""
+            executable: guardtrellis
+          - target: darwin-x64
+            runner: macos-15-intel
+            container: ""
+            executable: guardtrellis
+          - target: windows-x64
+            runner: windows-2025
+            container: ""
+            executable: guardtrellis.exe
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install uv (pinned, with hashes)
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
+      # Reproducible archives: every entry is dated at the commit (SOURCE_DATE_EPOCH).
+      - name: Build, conformance-test and archive in manylinux2014
+        if: ${{ matrix.container != '' }}
+        env:
+          CONTAINER: ${{ matrix.container }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          docker run --rm -e SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
+            -v "$PWD:/work" -w /work "$CONTAINER" \
+            bash packaging/binary/build-manylinux.sh "$TARGET"
+      - name: Build, conformance-test and archive
+        if: ${{ matrix.container == '' }}
+        working-directory: sdk
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          uv sync --frozen --no-default-groups --group binary --python 3.12
+          uv run --frozen --no-default-groups --group binary \
+            python ../packaging/binary/build.py --target "$TARGET"
+      - name: Hook round trip within the latency budget
+        env:
+          EXECUTABLE: dist/guardtrellis/${{ matrix.executable }}
+        run: |
+          python scripts/measure_latency.py --cmd "$EXECUTABLE" --label frozen-onedir --sets 3 \
+            --out dist/latency.jsonl --evidence dist/latency.json --check
+          cat dist/latency.jsonl >> "$GITHUB_STEP_SUMMARY"
+      - name: Conformance summary
+        if: ${{ !cancelled() }}
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          report="dist/conformance-$TARGET.json"
+          if [ -f "$report" ]; then
+            python -c 'import json, sys; print(json.load(open(sys.argv[1]))["counts"])' "$report" \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        if: ${{ !cancelled() }}
+        with:
+          name: binary-${{ matrix.target }}
+          path: |
+            dist/guardtrellis-*
+            dist/conformance-*.json
+            dist/latency.json
+            dist/latency.jsonl
+          if-no-files-found: error
+
+  fuzz:
+    name: fuzz event parsers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install uv (pinned, with hashes)
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
+      - name: Fuzz (nightly 20,000 inputs per target with a new seed; otherwise 1,000, fixed)
+        working-directory: sdk
+        env:
+          GT_FUZZ_EXAMPLES: ${{ github.event_name == 'schedule' && '20000' || '1000' }}
+          GT_FUZZ_SEED: ${{ github.event_name == 'schedule' && github.run_number || '' }}
+        run: |
+          uv sync --frozen --group dev --python 3.12
+          uv run --frozen pytest -q -p no:cacheprovider tests/test_fuzz_parsers.py

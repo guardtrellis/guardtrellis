@@ -1,21 +1,46 @@
-# PyInstaller spec for the standalone `guardtrellis` CLI (WS1.0a measurement build).
-# One-folder mode: no self-extraction on each start, which matters when a host starts the
-# binary once per hook event. WS1.4b owns the production build, signing comes in Wave 4.
-# Build from sdk/:  pyinstaller ../packaging/binary/guardtrellis.spec --distpath ../dist
+# PyInstaller spec for the standalone `guardtrellis` CLI (WS1.4b).
+#
+# One-folder mode: nothing unpacks itself on start, which matters when a host starts the
+# binary once per hook event. Signing comes in Wave 4. Build from sdk/:
+#
+#     pyinstaller ../packaging/binary/guardtrellis.spec --distpath ../dist --workpath ../build --noconfirm
+#
+# The result is dist/guardtrellis/ (the executable next to _internal/). packaging/binary/
+# build.py builds, smoke-tests and archives it under the names in packaging/targets.toml.
 # ruff: noqa
 
 import os
 
-block_cipher = None
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+
 sdk_src = os.path.abspath(os.path.join(SPECPATH, "..", "..", "sdk", "src"))
 
 a = Analysis(
     [os.path.join(SPECPATH, "entry.py")],
     pathex=[sdk_src],
-    hiddenimports=[],
+    # Host contracts and the package's public names are imported by name at run time
+    # (guardtrellis.hooks.contract, PEP 562 in guardtrellis/__init__.py), so analysis
+    # cannot see them; every submodule goes in.
+    hiddenimports=collect_submodules("guardtrellis"),
+    # decision-table.json, read by guardtrellis.policies next to its module.
+    datas=collect_data_files("guardtrellis"),
     excludes=["tkinter", "unittest", "pydoc", "test"],
-    noarchive=False,
+    # Modules as .pyc files under _internal/, loaded by Python's own path finder: about
+    # 8 ms faster per start than PyInstaller's archive importer (docs/spec/latency.md).
+    noarchive=True,
 )
-pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
-exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="guardtrellis", console=True, upx=False)
+# PyInstaller adds run-time hooks for modules that are merely in the import graph, and runs
+# them on every start, before any GuardTrellis code. None applies here, and together they
+# cost a hook event about 35 ms (measured on Linux, docs/spec/latency.md):
+# - pyi_rth_inspect fixes inspect.getsourcefile() for frozen code by opening
+#   base_library.zip; nothing here reads source files;
+# - pyi_rth_pkgutil teaches pkgutil.iter_modules() the frozen importer; nothing here lists
+#   modules (hooks are imported by name);
+# - pyi_rth_multiprocessing handles worker processes started by multiprocessing; nothing
+#   here starts one (Guard's async path uses threads).
+UNUSED_RUNTIME_HOOKS = {"pyi_rth_inspect", "pyi_rth_pkgutil", "pyi_rth_multiprocessing"}
+scripts = [entry for entry in a.scripts if entry[0] not in UNUSED_RUNTIME_HOOKS]
+
+pyz = PYZ(a.pure, a.zipped_data)
+exe = EXE(pyz, scripts, [], exclude_binaries=True, name="guardtrellis", console=True, upx=False)
 coll = COLLECT(exe, a.binaries, a.zipfiles, a.datas, strip=False, upx=False, name="guardtrellis")

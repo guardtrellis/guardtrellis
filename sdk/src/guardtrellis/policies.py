@@ -12,10 +12,10 @@ arm uses them) are scanner configurations, not decision-table policies; they liv
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cache
-from importlib import resources
 from types import MappingProxyType
 from typing import Any
 
@@ -47,11 +47,24 @@ def _freeze(value: Any) -> Any:
     return value
 
 
+def _read_table() -> str:
+    # Next to this file when the package is on disk (a wheel, a checkout, the frozen
+    # binary): importlib.resources alone costs a hook process several milliseconds of
+    # imports. Anywhere else (a zip), through importlib.resources.
+    try:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), TABLE_RESOURCE)
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+    except (NameError, OSError):
+        from importlib import resources
+
+        return resources.files("guardtrellis").joinpath(TABLE_RESOURCE).read_text(encoding="utf-8")
+
+
 @cache
 def load_table() -> Mapping[str, Any]:
     """The shipped decision table, read once and returned as read-only mappings and tuples."""
-    raw = resources.files("guardtrellis").joinpath(TABLE_RESOURCE).read_text(encoding="utf-8")
-    table = json.loads(raw)
+    table = json.loads(_read_table())
     if not isinstance(table, dict) or table.get("version") != 1:
         raise RuntimeError("Unsupported decision table")
     frozen: Mapping[str, Any] = _freeze(table)

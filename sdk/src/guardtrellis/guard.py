@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import contextvars
 import inspect
@@ -11,9 +10,14 @@ import re
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import replace
 from functools import partial
-from typing import Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Protocol, TypeVar, cast
 
 from .models import Action, Check, Finding, Result, RunResult, Stage, Trace, combine_actions
+
+if TYPE_CHECKING:
+    # asyncio is imported where it is used: the hook path runs no event loop and must not
+    # pay for loading it.
+    import asyncio
 
 T = TypeVar("T")
 _IDENTIFIER = re.compile(r"[a-zA-Z][a-zA-Z0-9_]{0,63}\Z")
@@ -79,6 +83,8 @@ def _consume_task(task: asyncio.Future[T]) -> None:
 def _discard_worker_result(future: asyncio.Future[T | Awaitable[T]]) -> None:
     if future.cancelled() or future.exception() is not None:
         return
+    import asyncio
+
     value = future.result()
     if inspect.iscoroutine(value):
         value.close()
@@ -92,6 +98,8 @@ def _discard_worker_result(future: asyncio.Future[T | Awaitable[T]]) -> None:
 
 
 async def _invoke(function: Callable[[], T | Awaitable[T]]) -> T:
+    import asyncio
+
     if inspect.iscoroutinefunction(function):
         return await cast(Awaitable[T], function())
     # Copy context like to_thread, but retain the future to dispose of late awaitables.
@@ -110,6 +118,8 @@ async def _invoke(function: Callable[[], T | Awaitable[T]]) -> T:
 
 
 async def _bounded(function: Callable[[], T | Awaitable[T]], wait_seconds: float) -> T:
+    import asyncio
+
     task = asyncio.create_task(_invoke(function))
     # Own exception retrieval even if cancellation wins after the task completes.
     task.add_done_callback(_consume_task)
@@ -130,6 +140,16 @@ def _sync_value(value: T | Awaitable[T]) -> T:
             value.close()
         raise TypeError("Use the asynchronous entry point for awaitable work")
     return value
+
+
+def _views() -> contextlib.AbstractContextManager[None]:
+    """One normalised view per text for the scanners of one run (``shared_views``), or the
+    caller's block when one is open: the secret and PII scanners would otherwise build the
+    same view twice. A scanner that redacts hands the next one a new text, which gets its
+    own view. Imported on use, so a Guard of other scanners never loads the detectors."""
+    from ._secret_formats import joined_views
+
+    return joined_views()
 
 
 def _error(stage: Stage, code: str) -> Result:
@@ -271,32 +291,34 @@ class Guard:
         pipeline = self._prepare(text, stage)
         if isinstance(pipeline, Result):
             return pipeline
-        for index, scanner in enumerate(self._scanners[stage]):
-            try:
-                check = _sync_value(scanner.scan(pipeline.text, stage=stage))
-                pipeline.apply(check, scanner.name, index)
-            except Exception:
-                pipeline.fail(scanner.name, index, "scanner_error")
-            if pipeline.stopped:
-                break
+        with _views():
+            for index, scanner in enumerate(self._scanners[stage]):
+                try:
+                    check = _sync_value(scanner.scan(pipeline.text, stage=stage))
+                    pipeline.apply(check, scanner.name, index)
+                except Exception:
+                    pipeline.fail(scanner.name, index, "scanner_error")
+                if pipeline.stopped:
+                    break
         return pipeline.result()
 
     async def ascan(self, text: str, *, stage: Stage = Stage.INPUT) -> Result:
         pipeline = self._prepare(text, stage)
         if isinstance(pipeline, Result):
             return pipeline
-        for index, scanner in enumerate(self._scanners[stage]):
-            try:
-                check = await _bounded(
-                    partial(scanner.scan, pipeline.text, stage=stage), self.timeout_seconds
-                )
-                pipeline.apply(check, scanner.name, index)
-            except TimeoutError:
-                pipeline.fail(scanner.name, index, "scanner_timeout")
-            except Exception:
-                pipeline.fail(scanner.name, index, "scanner_error")
-            if pipeline.stopped:
-                break
+        with _views():
+            for index, scanner in enumerate(self._scanners[stage]):
+                try:
+                    check = await _bounded(
+                        partial(scanner.scan, pipeline.text, stage=stage), self.timeout_seconds
+                    )
+                    pipeline.apply(check, scanner.name, index)
+                except TimeoutError:
+                    pipeline.fail(scanner.name, index, "scanner_timeout")
+                except Exception:
+                    pipeline.fail(scanner.name, index, "scanner_error")
+                if pipeline.stopped:
+                    break
         return pipeline.result()
 
     def run(self, text: str, model: Callable[[str], str]) -> RunResult:
