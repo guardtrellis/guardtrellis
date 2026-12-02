@@ -1,0 +1,8 @@
+{
+  "description": "Collected test counts that may not drop silently (scripts/check_test_counts.py). Protected path. Lowering a count needs a `reason` for that suite in the same change; raise a count when tests are added.",
+  "suites": {
+    "sdk": {"count": 2827},
+    "platform": {"count": 46},
+    "structure": {"count": 116}
+  }
+}
