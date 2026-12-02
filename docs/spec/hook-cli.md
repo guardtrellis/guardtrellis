@@ -29,7 +29,7 @@ Called by an agent host's hook config, once per event.
   lengths or positions.
 - **Self-protection is best effort.** Commands that would change GuardTrellis's own hook
   entries or binary are denied, but shell commands cannot be fully parsed, so a path built at
-  run time can get through. `guardtrellis doctor` detects GuardTrellis entries changed or
+  run time, or a script written with a file tool and then run, can get through. `guardtrellis doctor` detects GuardTrellis entries changed or
   removed since install.
 - **Latency budget:** p95 round trip for a 10 KB event within `gates/thresholds.toml`
   (`[latency]`): 150 ms on Linux and macOS, 300 ms on Windows.
