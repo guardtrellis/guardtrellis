@@ -25,8 +25,10 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
+import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
@@ -193,40 +195,107 @@ def evaluate_benign() -> dict[str, Any]:
 # --- Scan cost (reported; the 60 ms gate is WS1.4b's, issue #8) --------------------------
 
 
-def measure_scan_cost(runs: int = 11) -> dict[str, Any]:
-    """Best-of-runs time for one scan of corpus.cost_text() through the widest guard."""
+# A fixed workload that is not SDK code, to calibrate the machine: stdlib regular
+# expressions over the text and a pure-Python loop over it, about as long as a full scan
+# of cost_text() on Python 3.12. The bounds in tests/test_readiness_detection.py were
+# measured against it: re-measure them if it changes.
+_REFERENCE_PATTERNS = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"[A-Za-z0-9_]{12,}",
+        r"[\w.+-]+@[\w-]+\.[\w.]+",
+        r"\d[\d -]{6,}\d",
+        r"[0-9a-fA-F]{16,}",
+        r"(?i)(?:password|secret|token|key)\s*[:=]",
+        r"%[0-9A-Fa-f]{2}",
+        r"&#x?[0-9A-Fa-f]+;",
+        r"\\[uUx][0-9A-Fa-f]{2,8}",
+        r"[^\x00-\x7f]+",
+        r"\b[A-Z][a-z]+\b",
+    )
+)
+
+
+def reference_workload(text: str) -> int:
+    found = 0
+    for _ in range(3):
+        found += sum(1 for pattern in _REFERENCE_PATTERNS for _ in pattern.finditer(text))
+    for _ in range(4):
+        counts: dict[str, int] = {}
+        for char in text:
+            counts[char] = counts.get(char, 0) + 1
+        found += len(counts)
+    return found
+
+
+def widest_guard(*, normalize: bool = True) -> Guard:
+    """Every secret family, every PII format and invisible characters."""
+    options: dict[str, Any] = {"action": Action.BLOCK, "normalize": normalize}
+    return Guard(
+        input_scanners=[
+            SecretScanner(**options, **ALL_SECRET_FLAGS),  # type: ignore[arg-type]
+            PIIScanner(formats=list(ALL_PII), normalize=normalize),
+            InvisibleScanner(),
+        ]
+    )
+
+
+def cost_samples(runs: int = 15) -> dict[str, float]:
+    """Best of runs, in ms, on corpus.cost_text(): the widest guard ("full"), the same with
+    normalize=False ("raw"), one normalised view ("view", timed as three builds so its
+    duration is closer to the others) and reference_workload() ("reference"). They take
+    turns, so load on the machine hits them alike. "full_cpu" is the full scan's best
+    thread CPU time, which waiting for a busy CPU does not inflate."""
+    from guardtrellis import _secret_formats
+
+    text = corpus.cost_text()
+    full, raw = widest_guard(), widest_guard(normalize=False)
+
+    def views() -> None:
+        for _ in range(3):
+            _secret_formats.normalized_view(text)
+
+    work: dict[str, Callable[[], object]] = {
+        "full": lambda: full.scan(text),
+        "raw": lambda: raw.scan(text),
+        "view": views,
+        "reference": lambda: reference_workload(text),
+    }
+    for function in work.values():
+        function()
+    best = dict.fromkeys([*work, "full_cpu"], float("inf"))
+    for _ in range(runs):
+        for name, function in work.items():
+            started, cpu = time.perf_counter(), time.thread_time()
+            function()
+            best[name] = min(best[name], time.perf_counter() - started)
+            if name == "full":
+                best["full_cpu"] = min(best["full_cpu"], time.thread_time() - cpu)
+    best["view"] /= 3
+    return {name: seconds * 1000 for name, seconds in best.items()}
+
+
+def measure_scan_cost(runs: int = 15) -> dict[str, Any]:
+    """Best-of-runs time for one scan of corpus.cost_text() through the widest guard, and
+    the two ratios the SDK suite bounds, measured in turns (cost_samples)."""
     import platform
-    import time
     import tomllib
 
-    def widest(normalize: bool) -> Guard:
-        options: dict[str, Any] = {"action": Action.BLOCK, "normalize": normalize}
-        return Guard(
-            input_scanners=[
-                SecretScanner(**options, **ALL_SECRET_FLAGS),  # type: ignore[arg-type]
-                PIIScanner(formats=list(ALL_PII), normalize=normalize),
-                InvisibleScanner(),
-            ]
-        )
-
-    guard = widest(True)
-    raw = widest(False)
     text = corpus.cost_text()
+    samples = cost_samples(runs)
+    guard = widest_guard()
 
-    def best_of(scan: Callable[[], object]) -> float:
-        scan()
+    def shared() -> float:
+        guard.scan(text)
         best = float("inf")
         for _ in range(runs):
             started = time.perf_counter()
-            scan()
+            with shared_views():
+                guard.scan(text)
             best = min(best, time.perf_counter() - started)
-        return round(best * 1000 * 100_000 / len(text), 1)
+        return best * 1000
 
-    def shared() -> object:
-        with shared_views():
-            return guard.scan(text)
-
-    elapsed = best_of(lambda: guard.scan(text))
+    elapsed = round(samples["full"] * 100_000 / len(text), 1)
     thresholds = ROOT.parent / "gates" / "thresholds.toml"
     budget = None
     if thresholds.exists():
@@ -237,9 +306,10 @@ def measure_scan_cost(runs: int = 11) -> dict[str, Any]:
         "budget_ms_per_100k": budget,
         "within_budget": None if budget is None else elapsed <= budget,
         # Not what a Guard does today: an engine that wraps its run in shared_views().
-        "ms_per_100k_with_shared_views": best_of(shared),
-        # What the SDK suite bounds (3.5x), independent of the machine.
-        "ratio_to_normalize_false": round(elapsed / best_of(lambda: raw.scan(text)), 2),
+        "ms_per_100k_with_shared_views": round(shared() * 100_000 / len(text), 1),
+        # Bounded by the SDK suite, independent of the machine.
+        "view_to_raw": round(samples["view"] / samples["raw"], 3),
+        "full_to_reference": round(samples["full"] / samples["reference"], 3),
         "python": platform.python_version(),
         "runs": runs,
         "input": "corpus.cost_text(): 100,000 characters with escapes, references and "
