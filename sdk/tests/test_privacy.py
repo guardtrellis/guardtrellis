@@ -33,6 +33,31 @@ ALLOWLIST: dict[tuple[str, str], tuple[int, str]] = {
         "imports guardtrellis.detectors.catalogue, this package's own module, by its fixed "
         "name, so the engine runs before detection lands",
     ),
+    ("__init__.py", "dynamic import: import_module"): (
+        1,
+        "the lazy public API imports only the SDK's own submodules, by names from the fixed "
+        "_EXPORTS and _SUBMODULES tables",
+    ),
+    ("hooks/__init__.py", "dynamic import: import_module"): (
+        1,
+        "loads a host's contract module by a name from the fixed HOSTS table; an unknown host "
+        "raises before any import",
+    ),
+    ("cli/_hostconfig.py", "import subprocess"): (
+        1,
+        "only subprocess.list2cmdline, to quote the hook command written into a Windows host "
+        "config; nothing is run",
+    ),
+    ("cli/doctor.py", "import subprocess"): (
+        1,
+        "doctor asks each installed host CLI for its version (`<host> --version`, no shell, "
+        "5 s timeout, stdin closed); run only when a person runs doctor",
+    ),
+    ("hooks/_shell.py", "import subprocess"): (
+        1,
+        "self-protection asks git whether a protected host config is tracked (`git ls-files "
+        "--error-unmatch`, fixed argv, no shell, 5 s timeout, repo config overrides disabled)",
+    ),
     ("config/_locations.py", "import ctypes"): (
         3,
         "Windows only: reads known-folder paths (shell32 SHGetKnownFolderPath) and a managed "

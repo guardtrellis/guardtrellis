@@ -106,7 +106,7 @@ def explain(cwd: str | None) -> dict[str, Any] | None:
 def fingerprint_api() -> tuple[Any, Any, type[BaseException]] | None:
     """WS1.6's ``(read_value, fingerprint, FingerprintError)``, or None without it."""
     try:
-        from ..config import (  # type: ignore[attr-defined]
+        from ..config import (
             FingerprintError,
             fingerprint,
             read_value,
