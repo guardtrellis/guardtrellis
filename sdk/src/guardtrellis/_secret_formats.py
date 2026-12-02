@@ -16,7 +16,7 @@ from array import array
 from bisect import bisect_right
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import lru_cache
@@ -213,6 +213,40 @@ def _special_for(changing: frozenset[str]) -> re.Pattern[str]:
     return re.compile(_ESCAPES + f"|(?P<wide>[{listed}]+)")
 
 
+# Every special span starts with one of these: a backslash, "%", "&", a control character
+# (ESC included), or a non-ASCII character the view changes.
+_FIRST_ASCII = r"\\%&\x00-\x08\x0b\x0c\x0e-\x1f\x7f"
+
+
+@lru_cache(maxsize=64)
+def _first_for(changing: frozenset[str]) -> re.Pattern[str]:
+    """The characters a match of ``_special_for(changing)`` can start with, as one
+    character class: a regex engine runs a class through text far faster than the
+    alternation, which it tries at every position."""
+    if len(changing) > MAX_LISTED_WIDE:
+        return re.compile(f"[{_FIRST_ASCII}\x80-\U0010ffff]")
+    listed = "".join(re.escape(char) for char in sorted(changing))
+    return re.compile(f"[{_FIRST_ASCII}{listed}]")
+
+
+def _specials(text: str, changing: frozenset[str]) -> Iterator[re.Match[str]]:
+    """``_special_for(changing).finditer(text)``, trying the alternation only where a
+    match can start. No alternative matches an empty string, so after a match the next
+    one is searched for from its end, and after a miss from the next character, exactly
+    as finditer does."""
+    special = _special_for(changing).match
+    first = _first_for(changing).search
+    position = 0
+    while (candidate := first(text, position)) is not None:
+        start = candidate.start()
+        match = special(text, start)
+        if match is None:
+            position = start + 1
+        else:
+            position = match.end()
+            yield match
+
+
 @lru_cache(maxsize=8192)
 def _fold(char: str) -> str:
     code = ord(char)
@@ -285,7 +319,7 @@ def normalized_view(text: str) -> View:
     open_start = 0  # original offset where the open identity segment starts
     open_view = 0  # and its view offset
     cursor = 0  # original text before this is in pieces
-    for match in _special_for(changing).finditer(text):
+    for match in _specials(text, changing):
         kind = match.lastgroup
         assert kind is not None  # every alternative is a named group
         if kind == "backslash":  # an escaped backslash stays as written
@@ -386,6 +420,11 @@ def shared_views() -> Iterator[None]:
     finally:
         slot.clear()
         _SHARED.reset(token)
+
+
+def joined_views() -> AbstractContextManager[None]:
+    """``shared_views()``, or nothing when a block is already open: its slot serves."""
+    return nullcontext() if _SHARED.get() is not None else shared_views()
 
 
 def shared_view(text: str) -> View:

@@ -142,6 +142,16 @@ def _sync_value(value: T | Awaitable[T]) -> T:
     return value
 
 
+def _views() -> contextlib.AbstractContextManager[None]:
+    """One normalised view per text for the scanners of one run (``shared_views``), or the
+    caller's block when one is open: the secret and PII scanners would otherwise build the
+    same view twice. A scanner that redacts hands the next one a new text, which gets its
+    own view. Imported on use, so a Guard of other scanners never loads the detectors."""
+    from ._secret_formats import joined_views
+
+    return joined_views()
+
+
 def _error(stage: Stage, code: str) -> Result:
     return Result(Action.ERROR, stage, None, (Finding(code, scanner="guard"),))
 
@@ -281,32 +291,34 @@ class Guard:
         pipeline = self._prepare(text, stage)
         if isinstance(pipeline, Result):
             return pipeline
-        for index, scanner in enumerate(self._scanners[stage]):
-            try:
-                check = _sync_value(scanner.scan(pipeline.text, stage=stage))
-                pipeline.apply(check, scanner.name, index)
-            except Exception:
-                pipeline.fail(scanner.name, index, "scanner_error")
-            if pipeline.stopped:
-                break
+        with _views():
+            for index, scanner in enumerate(self._scanners[stage]):
+                try:
+                    check = _sync_value(scanner.scan(pipeline.text, stage=stage))
+                    pipeline.apply(check, scanner.name, index)
+                except Exception:
+                    pipeline.fail(scanner.name, index, "scanner_error")
+                if pipeline.stopped:
+                    break
         return pipeline.result()
 
     async def ascan(self, text: str, *, stage: Stage = Stage.INPUT) -> Result:
         pipeline = self._prepare(text, stage)
         if isinstance(pipeline, Result):
             return pipeline
-        for index, scanner in enumerate(self._scanners[stage]):
-            try:
-                check = await _bounded(
-                    partial(scanner.scan, pipeline.text, stage=stage), self.timeout_seconds
-                )
-                pipeline.apply(check, scanner.name, index)
-            except TimeoutError:
-                pipeline.fail(scanner.name, index, "scanner_timeout")
-            except Exception:
-                pipeline.fail(scanner.name, index, "scanner_error")
-            if pipeline.stopped:
-                break
+        with _views():
+            for index, scanner in enumerate(self._scanners[stage]):
+                try:
+                    check = await _bounded(
+                        partial(scanner.scan, pipeline.text, stage=stage), self.timeout_seconds
+                    )
+                    pipeline.apply(check, scanner.name, index)
+                except TimeoutError:
+                    pipeline.fail(scanner.name, index, "scanner_timeout")
+                except Exception:
+                    pipeline.fail(scanner.name, index, "scanner_error")
+                if pipeline.stopped:
+                    break
         return pipeline.result()
 
     def run(self, text: str, model: Callable[[str], str]) -> RunResult:
