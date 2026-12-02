@@ -18,12 +18,19 @@ Called by an agent host's hook config, once per event.
 - **Exit codes:** 0 whenever a JSON decision was written, whatever the decision. When the
   command cannot produce a decision at all (unreadable stdin, unknown host, unsupported
   protocol) it writes the host's block or deny response if the event kind allows one, and
-  exits 2, so hosts that act on exit codes also block.
+  exits 2, so hosts that act on exit codes also block. Exception: when that answer replaces
+  tool output (`updatedToolOutput`, `modifiedResult`, `updated_mcp_tool_output`, Codex's
+  post-tool block) for an event named by its payload or `--event`, it exits 0, because hosts
+  apply stdout only on exit 0. `install` always passes `--event`.
 - **Policy:** `--policy` overrides the configured policy for this call; default `agent-default`.
 - **Protocol:** `--protocol 1` is required. A binary that does not speak the requested
   protocol answers as for a scan error and says which binary version to install.
 - **Reasons:** a deny or block reason names finding codes and counts, never matched text,
   lengths or positions.
+- **Self-protection is best effort.** Commands that would change GuardTrellis's own hook
+  entries or binary are denied, but shell commands cannot be fully parsed, so a path built at
+  run time can get through. `guardtrellis doctor` detects GuardTrellis entries changed or
+  removed since install.
 - **Latency budget:** p95 round trip for a 10 KB event within `gates/thresholds.toml`
   (`[latency]`): 150 ms on Linux and macOS, 300 ms on Windows.
 
