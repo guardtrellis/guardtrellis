@@ -160,6 +160,8 @@ def _write(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)
+            if hasattr(os, "fchmod"):
+                os.fchmod(handle.fileno(), 0o644)  # mkstemp makes it 0600
         os.replace(temporary, path)
     except BaseException:
         with contextlib.suppress(FileNotFoundError):
