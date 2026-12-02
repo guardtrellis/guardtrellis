@@ -160,21 +160,28 @@ def _pick(value: object, allowed: Collection[str]) -> str:
     return UNKNOWN
 
 
-def _known_code(code: str) -> bool:
-    """Whether ``code`` is a finding code the engine can report: its own codes, the
-    over-cap marker, and the detector catalogue."""
+def _engine_knows(code: str) -> bool:
+    """The engine's own check: its codes and the detector catalogue. The only call into an
+    engine private; the integrator swaps it for the public engine.known_code()."""
     from .. import engine
+
+    return engine._known_code(code)
+
+
+def _known_code(code: str) -> bool:
+    """Whether ``code`` is a finding code the engine can report, the over-cap markers
+    included."""
     from ..guard import FINDING_LIMIT_EXCEEDED, OVER_CAP
 
-    if code in (OVER_CAP, FINDING_LIMIT_EXCEEDED):
-        return True
-    return engine._known_code(code)
+    return code in (OVER_CAP, FINDING_LIMIT_EXCEEDED) or _engine_knows(code)
 
 
 def _counts(decision: Decision) -> dict[str, int]:
     counts: dict[str, int] = {}
     for code, count in decision.counts().items():
-        if not (isinstance(code, str) and _CODE.fullmatch(code) and _known_code(code)):
+        # Exactly str: a subclass could claim equality with any catalogue code while
+        # carrying other text, and the text, not the claim, is what would be written.
+        if not (type(code) is str and _CODE.fullmatch(code) and _known_code(code)):
             code = UNKNOWN_CODE
         if type(count) is not int or count < 1:
             count = 1
