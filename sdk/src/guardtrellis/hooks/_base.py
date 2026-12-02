@@ -401,28 +401,28 @@ def check_output(
     if _redacted(ctx, first) is None:
         return blocked
 
-    decisions: list[Decision] = []
     out = value
+    pieces: list[str] = []
     for leaf in leaves:
         decision = ctx.decide(leaf.scanned, file_path=file_path)
-        decisions.append(decision)
         if decision.action.value in _PASS:
+            pieces.append(leaf.scanned)
             continue
         masked = _redacted(ctx, decision)
         prefix = "" if leaf.key is None else f"{leaf.key}: "
         if leaf.number or masked is None or not masked.startswith(prefix):
             return blocked
         out = _put(out, leaf.path, masked[len(prefix) :])
+        pieces.append(masked)
     for key in keys:
-        decision = ctx.decide(key)
-        decisions.append(decision)
-        if decision.action.value not in _PASS:
+        if ctx.decide(key).action.value not in _PASS:
             return blocked
-    found: dict[str, int] = {}
-    for decision in decisions:
-        for code, count in decision.counts().items():
-            found[code] = found.get(code, 0) + count
-    if any(found.get(code, 0) < count for code, count in first.counts().items()):
+    # Every finding in the whole output is one a leaf masked, in the same place: the whole,
+    # masked, is the masked leaves joined as they were scanned. A finding across leaves (a
+    # key block split over two strings) or one the leaves did not mask makes them differ,
+    # and the output is withheld. Counting codes could not tell past the finding cap,
+    # where the whole lists only its first findings (int fix 3, B).
+    if _redacted(ctx, first) != "\n".join([*pieces, *keys]):
         return blocked
     return replace(verdict, replacement=out, replaced=True, redacted=True)
 

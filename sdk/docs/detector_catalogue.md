@@ -122,7 +122,7 @@ More findings than the reporting cap.
 | Code | Class | Where | What it matches |
 | --- | --- | --- | --- |
 | `finding_limit_exceeded` | over_cap | any scanner | More than 256 findings in one scanner result (0.2.1 mode: the result is an error) |
-| `over_cap` | over_cap | engine, protocol v1 | Marker after the first 256 findings when capped findings are on; the engine always uses it |
+| `over_cap` | over_cap | engine, protocol v1 | Marker after the first 256 findings when capped findings are on; the engine always uses it, and has the detector list every finding again so a redaction masks each one |
 
 ## scan_error
 

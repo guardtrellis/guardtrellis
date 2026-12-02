@@ -578,12 +578,38 @@ def test_past_the_cap_the_first_findings_and_one_marker_are_listed():
     assert starts == sorted(starts) and starts[0] == 0
 
 
-def test_a_window_past_the_cap_is_masked_whole_when_redacting():
-    # One window holds more findings than a detector lists; the rest cannot be located,
-    # so the redaction covers the window rather than leak them.
+@pytest.mark.parametrize("count", [MAX_FINDINGS + 1, MAX_FINDINGS + 30, 5_000])
+def test_a_redaction_past_the_cap_masks_every_finding_and_keeps_the_rest(count):
+    # One window holds more findings than a detector lists. The engine has the detector
+    # list them all for masking (int fix 3, B): every one is masked on its own, the text
+    # between them stays, and the report still lists MAX_FINDINGS and one marker.
+    secrets = [token() for _ in range(count)]
+    text = " ".join(f"<{index}> {item}" for index, item in enumerate(secrets))
+    decision = run(text, kind="tool_output")
+    assert decision.action == DecisionAction.REDACT
+    assert len(decision.findings) == MAX_FINDINGS + 1
+    assert decision.findings[-1] == Finding(OVER_CAP)
+    assert dict(decision.classes) == {"secret": count, "over_cap": 1}
+    expected = " ".join(f"<{index}> [SECRET]" for index in range(count))
+    assert decision.text == decision.masked == expected
+
+
+def test_a_custom_detector_that_stays_capped_gets_its_window_masked_whole():
+    # A custom scanner that cannot list everything: the rest cannot be located, so the
+    # redaction covers the window rather than leak them.
     secrets = [token() for _ in range(MAX_FINDINGS + 30)]
     text = " ".join(secrets)
-    decision = run(text, kind="tool_output")
+
+    class Capped:
+        name = "capped"
+
+        def scan(self, window: str, *, stage: Stage) -> Check:
+            found = [m for m in re.finditer(r"ghp_[A-Za-z0-9]{36}", window)][:MAX_FINDINGS]
+            listed = tuple(Finding("secret_github_classic", m.start(), m.end()) for m in found)
+            return Check(Action.BLOCK, (*listed, Finding(OVER_CAP)))
+
+    detectors = [Detector("capped", frozenset({"secret"}), Capped, normalized=False)]
+    decision = run(text, kind="tool_output", detectors=detectors)
     assert decision.action == DecisionAction.REDACT
     assert decision.findings[-1] == Finding(OVER_CAP)
     assert decision.text is not None and not any(item in decision.text for item in secrets)

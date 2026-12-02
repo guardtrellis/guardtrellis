@@ -57,6 +57,32 @@ def capped_findings_enabled() -> bool:
     return _CAPPED_FINDINGS.get()
 
 
+_UNCAPPED_FINDINGS: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "guardtrellis_uncapped_findings", default=False
+)
+
+
+@contextlib.contextmanager
+def uncapped_findings() -> Iterator[None]:
+    """Within this context a built-in scanner lists every finding, however many.
+
+    Only for the engine's masking pass: when a window's capped scan says there were more
+    findings than it listed, the engine scans that window again in this context to locate
+    and mask every one of them. The engine still reports at most MAX_FINDINGS. Guard
+    never scans in this context, and a custom scanner may ignore it (the engine then masks
+    the whole window).
+    """
+    token = _UNCAPPED_FINDINGS.set(True)
+    try:
+        yield
+    finally:
+        _UNCAPPED_FINDINGS.reset(token)
+
+
+def uncapped_findings_enabled() -> bool:
+    return _UNCAPPED_FINDINGS.get()
+
+
 def _is_over_cap_marker(finding: object) -> bool:
     return (
         isinstance(finding, Finding)
