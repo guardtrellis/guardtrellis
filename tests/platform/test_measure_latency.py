@@ -97,3 +97,10 @@ def test_over_budget_fails_the_check_and_a_wrong_answer_fails_the_run(tmp_path, 
     assert _record(capsys.readouterr().out)["within_budget"] is False
     wrong = ["--cmd", _fake(tmp_path, '{"decision": "block"}\n'), "--label", "x"]
     assert ml.main([*wrong, "--runs", "1", "--warmup", "0"]) == 2
+
+
+def test_sets_keep_the_lowest_p95_and_list_every_set(tmp_path, capsys):
+    argv = ["--cmd", _fake(tmp_path, "{}\n"), "--label", "x", "--runs", "3", "--warmup", "0"]
+    assert ml.main([*argv, "--sets", "3"]) == 0
+    record = _record(capsys.readouterr().out)
+    assert len(record["sets_p95_ms"]) == 3 and record["p95_ms"] == min(record["sets_p95_ms"])

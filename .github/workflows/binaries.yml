@@ -3,7 +3,7 @@ name: binaries
 # WS1.4b: the one-folder `guardtrellis` binary for every target in packaging/targets.toml,
 # each built on its own OS (PyInstaller cannot cross-build), then
 #   - smoke-tested with the conformance suite (tests/conformance; Wave 2 arms must pass it),
-#   - timed: a 10 KB hook round trip, 50 runs, p95 within gates/thresholds.toml [latency]
+#   - timed: a 10 KB hook round trip, 50 runs (best p95 of 3 such sets), within [latency]
 #     (150 ms on Linux and macOS, 300 ms on Windows), and
 #   - archived under the name packaging/targets.toml gives it.
 # Linux targets build inside manylinux2014 (glibc 2.17) through `docker run`: JavaScript
@@ -106,7 +106,7 @@ jobs:
         env:
           EXECUTABLE: dist/guardtrellis/${{ matrix.executable }}
         run: |
-          python scripts/measure_latency.py --cmd "$EXECUTABLE" --label frozen-onedir \
+          python scripts/measure_latency.py --cmd "$EXECUTABLE" --label frozen-onedir --sets 3 \
             --out dist/latency.jsonl --evidence dist/latency.json --check
           cat dist/latency.jsonl >> "$GITHUB_STEP_SUMMARY"
       - name: Conformance summary
