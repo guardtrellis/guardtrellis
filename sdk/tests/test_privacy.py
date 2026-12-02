@@ -23,11 +23,13 @@ SOURCE = SDK / "src" / "guardtrellis"
 PRIVACY = SDK.parent / "docs" / "privacy.md"
 
 # Each allowed use, by (file relative to src/guardtrellis, use): how many, and why. A new use
-# of the same kind in the same file fails the count. Any network entry here is a change to
-# docs/privacy.md too.
+# of the same kind in the same file fails the count, and so does an entry no longer needed.
+# Any network entry here is a change to docs/privacy.md too.
+_CATALOGUE_LANDED = (SOURCE / "detectors" / "catalogue.py").exists()
 ALLOWLIST: dict[tuple[str, str], tuple[int, str]] = {
     ("engine.py", "dynamic import: import_module"): (
-        1,
+        # Gone once WS1.1's catalogue is merged and the engine imports it directly.
+        0 if _CATALOGUE_LANDED else 1,
         "imports guardtrellis.detectors.catalogue, this package's own module, by its fixed "
         "name, so the engine runs before detection lands",
     ),
@@ -259,7 +261,7 @@ def test_the_sdk_has_no_network_or_process_code_outside_the_allowlist() -> None:
 def test_every_allowlist_entry_has_a_reason() -> None:
     for (relative, what), (count, reason) in ALLOWLIST.items():
         assert (SOURCE / relative).is_file(), relative
-        assert count > 0 and len(reason) > 20, what
+        assert count >= 0 and len(reason) > 20, what
 
 
 @pytest.mark.parametrize(
