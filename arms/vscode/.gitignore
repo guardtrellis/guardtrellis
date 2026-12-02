@@ -1,0 +1,7 @@
+node_modules/
+out/
+dist/
+.vscode-test/
+.venv/
+*.vsix
+__pycache__/
