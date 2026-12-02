@@ -1,7 +1,7 @@
 """Helpers for lifecycle scenarios: running install-family commands safely and comparing
 whole sandbox trees byte for byte.
 
-Before any install or uninstall that writes, ``safe_install`` runs the same command with
+Before an install-family command first writes in a run, ``safe_install`` runs it with
 ``--dry-run`` and refuses to go on if its output names a real home directory, so a binary
 that ignored the sandbox's HOME would be caught before it wrote there. (The isolation
 guard catches it afterwards as well.)
@@ -49,6 +49,11 @@ def diff(before: dict[str, bytes | str], after: dict[str, bytes | str]) -> list[
         elif before[key] != after[key]:
             changed.append(f"changed {key}")
     return changed
+
+
+# (binary, command, host, options) whose dry run already showed only sandbox paths. The
+# same command takes the same code path in every sandbox, so one vetting per run is enough.
+_VETTED: set[tuple[str, ...]] = set()
 
 
 class UnsafeInstall(AssertionError):
