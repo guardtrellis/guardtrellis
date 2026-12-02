@@ -23,7 +23,7 @@ classifiers = [
 ]
 
 [project.scripts]
-guardtrellis = "guardtrellis._cli:main"
+guardtrellis = "guardtrellis.cli:run"
 
 [project.urls]
 Source = "https://github.com/guardtrellis/guardtrellis"
