@@ -6,7 +6,11 @@ format, and nothing else on stdout. Exit 0 whenever a decision was written. When
 decision can be made (unreadable or oversized stdin, invalid JSON, a wrong shape, an
 unknown host, event or policy, an unsupported protocol, an internal error or the internal
 deadline) the host's block or deny response is written where the event allows one, and the
-exit status is 2, so hosts that act on exit codes block too.
+exit status is 2, so hosts that act on exit codes block too. The exception is an answer
+that replaces tool output (``updatedToolOutput``, ``modifiedResult``,
+``updated_mcp_tool_output``, Codex's post-tool block): hosts read stdout only on exit 0,
+and after a tool ran exit 2 does not block, so that answer exits 0. Diagnostics go to
+stderr and name only the kind of failure, never event text.
 
 An event that was not read (over 16 MiB) or not parsed (not valid JSON, or nested deeper
 than ``hooks._json.MAX_DEPTH``) is a ``scan_error`` with its own code (``event_too_large``,
@@ -14,11 +18,7 @@ than ``hooks._json.MAX_DEPTH``) is a ``scan_error`` with its own code (``event_t
 every blocking policy fails closed as above, and ``audit``, which never blocks, answers
 the host's warning for an event named by ``--event`` (its plain allow where the event
 cannot warn, or when it is not named) with exit 0. Nothing of such a payload is read to
-decide it. The exception is an answer
-that replaces tool output (``updatedToolOutput``, ``modifiedResult``,
-``updated_mcp_tool_output``, Codex's post-tool block): hosts read stdout only on exit 0,
-and after a tool ran exit 2 does not block, so that answer exits 0. Diagnostics go to
-stderr and name only the kind of failure, never event text.
+decide it. The code is on stderr and in the audit record either way.
 
 The event is read and parsed before anything heavy is imported. The internal deadline
 (``DEADLINE_SECONDS``) is shorter than every timeout ``guardtrellis install`` writes, so a
@@ -395,7 +395,12 @@ class _Run:
     def fail(self, failure: _Failure) -> int:
         """Answer an event that could not be decided with the host's block."""
         code = failure.code if isinstance(failure, _Unread) else None
-        decision = self.unread_decision(code, "block") if code is not None else None
+        decision = None
+        if code is not None:
+            try:
+                decision = self.unread_decision(code, "block")
+            except Exception:
+                decision = None  # Never in the way of the fail-closed answer.
         what = failure.outcome if code is None else f"{failure.outcome} {code}"
         if isinstance(failure, _Unread) and self.payload is None:
             self.payload = _sniff(failure.head) or None
