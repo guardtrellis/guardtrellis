@@ -1,8 +1,6 @@
-"""Entry point for the frozen `guardtrellis` binary."""
+"""Entry point for the frozen `guardtrellis` binary: the same dispatcher as the console script."""
 
-import sys
-
-from guardtrellis._cli import main
+from guardtrellis.cli import run
 
 if __name__ == "__main__":
-    sys.exit(main())
+    run()

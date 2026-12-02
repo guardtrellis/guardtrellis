@@ -375,9 +375,15 @@ def test_secret_and_pii_scanners_share_one_view_per_scan(monkeypatch):
         assert _secret_formats._SHARED.get()
     # ...and the block keeps nothing once it ends.
     assert _secret_formats._SHARED.get() is None
-    # Outside a block each scan builds its own and keeps none (see the next test).
+    # A Guard opens such a block for each run itself (WS1.4b), and keeps nothing after it.
     built.clear()
     assert guard.scan(text).action == Action.REDACT
+    assert built == [len(text)]
+    assert _secret_formats._SHARED.get() is None
+    # Scanners called on their own, outside any block, each build their own view.
+    built.clear()
+    SecretScanner().scan(text, stage=Stage.INPUT)
+    PIIScanner().scan(text, stage=Stage.INPUT)
     assert built == [len(text), len(text)]
 
 

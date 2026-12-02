@@ -14,10 +14,12 @@ Implemented by WS1.3 Hooks and CLI.
 
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import Sequence
+from typing import NoReturn
 
-__all__ = ["COMMANDS", "main"]
+__all__ = ["COMMANDS", "main", "run"]
 
 # Commands other than check; each lives in a module of the same name, imported on use.
 COMMANDS = ("hook", "install", "uninstall", "upgrade", "doctor", "version", "fingerprint")
@@ -58,3 +60,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     from .. import _cli
 
     return _cli.check_main(args)
+
+
+def run() -> NoReturn:
+    """The process entry: ``python -m guardtrellis`` and the frozen binary.
+
+    A ``hook`` process ends with ``os._exit`` once its answer is out: interpreter teardown
+    would cost every agent event about 10 ms and has nothing left to do (the response is
+    flushed when written, the audit record goes out in one ``os.write``, and the deadline
+    timer is a daemon thread). Every other command exits normally.
+    """
+    args = sys.argv[1:]
+    status = main(args)
+    if args[:1] == ["hook"]:
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.flush()
+            except Exception:
+                pass  # the response was flushed and checked when it was written
+        os._exit(status)
+    sys.exit(status)
