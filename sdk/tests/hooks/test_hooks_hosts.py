@@ -202,9 +202,13 @@ def test_copilot_output_warnings_never_resend_the_original_text():
         )
 
     ctx = _base.Context("copilot", "postToolUse", "audit", warn, str)
-    response, verdict = copilot.handle(ctx, base("copilot/postToolUse.json"))
-    # Review 1 (N9): nothing is shown, so the audit records what happened: log.
-    assert verdict.action == "log" and response == {}
+    event = base("copilot/postToolUse.json")
+    response, verdict = copilot.handle(ctx, event)
+    # Copilot appends additionalContext after the tool output (GitHub's CLI hooks reference,
+    # "postToolUse"), so the warning is delivered, naming codes only (e2e E3).
+    assert verdict.action == "warn" and list(response) == ["additionalContext"]
+    assert response["additionalContext"].startswith("GuardTrellis warning:")
+    assert event["toolResult"]["textResultForLlm"] not in response["additionalContext"]
 
 
 # --- Cursor -----------------------------------------------------------------------------
@@ -234,12 +238,14 @@ def test_cursor_decides_every_output_as_mcp_output_but_not_shell_output(run_hook
     token = secret()
     mcp = base("cursor/postToolUse__mcp.json", tool_output=json.dumps({"content": token, "n": 1}))
     out = clean(run_hook("cursor", mcp), token)
-    assert out == {"updated_mcp_tool_output": {"content": "[SECRET]", "n": 1}}
+    assert out["updated_mcp_tool_output"] == {"content": "[SECRET]", "n": 1}
+    assert "secret_github_classic" in out["additional_context"]  # e2e E3
     # Review 1 (S3): MCP-ness is not documented, so a built-in tool's output is redacted
     # too; Cursor ignores the replacement for its own tools.
     shell = base("cursor/postToolUse.json", tool_output=json.dumps({"stdout": token}))
     out = clean(run_hook("cursor", shell), token)
-    assert out == {"updated_mcp_tool_output": {"stdout": "[SECRET]"}}
+    assert out["updated_mcp_tool_output"] == {"stdout": "[SECRET]"}
+    assert "secret_github_classic" in out["additional_context"]  # e2e E3
     after = base("cursor/afterShellExecution.json", output=f"{token}\n")
     assert clean(run_hook("cursor", after), token) == {}
 
@@ -248,7 +254,8 @@ def test_cursor_mcp_output_that_is_not_json_is_redacted_as_text(run_hook):
     token = secret()
     mcp = base("cursor/postToolUse__mcp.json", tool_output=f"plain {token}")
     out = clean(run_hook("cursor", mcp), token)
-    assert out == {"updated_mcp_tool_output": "plain [SECRET]"}
+    assert out["updated_mcp_tool_output"] == "plain [SECRET]"
+    assert "secret_github_classic" in out["additional_context"]  # e2e E3
 
 
 @pytest.mark.parametrize("tool", ["mcp__fs__read", "MCP:read", "read_file"])
@@ -256,4 +263,24 @@ def test_cursor_output_is_mcp_output_whatever_the_tool_name(run_hook, tool):
     token = secret()
     event = base("cursor/postToolUse__mcp.json", tool_name=tool, tool_output=json.dumps([token]))
     out = clean(run_hook("cursor", event), token)
-    assert out == {"updated_mcp_tool_output": ["[SECRET]"]}
+    assert out["updated_mcp_tool_output"] == ["[SECRET]"]
+    assert "secret_github_classic" in out["additional_context"]  # e2e E3
+
+
+@pytest.mark.parametrize("tool", ["Shell", "MCP:read_file"])
+@pytest.mark.parametrize("policy", ["agent-default", "audit"])
+def test_cursor_tool_output_findings_always_reach_the_agent(run_hook, tool, policy):
+    # e2e E3: for Cursor's own tools updated_mcp_tool_output is ignored, so every output
+    # answer with a finding also carries additional_context (codes only, never the text).
+    token = secret()
+    event = base(
+        "cursor/postToolUse.json",
+        tool_name=tool,
+        tool_output=json.dumps({"stdout": f"TOKEN={token}"}),
+    )
+    out = clean(run_hook("cursor", event, "--policy", policy), token)
+    assert "secret_github_classic" in out["additional_context"]
+    if policy == "agent-default":
+        assert out["updated_mcp_tool_output"] == {"stdout": "TOKEN=[SECRET]"}
+    else:
+        assert "updated_mcp_tool_output" not in out

@@ -238,6 +238,11 @@ def _redacted_reason(out: Any) -> bool:
     return DECISION_BLOCK(out) and "[SECRET]" in str(out.get("reason", ""))
 
 
+def _copilot_replace(out: Any) -> bool:
+    result = out.get("modifiedResult") if isinstance(out, dict) else None
+    return isinstance(result, dict) and result.get("resultType") == "success"
+
+
 def _cursor_warn(out: Any) -> bool:
     return _equals("permission", "allow")(out) and "agent_message" in out
 
@@ -272,11 +277,11 @@ SHAPES: dict[str, dict[str, dict[str, Any]]] = {
         "userPromptSubmitted": {"allow": [{}]},
         "preToolUse": {"block": COPILOT_DENY, "allow": [{}]},
         "postToolUse": {
-            "block": _key("modifiedResult"),
-            "redact": _key("modifiedResult"),
-            # Copilot has no context channel: a warning would have to resend the output,
-            # findings and all, so it is only recorded (guardtrellis.hooks.copilot).
-            "warn": _empty,
+            # Copilot replaces the result only with resultType "success"; a warning goes in
+            # additionalContext, appended after the output (Copilot CLI hooks reference).
+            "block": _copilot_replace,
+            "redact": _copilot_replace,
+            "warn": _key("additionalContext"),
             "allow": [{}],
         },
     },

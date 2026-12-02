@@ -11,9 +11,11 @@ carries no event name, so the hook config passes ``--event``; and snake_case
 - **Before a tool runs**, a block is ``permissionDecision: "deny"`` with a reason. For the
   snake_case (Claude-compatible) format the same deny is also given in Claude Code's
   ``hookSpecificOutput`` form, since which one that format reads is not yet captured.
-- **After a tool runs**, ``modifiedResult`` (``resultType``, ``textResultForLlm``) replaces
-  the result, redacted or with a notice for a block. A warning is only recorded: the one
-  channel would mean sending the original text, findings included, back through stdout.
+- **After a tool runs**, ``modifiedResult`` replaces the result, redacted or with a notice
+  for a block. Its ``resultType`` is always ``"success"``: Copilot honours a replacement
+  only with that value ("failure" routes the result on to ``postToolUseFailure``), and the
+  event's own value is never echoed. A warning goes in ``additionalContext``, which Copilot
+  appends after the tool output (GitHub's Copilot CLI hooks reference, "postToolUse").
 
 A crash or non-zero exit on ``preToolUse`` denies the call, but a timeout lets it through:
 the hook's internal deadline answers before the ``timeoutSec`` that install writes.
@@ -22,10 +24,8 @@ the hook's internal deadline answers before the ``timeoutSec`` that install writ
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import replace
 from typing import Any
 
-from . import _shapes
 from ._base import (
     BadEvent,
     Context,
@@ -40,6 +40,7 @@ from ._base import (
     reason,
     redaction_note,
     require,
+    warning,
 )
 
 NAME = "copilot"
@@ -117,12 +118,10 @@ def _deny(text: str, payload: Mapping[str, Any] | None) -> dict[str, Any]:
     return response
 
 
-def _modified(result_type: str, text: str) -> dict[str, Any]:
-    # resultType is echoed back unscanned, so only an enum-like value ("success",
-    # "failure"...) is kept; anything else could carry event text (found by fuzzing, WS1.4b).
-    if not _shapes.enum_like(result_type):
-        result_type = "failure"
-    return {"modifiedResult": {"resultType": result_type, "textResultForLlm": text}}
+def _modified(text: str) -> dict[str, Any]:
+    # "success" whatever the event said: Copilot replaces the result only with that value,
+    # and the event's value (unscanned) is never echoed (WS1.4b fuzzing and review, S3).
+    return {"modifiedResult": {"resultType": "success", "textResultForLlm": text}}
 
 
 def handle(ctx: Context, payload: Mapping[str, Any]) -> tuple[dict[str, Any], Verdict]:
@@ -140,18 +139,15 @@ def handle(ctx: Context, payload: Mapping[str, Any]) -> tuple[dict[str, Any], Ve
 
     if event == "postToolUse":
         _tool(payload)
-        result_type, text = _result(payload)
+        _, text = _result(payload)
         verdict = check_output(ctx, text)
         if verdict.redacted:
             note = redaction_note(verdict)
-            return _modified(result_type, f"{verdict.replacement}\n\n[{note}]"), verdict
+            return _modified(f"{verdict.replacement}\n\n[{note}]"), verdict
         if verdict.replaced:
-            return _modified(result_type, notice(verdict)), verdict
-        # A warning would have to resend the original text, findings included, as
-        # modifiedResult (Copilot has no separate context channel), so it is only recorded,
-        # and recorded as what it is: a log.
+            return _modified(notice(verdict)), verdict
         if verdict.action == "warn":
-            verdict = replace(verdict, action="log")
+            return {"additionalContext": warning(verdict, "this tool output")}, verdict
         return {}, verdict
 
     raise BadEvent("unknown_event")
@@ -164,13 +160,7 @@ def fail_closed(
     if event == "userPromptSubmitted":
         return {}
     if event == "postToolUse":
-        result_type = "failure"
-        if payload is not None:
-            try:
-                result_type = _result(payload)[0]
-            except BadEvent:
-                pass
-        return _modified(result_type, f"[GuardTrellis withheld this tool output: {message}]")
+        return _modified(f"[GuardTrellis withheld this tool output: {message}]")
     return _deny(message, payload)
 
 
@@ -178,4 +168,4 @@ def fail_closed_either(message: str, payload: Mapping[str, Any] | None) -> dict[
     """For an event whose payload contradicts --event: an answer that denies the call and
     replaces the output, right with exit 0 whichever event it really is."""
     text = f"[GuardTrellis withheld this tool output: {message}]"
-    return {**_deny(message, payload), **_modified("failure", text)}
+    return {**_deny(message, payload), **_modified(text)}
