@@ -1,0 +1,8 @@
+{
+  "description": "Collected tests per suite, and how many are skipped or xfailed at collection (scripts/check_test_counts.py). Both must match exactly: raise them when tests are added. Lowering count or raising skipped needs a new `reason` for that suite in the same change. Protected path. Measured on Linux, Python 3.12, all extras.",
+  "suites": {
+    "sdk": {"count": 2827, "skipped": 24},
+    "platform": {"count": 46, "skipped": 0},
+    "structure": {"count": 195, "skipped": 0}
+  }
+}
