@@ -20,7 +20,7 @@ from collections.abc import Sequence
 __all__ = ["COMMANDS", "main"]
 
 # Commands other than check; each lives in a module of the same name, imported on use.
-COMMANDS = ("hook", "version")
+COMMANDS = ("hook", "install", "uninstall", "upgrade", "version")
 
 
 def _protocol_requested(args: Sequence[str]) -> bool:
@@ -35,6 +35,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from . import hook
 
         return hook.main(args[1:])
+    if command in ("install", "uninstall", "upgrade"):
+        from . import install
+
+        return install.main(command, args[1:])
     if command == "version":
         from . import version
 

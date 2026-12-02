@@ -1,0 +1,781 @@
+"""``guardtrellis install | uninstall HOST [--scope user|project|managed] [--dry-run]`` and
+``guardtrellis upgrade [HOST] [--dry-run]`` (docs/spec/hook-cli.md).
+
+Install adds GuardTrellis's own entries to the host's hook config, calling this binary by
+its absolute path, and changes nothing else: other hooks stay, a file it cannot parse or a
+key of the wrong type is refused, never overwritten. Re-running it (``upgrade``) replaces
+only GuardTrellis's entries, so with the binary at the same path the file is
+byte-identical, which keeps Codex from asking to trust the hook again. Uninstall removes
+exactly what install added, leaving the file byte-identical to before, or removing it and
+the directories install created when there was none.
+
+That works without copying the config anywhere (settings files can hold credentials):
+edits are made in the file's own text (``_jsonedit``), and a small receipt in the user's
+state directory records only whether the file existed and which containers and directories
+install created.
+
+Safety: config files are written by renaming a temporary file into place in the same
+directory, and never through a link. A config path that is itself a symbolic link, that
+passes through a link owned by another user, or that resolves outside the location the
+host reads from, is refused. One route per host: when a GuardTrellis plugin or another
+GuardTrellis hook is already active for the host, or GuardTrellis is installed in another
+scope, install says so and stops.
+
+Exit status: 0 done (or nothing to do), 1 refused, 2 usage error, 3 I/O error.
+"""
+
+from __future__ import annotations
+
+import difflib
+import hashlib
+import json
+import os
+import stat
+import sys
+import tempfile
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from . import _hostconfig as hc
+from . import _jsonedit as je
+from ._hostconfig import Locations, Refused, Target
+
+RECEIPT_SCHEMA = 1
+_USAGE = (
+    "usage: guardtrellis install HOST [--scope user|project|managed] [--dry-run]\n"
+    "       guardtrellis uninstall HOST [--scope user|project|managed] [--dry-run]\n"
+    "       guardtrellis upgrade [HOST] [--dry-run]\n"
+)
+
+
+def state_dir(environ: Any = None, home: Path | None = None, platform: str | None = None) -> Path:
+    """Where install receipts live, beside the audit log's directory."""
+    environ = os.environ if environ is None else environ
+    home = home or Path.home()
+    if (platform or sys.platform).startswith("win"):
+        local = environ.get("LOCALAPPDATA")
+        return Path(local or home / "AppData" / "Local") / "GuardTrellis" / "installs"
+    state = environ.get("XDG_STATE_HOME", "")
+    base = Path(state) if os.path.isabs(state) else home / ".local" / "state"
+    return base / "guardtrellis" / "installs"
+
+
+# --- Safe file operations -------------------------------------------------------------
+
+
+def _within(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def check_path(path: Path, root: Path) -> None:
+    """Refuse a config path GuardTrellis must not write: a symbolic link, a path through a
+    link owned by another user, or one that resolves outside ``root``."""
+    if os.path.islink(path):
+        raise Refused(
+            f"{path} is a symbolic link; GuardTrellis writes only regular files it can "
+            "replace in place. Replace the link with a regular file, or use another scope"
+        )
+    try:
+        relative = path.relative_to(root)
+    except ValueError:
+        raise Refused(f"{path} is outside {root}") from None
+    current = root
+    for part in ("", *relative.parts[:-1]):
+        current = current / part if part else current
+        if os.path.islink(current) and hasattr(os, "getuid"):
+            if os.lstat(current).st_uid != os.getuid():
+                raise Refused(f"{current} is a link owned by another user; refusing to follow it")
+    if not root.exists():
+        return  # Created fresh, directory by directory, with nothing to follow.
+    existing = path.parent
+    while not existing.exists() and existing != root:
+        existing = existing.parent
+    if not _within(os.path.realpath(existing), os.path.realpath(root)):
+        raise Refused(f"{path} resolves outside {root}; refusing to write there")
+
+
+def _read(path: Path) -> bytes | None:
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise Refused(f"{path} is not a regular file")
+    with open(path, "rb") as handle:
+        return handle.read()
+
+
+def _mkdirs(directory: Path, root: Path) -> list[str]:
+    """Create the missing directories from ``root`` down to ``directory``; their paths."""
+    created: list[str] = []
+    missing: list[Path] = []
+    current = directory
+    while not current.exists():
+        if os.path.islink(current):
+            raise Refused(f"{current} is a dangling link; refusing to create through it")
+        missing.append(current)
+        if current == root or current == current.parent:
+            break
+        current = current.parent
+    for item in reversed(missing):
+        os.mkdir(item, 0o755)
+        created.append(str(item))
+    return created
+
+
+def _write(path: Path, data: bytes) -> None:
+    """Write ``data`` to ``path`` by renaming a temporary file into place."""
+    try:
+        mode = stat.S_IMODE(os.lstat(path).st_mode)
+    except FileNotFoundError:
+        mode = 0o644
+    descriptor, temporary = tempfile.mkstemp(
+        dir=path.parent, prefix=f".{path.name}.", suffix=".guardtrellis"
+    )
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, mode)
+        if os.path.islink(path):
+            raise Refused(f"{path} became a symbolic link; refusing to replace it")
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def _delete(path: Path) -> None:
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode):
+        raise Refused(f"{path} is not a regular file; refusing to remove it")
+    os.unlink(path)
+
+
+def _remove_dirs(directories: Sequence[str]) -> None:
+    for item in sorted(directories, key=len, reverse=True):
+        path = Path(item)
+        try:
+            if not os.path.islink(path) and path.is_dir() and not any(path.iterdir()):
+                os.rmdir(path)
+        except OSError:
+            pass
+
+
+# --- Receipts --------------------------------------------------------------------------
+
+
+def _receipt_path(state: Path, target: Target) -> Path:
+    key = hashlib.sha256(str(target.path.absolute()).encode("utf-8")).hexdigest()[:32]
+    return state / f"{key}.json"
+
+
+def read_receipt(state: Path, target: Target) -> dict[str, Any] | None:
+    path = _receipt_path(state, target)
+    try:
+        if os.path.islink(path):
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("schema") != RECEIPT_SCHEMA:
+        return None
+    if data.get("path") != str(target.path.absolute()):
+        return None
+    return data
+
+
+def _save_receipt(state: Path, target: Target, receipt: dict[str, Any] | None) -> None:
+    path = _receipt_path(state, target)
+    if receipt is None:
+        try:
+            if not os.path.islink(path):
+                os.unlink(path)
+        except FileNotFoundError:
+            pass
+        return
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if os.path.islink(state) or os.path.islink(path):
+        raise Refused(f"{state} holds a link; refusing to write the install receipt")
+    data = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    descriptor, temporary = tempfile.mkstemp(dir=state, prefix=".receipt.")
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+# --- Editing each kind of file ------------------------------------------------------------
+
+
+def _json_root(text: str, path: Path) -> je.Node:
+    try:
+        root = je.parse(text)
+    except ValueError:
+        raise Refused(
+            f"{path} is not valid JSON; GuardTrellis will not overwrite it. Fix or move it"
+        ) from None
+    if root.kind != "object":
+        raise Refused(f"{path} does not hold a JSON object; GuardTrellis will not overwrite it")
+    return root
+
+
+def _value(text: str, node: je.Node) -> Any:
+    return json.loads(text[node.start : node.end])
+
+
+def ours_in(text: str, host: str) -> int:
+    """How many of GuardTrellis's hook entries ``text`` (a host's JSON config) holds."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return 0
+    hooks = data.get("hooks") if isinstance(data, dict) else None
+    if not isinstance(hooks, dict):
+        return 0
+    count = 0
+    for items in hooks.values():
+        for item in items if isinstance(items, list) else []:
+            handlers = item.get("hooks") if isinstance(item, dict) and "hooks" in item else [item]
+            for handler in handlers if isinstance(handlers, list) else []:
+                count += hc.is_ours(handler, host)
+    return count
+
+
+def foreign_guardtrellis(text: str, host: str) -> bool:
+    """Whether ``text`` holds a hook that mentions GuardTrellis but is not this install's
+    entry (a plugin's script, an older integration)."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return False
+    hooks = data.get("hooks") if isinstance(data, dict) else None
+    if not isinstance(hooks, dict):
+        return False
+    for items in hooks.values():
+        for item in items if isinstance(items, list) else []:
+            handlers = item.get("hooks") if isinstance(item, dict) and "hooks" in item else [item]
+            for handler in handlers if isinstance(handlers, list) else []:
+                if hc.mentions_guardtrellis(handler) and not hc.is_ours(handler, host):
+                    return True
+    return False
+
+
+def _remove_ours(text: str, host: str, path: Path) -> str:
+    """``text`` without GuardTrellis's entries: a whole group when every handler in it is
+    ours, otherwise only our handlers."""
+    while True:
+        root = _json_root(text, path)
+        hooks = je.find(root, ["hooks"])
+        if hooks is None or hooks.kind != "object":
+            return text
+        changed = False
+        for _, _, items in hooks.members:
+            if items.kind != "array":
+                continue
+            for index, item in enumerate(items.items):
+                value = _value(text, item)
+                if isinstance(value, dict) and isinstance(value.get("hooks"), list):
+                    handlers = value["hooks"]
+                    mine = [hc.is_ours(handler, host) for handler in handlers]
+                    if handlers and all(mine):
+                        text = je.remove(text, items, index)
+                        changed = True
+                    elif any(mine):
+                        inner = je.find(item, ["hooks"])
+                        assert inner is not None
+                        text = je.remove(text, inner, mine.index(True))
+                        changed = True
+                elif hc.is_ours(value, host):
+                    text = je.remove(text, items, index)
+                    changed = True
+                if changed:
+                    break
+            if changed:
+                break
+        if not changed:
+            return text
+
+
+def _ensure(text: str, path: Path, keys: list[str], empty: Any) -> tuple[str, bool]:
+    """``text`` with a container at ``keys`` (created as ``empty`` if absent)."""
+    root = _json_root(text, path)
+    parent = je.find(root, keys[:-1])
+    if parent is None or parent.kind != "object":
+        raise Refused(f"{path}: {'.'.join(keys[:-1])} is not an object; refusing to change it")
+    node = je.find(root, keys)
+    kind = "object" if isinstance(empty, dict) else "array"
+    if node is None:
+        return je.insert_member(text, parent, keys[-1], empty), True
+    if node.kind != kind:
+        raise Refused(f"{path}: {'.'.join(keys)} is not an {kind}; refusing to change it")
+    return text, False
+
+
+def _merge_install(
+    text: str, host: str, entries: dict[str, Any], path: Path, new_file: bool
+) -> tuple[str, list[list[str]]]:
+    created: list[list[str]] = []
+    text = _remove_ours(text, host, path)
+    if new_file and host == "cursor":
+        text = je.insert_member(text, _json_root(text, path), "version", 1)
+        created.append(["version"])
+    text, made = _ensure(text, path, ["hooks"], {})
+    if made:
+        created.append(["hooks"])
+    for event, entry in entries.items():
+        text, made = _ensure(text, path, ["hooks", event], [])
+        if made:
+            created.append(["hooks", event])
+        array = je.find(_json_root(text, path), ["hooks", event])
+        assert array is not None
+        text = je.append_item(text, array, entry)
+    return text, created
+
+
+def _merge_uninstall(text: str, host: str, path: Path, created: list[list[str]]) -> str:
+    """``text`` without GuardTrellis's entries, then without the containers install created
+    that are now empty, then without the values it created (Cursor's ``version``) when
+    nothing else is left beside them."""
+    text = _remove_ours(text, host, path)
+    for scalars in (False, True):
+        for keys in sorted(created, key=len, reverse=True):
+            root = _json_root(text, path)
+            node = je.find(root, keys)
+            parent = je.find(root, keys[:-1])
+            if node is None or parent is None or parent.kind != "object":
+                continue
+            if scalars:
+                removable = node.kind == "scalar" and len(parent.members) == 1
+            else:
+                removable = node.kind in ("object", "array") and not node.children()
+            if removable:
+                index = max(i for i, (key, _, _) in enumerate(parent.members) if key == keys[-1])
+                text = je.remove(text, parent, index)
+    return text
+
+
+def _ignore_block() -> str:
+    return "\n".join([hc.IGNORE_BEGIN, *hc.CURSOR_IGNORE, hc.IGNORE_END]) + "\n"
+
+
+def _ignore_remove(text: str, newline_added: bool) -> str:
+    start = text.find(hc.IGNORE_BEGIN + "\n")
+    if start == -1:
+        return text
+    end = text.find(hc.IGNORE_END + "\n", start)
+    if end == -1:
+        raise Refused("the GuardTrellis block in .cursorignore has no end marker; fix it by hand")
+    end += len(hc.IGNORE_END) + 1
+    if newline_added and start > 0 and text[start - 1] == "\n":
+        start -= 1
+    return text[:start] + text[end:]
+
+
+# --- Plans -------------------------------------------------------------------------------
+
+
+@dataclass
+class Change:
+    """What one command does to one file."""
+
+    target: Target
+    before: bytes | None
+    after: bytes | None
+    receipt: dict[str, Any] | None
+    created_dirs: list[str] = field(default_factory=list)
+    remove_dirs: list[str] = field(default_factory=list)
+
+    @property
+    def changed(self) -> bool:
+        return self.before != self.after
+
+    def diff(self) -> str:
+        before = (self.before or b"").decode("utf-8", "replace").splitlines(keepends=True)
+        after = (self.after or b"").decode("utf-8", "replace").splitlines(keepends=True)
+        name = str(self.target.path)
+        lines = difflib.unified_diff(
+            before,
+            after,
+            fromfile="/dev/null" if self.before is None else name,
+            tofile="/dev/null" if self.after is None else name,
+        )
+        return "".join(line if line.endswith("\n") else line + "\n" for line in lines)
+
+
+def _decode(data: bytes | None, path: Path) -> str | None:
+    if data is None:
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refused(f"{path} is not UTF-8 text; GuardTrellis will not overwrite it") from None
+
+
+def plan_install(target: Target, binary: Sequence[str], loc: Locations, state: Path) -> Change:
+    check_path(target.path, target.root)
+    before = _read(target.path)
+    text = _decode(before, target.path)
+    old = read_receipt(state, target)
+    if target.kind == "own":
+        if text is not None:
+            if not _own_document(text, target.host):
+                raise Refused(
+                    f"{target.path} exists and is not GuardTrellis's; refusing to overwrite it"
+                )
+        document = hc.copilot_document(binary, loc.platform)
+        new = json.dumps(document, indent=2) + "\n"
+        existed = old["existed"] if old and text is not None else text is not None
+        receipt: dict[str, Any] = {"existed": existed, "created": []}
+    elif target.kind == "ignore":
+        current = text or ""
+        if old and hc.IGNORE_BEGIN in current:
+            current = _ignore_remove(current, bool(old.get("newline_added")))
+        elif hc.IGNORE_BEGIN in current:
+            current = _ignore_remove(current, False)
+        newline = bool(current) and not current.endswith("\n")
+        new = current + ("\n" if newline else "") + _ignore_block()
+        existed = old["existed"] if old and text is not None else text is not None
+        receipt = {"existed": existed, "created": [], "newline_added": newline}
+    else:
+        upgrading = old is not None and text is not None and ours_in(text, target.host) > 0
+        start = text if text is not None else "{}\n"
+        entries = hc.entries(target.host, binary, loc.platform)
+        new, created = _merge_install(start, target.host, entries, target.path, text is None)
+        if upgrading:
+            assert old is not None
+            created = [*old.get("created", []), *(c for c in created if c not in old["created"])]
+            existed = bool(old.get("existed"))
+        else:
+            existed = text is not None
+        receipt = {"existed": existed, "created": created}
+    old_dirs = list(old.get("created_dirs", [])) if old and text is not None else []
+    receipt.update(
+        schema=RECEIPT_SCHEMA,
+        host=target.host,
+        scope=target.scope,
+        kind=target.kind,
+        path=str(target.path.absolute()),
+        command=hc.command(target.host, binary, None, loc.platform.startswith("win")),
+        created_dirs=old_dirs,
+    )
+    return Change(target, before, new.encode("utf-8"), receipt)
+
+
+def _own_document(text: str, host: str) -> bool:
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return False
+    hooks = data.get("hooks") if isinstance(data, dict) else None
+    if not isinstance(hooks, dict) or not hooks:
+        return False
+    handlers = [item for items in hooks.values() if isinstance(items, list) for item in items]
+    return bool(handlers) and all(hc.is_ours(item, host) for item in handlers)
+
+
+def plan_uninstall(target: Target, state: Path) -> Change:
+    check_path(target.path, target.root)
+    before = _read(target.path)
+    text = _decode(before, target.path)
+    receipt = read_receipt(state, target)
+    dirs = list(receipt.get("created_dirs", [])) if receipt else []
+    existed = bool(receipt.get("existed", True)) if receipt else True
+    if text is None:
+        return Change(target, None, None, None, remove_dirs=dirs)
+    if target.kind == "own":
+        if not _own_document(text, target.host):
+            raise Refused(f"{target.path} is not GuardTrellis's; leaving it alone")
+        return Change(target, before, None, None, remove_dirs=dirs)
+    if target.kind == "ignore":
+        newline = bool(receipt.get("newline_added")) if receipt else False
+        after = _ignore_remove(text, newline)
+    else:
+        created = list(receipt.get("created", [])) if receipt else []
+        after = _merge_uninstall(text, target.host, target.path, created)
+        if not existed and _empty_document(after):
+            after = ""
+    if not existed and after.strip() == "":
+        return Change(target, before, None, None, remove_dirs=dirs)
+    return Change(target, before, after.encode("utf-8"), None)
+
+
+def _empty_document(text: str) -> bool:
+    try:
+        return bool(json.loads(text) == {})
+    except ValueError:
+        return False
+
+
+def apply(change: Change) -> None:
+    """Carry out one change; the receipt (or its removal) follows the file."""
+    target, state = change.target, change.receipt
+    if change.after is not None:
+        if change.changed or change.before is None:
+            created = _mkdirs(target.path.parent, target.root)
+            if state is not None:
+                state["created_dirs"] = [*state.get("created_dirs", []), *created]
+            _write(target.path, change.after)
+    elif change.before is not None:
+        _delete(target.path)
+    if change.after is None:
+        _remove_dirs(change.remove_dirs)
+
+
+# --- Preflight: one route per host --------------------------------------------------------
+
+
+def _json_file(path: Path) -> Any:
+    try:
+        if os.path.islink(path) or not path.is_file():
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def plugin_active(host: str, loc: Locations) -> str | None:
+    """Where a GuardTrellis plugin for ``host`` is enabled, if one is."""
+    if host == "claude-code":
+        for path in (
+            loc.home / ".claude" / "settings.json",
+            loc.project / ".claude" / "settings.json",
+            loc.project / ".claude" / "settings.local.json",
+        ):
+            data = _json_file(path)
+            plugins = data.get("enabledPlugins") if isinstance(data, dict) else None
+            if isinstance(plugins, dict) and any(
+                str(name).casefold().startswith("guardtrellis") and enabled is True
+                for name, enabled in plugins.items()
+            ):
+                return str(path)
+    if host in ("cursor", "codex"):
+        folder = loc.home / (".cursor" if host == "cursor" else ".codex") / "plugins"
+        try:
+            for item in folder.iterdir():
+                if "guardtrellis" in item.name.casefold():
+                    return str(item)
+        except OSError:
+            pass
+    return None
+
+
+def _scope_files(host: str, loc: Locations) -> list[Target]:
+    found: list[Target] = []
+    for scope in hc.SCOPES:
+        try:
+            found.extend(t for t in hc.targets(host, scope, loc) if t.kind != "ignore")
+        except Refused:
+            continue
+    return found
+
+
+def installed_scopes(host: str, loc: Locations) -> dict[str, int]:
+    """Scope -> number of GuardTrellis entries for ``host``."""
+    counts: dict[str, int] = {}
+    for target in _scope_files(host, loc):
+        try:
+            text = target.path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        count = ours_in(text, host)
+        if count:
+            counts[target.scope] = counts.get(target.scope, 0) + count
+    return counts
+
+
+def preflight(host: str, scope: str, loc: Locations) -> None:
+    where = plugin_active(host, loc)
+    if where is not None:
+        raise Refused(
+            f"a GuardTrellis plugin for {host} is already active ({where}); it runs these "
+            "checks already. Disable the plugin first if you want the hooks instead"
+        )
+    for target in _scope_files(host, loc):
+        try:
+            text = target.path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if foreign_guardtrellis(text, host):
+            raise Refused(
+                f"{target.path} already has a GuardTrellis hook this install did not write "
+                "(a plugin or an older integration); remove it first"
+            )
+    others = sorted(name for name in installed_scopes(host, loc) if name != scope)
+    if others:
+        raise Refused(
+            f"GuardTrellis is already installed for {host} in the {others[0]} scope; run "
+            f"`guardtrellis uninstall {host} --scope {others[0]}` first, or "
+            f"`guardtrellis upgrade {host}`"
+        )
+
+
+# --- Commands ------------------------------------------------------------------------------
+
+
+Out = Callable[[str], None]
+
+
+def install(
+    host: str,
+    scope: str,
+    *,
+    loc: Locations,
+    state: Path,
+    binary: Sequence[str],
+    dry_run: bool = False,
+    out: Out = print,
+    check_other_routes: bool = True,
+) -> list[Change]:
+    """Install ``host``'s hooks in ``scope``. Refused when it cannot do so safely."""
+    selected = hc.targets(host, scope, loc)
+    if check_other_routes:
+        preflight(host, scope, loc)
+    changes = [plan_install(target, binary, loc, state) for target in selected]
+    for change in changes:
+        if dry_run:
+            out(change.diff() or f"{change.target.path}: no change")
+            continue
+        apply(change)
+        _save_receipt(state, change.target, change.receipt)
+        verb = "updated" if change.changed else "unchanged"
+        out(f"{verb} {change.target.path} ({host}, {scope} scope)")
+    return changes
+
+
+def uninstall(
+    host: str,
+    scope: str,
+    *,
+    loc: Locations,
+    state: Path,
+    dry_run: bool = False,
+    out: Out = print,
+) -> list[Change]:
+    """Remove exactly what install added for ``host`` in ``scope``."""
+    changes = [plan_uninstall(target, state) for target in hc.targets(host, scope, loc)]
+    for change in changes:
+        if dry_run:
+            out(change.diff() or f"{change.target.path}: no change")
+            continue
+        apply(change)
+        _save_receipt(state, change.target, None)
+        if change.before is None:
+            out(f"nothing to remove in {change.target.path}")
+        elif change.after is None:
+            out(f"removed {change.target.path} (GuardTrellis created it)")
+        else:
+            out(f"restored {change.target.path}")
+    return changes
+
+
+def upgrade(
+    hosts: Sequence[str],
+    *,
+    loc: Locations,
+    state: Path,
+    binary: Sequence[str],
+    dry_run: bool = False,
+    out: Out = print,
+) -> int:
+    """Re-install every scope where GuardTrellis is installed, pointing at ``binary``."""
+    done = 0
+    for host in hosts:
+        for scope in installed_scopes(host, loc):
+            install(
+                host,
+                scope,
+                loc=loc,
+                state=state,
+                binary=binary,
+                dry_run=dry_run,
+                out=out,
+                check_other_routes=False,
+            )
+            done += 1
+    if not done:
+        out("GuardTrellis is not installed for " + ", ".join(hosts))
+    return done
+
+
+def _parse(args: Sequence[str], need_host: bool) -> tuple[str | None, str, bool]:
+    host: str | None = None
+    scope = "user"
+    dry_run = False
+    index = 0
+    while index < len(args):
+        item = args[index]
+        if item == "--dry-run":
+            dry_run = True
+        elif item == "--scope" and index + 1 < len(args):
+            index += 1
+            scope = args[index]
+        elif item.startswith("--scope="):
+            scope = item.partition("=")[2]
+        elif not item.startswith("-") and host is None:
+            host = item
+        else:
+            raise ValueError(item)
+        index += 1
+    if need_host and host is None:
+        raise ValueError("host")
+    return host, scope, dry_run
+
+
+def _say(text: str) -> None:
+    sys.stdout.write(text if text.endswith("\n") else text + "\n")
+
+
+def main(command: str, args: Sequence[str]) -> int:
+    if list(args) in (["--help"], ["-h"]):
+        sys.stdout.write(_USAGE)
+        return 0
+    try:
+        host, scope, dry_run = _parse(args, command != "upgrade")
+        if command == "upgrade" and "--scope" in " ".join(args):
+            raise ValueError("--scope")
+    except ValueError:
+        sys.stderr.write(_USAGE)
+        return 2
+    loc = Locations.default()
+    state = state_dir()
+    try:
+        if command == "install":
+            assert host is not None
+            install(
+                host,
+                scope,
+                loc=loc,
+                state=state,
+                binary=hc.binary_argv(),
+                dry_run=dry_run,
+                out=_say,
+            )
+        elif command == "uninstall":
+            assert host is not None
+            uninstall(host, scope, loc=loc, state=state, dry_run=dry_run, out=_say)
+        else:
+            hosts = [host] if host else list(hc.HOSTS)
+            if host is not None and host not in hc.HOSTS:
+                raise Refused(f"unknown host {host!r}; hosts: {', '.join(hc.HOSTS)}")
+            upgrade(hosts, loc=loc, state=state, binary=hc.binary_argv(), dry_run=dry_run, out=_say)
+    except Refused as refused:
+        sys.stderr.write(f"guardtrellis {command}: {refused}\n")
+        return 1
+    except OSError as error:
+        sys.stderr.write(f"guardtrellis {command}: {error.strerror or 'I/O error'}\n")
+        return 3
+    return 0

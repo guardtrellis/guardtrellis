@@ -6,8 +6,11 @@ format, and nothing else on stdout. Exit 0 whenever a decision was written. When
 decision can be made (unreadable or oversized stdin, invalid JSON, a wrong shape, an
 unknown host, event or policy, an unsupported protocol, an internal error or the internal
 deadline) the host's block or deny response is written where the event allows one, and the
-exit status is 2, so hosts that act on exit codes block too. Diagnostics go to stderr and
-name only the kind of failure, never event text.
+exit status is 2, so hosts that act on exit codes block too. The exception is an answer
+that replaces tool output (``updatedToolOutput``, ``modifiedResult``,
+``updated_mcp_tool_output``, Codex's post-tool block): hosts read stdout only on exit 0,
+and after a tool ran exit 2 does not block, so that answer exits 0. Diagnostics go to
+stderr and name only the kind of failure, never event text.
 
 The event is read and parsed before anything heavy is imported. The internal deadline
 (``DEADLINE_SECONDS``) is shorter than every timeout ``guardtrellis install`` writes, so a
@@ -211,7 +214,8 @@ class _Run:
         _stderr(f"{failure.outcome}; failing closed")
         self.responder.send(response)
         self.audit(None, failure.outcome, "block")
-        return 2
+        replaced = self.event is not None and _replaces_output(self.args.host, self.event, response)
+        return 0 if replaced else 2
 
     def audit(self, decision: Any, outcome: str, action: str | None) -> None:
         from . import _audit
@@ -228,6 +232,21 @@ class _Run:
         )
 
 
+# Fail-closed answers that replace tool output take effect only with exit 0: on exit 2 the
+# hosts ignore stdout, and after a tool ran exit 2 does not block. So these exit 0, but only
+# for an event that was identified; a guessed event keeps exit 2.
+_REPLACING_KEYS = ("updatedToolOutput", "modifiedResult", "updated_mcp_tool_output")
+
+
+def _replaces_output(host: str | None, event: str | None, response: Mapping[str, Any]) -> bool:
+    specific = response.get("hookSpecificOutput")
+    if isinstance(specific, Mapping) and "updatedToolOutput" in specific:
+        return True
+    if any(key in response for key in _REPLACING_KEYS):
+        return True
+    return host == "codex" and event == "PostToolUse" and response.get("decision") == "block"
+
+
 def _deadline(run: _Run, seconds: float, exit: Callable[[int], Any]) -> threading.Timer:
     def expire() -> None:
         failure = _Failure("timeout", "GuardTrellis ran out of time checking this event")
@@ -241,7 +260,8 @@ def _deadline(run: _Run, seconds: float, exit: Callable[[int], Any]) -> threadin
             return
         _stderr("timeout; failing closed")
         run.audit(None, "timeout", "block")
-        exit(2)
+        replaced = run.event is not None and _replaces_output(run.args.host, run.event, response)
+        exit(0 if replaced else 2)
 
     timer = threading.Timer(seconds, expire)
     timer.daemon = True
