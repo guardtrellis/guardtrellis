@@ -1,0 +1,25 @@
+{
+  "digests": {
+    "3.11": {
+      "evaluations": "12b48e2ce0378289b4e5c321dc9baac532b2082603446d22573c5c0acf84511b",
+      "random_seed_1": "1747e553172058d4b914f420ec43170d470297ed1a6ee945291774b167f48d2c",
+      "readiness": "610e342bf7dea20c44a9f6fe03889a21e6a861008ab4adc5cdadf7e132f41315"
+    },
+    "3.12": {
+      "evaluations": "12b48e2ce0378289b4e5c321dc9baac532b2082603446d22573c5c0acf84511b",
+      "random_seed_1": "1747e553172058d4b914f420ec43170d470297ed1a6ee945291774b167f48d2c",
+      "readiness": "610e342bf7dea20c44a9f6fe03889a21e6a861008ab4adc5cdadf7e132f41315"
+    },
+    "3.13": {
+      "evaluations": "12b48e2ce0378289b4e5c321dc9baac532b2082603446d22573c5c0acf84511b",
+      "random_seed_1": "1747e553172058d4b914f420ec43170d470297ed1a6ee945291774b167f48d2c",
+      "readiness": "e7ea2c9b0f26479bea7e7759c1e8ca777e4c0b924b28d6912d41253df107bc68"
+    },
+    "3.14": {
+      "evaluations": "12b48e2ce0378289b4e5c321dc9baac532b2082603446d22573c5c0acf84511b",
+      "random_seed_1": "1747e553172058d4b914f420ec43170d470297ed1a6ee945291774b167f48d2c",
+      "readiness": "e7ea2c9b0f26479bea7e7759c1e8ca777e4c0b924b28d6912d41253df107bc68"
+    }
+  },
+  "recorded_from": "8743877, the WS1.3 head before the WS1.4b speed-up"
+}
