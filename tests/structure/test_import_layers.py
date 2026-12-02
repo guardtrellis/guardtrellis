@@ -14,14 +14,14 @@ import sys
 from pathlib import Path
 
 import pytest
-from conftest import ROOT, SDK_SRC, skip_or_fail
+from gt_structure_helpers import ROOT, SDK_SRC, skip_or_fail
 
 CONFIG = ROOT / "sdk" / ".importlinter"
-DATA_LAYER = "Detectors and data modules import nothing above them"
+LAYERS = "SDK layers import only downward"
 DETECTORS_LEAF = "Detectors import nothing else from guardtrellis"
 SCANNERS = "Scanners do not import the engine, the CLI or the hooks"
 CORE = "The engine, policies and protocol do not import the CLI or the hooks"
-ALL = (DATA_LAYER, DETECTORS_LEAF, SCANNERS, CORE)
+ALL = (LAYERS, DETECTORS_LEAF, SCANNERS, CORE)
 
 RUN_LINT_IMPORTS = (
     "import sys; from importlinter.cli import lint_imports_command; "
@@ -77,21 +77,31 @@ def test_the_contracts_read_the_copy_not_the_installed_package(tmp_path):
 @pytest.mark.parametrize(
     ("plant", "broken"),
     [
-        ({"detectors/__init__.py": "from .. import engine"}, {DATA_LAYER, DETECTORS_LEAF}),
+        ({"detectors/__init__.py": "from .. import engine"}, {LAYERS, DETECTORS_LEAF}),
         ({"detectors/__init__.py": "from .. import models"}, {DETECTORS_LEAF}),
-        ({"models.py": "from . import scanners"}, {DATA_LAYER}),
+        ({"models.py": "from . import scanners"}, {LAYERS}),
         # Indirect chains count: scanners -> models -> policies -> hooks.
-        ({"policies.py": "from . import hooks"}, {DATA_LAYER, SCANNERS, CORE}),
-        ({"_stripe_keys.py": "from . import guard"}, {DATA_LAYER}),
-        ({"_connection_strings.py": "from .protocol import Request"}, {DATA_LAYER}),
-        ({"scanners.py": "from . import engine"}, {SCANNERS}),
+        ({"policies.py": "from . import hooks"}, {LAYERS, SCANNERS, CORE}),
+        ({"_stripe_keys.py": "from . import guard"}, {LAYERS}),
+        ({"_connection_strings.py": "from .protocol import Request"}, {LAYERS}),
+        ({"scanners.py": "from . import engine"}, {LAYERS, SCANNERS}),
         # ... and engine -> scanners -> hooks.
-        ({"scanners.py": "from .hooks import anything"}, {SCANNERS, CORE}),
-        ({"engine.py": "from . import cli"}, {CORE}),
-        ({"protocol.py": "from . import _cli"}, {CORE}),
-        ({"engine.py": "from .hooks import claude_code"}, {CORE}),
-        ({"_secret_formats.py": "from . import engine"}, {DATA_LAYER}),
-        ({"unclassified.py": "X = 1"}, {DATA_LAYER}),
+        ({"scanners.py": "from .hooks import anything"}, {LAYERS, SCANNERS, CORE}),
+        ({"engine.py": "from . import cli"}, {LAYERS, CORE}),
+        ({"protocol.py": "from . import _cli"}, {LAYERS, CORE}),
+        ({"engine.py": "from .hooks import claude_code"}, {LAYERS, CORE}),
+        ({"_secret_formats.py": "from . import engine"}, {LAYERS}),
+        ({"unclassified.py": "X = 1"}, {LAYERS}),
+        # Upward imports between the upper layers (review 1, S3).
+        ({"guard.py": "from . import protocol"}, {LAYERS}),
+        ({"scanners.py": "from . import protocol"}, {LAYERS}),
+        ({"json_check.py": "from . import engine"}, {LAYERS}),
+        ({"config/__init__.py": "from .. import cli"}, {LAYERS}),
+        ({"audit/__init__.py": "from .. import _cli"}, {LAYERS}),
+        ({"hooks/__init__.py": "from .. import cli"}, {LAYERS}),
+        ({"tools.py": "from . import engine"}, {LAYERS}),
+        ({"engine.py": "from . import protocol"}, {LAYERS}),
+        ({"protocol.py": "from . import hooks"}, {LAYERS, CORE}),
     ],
     ids=[
         "detectors-import-engine",
@@ -107,6 +117,15 @@ def test_the_contracts_read_the_copy_not_the_installed_package(tmp_path):
         "engine-import-hooks-submodule",
         "secret-formats-import-engine",
         "new-module-not-classified",
+        "guard-import-protocol",
+        "scanners-import-protocol",
+        "json-check-import-engine",
+        "config-import-cli",
+        "audit-import-legacy-cli",
+        "hooks-import-cli",
+        "tools-import-engine",
+        "engine-import-protocol",
+        "protocol-import-hooks",
     ],
 )
 def test_a_planted_import_breaks_its_contract(tmp_path, plant, broken):
@@ -114,6 +133,14 @@ def test_a_planted_import_breaks_its_contract(tmp_path, plant, broken):
     assert result.returncode != 0, result.stdout
     expected = {name: ("BROKEN" if name in broken else "KEPT") for name in ALL}
     assert outcome(result) == expected, result.stdout
+
+
+def test_ws1_5_delivery_is_already_classified(tmp_path):
+    # WS1.5 adds guardtrellis.delivery (binary delivery, used by the CLI's install).
+    result = lint(tmp_path, {"delivery.py": "from . import __version__"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    result = lint(tmp_path / "upward", {"delivery.py": "from . import cli"})
+    assert outcome(result)[LAYERS] == "BROKEN", result.stdout
 
 
 def test_ws1_1_detection_modules_are_already_classified(tmp_path):

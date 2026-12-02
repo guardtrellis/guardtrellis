@@ -3,38 +3,66 @@
 # CI runs it in .github/workflows/platform.yml (job `scripts`); tests/structure plants a
 # violation in a copy of the package to prove each contract still fires.
 #
-# The layers, bottom up (docs: the platform plan, "How it works"):
-#   data      detectors (pattern data) and the modules that only hold data or
-#             detection helpers: models, policies (the decision table), and the
-#             secret-format helpers. They import nothing above them.
-#   above     everything else: the guard and scanners, the engine, the protocol,
-#             the hooks, the CLI, config, audit and testing.
+# The layers, top down: each may import only the layers below it. Modules joined by ":"
+# share a layer and may import each other.
+#   __main__              the console entry point
+#   _cli : cli            the CLI (WS1.3 moves _cli into cli)
+#   hooks                 host contracts (WS1.3)
+#   testing : audit : delivery   test helpers; audit logging (WS1.7: audit imports
+#                         engine); binary delivery (WS1.5, used by the CLI's install)
+#   protocol              protocol v1 requests and responses
+#   engine                chunked scanning and decisions (WS1.6: engine imports config)
+#   config                configuration and suppressions (WS1.6)
+#   tools                 tool-call guards
+#   scanners : json_check scanners
+#   guard                 the Guard pipeline
+#   data                  detectors (pattern data) and modules that only hold data or
+#                         detection helpers: models, policies (the decision table) and the
+#                         secret-format helpers
+# This order keeps the graphs of feat/ws1-integration, WS1.1 (19a6d48), WS1.6 (1c5d7b1)
+# and WS1.7 (3581d90, 5d44b7f).
 #
 # Every top-level module must be named in the first contract (`exhaustive`), so a new
 # module cannot escape the layering by being left out. A module in parentheses is
-# optional: it may not exist yet (WS1.1 adds _secret_formats and _pii_checksums).
+# optional: it may not exist yet (WS1.1 adds _secret_formats and _pii_checksums, WS1.5
+# adds delivery).
+#
+# What no static contract sees: an importlib.import_module("guardtrellis.engine") or
+# __import__ call. The engine loads guardtrellis.detectors.catalogue that way (downward);
+# any other dynamic import needs a reviewer's eye.
+#
+# Still to come: the plan's "arms import only the CLI or public API" contract waits for
+# the arms (Wave 2); until then the duplication guard keeps Python out of arms/.
 #
 # Import graph when this was written (feat/ws1-integration at 3ec1143), all kept:
 #   models -> policies (a lazy import for severities); policies imports nothing;
 #   _stripe_keys, _connection_strings, guard, json_check -> models;
 #   scanners -> guard, models, _stripe_keys, _connection_strings;
+#   tools -> guard, json_check, models;
 #   engine -> policies, models, guard, scanners, _stripe_keys, _connection_strings;
 #   protocol -> guard, json_check, models, scanners, tools, and the package root
 #   (a lazy import for __version__); _cli -> the package root; __main__ -> _cli.
-# The engine also loads guardtrellis.detectors.catalogue with importlib, which no
-# import graph can see.
 
 [importlinter]
 root_package = guardtrellis
 
-[importlinter:contract:data-layer]
-name = Detectors and data modules import nothing above them
+[importlinter:contract:layers]
+name = SDK layers import only downward
 type = layers
 containers =
     guardtrellis
 exhaustive = true
 layers =
-    __main__ : _cli : cli : hooks : protocol : engine : scanners : guard : json_check : tools : config : audit : testing
+    __main__
+    _cli : cli
+    hooks
+    testing : audit : (delivery)
+    protocol
+    engine
+    config
+    tools
+    scanners : json_check
+    guard
     detectors : models : policies : _stripe_keys : _connection_strings : (_secret_formats) : (_pii_checksums)
 
 [importlinter:contract:detectors-leaf]
