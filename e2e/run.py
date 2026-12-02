@@ -6,8 +6,8 @@
                       [--with-real-hosts] [--allow-missing] [-- extra pytest arguments]
 
 - ``--binary``: a frozen binary or release candidate, or a command line such as
-  ``"uv run --project /path/to/sdk guardtrellis"``. Default: ``uv run --project sdk
-  guardtrellis`` from this checkout.
+  ``"uv run --frozen --project /path/to/sdk guardtrellis"``. Default: ``uv run --frozen
+  --project sdk guardtrellis`` from this checkout (never re-locks).
 - ``--tier``: ``fast`` (stratified sample, a few minutes; pull requests), ``full`` (every
   scenario; trunk and nightly) or ``real-hosts`` (drivers for installed agent hosts).
 - ``--with-real-hosts`` (or ``GT_E2E_WITH_REAL_HOSTS=1``): also run the real-host drivers
