@@ -1,13 +1,18 @@
-"""``guardtrellis install | uninstall HOST [--scope user|project|managed] [--dry-run]`` and
+"""``guardtrellis install HOST [--scope user|project|managed] [--policy NAME] [--dry-run]``,
+``guardtrellis uninstall HOST [--scope ...] [--dry-run]`` and
 ``guardtrellis upgrade [HOST] [--dry-run]`` (docs/spec/hook-cli.md).
 
 Install adds GuardTrellis's own entries to the host's hook config, calling this binary by
 its absolute path, and changes nothing else: other hooks stay, a file it cannot parse or a
-key of the wrong type is refused, never overwritten. Re-running it (``upgrade``) replaces
-only GuardTrellis's entries, so with the binary at the same path the file is
-byte-identical, which keeps Codex from asking to trust the hook again. Uninstall removes
-exactly what install added, leaving the file byte-identical to before, or removing it and
-the directories install created when there was none.
+key of the wrong type is refused, never overwritten. Every GuardTrellis entry is written in
+its canonical form, from install's own arguments (the binary, the host, the event and
+``--policy``) and nothing else: an entry someone edited is replaced, and its flags are
+never copied to the others. Re-running it (or ``upgrade``, which re-applies the
+``--policy`` install was given, from its receipt) replaces only GuardTrellis's entries, so
+with the binary at the same path the file is byte-identical, which keeps Codex from asking
+to trust the hook again. Uninstall removes exactly what install added, leaving the file
+byte-identical to before, or removing it and the directories install created when there
+was none.
 
 That works without copying the config anywhere (settings files can hold credentials):
 edits are made in the file's own text (``_jsonedit``), and a small receipt in the user's
@@ -43,7 +48,8 @@ from ._hostconfig import Locations, Refused, Target
 
 RECEIPT_SCHEMA = 1
 _USAGE = (
-    "usage: guardtrellis install HOST [--scope user|project|managed] [--dry-run]\n"
+    "usage: guardtrellis install HOST [--scope user|project|managed] [--policy NAME] "
+    "[--dry-run]\n"
     "       guardtrellis uninstall HOST [--scope user|project|managed] [--dry-run]\n"
     "       guardtrellis upgrade [HOST] [--dry-run]\n"
 )
@@ -459,7 +465,15 @@ def _decode(data: bytes | None, path: Path) -> str | None:
         raise Refused(f"{path} is not UTF-8 text; GuardTrellis will not overwrite it") from None
 
 
-def plan_install(target: Target, binary: Sequence[str], loc: Locations, state: Path) -> Change:
+def plan_install(
+    target: Target,
+    binary: Sequence[str],
+    loc: Locations,
+    state: Path,
+    policy: str | None = None,
+) -> Change:
+    """Install's change to one file: GuardTrellis's entries in their canonical form for
+    ``binary`` and ``policy``, whatever the file held before (int fix 3, A)."""
     check_path(target.path, target.root)
     before = _read(target.path)
     text = _decode(before, target.path)
@@ -470,7 +484,7 @@ def plan_install(target: Target, binary: Sequence[str], loc: Locations, state: P
                 raise Refused(
                     f"{target.path} exists and is not GuardTrellis's; refusing to overwrite it"
                 )
-        document = hc.copilot_document(binary, loc.platform, _kept_policy(text, target.host))
+        document = hc.copilot_document(binary, loc.platform, policy)
         new = json.dumps(document, indent=2) + "\n"
         existed = old["existed"] if old and text is not None else text is not None
         receipt: dict[str, Any] = {"existed": existed, "created": []}
@@ -487,7 +501,6 @@ def plan_install(target: Target, binary: Sequence[str], loc: Locations, state: P
     else:
         upgrading = old is not None and text is not None and ours_in(text, target.host) > 0
         start = text if text is not None else "{}\n"
-        policy = _kept_policy(text, target.host)
         entries = hc.entries(target.host, binary, loc.platform, policy)
         new, created, inner = _merge_install(start, target.host, entries, target.path, text is None)
         if upgrading:
@@ -506,28 +519,21 @@ def plan_install(target: Target, binary: Sequence[str], loc: Locations, state: P
         kind=target.kind,
         path=str(target.path.absolute()),
         command=hc.command(target.host, binary, None, loc.platform.startswith("win")),
+        # Install's own --policy: what upgrade re-applies and doctor expects.
+        policy=policy,
         created_dirs=old_dirs,
         entries_sha256=entries_digest(new, target.host) if target.kind != "ignore" else None,
     )
     return Change(target, before, new.encode("utf-8"), receipt)
 
 
-def _kept_policy(text: str | None, host: str) -> str | None:
-    """The ``--policy`` someone set on GuardTrellis's entries, which upgrade keeps."""
-    if text is None:
-        return None
-    try:
-        data = json.loads(text)
-    except ValueError:
-        return None
-    for items in our_entries(data, host).values():
-        for item in items:
-            handlers = item.get("hooks") if isinstance(item, dict) and "hooks" in item else [item]
-            for handler in handlers if isinstance(handlers, list) else []:
-                found = hc.policy_of(handler)
-                if found is not None and hc.is_ours(handler, host):
-                    return found
-    return None
+def recorded_policy(receipt: dict[str, Any] | None) -> str | None:
+    """The ``--policy`` install was given, from its receipt; None for the default, a
+    receipt without one, or a name GuardTrellis does not know."""
+    from .. import policies
+
+    found = receipt.get("policy") if receipt else None
+    return found if isinstance(found, str) and found in policies.policy_names() else None
 
 
 def our_entries(data: Any, host: str) -> dict[str, list[Any]]:
@@ -831,15 +837,18 @@ def install(
     dry_run: bool = False,
     out: Out = print,
     check_other_routes: bool = True,
+    policy: str | None = None,
 ) -> list[Change]:
-    """Install ``host``'s hooks in ``scope``. Refused when it cannot do so safely."""
+    """Install ``host``'s hooks in ``scope``, every entry in its canonical form for
+    ``binary`` and ``policy`` (None: no ``--policy``, the default). Refused when it cannot
+    do so safely."""
     selected = hc.targets(host, scope, loc)
     if check_other_routes:
         preflight(host, scope, loc)
     for target in selected:
         check_owner(target, loc)
         check_managed(target, loc)
-    changes = [plan_install(target, binary, loc, state) for target in selected]
+    changes = [plan_install(target, binary, loc, state, policy) for target in selected]
     for change in changes:
         if dry_run:
             out(change.describe(installing=True))
@@ -890,10 +899,12 @@ def upgrade(
     dry_run: bool = False,
     out: Out = print,
 ) -> int:
-    """Re-install every scope where GuardTrellis is installed, pointing at ``binary``."""
+    """Re-install every scope where GuardTrellis is installed, pointing at ``binary``, with
+    the ``--policy`` each install was given (from its receipt, never from the entries)."""
     done = 0
     for host in hosts:
         for scope in installed_scopes(host, loc):
+            first = next(t for t in hc.targets(host, scope, loc) if t.kind != "ignore")
             install(
                 host,
                 scope,
@@ -903,6 +914,7 @@ def upgrade(
                 dry_run=dry_run,
                 out=out,
                 check_other_routes=False,
+                policy=recorded_policy(read_receipt(state, first)),
             )
             done += 1
     if not done:
@@ -910,20 +922,35 @@ def upgrade(
     return done
 
 
-def _parse(args: Sequence[str], need_host: bool) -> tuple[str | None, str, bool]:
+@dataclass(frozen=True)
+class _Args:
+    host: str | None
+    scope: str
+    dry_run: bool
+    policy: str | None
+
+
+def _parse(args: Sequence[str], need_host: bool, takes_policy: bool) -> _Args:
     host: str | None = None
     scope = "user"
     dry_run = False
+    policy: str | None = None
     index = 0
     while index < len(args):
         item = args[index]
+        name, separator, value = item.partition("=")
         if item == "--dry-run":
             dry_run = True
-        elif item == "--scope" and index + 1 < len(args):
-            index += 1
-            scope = args[index]
-        elif item.startswith("--scope="):
-            scope = item.partition("=")[2]
+        elif name in ("--scope", "--policy") and (separator or index + 1 < len(args)):
+            if not separator:
+                index += 1
+                value = args[index]
+            if name == "--scope":
+                scope = value
+            elif takes_policy and policy is None:
+                policy = value
+            else:
+                raise ValueError(name)
         elif not item.startswith("-") and host is None:
             host = item
         else:
@@ -931,7 +958,7 @@ def _parse(args: Sequence[str], need_host: bool) -> tuple[str | None, str, bool]
         index += 1
     if need_host and host is None:
         raise ValueError("host")
-    return host, scope, dry_run
+    return _Args(host, scope, dry_run, policy)
 
 
 def _say(text: str) -> None:
@@ -942,13 +969,23 @@ def main(command: str, args: Sequence[str]) -> int:
     if list(args) in (["--help"], ["-h"]):
         sys.stdout.write(_USAGE)
         return 0
+    from .. import policies
+
     try:
-        host, scope, dry_run = _parse(args, command != "upgrade")
+        parsed = _parse(args, command != "upgrade", takes_policy=command == "install")
         if command == "upgrade" and "--scope" in " ".join(args):
             raise ValueError("--scope")
+        if parsed.policy is not None and parsed.policy not in policies.policy_names():
+            sys.stderr.write(
+                f"guardtrellis {command}: unknown policy; policies: "
+                + ", ".join(policies.policy_names())
+                + "\n"
+            )
+            return 2
     except ValueError:
         sys.stderr.write(_USAGE)
         return 2
+    host, scope, dry_run = parsed.host, parsed.scope, parsed.dry_run
     loc = Locations.default()
     state = state_dir()
     try:
@@ -962,6 +999,7 @@ def main(command: str, args: Sequence[str]) -> int:
                 binary=hc.binary_argv(),
                 dry_run=dry_run,
                 out=_say,
+                policy=parsed.policy,
             )
         elif command == "uninstall":
             assert host is not None

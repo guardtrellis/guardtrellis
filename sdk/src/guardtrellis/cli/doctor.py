@@ -142,7 +142,7 @@ def _binary_of(entry: Any) -> list[str] | None:
 def _host_checks(
     host: str, loc: Locations, explicit: bool, runner: Runner, state: Path
 ) -> list[Check]:
-    from .install import entries_digest, managed_problems, read_receipt
+    from .install import entries_digest, managed_problems, read_receipt, recorded_policy
 
     checks = [_version_check(host, runner)]
     installed: dict[str, Path] = {}
@@ -184,7 +184,13 @@ def _host_checks(
             binary = _binary_of(first) or []
             inner = first.get("hooks") if isinstance(first, dict) else None
             handlers: list[Any] = inner if isinstance(inner, list) else [first]
-            policy = next((hc.policy_of(h) for h in handlers if hc.policy_of(h) is not None), None)
+            # The canonical entries for install's own --policy (its receipt), never for a
+            # policy read from the entries; without a receipt, the first entry's.
+            policy = (
+                recorded_policy(receipt)
+                if receipt is not None
+                else next((hc.policy_of(h) for h in handlers if hc.policy_of(h)), None)
+            )
             expected = hc.entries(host, binary, loc.platform, policy)
             if set(ours) != set(expected) or any(
                 items[0] != expected[event] for event, items in ours.items() if event in expected
