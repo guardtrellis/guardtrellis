@@ -1,34 +1,50 @@
 #!/usr/bin/env python3
 """Fail when detection logic appears outside sdk/.
 
-The SDK (sdk/) is the only place detection and policy logic lives. Arms (arms/) and the
-root examples (examples/) call the SDK's binary or protocol and never re-implement it.
-This guard fails when a file there:
+The SDK (sdk/) is the only place detection and policy logic lives. Arms (arms/), the root
+examples (examples/), and the install and packaging folders call the SDK's binary or
+protocol and never re-implement it (tools/, developer utilities, is not checked). This guard
+fails when a file there carries:
 
-  signature       carries an SDK secret-format signature: a literal token prefix taken
-                  from the SDK's secret patterns (ghp_, github_pat_, sk_live_, AKIA,
-                  -----BEGIN, ...) at the start of a token;
-  detector_regex  carries a regular expression shaped like a secret detector: a character
-                  class repeated 16 or more times ([A-Za-z0-9]{36}, \\w{32,}), or a secret
+  signature       an SDK secret-format signature: a token prefix (ghp_, github_pat_,
+                  sk_live_, AKIA, xoxb-, -----BEGIN , ...) used as data (a quoted prefix,
+                  or the start of a regular expression, however it is spelt:
+                  /gh[pousr]_/, /(?:ghp|gho)_/, /(sk|rk)_(test|live)_/), a value in an SDK
+                  secret format (a fixture token, a private key), or a connection string
+                  with a password;
+  detector_regex  a regular expression shaped like a detector: a character class or group
+                  repeated 16 or more times, or at least 8 times up to 16 or more
+                  ([A-Za-z0-9]{36}, [0-9a-z-]{10,48}, (?:\\d[ -]?){13,16}); a secret
                   keyword followed by a whitespace pattern and an assignment or a class
-                  (password\\s*[:=], Bearer\\s+[...]);
-  python          is a Python file in an arm outside a tests directory (arms only).
+                  (password[ \\t]*[:=], Bearer\\s+[...]); a JWT (eyJ[...]); a connection
+                  string with credentials; an email, SSN or phone number shape;
+  python          (arms only) any Python: a .py or .pyw file, or a file whose first line is
+                  a Python shebang, tests included;
+  finding_code    (arms only) a quoted SDK finding code ("secret_github_classic"). Codes
+                  come from the SDK's responses; only generated protocol types may list them.
 
-Test fixtures that must carry such text are listed, each with its checks and a reason, in
-tests/structure/duplication_allowlist.toml (a protected path). The python check cannot be
-allowlisted. An allowlist entry for a file that is gone, or that no longer needs it, is an
-error, so the list can only shrink truthfully.
+Exceptions are listed in tests/structure/duplication_allowlist.toml (a protected path),
+each with its checks, a reason and optionally `max`, the most findings it may hold:
+  - signature and detector_regex: test fixtures only (a path under tests/, test/,
+    __tests__/ or fixtures/);
+  - python: any file in an arm, named explicitly;
+  - finding_code: only a generated file, one whose first lines carry "@generated".
+An entry whose file is gone, or that no longer needs it, is an error, so the list can only
+shrink truthfully.
 
 Signatures are derived from the SDK's source with `ast` and `re`'s parser, never by
-importing it, so the guard needs only the standard library: every `re.compile` in the
-secret pattern modules (sdk/src/guardtrellis/detectors, _secret_formats, _stripe_keys,
-_connection_strings and scanners) gives the literal prefixes its matches start with.
-Case-insensitive patterns and prefixes shorter than four characters are left out, as
-ordinary words. Too few signatures means derivation broke, and the guard fails closed.
+importing it: every `re.compile` in the secret pattern modules gives the literal prefixes
+its matches start with (case-sensitive patterns, every branch anchored, 4+ characters),
+over a floor of well-known vendor prefixes so older SDKs are covered too. Finding codes
+come from the SDK's detector catalogue (loaded on its own, it imports nothing else) or,
+before WS1.1, from the engine's code table. Too few signatures or codes means derivation
+broke, and the guard fails closed.
 
-Output names the file, line, check and pattern, never the matched text: a planted token
-or a real secret is not echoed. Exit codes: 0 clean, 1 violations, 2 the guard could not
-run (missing SDK sources, a malformed allowlist).
+This is a tripwire for honest duplication, not a sandbox: string-building ("gh" + "p_",
+"\\x67hp_", String.fromCharCode) defeats any text guard, and review stays the control.
+
+Output names the file, line, check and pattern, never the matched text: a planted token or
+a real secret is not echoed. Exit codes: 0 clean, 1 violations, 2 the guard could not run.
 
 Usage:  python scripts/check_duplication.py [--root DIR] [--list-signatures]
 """
@@ -38,19 +54,26 @@ from __future__ import annotations
 import argparse
 import ast
 import bisect
+import codecs
+import importlib
+import importlib.util
+import json
 import re
 import subprocess
 import sys
 import tomllib
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from re import _constants as sre  # type: ignore[attr-defined]
 from re import _parser as sre_parse  # type: ignore[attr-defined]
 
 ROOT = Path(__file__).resolve().parent.parent
 
-SCANNED_DIRS = ("arms", "examples")
+# What ships or is copied by users. tools/ (developer utilities, such as the capture
+# scrubber) is left out on purpose.
+SCANNED_DIRS = ("arms", "examples", "install", "packaging")
+ARMS = "arms"
 ALLOWLIST = Path("tests") / "structure" / "duplication_allowlist.toml"
 SDK_SRC = Path("sdk") / "src" / "guardtrellis"
 # Where the SDK keeps secret-format pattern data. WS1.1 moves it into detectors/.
@@ -61,31 +84,100 @@ SIGNATURE_SOURCES = (
     "_connection_strings.py",
     "scanners.py",
 )
+# Well-known vendor prefixes, checked whatever the SDK derives, so a guard run against an
+# SDK without a family (Slack and GitLab before WS1.1) still covers it.
+FLOOR_SIGNATURES = (
+    "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "AKIA", "ASIA",
+    "sk_live_", "sk_test_", "rk_live_", "rk_test_", "-----BEGIN ",
+    "xoxa-", "xoxb-", "xoxe-", "xoxo-", "xoxp-", "xoxr-", "xoxs-", "xapp-",
+    "glpat-", "gldt-", "glptt-", "AIza", "sk-ant-", "sk-proj-", "sk-svcacct-", "sk-admin-",
+)  # fmt: skip
 MIN_SIGNATURE_CHARS = 4
-# The SDK gives 13 signatures before WS1.1 and 47 with it; fewer than this means derivation
-# broke (the pattern data moved, or the folding no longer understands it).
-MIN_SIGNATURES = 8
+# Derived from the SDK alone: 13 before WS1.1, 47 with it. Fewer than this means the pattern
+# data moved or the folding no longer understands it. Raise it to 45 when WS1.1 merges.
+MIN_SIGNATURES = 12
+MIN_CODES = 10
 # A pattern whose prefixes branch out past this is not anchored on a literal prefix.
 MAX_PREFIXES_PER_PATTERN = 256
 # A small character class at a prefix position ([pousr]) is expanded; a wider one ends it.
 MAX_CLASS_MEMBERS = 8
-MIN_DETECTOR_REPEAT = 16
+# A value in a signature's format: the prefix, then this many token characters.
+MIN_TOKEN_BODY = 10
 
-CHECKS = ("signature", "detector_regex", "python")
-ALLOWLISTABLE = frozenset({"signature", "detector_regex"})
-TEST_DIRS = frozenset({"tests", "test", "__tests__"})
+CHECKS = ("signature", "detector_regex", "python", "finding_code")
+TEST_DIRS = frozenset({"tests", "test", "__tests__", "fixtures"})
 SKIPPED_DIRS = frozenset({"node_modules", ".git"})
 PYTHON_SUFFIXES = frozenset({".py", ".pyw"})
+PYTHON_SHEBANG = re.compile(rb"\A#![^\n]*python")
+GENERATED_MARKER = "@generated"
 
-# A character class or class escape repeated a counted number of times.
-COUNTED_CLASS = re.compile(
-    r"(?:\[(?:\\.|[^\]\\\n]){1,120}\]|\\[wdWDsS]|\\p\{\w+\})\{(\d{1,5})(?:,\d{0,5})?\}"
+# A character class, class escape or group repeated a counted number of times.
+COUNTED = re.compile(
+    r"(\[(?:\\.|[^\]\\\n]){1,120}\]|\\[wdWDsS]|\\p\{\w+\}|\))\{(\d{1,5})(?:(,)(\d{0,5}))?\}"
 )
-# A secret keyword, then (within a line) a regex whitespace escape with a quantifier,
-# then an assignment or a character class: the shape of a keyword-anchored detector.
-KEYWORD_PATTERN = re.compile(
-    r"(?i)(?:passw(?:or)?d|pwd|secret|token|api[^A-Za-z0-9\n]{0,6}key|apikey|credential"
-    r"|bearer)[^\n]{0,40}?\\s[*+](?:\[|[:=])"
+HEX_CLASS = re.compile(r"\[(?:a-f|A-F|0-9|\\d)+\]")
+DIGEST_LENGTHS = frozenset({40, 64})  # a git commit or SHA-256 digest, not a secret
+_WS = r"(?:\\s|\[(?:\\t| |\\s){1,3}\])"
+_DIGIT = r"(?:\\d|\[0-9\])"
+SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "keyword-anchored secret pattern",
+        re.compile(
+            r"(?i)(?:passw(?:or)?d|pwd|secret|token|api[^A-Za-z0-9\n]{0,6}key|apikey"
+            r"|credential|bearer)[^\n]{0,40}?" + _WS + r"(?:[*+?]|\{\d*,?\d*\})(?:\[|[:=]|\\s)"
+        ),
+    ),
+    ("JWT pattern", re.compile(r"eyJ(?:\[|\\w|\(|\\\.)")),
+    (
+        "connection string with credentials",
+        re.compile(
+            r"(?i)(?:postgres(?:ql)?|mysql|mongodb|rediss?|amqps?|mssql|sqlserver|mariadb)\b"
+            r"[^\n]{0,40}?:(?:\\?/){2}[^\n]{0,80}?(?:\[\^[^\]\n]*\]|\\S|\\w|\.)[*+]"
+            r"[^\n]{0,60}?@"
+        ),
+    ),
+    (
+        "email pattern",
+        re.compile(r"(?:\]|\\[wS])(?:[+*]|\{\d*,?\d*\})\)?@\(?(?:\?:)?(?:\[|\\[wS])"),
+    ),
+    (
+        "SSN pattern",
+        re.compile(
+            _DIGIT + r"\{3\}[^\n]{0,24}?" + _DIGIT + r"\{2\}[^\n]{0,24}?" + _DIGIT + r"\{4\}"
+        ),
+    ),
+    (
+        "phone pattern",
+        re.compile(
+            r"\\\+\??(?:\(\?:)?(?:\[1-9\]|" + _DIGIT + r")\)?" + _DIGIT + r"\{([6-9]|1\d),\d*\}"
+            r"|" + _DIGIT + r"\{3\}[^\n]{0,24}?" + _DIGIT + r"\{3\}[^\n]{0,24}?" + _DIGIT + r"\{4\}"
+        ),
+    ),
+)
+# A connection string that carries a password (not a ${VAR}, <placeholder> or ***).
+CONNECTION_STRING = re.compile(
+    r"(?i)\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?|mssql|mariadb)://"
+    r"[^\s:/@\"'`<>]+:(?!\$\{|<|\*+@)[^\s@/\"'`<>]+@"
+)
+# Regular-expression literals in arm files: /.../flags, RegExp("..."), re.compile("..."),
+# and JSON "pattern" values.
+JS_REGEX = re.compile(
+    r"(?<![\w$)\]])/(?![/*\s])((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+)/([a-z]*)"
+)
+REGEXP_CALL = re.compile(
+    r"\bRegExp\(\s*([\"'`])((?:\\.|(?!\1)[^\\\n])*)\1(?:\s*,\s*[\"'`]([a-z]*)[\"'`])?"
+)
+PY_REGEX_CALL = re.compile(
+    r"\bre\.(?:compile|search|match|fullmatch|findall|finditer|sub|split)\(\s*"
+    r"(r?)([\"'])((?:\\.|(?!\2)[^\\\n])*)\2"
+)
+JSON_PATTERN = re.compile(r"\"pattern\"\s*:\s*\"((?:\\.|[^\"\\\n])*)\"")
+_BOMS = (
+    (codecs.BOM_UTF32_LE, "utf-32"),
+    (codecs.BOM_UTF32_BE, "utf-32"),
+    (codecs.BOM_UTF8, "utf-8-sig"),
+    (codecs.BOM_UTF16_LE, "utf-16"),
+    (codecs.BOM_UTF16_BE, "utf-16"),
 )
 
 
@@ -276,33 +368,125 @@ def signature_source_files(sdk_src: Path) -> list[Path]:
     return files
 
 
-def derive_signatures(sdk_src: Path) -> list[Signature]:
+@dataclass
+class Derived:
+    signatures: list[Signature]
+    # Full SDK formats (a prefix and more), compiled: a value in one is a fixture or a secret.
+    formats: list[tuple[str, re.Pattern[str]]] = field(default_factory=list)
+
+
+def derive(sdk_src: Path) -> Derived:
     files = signature_source_files(sdk_src)
     if not files:
         raise GuardError(f"no SDK secret pattern sources under {sdk_src}")
     found: dict[str, set[str]] = {}
+    formats: list[tuple[str, re.Pattern[str]]] = []
     for path in files:
         module = path.stem if path.parent == sdk_src else f"{path.parent.name}.{path.stem}"
         for name, pattern, flags in compiled_patterns(path):
-            for prefix in literal_prefixes(pattern, flags):
+            prefixes = {p for p in literal_prefixes(pattern, flags)}
+            for prefix in prefixes:
                 if len(prefix) >= MIN_SIGNATURE_CHARS:
                     found.setdefault(prefix, set()).add(f"{module}.{name}")
-    signatures = [Signature(text, tuple(sorted(found[text]))) for text in sorted(found)]
-    if len(signatures) < MIN_SIGNATURES:
+            if not prefixes or min(map(len, prefixes)) < MIN_SIGNATURE_CHARS:
+                continue
+            try:
+                compiled = re.compile(pattern, flags)
+            except re.error:
+                continue
+            low, _high = sre_parse.parse(pattern, flags).getwidth()
+            if low >= 8 and low > max(map(len, prefixes)):
+                formats.append((f"{module}.{name}", compiled))
+    if len(found) < MIN_SIGNATURES:
         raise GuardError(
-            f"derived only {len(signatures)} signatures from {sdk_src} (expected at least "
+            f"derived only {len(found)} signatures from {sdk_src} (expected at least "
             f"{MIN_SIGNATURES}); the SDK's pattern data moved or derivation broke"
         )
-    return signatures
+    for prefix in FLOOR_SIGNATURES:
+        found.setdefault(prefix, {"floor"})
+    signatures = [Signature(text, tuple(sorted(found[text]))) for text in sorted(found)]
+    return Derived(signatures, formats)
 
 
-def signature_matcher(signatures: list[Signature]) -> re.Pattern[str]:
-    # Longest first, so a match names the most specific signature.
-    texts = sorted((s.text for s in signatures), key=lambda t: (-len(t), t))
-    return re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(map(re.escape, texts)) + ")")
+def derive_signatures(sdk_src: Path) -> list[Signature]:
+    return derive(sdk_src).signatures
 
 
-# --- files under arms/ and examples/ --------------------------------------------------
+# --- deriving finding codes from the SDK --------------------------------------------------------
+
+
+def _finding_classes(sdk_src: Path) -> set[str]:
+    table = sdk_src / "decision-table.json"
+    try:
+        return set(json.loads(table.read_text(encoding="utf-8"))["finding_classes"])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise GuardError(f"cannot read the finding classes from {table}: {error}") from error
+
+
+def _catalogue_codes(sdk_src: Path) -> tuple[set[str], set[str]]:
+    """The codes (CLASS_BY_CODE) and classes (FINDING_CLASSES) in detectors/catalogue.py,
+    loading the detectors package on its own under a private name (it imports nothing
+    outside itself: sdk/.importlinter)."""
+    name = "_gt_duplication_detectors"
+    package = sdk_src / "detectors"
+    spec = importlib.util.spec_from_file_location(
+        name, package / "__init__.py", submodule_search_locations=[str(package)]
+    )
+    if spec is None or spec.loader is None:
+        raise GuardError(f"cannot load {package}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+        catalogue = importlib.import_module(f"{name}.catalogue")
+        return set(catalogue.CLASS_BY_CODE), set(catalogue.FINDING_CLASSES)
+    except Exception as error:  # the SDK's own code failed to load: fail closed
+        raise GuardError(f"cannot load the detector catalogue: {error!r}") from error
+    finally:
+        for loaded in [m for m in sys.modules if m == name or m.startswith(f"{name}.")]:
+            del sys.modules[loaded]
+
+
+def _engine_codes(sdk_src: Path) -> set[str]:
+    """Before WS1.1: the strings in the engine's code tables (the shim and its own codes)."""
+    path = sdk_src / "engine.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    names = _module_strings(tree)
+    codes: set[str] = set()
+    for statement in tree.body:
+        targets = (
+            statement.targets
+            if isinstance(statement, ast.Assign)
+            else [statement.target]
+            if isinstance(statement, ast.AnnAssign)
+            else []
+        )
+        if not any(isinstance(t, ast.Name) and t.id.endswith("CLASS_BY_CODE") for t in targets):
+            if not any(isinstance(t, ast.Name) and t.id == "_ENGINE_CLASSES" for t in targets):
+                continue
+        for node in ast.walk(statement):
+            value = _fold_str(node, names) if isinstance(node, ast.Name) else None
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                value = node.value
+            if value and re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+", value):
+                codes.add(value)
+    return codes
+
+
+def derive_codes(sdk_src: Path) -> set[str]:
+    if (sdk_src / "detectors" / "catalogue.py").is_file():
+        codes, classes = _catalogue_codes(sdk_src)
+    elif (sdk_src / "engine.py").is_file():
+        codes, classes = _engine_codes(sdk_src), _finding_classes(sdk_src)
+    else:
+        raise GuardError(f"no detector catalogue or engine under {sdk_src}")
+    codes -= classes
+    if len(codes) < MIN_CODES:
+        raise GuardError(f"derived only {len(codes)} finding codes from {sdk_src}")
+    return codes
+
+
+# --- files ---------------------------------------------------------------------------------------
 
 
 def _git_files(root: Path) -> list[str] | None:
@@ -310,21 +494,11 @@ def _git_files(root: Path) -> list[str] | None:
         return None  # not a checkout root (a test's temp tree): walk it instead
     try:
         result = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(root),
-                "ls-files",
-                "-z",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-                "--",
-                *SCANNED_DIRS,
-            ],
+            ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others",
+             "--exclude-standard", "--", *SCANNED_DIRS],
             capture_output=True,
             check=True,
-        )
+        )  # fmt: skip
     except (OSError, subprocess.CalledProcessError):
         return None
     return sorted({p for p in result.stdout.decode("utf-8").split("\0") if p})
@@ -349,17 +523,20 @@ def scanned_files(root: Path) -> list[str]:
     node_modules and .git."""
     listed = _git_files(root)
     files = listed if listed is not None else _walked_files(root)
-    return [f for f in files if (root / f).is_file()]
+    return [f for f in files if (root / f).is_file() and not SKIPPED_DIRS & set(Path(f).parts)]
 
 
 def _is_test_path(relative: str) -> bool:
     return bool(TEST_DIRS.intersection(Path(relative).parts[:-1]))
 
 
-def _read_text(path: Path) -> str | None:
-    data = path.read_bytes()
+def decode(data: bytes) -> str | None:
+    """Text, from a BOM if there is one (UTF-8, UTF-16, UTF-32); None for binary data."""
+    for bom, encoding in _BOMS:
+        if data.startswith(bom):
+            return data.decode(encoding, errors="replace")
     if b"\0" in data[:8192]:
-        return None  # binary
+        return None
     return data.decode("utf-8", errors="replace")
 
 
@@ -367,49 +544,136 @@ def _line_of(newlines: list[int], offset: int) -> int:
     return bisect.bisect_right(newlines, offset) + 1
 
 
-def scan_file(
-    relative: str, text: str | None, matcher: re.Pattern[str], owners: dict[str, Signature]
-) -> list[Violation]:
-    violations: list[Violation] = []
-    parts = Path(relative).parts
-    if (
-        parts[0] == "arms"
-        and Path(relative).suffix in PYTHON_SUFFIXES
-        and not _is_test_path(relative)
-    ):
-        violations.append(
-            Violation(relative, 0, "python", "Python outside tests in an arm; call the SDK binary")
+# --- regular expressions inside arm files ---------------------------------------------------------
+
+
+def _unescape(text: str) -> str:
+    try:
+        return codecs.decode(text, "unicode_escape")
+    except (UnicodeDecodeError, ValueError):
+        return text
+
+
+def embedded_regexes(text: str) -> Iterator[tuple[int, str, bool]]:
+    """(offset, pattern, case-insensitive) for each regular expression written in the text."""
+    for match in JS_REGEX.finditer(text):
+        yield match.start(), match.group(1), "i" in match.group(2)
+    for match in REGEXP_CALL.finditer(text):
+        yield match.start(), _unescape(match.group(2)), "i" in (match.group(3) or "")
+    for match in PY_REGEX_CALL.finditer(text):
+        raw, body = match.group(1), match.group(3)
+        yield match.start(), body if raw else _unescape(body), False
+    for match in JSON_PATTERN.finditer(text):
+        try:
+            body = json.loads(f'"{match.group(1)}"')
+        except ValueError:
+            continue
+        yield match.start(), body, False
+
+
+def regex_prefixes(pattern: str) -> set[str]:
+    """Every literal prefix a regular expression (JavaScript or Python syntax) starts with."""
+    pattern = re.sub(r"\(\?<(?=[A-Za-z_])", "(?P<", pattern)  # JS named groups
+    try:
+        parsed = sre_parse.parse(pattern, 0)
+        states = _walk(list(parsed), [MAX_PREFIXES_PER_PATTERN * 8])
+    except (re.error, OverflowError, RecursionError, TypeError, ValueError):
+        return set()
+    return {prefix for prefix, _ in states if prefix}
+
+
+# --- scanning one file --------------------------------------------------------------------------
+
+
+@dataclass
+class Rules:
+    signatures: list[Signature]
+    formats: list[tuple[str, re.Pattern[str]]]
+    codes: set[str]
+    bare: re.Pattern[str] = field(init=False)
+    token: re.Pattern[str] = field(init=False)
+    code: re.Pattern[str] | None = field(init=False)
+    owners: dict[str, Signature] = field(init=False)
+
+    def __post_init__(self) -> None:
+        texts = sorted((s.text for s in self.signatures), key=lambda t: (-len(t), t))
+        alternation = "|".join(map(re.escape, texts))
+        # A prefix used as data: right after a quote, a slash, ^, ( or |, and followed by
+        # the end of a string or a regex continuation.
+        self.bare = re.compile(
+            r"(?:(?<=[\"'`/^(|])|(?<=\\b))(" + alternation + r")(?=[\"'`/$\\\[\](|.?*+{}])"
         )
+        # A value: a prefix joined to its token body (not "-----BEGIN " and a word).
+        joined = [t for t in texts if not t[-1].isspace()]
+        self.token = re.compile(
+            r"(?<![A-Za-z0-9_])("
+            + "|".join(map(re.escape, joined))
+            + r")[A-Za-z0-9]{"
+            + str(MIN_TOKEN_BODY)
+            + ",}"
+        )
+        codes = sorted(self.codes, key=lambda c: (-len(c), c))
+        self.code = (
+            re.compile(r"[\"'`](" + "|".join(map(re.escape, codes)) + r")[\"'`]") if codes else None
+        )
+        self.owners = {s.text: s for s in self.signatures}
+
+
+def _repeat_flags(match: re.Match[str]) -> bool:
+    atom, low, comma, high = match.group(1), int(match.group(2)), match.group(3), match.group(4)
+    if not comma and low in DIGEST_LENGTHS and HEX_CLASS.fullmatch(atom):
+        return False
+    if low >= 16:
+        return True
+    return low >= 8 and bool(comma) and (high == "" or int(high) >= 16)
+
+
+def scan_file(relative: str, data: bytes, rules: Rules) -> list[Violation]:
+    violations: list[Violation] = []
+    in_arm = Path(relative).parts[0] == ARMS
+    if in_arm and (Path(relative).suffix in PYTHON_SUFFIXES or PYTHON_SHEBANG.match(data)):
+        violations.append(Violation(relative, 0, "python", "Python in an arm; call the SDK binary"))
+    text = decode(data)
     if text is None:
         return violations
     newlines = [i for i, ch in enumerate(text) if ch == "\n"]
     seen: set[tuple[int, str, str]] = set()
-    for match in matcher.finditer(text):
-        signature = owners[match.group()]
-        key = (_line_of(newlines, match.start()), "signature", signature.text)
-        if key not in seen:
-            seen.add(key)
-            names = ", ".join(signature.patterns)
-            violations.append(
-                Violation(relative, key[0], "signature", f"SDK secret format ({names})")
-            )
-    for match in COUNTED_CLASS.finditer(text):
-        if int(match.group(1)) >= MIN_DETECTOR_REPEAT:
-            line = _line_of(newlines, match.start())
-            if (line, "detector_regex", "class") not in seen:
-                seen.add((line, "detector_regex", "class"))
-                violations.append(
-                    Violation(
-                        relative, line, "detector_regex", "character class repeated 16+ times"
-                    )
-                )
-    for match in KEYWORD_PATTERN.finditer(text):
-        line = _line_of(newlines, match.start())
-        if (line, "detector_regex", "keyword") not in seen:
-            seen.add((line, "detector_regex", "keyword"))
-            violations.append(
-                Violation(relative, line, "detector_regex", "keyword-anchored secret pattern")
-            )
+
+    def add(offset: int, check: str, detail: str) -> None:
+        line = _line_of(newlines, offset)
+        if (line, check, detail) not in seen:
+            seen.add((line, check, detail))
+            violations.append(Violation(relative, line, check, detail))
+
+    def owner(prefix: str) -> str:
+        return ", ".join(rules.owners[prefix].patterns)
+
+    for match in rules.bare.finditer(text):
+        add(match.start(), "signature", f"SDK secret-format prefix ({owner(match.group(1))})")
+    for match in rules.token.finditer(text):
+        add(match.start(), "signature", f"value in an SDK secret format ({owner(match.group(1))})")
+    for name, pattern in rules.formats:
+        for match in pattern.finditer(text):
+            add(match.start(), "signature", f"value in an SDK secret format ({name})")
+    for match in CONNECTION_STRING.finditer(text):
+        add(match.start(), "signature", "connection string with a password")
+    lowered = [(s.text.lower(), s) for s in rules.signatures]
+    for offset, source, insensitive in embedded_regexes(text):
+        for prefix in regex_prefixes(source):
+            candidate = prefix.lower() if insensitive else prefix
+            for text_lower, signature in lowered:
+                wanted = text_lower if insensitive else signature.text
+                if candidate.startswith(wanted):
+                    add(offset, "signature", f"regex for an SDK format ({owner(signature.text)})")
+    for match in COUNTED.finditer(text):
+        if _repeat_flags(match):
+            add(match.start(), "detector_regex", "repeat of 16+ (or 8 to 16+) characters")
+    for detail, shape in SHAPES:
+        for match in shape.finditer(text):
+            add(match.start(), "detector_regex", detail)
+    if in_arm and rules.code is not None:
+        for match in rules.code.finditer(text):
+            add(match.start(), "finding_code", "SDK finding code; take codes from the response")
     return violations
 
 
@@ -421,6 +685,7 @@ class Allowance:
     path: str
     checks: frozenset[str]
     reason: str
+    max: int | None
 
 
 def load_allowlist(path: Path) -> list[Allowance]:
@@ -440,33 +705,36 @@ def load_allowlist(path: Path) -> list[Allowance]:
     seen: set[str] = set()
     for index, entry in enumerate(entries):
         where = f"allowlist entry {index + 1}"
-        if not isinstance(entry, dict) or set(entry) != {"path", "checks", "reason"}:
-            raise GuardError(f"{where} must have exactly path, checks and reason")
+        if not isinstance(entry, dict) or not {"path", "checks", "reason"} <= set(entry):
+            raise GuardError(f"{where} must have path, checks and reason")
+        if set(entry) - {"path", "checks", "reason", "max"}:
+            raise GuardError(f"{where} has unknown keys")
         target, checks, reason = entry["path"], entry["checks"], entry["reason"]
+        limit = entry.get("max")
         if not isinstance(target, str) or not target or any(ch in target for ch in "*?[\\"):
             raise GuardError(f"{where}: path must be one exact file path (no globs)")
-        if Path(target).is_absolute() or ".." in Path(target).parts:
+        parts = Path(target).parts
+        if Path(target).is_absolute() or ".." in parts:
             raise GuardError(f"{where}: path must be relative to the repo root")
-        if Path(target).parts[0] not in SCANNED_DIRS:
-            raise GuardError(f"{where}: path must be under {' or '.join(SCANNED_DIRS)}/")
+        if parts[0] not in SCANNED_DIRS:
+            raise GuardError(f"{where}: path must be under {', '.join(SCANNED_DIRS)}")
         if target in seen:
             raise GuardError(f"{where}: {target} is listed twice")
         seen.add(target)
-        if (
-            not isinstance(checks, list)
-            or not checks
-            or not all(isinstance(c, str) for c in checks)
-        ):
-            raise GuardError(f"{where}: checks must be a non-empty list of check names")
-        bad = set(checks) - ALLOWLISTABLE
-        if bad:
+        if not isinstance(checks, list) or not checks or not all(c in CHECKS for c in checks):
+            raise GuardError(f"{where}: checks must be a non-empty list from {list(CHECKS)}")
+        if {"signature", "detector_regex"} & set(checks) and not _is_test_path(target):
             raise GuardError(
-                f"{where}: checks {sorted(bad)} cannot be allowlisted "
-                f"(allowed: {sorted(ALLOWLISTABLE)})"
+                f"{where}: signature and detector_regex may be allowed only in a test fixture "
+                f"(under {', '.join(sorted(TEST_DIRS))}/)"
             )
+        if {"python", "finding_code"} & set(checks) and parts[0] != ARMS:
+            raise GuardError(f"{where}: python and finding_code apply to arms/ only")
         if not isinstance(reason, str) or not reason.strip():
             raise GuardError(f"{where}: reason must say why this file may carry it")
-        allowances.append(Allowance(target, frozenset(checks), reason.strip()))
+        if limit is not None and (type(limit) is not int or limit < 1):
+            raise GuardError(f"{where}: max must be a positive whole number")
+        allowances.append(Allowance(target, frozenset(checks), reason.strip(), limit))
     return allowances
 
 
@@ -482,23 +750,44 @@ class Report:
     signatures: int
 
 
+def _is_generated(data: bytes) -> bool:
+    text = decode(data) or ""
+    return GENERATED_MARKER in "\n".join(text.splitlines()[:5])
+
+
 def check(root: Path, sdk_src: Path | None = None, allowlist: Path | None = None) -> Report:
     sdk_src = sdk_src or root / SDK_SRC
-    signatures = derive_signatures(sdk_src)
-    owners = {s.text: s for s in signatures}
-    matcher = signature_matcher(signatures)
+    derived = derive(sdk_src)
+    rules = Rules(derived.signatures, derived.formats, derive_codes(sdk_src))
     allowances = {a.path: a for a in load_allowlist(allowlist or root / ALLOWLIST)}
     files = scanned_files(root)
     violations: list[Violation] = []
     allowed = 0
     used: dict[str, set[str]] = {}
     for relative in files:
-        text = _read_text(root / relative)
-        for violation in scan_file(relative, text, matcher, owners):
-            allowance = allowances.get(relative)
+        data = (root / relative).read_bytes()
+        allowance = allowances.get(relative)
+        if allowance and "finding_code" in allowance.checks and not _is_generated(data):
+            raise GuardError(
+                f"allowlist: {relative} may list finding codes only if it is a generated file "
+                f'("{GENERATED_MARKER}" in its first lines)'
+            )
+        count = 0
+        for violation in scan_file(relative, data, rules):
             if allowance is not None and violation.check in allowance.checks:
                 used.setdefault(relative, set()).add(violation.check)
-                allowed += 1
+                count += 1
+                if allowance.max is not None and count > allowance.max:
+                    violations.append(
+                        Violation(
+                            relative,
+                            violation.line,
+                            violation.check,
+                            f"more than the {allowance.max} allowed findings",
+                        )
+                    )
+                else:
+                    allowed += 1
             else:
                 violations.append(violation)
     stale = []
@@ -510,7 +799,7 @@ def check(root: Path, sdk_src: Path | None = None, allowlist: Path | None = None
         unused = sorted(allowance.checks - used.get(target, set()))
         if unused:
             stale.append(f"{target}: allowlisted for {', '.join(unused)} but no longer needs it")
-    return Report(violations, allowed, stale, len(files), len(signatures))
+    return Report(violations, allowed, stale, len(files), len(derived.signatures))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -524,7 +813,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.list_signatures:
             for signature in derive_signatures(args.sdk_src or root / SDK_SRC):
-                print(f"{signature.text!r:32} {', '.join(signature.patterns)}")
+                print(f"{signature.text!r:36} {', '.join(signature.patterns)}")
             return 0
         report = check(root, args.sdk_src, args.allowlist)
     except (GuardError, OSError, SyntaxError) as error:
@@ -544,8 +833,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(
         f"No detection logic outside sdk/: {report.files} file(s) under "
-        f"{' and '.join(f'{d}/' for d in SCANNED_DIRS)} checked against {report.signatures} "
-        f"SDK signatures ({report.allowed} allowlisted finding(s))."
+        f"{', '.join(f'{d}/' for d in SCANNED_DIRS)} checked against {report.signatures} "
+        f"signatures ({report.allowed} allowlisted finding(s))."
     )
     return 0
 
