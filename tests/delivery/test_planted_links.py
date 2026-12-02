@@ -133,6 +133,11 @@ class Installer:
             ]
             command += ["-Version", VERSION, "-Offline", str(release), "-SkipAttestation"]
             command += ["-Prefix", str(prefix)] if prefix is not None else []
+        # --skip-attestation needs an independently pinned hash: the user's out-of-band copy.
+        archive = Path(release) / CONFIG.archive_name(VERSION, self.target)
+        if archive.is_file():
+            pin = gt_targets.sha256_file(archive)
+            command += ["--archive-sha256", pin] if self.kind == "sh" else ["-ArchiveSha256", pin]
         command += list(extra)
         return subprocess.run(
             command, env=environ, capture_output=True, text=True, timeout=300, cwd=self.root
@@ -162,7 +167,7 @@ def refused(result: subprocess.CompletedProcess[str], *messages: str) -> None:
 
 
 @posix_only
-@pytest.mark.parametrize("where", ["versions", "bin", f"versions/{VERSION}"])
+@pytest.mark.parametrize("where", ["versions", "bin"])
 def test_refuses_a_linked_directory_in_the_prefix(
     installer: Installer, release: Path, outside: Path, where: str
 ) -> None:
@@ -174,6 +179,8 @@ def test_refuses_a_linked_directory_in_the_prefix(
     refused(result, "refusing to install through it")
     assert tree(outside) == before
     assert not (prefix / "bin" / "guardtrellis").exists() or where == "bin"
+    if where == "bin":
+        assert not (prefix / "versions").exists() or list((prefix / "versions").iterdir()) == []
 
 
 @posix_only
@@ -194,7 +201,7 @@ def test_refuses_a_stable_path_it_did_not_make(
     refused(result, "not a link this installer made")
     assert tree(outside) == before
     assert os.readlink(prefix / "bin" / "guardtrellis") == target
-    assert not (prefix / "versions" / VERSION).exists()
+    assert not (prefix / "versions").exists() or list((prefix / "versions").iterdir()) == []
 
 
 @posix_only
@@ -215,6 +222,8 @@ def test_links_at_temporary_names_are_left_alone(
     first = installer.run(release, prefix)
     assert first.returncode == 0, first.stderr
     planted = [
+        prefix / "versions" / VERSION,
+        prefix / "versions" / f"{VERSION}.AAAAAA",
         prefix / "versions" / ".staging.AAAAAA",
         prefix / "versions" / ".old.AAAAAA",
         prefix / "bin" / ".link.AAAAAA",
@@ -253,7 +262,8 @@ def test_an_explicit_prefix_through_your_own_link_is_your_choice(
     link.symlink_to(outside, target_is_directory=True)
     result = installer.run(release, link)
     assert result.returncode == 0, result.stderr
-    assert (outside / "versions" / VERSION / "_internal").is_dir()
+    (copy,) = (outside / "versions").iterdir()
+    assert (copy / "_internal").is_dir()
     assert (outside / "guardtrellis").read_text() == "sentinel\n"
 
 
@@ -342,7 +352,7 @@ def test_refuses_archive_links_that_leave_it(
     prefix = installer.root / "prefix"
     refused(installer.run(release, prefix), message)
     assert tree(outside) == before
-    assert not (prefix / "versions" / VERSION).exists()
+    assert list((prefix / "versions").iterdir()) == []
 
 
 def test_scripts_use_no_predictable_temporary_names() -> None:

@@ -18,12 +18,20 @@ What it does:
   3. Checks SHA256SUMS against the hash pinned in this script (release copies only), then
      the archive against SHA256SUMS.
   4. Verifies the archive's Sigstore attestation with `gh attestation verify`, or with
-     `cosign verify-blob` when gh is missing. With neither, it refuses unless
-     -SkipAttestation is given.
-  5. Unpacks into <Prefix>\versions\<version>\, runs `guardtrellis version --json` to
-     confirm the binary works and carries the pinned version, writes install-receipt.json,
-     and points the stable path at it: <Prefix>\current\guardtrellis.exe on Windows (a
-     directory junction), <Prefix>/bin/guardtrellis elsewhere (a symlink).
+     `cosign verify-blob` when gh is missing, bound to this repository, its release
+     workflow and the tag v<version>. Online, gh and cosign use their own trust root.
+     Offline, the trusted root is one you pass with -TrustedRoot, or one whose SHA-256 a
+     release copy of this script pins; a trust root that merely sits next to the artifacts
+     is never used. gh and cosign are only ever run by absolute path, never from the
+     current directory. With no verifier or trust root, it refuses unless -SkipAttestation
+     is given together with a pinned SHA-256.
+  5. Unpacks into a fresh <Prefix>\versions\<version>.<random>\ (on macOS and Linux also
+     stripping setuid, setgid, sticky and group/world-write bits), runs
+     `guardtrellis version --json` to confirm the binary works and carries the pinned
+     version, writes install-receipt.json, and points the stable path at it in one
+     operation: <Prefix>\current\guardtrellis.exe on Windows (a directory junction,
+     retargeted in place), <Prefix>/bin/guardtrellis elsewhere (a symlink, renamed over).
+     A hook never finds the stable path missing; if the switch fails, the old version stays.
   6. Prints the absolute path to use in hook configs as the only output object.
 
 Exit status: 0 installed, 1 refused or failed, 2 usage error.
@@ -34,8 +42,13 @@ Names below mirror packaging/targets.toml; tests/delivery/test_targets.py keeps 
 Install this version instead of the pinned one (no pinned hash then).
 .PARAMETER Offline
 Install from this directory: the archive and SHA256SUMS, plus for attestation
-<archive>.intoto.jsonl (gh) or <archive>.sigstore.json (cosign) and optionally
-trusted_root.jsonl. Same checks, no network.
+<archive>.intoto.jsonl (gh) or <archive>.sigstore.json (cosign). Same checks, no network.
+.PARAMETER TrustedRoot
+Verify offline against this Sigstore trusted root (from `gh attestation trusted-root`).
+This is a trust decision: take it from a source you trust, not from the same place as the
+artifacts.
+.PARAMETER ArchiveSha256
+The archive's SHA-256, obtained out of band; the archive must match it.
 .PARAMETER Prefix
 Install root. Default: %LOCALAPPDATA%\Programs\GuardTrellis on Windows,
 $XDG_DATA_HOME/guardtrellis (or ~/.local/share/guardtrellis) elsewhere.
@@ -45,7 +58,8 @@ Download from this https:// mirror of the release assets.
 Install the build for this target instead of the detected one, for example windows-x64 on
 Windows on Arm (runs under x64 emulation).
 .PARAMETER SkipAttestation
-Install without checking the attestation. Not recommended.
+Install without checking the attestation. Only with a pinned SHA-256: -ArchiveSha256, or a
+release copy of this script at its own version.
 #>
 [CmdletBinding()]
 param(
@@ -54,6 +68,8 @@ param(
     [string]$Prefix = '',
     [string]$BaseUrl = '',
     [string]$Target = '',
+    [string]$TrustedRoot = '',
+    [string]$ArchiveSha256 = '',
     [switch]$SkipAttestation
 )
 
@@ -64,13 +80,15 @@ $GtPrefixGiven = $PSBoundParameters.ContainsKey('Prefix')  # script scope: funct
 # --- Pinned by packaging/render.py when a release is cut. Empty in the source tree. ---
 $GtVersion = '' # @rendered version
 $GtSha256SumsSha256 = '' # @rendered sha256sums
+$GtTrustedRootSha256 = '' # @rendered trusted-root
 # --- end of pinned values ---
 
 $GtRepo = 'guardtrellis/guardtrellis'
 $GtDownloadBase = 'https://github.com/guardtrellis/guardtrellis/releases/download/v{version}'
 $GtSignerWorkflow = 'guardtrellis/guardtrellis/.github/workflows/release.yml'
 $GtOidcIssuer = 'https://token.actions.githubusercontent.com'
-$GtCertIdentityRegexp = '^https://github\.com/guardtrellis/guardtrellis/\.github/workflows/release\.yml@refs/tags/v'
+$GtCertIdentity = 'https://github.com/guardtrellis/guardtrellis/.github/workflows/release.yml@refs/tags/v{version}'
+$GtSourceRef = 'refs/tags/v{version}'
 $GtChecksums = 'SHA256SUMS'
 $GtAttestationSuffix = '.intoto.jsonl'
 $GtSignatureSuffix = '.sigstore.json'
@@ -266,10 +284,10 @@ function Test-GtSystemPath([string]$Path) {
     return $false
 }
 
-function Assert-GtLayout([string]$PrefixDir, [string]$Dest, [string]$Exe) {
+function Assert-GtLayout([string]$PrefixDir, [string]$Exe) {
     # Everything under the prefix this run writes must be a real directory, or the stable
     # link in exactly the form this script makes; anything else is refused, not replaced.
-    $dirs = @((Join-Path $PrefixDir 'versions'), $Dest)
+    $dirs = @(Join-Path $PrefixDir 'versions')
     if (-not (Test-GtWindows)) { $dirs += (Join-Path $PrefixDir 'bin') }
     foreach ($d in $dirs) {
         $item = Get-GtItem $d
@@ -301,6 +319,9 @@ function Assert-GtLayout([string]$PrefixDir, [string]$Dest, [string]$Exe) {
             if ($target -notmatch $form -or $target -match '^\.\./versions/\.\.?/') {
                 Stop-Gt "$stable is not a link this installer made; move it away and re-run"
             }
+            if (Test-Path -LiteralPath $stable -PathType Container) {
+                Stop-Gt "$stable points at a directory, not a binary; move it away and re-run"
+            }
         }
     }
 }
@@ -322,36 +343,154 @@ function Assert-GtNoEscapingLinks([string]$RootDir, [string]$Archive) {
 }
 
 function Remove-GtOurs([string]$Path, [string]$Parent) {
-    # Remove a directory this run made directly under $Parent; never a link.
+    # Remove a directory this run made directly under $Parent; never a link. Directory.Delete
+    # removes links inside the tree without following them (Remove-Item -Recurse may follow
+    # a junction on Windows PowerShell 5.1).
     $item = Get-GtItem $Path
     if ($null -eq $item) { return }
     if ((Test-GtReparse $item) -or -not $item.PSIsContainer -or ((Split-Path -Parent $Path) -ne $Parent)) {
         Stop-Gt "internal error: refusing to remove $Path"
     }
-    Remove-Item -LiteralPath $Path -Recurse -Force
+    [System.IO.Directory]::Delete($Path, $true)
 }
 
-function Set-GtStablePath([string]$PrefixDir, [string]$InstalledVersion, [string]$Exe) {
-    # Assert-GtLayout has checked that what is there is ours.
+# --- tools: never from the current directory or a relative PATH entry ------------------------
+
+function Test-GtAbsolute([string]$Path) {
+    if (Test-GtWindows) { return ($Path -match '^[A-Za-z]:[\\/]' -or $Path -match '^\\\\') }
+    return $Path.StartsWith('/')
+}
+
+function Get-GtCleanPath {
+    # PATH without empty, "." or other relative entries, which all mean "the current directory".
+    $sep = [System.IO.Path]::PathSeparator
+    return (@($env:PATH -split [regex]::Escape([string]$sep) | Where-Object { $_ -and (Test-GtAbsolute $_) }) -join $sep)
+}
+
+function Find-GtTool([string]$Name) {
+    # The absolute path of application $Name on the clean PATH, never in the current directory
+    # (on Windows only $Name.exe: never a .cmd or .bat a repository could plant).
+    $here = (Get-Location).ProviderPath.TrimEnd('/', '\')
+    $file = $Name
+    if (Test-GtWindows) { $file = "$Name.exe" }
+    foreach ($dir in ($env:PATH -split [regex]::Escape([string][System.IO.Path]::PathSeparator))) {
+        if (-not $dir -or -not (Test-GtAbsolute $dir)) { continue }
+        $full = ''
+        try { $full = (Resolve-GtPhysical $dir).TrimEnd('/', '\') } catch { continue }
+        if ($full -eq $here -or ((Test-GtWindows) -and $full -ieq $here)) { continue }
+        $candidate = Join-Path $dir $file
+        if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+        $command = Get-Command -Name $candidate -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -ne $command -and (Test-GtAbsolute $command.Source)) { return $command.Source }
+    }
+    return ''
+}
+
+# --- the stable path: switched in one operation ---------------------------------------------
+
+function Move-GtLinkIntoPlace([string]$NewLink, [string]$Stable) {
+    # rename(2) over our old link: a hook sees the old binary or the new one, never neither.
+    [System.IO.File]::Move($NewLink, $Stable, $true)
+}
+
+$GtJunctionSource = @'
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+public static class GtJunction {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security,
+        uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(SafeFileHandle handle, uint code, byte[] input, int inputSize,
+        IntPtr output, int outputSize, out int returned, IntPtr overlapped);
+
+    // Points an existing junction at another directory with one FSCTL_SET_REPARSE_POINT:
+    // the junction itself is never removed, so paths through it never stop resolving.
+    public static void Retarget(string junction, string target) {
+        string full = Path.GetFullPath(target);
+        byte[] substitute = Encoding.Unicode.GetBytes(@"\??\" + full);
+        byte[] print = Encoding.Unicode.GetBytes(full);
+        int dataLength = 8 + substitute.Length + 2 + print.Length + 2;
+        byte[] buffer = new byte[8 + dataLength];
+        BitConverter.GetBytes(0xA0000003u).CopyTo(buffer, 0);             // IO_REPARSE_TAG_MOUNT_POINT
+        BitConverter.GetBytes((ushort)dataLength).CopyTo(buffer, 4);
+        BitConverter.GetBytes((ushort)0).CopyTo(buffer, 8);               // substitute name offset
+        BitConverter.GetBytes((ushort)substitute.Length).CopyTo(buffer, 10);
+        BitConverter.GetBytes((ushort)(substitute.Length + 2)).CopyTo(buffer, 12);  // print name offset
+        BitConverter.GetBytes((ushort)print.Length).CopyTo(buffer, 14);
+        substitute.CopyTo(buffer, 16);
+        print.CopyTo(buffer, 16 + substitute.Length + 2);
+        const uint GenericWrite = 0x40000000, ShareAll = 7, OpenExisting = 3;
+        const uint BackupSemantics = 0x02000000, OpenReparsePoint = 0x00200000;
+        using (SafeFileHandle handle = CreateFileW(junction, GenericWrite, ShareAll, IntPtr.Zero,
+                OpenExisting, BackupSemantics | OpenReparsePoint, IntPtr.Zero)) {
+            if (handle.IsInvalid) { throw new Win32Exception(Marshal.GetLastWin32Error()); }
+            int returned;
+            if (!DeviceIoControl(handle, 0x000900A4, buffer, buffer.Length, IntPtr.Zero, 0,
+                    out returned, IntPtr.Zero)) {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+        }
+    }
+}
+'@
+
+function Set-GtJunctionTarget([string]$Junction, [string]$Target) {
+    if (-not ('GtJunction' -as [type])) { Add-Type -TypeDefinition $GtJunctionSource }
+    [GtJunction]::Retarget($Junction, $Target)
+}
+
+function Set-GtStablePath([string]$PrefixDir, [string]$InstallDir, [string]$Exe) {
+    # Assert-GtLayout has checked that what is there is ours. Throws if the switch did not
+    # happen; the old stable path is then unchanged.
+    $copy = Split-Path -Leaf $InstallDir
     if (Test-GtWindows) {
-        # A directory junction needs no special rights. Make the new one, then swap it in.
         $current = Join-Path $PrefixDir 'current'
-        $next = Join-Path $PrefixDir (New-GtName '.current.')
-        New-Item -ItemType Junction -Path $next -Target (Join-Path $PrefixDir "versions\$InstalledVersion") | Out-Null
-        if ($null -ne (Get-GtItem $current)) { [System.IO.Directory]::Delete($current, $false) }  # the link only
-        Rename-Item -LiteralPath $next -NewName 'current'
+        if ($null -eq (Get-GtItem $current)) {
+            # First install: no hook can point here yet.
+            New-Item -ItemType Junction -Path $current -Target $InstallDir | Out-Null
+        } else {
+            Set-GtJunctionTarget $current $InstallDir
+        }
+        $now = [string]((Get-GtItem $current).Target | Select-Object -First 1)
+        if (-not $now -or ([System.IO.Path]::GetFullPath($now).TrimEnd('\') -ine $InstallDir.TrimEnd('\'))) {
+            Stop-Gt "$current did not switch to $copy"
+        }
         return (Join-Path $current $Exe)
     }
     $binDir = Join-Path $PrefixDir 'bin'
     if ($null -eq (Get-GtItem $binDir)) { New-Item -ItemType Directory -Path $binDir | Out-Null }
     $stable = Join-Path $binDir $Exe
+    $target = "../versions/$copy/$Exe"
     $tmp = Join-Path $binDir (New-GtName '.link.')
-    New-Item -ItemType SymbolicLink -Path $tmp -Target "../versions/$InstalledVersion/$Exe" | Out-Null
-    [System.IO.File]::Move($tmp, $stable, $true)  # rename(2) over our old link: atomic
+    New-Item -ItemType SymbolicLink -Path $tmp -Target $target | Out-Null
+    try {
+        Move-GtLinkIntoPlace $tmp $stable
+    } finally {
+        $left = Get-GtItem $tmp
+        if ($null -ne $left -and $left.LinkType -eq 'SymbolicLink') { [System.IO.File]::Delete($tmp) }  # our own new link
+    }
+    if ([string](Get-GtItem $stable).Target -ne $target) { Stop-Gt "$stable did not switch to $copy" }
     return $stable
 }
 
+function New-GtInstallDir([string]$Versions, [string]$Ver) {
+    # A fresh <version>.<6 random characters> name, never one that exists.
+    for ($i = 0; $i -lt 8; $i++) {
+        $path = Join-Path $Versions ($Ver + '.' + [System.Guid]::NewGuid().ToString('N').Substring(0, 6))
+        if ($null -eq (Get-GtItem $path)) { return $path }
+    }
+    Stop-Gt "cannot find a free directory name in $Versions"
+}
+
 function Install-GuardTrellis {
+    $env:PATH = Get-GtCleanPath
     $ver = $Version
     if (-not $ver) { $ver = $GtVersion }
     if (-not $ver) { Stop-GtUsage 'this copy of the script pins no version; pass -Version X.Y.Z' }
@@ -359,6 +498,13 @@ function Install-GuardTrellis {
     if ($Offline -and $BaseUrl) { Stop-GtUsage '-Offline and -BaseUrl cannot be combined' }
     $pinnedSums = ''
     if ($ver -eq $GtVersion -and $GtSha256SumsSha256) { $pinnedSums = $GtSha256SumsSha256 }
+    $archivePin = ''
+    if ($ArchiveSha256) {
+        $archivePin = $ArchiveSha256.ToLowerInvariant()
+        if ($archivePin -cnotmatch '^[0-9a-f]{64}$') { Stop-GtUsage '-ArchiveSha256 needs 64 hex digits' }
+    }
+    $certIdentity = $GtCertIdentity.Replace('{version}', $ver)
+    $sourceRef = $GtSourceRef.Replace('{version}', $ver)
 
     # --- platform ---
     $onWindows = Test-GtWindows
@@ -380,6 +526,12 @@ function Install-GuardTrellis {
     }
     if ($onWindows -ne $tgt.StartsWith('windows-')) {
         Stop-Gt "target $tgt does not run on this operating system"
+    }
+    if ($tgt.StartsWith('linux-') -and @(Get-ChildItem -Path '/lib' -Filter 'ld-musl-*.so.1' -ErrorAction SilentlyContinue).Count) {
+        Stop-Gt 'unsupported platform: Linux with musl libc; the Linux builds need glibc'
+    }
+    if ($SkipAttestation -and -not $pinnedSums -and -not $archivePin) {
+        Stop-Gt "-SkipAttestation needs a pinned SHA-256: pass -ArchiveSha256 with the archive's hash from a source you trust, or use the release copy of this script at its own version"
     }
     $ext = $GtTargets[$tgt].Ext
     $exe = $GtTargets[$tgt].Exe
@@ -432,13 +584,19 @@ function Install-GuardTrellis {
     $prefixDir = $prefixReal
     if ((Resolve-GtPhysical $prefixDir) -ne $prefixDir) { Stop-Gt "$prefixDir changed while installing; refusing to continue" }
     $versions = Join-Path $prefixDir 'versions'
-    $dest = Join-Path $versions $ver
-    Assert-GtLayout $prefixDir $dest $exe
-    Assert-GtLinksOnPath ([System.IO.Path]::GetTempPath()) $false
+    Assert-GtLayout $prefixDir $exe
 
-    $work = Join-Path ([System.IO.Path]::GetTempPath()) ("guardtrellis-install." + [System.Guid]::NewGuid().ToString('N'))
+    $tempRoot = [System.IO.Path]::GetTempPath()
+    if (-not (Test-GtAbsolute $tempRoot)) {
+        Stop-Gt "TMPDIR must be an absolute path (it is ""$($tempRoot.TrimEnd('/', '\'))"")"
+    }
+    Assert-GtLinksOnPath $tempRoot $false
+    $work = Join-Path $tempRoot (New-GtName 'guardtrellis-install.')
     New-Item -ItemType Directory -Path $work | Out-Null
+    if (-not $onWindows) { [void](Invoke-GtTool 'chmod' @('700', $work)) }
     $staging = ''
+    $installDir = ''
+    $committed = $false
     try {
         # --- fetch ---
         if ($Offline) {
@@ -447,9 +605,14 @@ function Install-GuardTrellis {
             if (-not (Test-Path -LiteralPath (Join-Path $Offline $archive) -PathType Leaf)) { Stop-Gt "offline directory has no $archive" }
             if (-not (Test-Path -LiteralPath (Join-Path $Offline $GtChecksums) -PathType Leaf)) { Stop-Gt "offline directory has no $GtChecksums" }
             # Copy first, then check the copies, so nothing can change between check and use.
-            foreach ($name in @($archive, $GtChecksums, "$archive$GtAttestationSuffix", "$archive$GtSignatureSuffix", $GtTrustedRoot)) {
+            foreach ($name in @($archive, $GtChecksums, "$archive$GtAttestationSuffix", "$archive$GtSignatureSuffix")) {
                 $from = Join-Path $Offline $name
                 if (Test-Path -LiteralPath $from -PathType Leaf) { Copy-Item -LiteralPath $from -Destination (Join-Path $work $name) }
+            }
+            # A trusted root found with the artifacts counts only if this script pins its hash.
+            $offered = Join-Path $Offline $GtTrustedRoot
+            if (-not $TrustedRoot -and $GtTrustedRootSha256 -and (Test-Path -LiteralPath $offered -PathType Leaf)) {
+                Copy-Item -LiteralPath $offered -Destination (Join-Path $work "offered-$GtTrustedRoot")
             }
         } else {
             $sourceKind = 'download'
@@ -466,12 +629,26 @@ function Install-GuardTrellis {
         $archivePath = Join-Path $work $archive
         $sumsPath = Join-Path $work $GtChecksums
 
+        $trustedRootPath = Join-Path $work $GtTrustedRoot
+        $offeredCopy = Join-Path $work "offered-$GtTrustedRoot"
+        if ($TrustedRoot) {
+            if (-not (Test-Path -LiteralPath $TrustedRoot -PathType Leaf)) { Stop-Gt "-TrustedRoot file not found: $TrustedRoot" }
+            Copy-Item -LiteralPath $TrustedRoot -Destination $trustedRootPath
+        } elseif (Test-Path -LiteralPath $offeredCopy -PathType Leaf) {
+            if ((Get-GtSha256 $offeredCopy) -ne $GtTrustedRootSha256) {
+                Stop-Gt "$GtTrustedRoot in $Offline does not match the trusted root pinned in this script; refusing to install"
+            }
+            Move-Item -LiteralPath $offeredCopy -Destination $trustedRootPath
+        }
+
         # --- checksums ---
         if ($pinnedSums) {
             if ((Get-GtSha256 $sumsPath) -ne $pinnedSums) {
                 Stop-Gt "$GtChecksums does not match the hash pinned in this script; refusing to install"
             }
             Write-GtNote "$GtChecksums matches the hash pinned in this script"
+        } elseif ($archivePin) {
+            Write-GtNote "note: no $GtChecksums hash is pinned for $ver; relying on -ArchiveSha256"
         } else {
             Write-GtNote "note: no $GtChecksums hash is pinned for $ver; relying on the attestation"
         }
@@ -481,25 +658,24 @@ function Install-GuardTrellis {
             Stop-Gt "checksum mismatch for ${archive}: the file is corrupt or has been tampered with; refusing to install"
         }
         Write-GtNote "SHA-256 of $archive matches $GtChecksums"
+        if ($archivePin) {
+            if ($actual -ne $archivePin) {
+                Stop-Gt "$archive does not match the SHA-256 given with -ArchiveSha256; refusing to install"
+            }
+            Write-GtNote "SHA-256 of $archive matches -ArchiveSha256"
+        }
 
         # --- attestation ---
-        $ghBundle = Join-Path $work "$archive$GtAttestationSuffix"
-        $cosignBundle = Join-Path $work "$archive$GtSignatureSuffix"
-        $trustedRoot = Join-Path $work $GtTrustedRoot
-        $gh = Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        $cosign = Get-Command cosign -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($SkipAttestation) {
             $lines = @(
                 '',
                 'WARNING ****************************************************************',
                 'WARNING  -SkipAttestation: the Sigstore attestation was NOT checked.'
             )
-            if ($pinnedSums) {
-                $lines += 'WARNING  Only the SHA-256 pinned in this script protects this install.'
+            if ($archivePin) {
+                $lines += 'WARNING  Only the SHA-256 given with -ArchiveSha256 protects this install.'
             } else {
-                $lines += "WARNING  Only $GtChecksums protects this install, and it came from the"
-                $lines += 'WARNING  same place as the archive. Anyone who could change one could'
-                $lines += 'WARNING  change both.'
+                $lines += 'WARNING  Only the SHA-256 pinned in this script protects this install.'
             }
             $lines += 'WARNING ****************************************************************'
             $lines += ''
@@ -507,16 +683,27 @@ function Install-GuardTrellis {
             $attState = 'skipped'
             $attMethod = 'none'
         } else {
+            $ghBundle = Join-Path $work "$archive$GtAttestationSuffix"
+            $cosignBundle = Join-Path $work "$archive$GtSignatureSuffix"
+            $gh = Find-GtTool 'gh'
+            $cosign = Find-GtTool 'cosign'
+            if (-not $gh -and -not $cosign) {
+                Stop-Gt 'neither gh nor cosign is installed, so the Sigstore attestation cannot be checked. Install gh (https://cli.github.com) or cosign, or re-run with -SkipAttestation and -ArchiveSha256 (not recommended).'
+            }
+            if ($sourceKind -eq 'offline' -and -not (Test-Path -LiteralPath $trustedRootPath -PathType Leaf)) {
+                Stop-Gt 'offline verification needs a trusted root: pass -TrustedRoot FILE with a Sigstore trusted root from a source you trust (gh attestation trusted-root), or use a release copy of this script, which pins one. A trusted root that comes with the artifacts is not used.'
+            }
             if ($sourceKind -eq 'download' -and $gh) {
                 # Optional: with the bundle, gh needs no GitHub API call (and no gh login).
                 try { Get-GtFile "$base/$archive$GtAttestationSuffix" $ghBundle } catch { Remove-Item -LiteralPath $ghBundle -Force -ErrorAction SilentlyContinue }
             }
             if ($gh -and ($sourceKind -eq 'download' -or (Test-Path -LiteralPath $ghBundle))) {
-                $ghArgs = @('attestation', 'verify', $archivePath, '--repo', $GtRepo, '--signer-workflow', $GtSignerWorkflow)
+                $ghArgs = @('attestation', 'verify', $archivePath, '--repo', $GtRepo,
+                    '--signer-workflow', $GtSignerWorkflow, '--source-ref', $sourceRef, '--deny-self-hosted-runners')
                 if (Test-Path -LiteralPath $ghBundle) { $ghArgs += @('--bundle', $ghBundle) }
-                if (Test-Path -LiteralPath $trustedRoot) { $ghArgs += @('--custom-trusted-root', $trustedRoot) }
+                if (Test-Path -LiteralPath $trustedRootPath) { $ghArgs += @('--custom-trusted-root', $trustedRootPath) }
                 Write-GtNote 'Verifying the attestation with gh'
-                if ((Invoke-GtTool $gh.Source $ghArgs) -ne 0) { Stop-Gt "gh attestation verify failed for $archive; refusing to install" }
+                if ((Invoke-GtTool $gh $ghArgs) -ne 0) { Stop-Gt "gh attestation verify failed for $archive; refusing to install" }
                 $attMethod = 'gh'
             } elseif ($cosign) {
                 if (-not (Test-Path -LiteralPath $cosignBundle)) {
@@ -527,25 +714,21 @@ function Install-GuardTrellis {
                     }
                 }
                 $cosignArgs = @('verify-blob', $archivePath, '--bundle', $cosignBundle,
-                    '--certificate-identity-regexp', $GtCertIdentityRegexp,
+                    '--certificate-identity', $certIdentity,
                     '--certificate-oidc-issuer', $GtOidcIssuer)
-                if ($sourceKind -eq 'offline') {
-                    $cosignArgs += '--offline=true'
-                    if (Test-Path -LiteralPath $trustedRoot) { $cosignArgs += @('--trusted-root', $trustedRoot) }
-                }
+                if ($sourceKind -eq 'offline') { $cosignArgs += '--offline=true' }
+                if (Test-Path -LiteralPath $trustedRootPath) { $cosignArgs += @('--trusted-root', $trustedRootPath) }
                 Write-GtNote 'Verifying the signature with cosign'
-                if ((Invoke-GtTool $cosign.Source $cosignArgs) -ne 0) { Stop-Gt "cosign verify-blob failed for $archive; refusing to install" }
+                if ((Invoke-GtTool $cosign $cosignArgs) -ne 0) { Stop-Gt "cosign verify-blob failed for $archive; refusing to install" }
                 $attMethod = 'cosign'
-            } elseif ($gh) {
-                Stop-Gt "offline directory has no $archive$GtAttestationSuffix for gh; cannot verify the attestation"
             } else {
-                Stop-Gt 'neither gh nor cosign is installed, so the Sigstore attestation cannot be checked. Install gh (https://cli.github.com) or cosign, or re-run with -SkipAttestation to install without it (not recommended).'
+                Stop-Gt "offline directory has no $archive$GtAttestationSuffix for gh; cannot verify the attestation"
             }
             $attState = 'verified'
         }
 
         # --- unpack and check ---
-        Assert-GtLayout $prefixDir $dest $exe
+        Assert-GtLayout $prefixDir $exe
         if ($null -eq (Get-GtItem $versions)) { New-Item -ItemType Directory -Path $versions | Out-Null }
         $staging = Join-Path $versions (New-GtName '.staging.')
         New-Item -ItemType Directory -Path $staging | Out-Null
@@ -555,11 +738,21 @@ function Install-GuardTrellis {
         }
         $rootDir = Join-Path $staging $root
         if (-not (Test-Path -LiteralPath $rootDir -PathType Container)) { Stop-Gt "$archive has no $root/ directory" }
-        $exePath = Join-Path $rootDir $exe
+        # A fresh directory per install: the stable path keeps pointing at a complete copy until
+        # the one operation that switches it.
+        $installDir = New-GtInstallDir $versions $ver
+        Move-Item -LiteralPath $rootDir -Destination $installDir
+        Remove-GtOurs $staging $versions
+        $staging = ''
+        if (-not $onWindows) {
+            # Whatever modes the archive carried: no setuid, setgid or sticky bits, no group/world write.
+            if ((Invoke-GtTool 'chmod' @('-R', 'u-s,g-s,o-t,go-w', $installDir)) -ne 0) { Stop-Gt "could not set safe modes in $installDir" }
+        }
+        $exePath = Join-Path $installDir $exe
         if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) { Stop-Gt "$archive has no $root/$exe" }
         if ((Get-Item -LiteralPath $exePath -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) { Stop-Gt "$archive has no $root/$exe" }
-        Assert-GtNoEscapingLinks $rootDir $archive
-        $receiptPath = Join-Path $rootDir $GtReceipt
+        Assert-GtNoEscapingLinks $installDir $archive
+        $receiptPath = Join-Path $installDir $GtReceipt
         if ($null -ne (Get-GtItem $receiptPath)) { Stop-Gt "$archive already holds $GtReceipt; refusing to install" }
 
         $reported = ''
@@ -599,36 +792,36 @@ function Install-GuardTrellis {
             installed_at      = [DateTime]::UtcNow.ToString('s') + 'Z'
         }
         # A new file (CreateNew fails on anything already there, a link included), then a rename.
-        $receiptTmp = Join-Path $rootDir (New-GtName '.receipt.')
+        $receiptTmp = Join-Path $installDir (New-GtName '.receipt.')
         $bytes = [System.Text.UTF8Encoding]::new($false).GetBytes((($receipt | ConvertTo-Json -Depth 4) + "`n"))
         $stream = [System.IO.File]::Open($receiptTmp, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write)
         try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
         Move-Item -LiteralPath $receiptTmp -Destination $receiptPath
 
-        Assert-GtLayout $prefixDir $dest $exe
-        $old = ''
-        if ($null -ne (Get-GtItem $dest)) {
-            $old = Join-Path $versions (New-GtName '.old.')
-            New-Item -ItemType Directory -Path $old | Out-Null
-            Move-Item -LiteralPath $dest -Destination (Join-Path $old $ver)
-        }
-        Move-Item -LiteralPath $rootDir -Destination $dest
-        Remove-GtOurs $staging $versions
-        $staging = ''
-        Assert-GtLayout $prefixDir $dest $exe
-        $stable = Set-GtStablePath $prefixDir $ver $exe
-        if ($old) { Remove-GtOurs $old $versions }
+        Assert-GtLayout $prefixDir $exe
+        $stable = Set-GtStablePath $prefixDir $installDir $exe
+        $committed = $true
 
-        Write-GtNote "Installed GuardTrellis $ver ($tgt) in $dest"
+        # Older copies of this same version: no hook points at them any more.
+        $copyPattern = '^' + [regex]::Escape($ver) + '\.[0-9A-Za-z]{6}$'
+        foreach ($copy in @(Get-ChildItem -LiteralPath $versions -Force)) {
+            if ($copy.FullName -eq $installDir -or $copy.Name -cnotmatch $copyPattern) { continue }
+            if ($copy.PSIsContainer -and -not (Test-GtReparse $copy)) { Remove-GtOurs $copy.FullName $versions }
+        }
+
+        Write-GtNote "Installed GuardTrellis $ver ($tgt) in $installDir"
         if ($attState -eq 'verified') { Write-GtNote "Attestation verified with $attMethod" } else { Write-GtNote 'Attestation NOT verified (-SkipAttestation)' }
         Write-GtNote 'Use this absolute path in hook configs (it stays the same across upgrades):'
         return $stable
     } finally {
-        # Both are directories this run made with fresh names; never links.
-        foreach ($mine in @($staging, $work)) {
-            if (-not $mine) { continue }
-            $item = Get-GtItem $mine
-            if ($null -ne $item -and -not (Test-GtReparse $item)) { Remove-Item -LiteralPath $mine -Recurse -Force }
+        # Directories this run made with fresh names; never links. A copy that never became
+        # current is removed, so a failed install leaves the old version as it was.
+        $mine = @($staging, $work)
+        if (-not $committed) { $mine += $installDir }
+        foreach ($path in $mine) {
+            if (-not $path) { continue }
+            $item = Get-GtItem $path
+            if ($null -ne $item -and $item.PSIsContainer -and -not (Test-GtReparse $item)) { [System.IO.Directory]::Delete($path, $true) }
         }
     }
 }

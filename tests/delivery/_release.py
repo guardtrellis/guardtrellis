@@ -221,3 +221,20 @@ def read_receipt(install_dir: Path) -> dict[str, object]:
     path = install_dir / CONFIG.section("install")["receipt"]
     data: dict[str, object] = json.loads(path.read_text(encoding="utf-8"))
     return data
+
+
+COPY_NAME = r"[0-9A-Za-z.+-]+\.[0-9A-Za-z]{6}"
+
+
+def is_copy_of(name: str, version: str) -> bool:
+    """Install directories are <version>.<6 random characters>, fresh for every install."""
+    import re
+
+    return re.fullmatch(re.escape(version) + r"\.[0-9A-Za-z]{6}", name) is not None
+
+
+def target_for_uname(system: str, machine: str) -> str | None:
+    for name, t in CONFIG.targets.items():
+        if f"{system}/{machine}" in t.raw.get("uname", []):
+            return name
+    return None

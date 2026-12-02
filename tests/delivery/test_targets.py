@@ -36,7 +36,8 @@ EMBEDDED = [
     ("GT_DOWNLOAD_BASE", "GtDownloadBase", CONFIG.section("project")["download_base"]),
     ("GT_SIGNER_WORKFLOW", "GtSignerWorkflow", ATT["signer_workflow"]),
     ("GT_OIDC_ISSUER", "GtOidcIssuer", ATT["oidc_issuer"]),
-    ("GT_CERT_IDENTITY_REGEXP", "GtCertIdentityRegexp", ATT["certificate_identity_regexp"]),
+    ("GT_CERT_IDENTITY", "GtCertIdentity", ATT["certificate_identity"]),
+    ("GT_SOURCE_REF", "GtSourceRef", ATT["source_ref"]),
     ("GT_CHECKSUMS", "GtChecksums", ARCHIVE["checksums"]),
     ("GT_ATTESTATION_SUFFIX", "GtAttestationSuffix", ATT["attestation_suffix"]),
     ("GT_SIGNATURE_SUFFIX", "GtSignatureSuffix", ATT["signature_suffix"]),
@@ -142,18 +143,11 @@ def test_targets_table_is_complete() -> None:
     assert CONFIG.download_url("0.3.0", "linux-x64") == (
         "https://github.com/guardtrellis/guardtrellis/releases/download/v0.3.0/guardtrellis-0.3.0-linux-x64.tar.gz"
     )
-    assert re.fullmatch(
-        ATT["certificate_identity_regexp"] + ".*",
-        "https://github.com/guardtrellis/guardtrellis/.github/workflows/release.yml@refs/tags/v0.3.0",
+    identity = ATT["certificate_identity"].format(version="0.3.0")
+    assert identity == (
+        "https://github.com/guardtrellis/guardtrellis/.github/workflows/release.yml@refs/tags/v0.3.0"
     )
-    assert not re.fullmatch(
-        ATT["certificate_identity_regexp"] + ".*",
-        "https://github.com/evil/guardtrellis/.github/workflows/release.yml@refs/tags/v0.3.0",
-    )
-    assert not re.fullmatch(
-        ATT["certificate_identity_regexp"] + ".*",
-        "https://github.com/guardtrellis/guardtrellis/.github/workflows/other.yml@refs/heads/main",
-    )
+    assert ATT["source_ref"].format(version="0.3.0") == "refs/tags/v0.3.0"
 
 
 def test_unknown_target_is_an_error() -> None:

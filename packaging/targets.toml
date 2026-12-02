@@ -36,12 +36,19 @@ sbom_suffix = ".cdx.json"
 repo = "guardtrellis/guardtrellis"
 signer_workflow = "guardtrellis/guardtrellis/.github/workflows/release.yml"
 oidc_issuer = "https://token.actions.githubusercontent.com"
-certificate_identity_regexp = '^https://github\.com/guardtrellis/guardtrellis/\.github/workflows/release\.yml@refs/tags/v'
+# Every check is bound to one release: this workflow, run for the tag v{version} on a
+# GitHub-hosted runner (`gh ... --source-ref --deny-self-hosted-runners`, cosign's exact
+# `--certificate-identity`). An attestation made on another branch or tag does not count.
+certificate_identity = "https://github.com/guardtrellis/guardtrellis/.github/workflows/release.yml@refs/tags/v{version}"
+source_ref = "refs/tags/v{version}"
 # GitHub build-provenance attestation bundle (`gh attestation verify --bundle`).
 attestation_suffix = ".intoto.jsonl"
 # Sigstore keyless signature bundle (`cosign sign-blob --bundle`, `cosign verify-blob`).
 signature_suffix = ".sigstore.json"
-# Sigstore trusted root (`gh attestation trusted-root`), for verification without network.
+# Sigstore trusted root (`gh attestation trusted-root`), published with each release for
+# verification without network. The install scripts use it only when its SHA-256 matches the
+# hash pinned in their release copy, or when the user passes it explicitly; a file of this
+# name next to the artifacts is otherwise ignored. Online, gh and cosign use their own root.
 trusted_root = "trusted_root.jsonl"
 
 [install]
