@@ -1,0 +1,124 @@
+{
+  "name": "guardtrellis-vscode",
+  "displayName": "GuardTrellis for VS Code",
+  "description": "Check drafts and files locally with GuardTrellis privacy, secret, and validation policies.",
+  "version": "0.1.0",
+  "publisher": "SahilMathur",
+  "license": "SEE LICENSE IN LICENSE.txt",
+  "private": true,
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": ["Other"],
+  "keywords": ["privacy", "draft", "redaction", "secrets", "json schema"],
+  "preview": true,
+  "icon": "assets/icon.png",
+  "main": "./out/extension.js",
+  "extensionKind": ["ui"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false },
+    "virtualWorkspaces": { "supported": false }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "guardtrellis.prepareDraft",
+        "category": "GuardTrellis",
+        "title": "Prepare Checked Draft"
+      },
+      {
+        "command": "guardtrellis.checkSetup",
+        "category": "GuardTrellis",
+        "title": "Check Setup"
+      },
+      {
+        "command": "guardtrellis.checkWithPolicy",
+        "category": "GuardTrellis",
+        "title": "Check Selection with Policy"
+      },
+      {
+        "command": "guardtrellis.checkActiveFile",
+        "category": "GuardTrellis",
+        "title": "Check Active File"
+      },
+      {
+        "command": "guardtrellis.showFindings",
+        "category": "GuardTrellis",
+        "title": "Show Findings",
+        "enablement": "guardtrellis.hasFindings"
+      },
+      {
+        "command": "guardtrellis.copyDraft",
+        "category": "GuardTrellis",
+        "title": "Copy Checked Draft",
+        "enablement": "guardtrellis.canCopy"
+      },
+      {
+        "command": "guardtrellis.discardDraft",
+        "category": "GuardTrellis",
+        "title": "Discard Checked Draft",
+        "enablement": "guardtrellis.hasDraft"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "guardtrellis.prepareDraft",
+          "when": "editorHasSelection && resourceScheme != guardtrellis-preview",
+          "group": "9_cutcopypaste"
+        },
+        {
+          "command": "guardtrellis.checkWithPolicy",
+          "when": "editorHasSelection && resourceScheme != guardtrellis-preview",
+          "group": "9_cutcopypaste"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "GuardTrellis",
+      "properties": {
+        "guardtrellis.pythonPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Absolute path to the Python executable in your dedicated GuardTrellis virtual environment."
+        },
+        "guardtrellis.jsonSchema": {
+          "type": "object",
+          "default": {},
+          "scope": "machine",
+          "description": "Optional inline JSON Schema used by the JSON Validation policy. Without a schema, the policy checks strict JSON syntax."
+        },
+        "guardtrellis.toolName": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Exact tool name to validate arguments against locally."
+        },
+        "guardtrellis.toolSchema": {
+          "type": "object",
+          "default": {},
+          "scope": "machine",
+          "description": "Inline JSON Schema for the named tool's arguments. Set this explicitly to enable Tool Validation."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc --project tsconfig.json",
+    "lint": "tsc --project tsconfig.json --noEmit",
+    "test": "npm run build && node --test test/policy.test.cjs",
+    "test:host": "npm run build && node scripts/test-host.cjs",
+    "test:restricted": "npm run build && node scripts/test-host.cjs --restricted",
+    "test:package": "node scripts/test-host.cjs --vsix",
+    "package:review": "npm run build && node scripts/package.cjs --review",
+    "package:release": "npm run build && node scripts/package.cjs"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "@types/vscode": "1.100.0",
+    "@vscode/test-electron": "3.1.0",
+    "@vscode/vsce": "4.1.1",
+    "typescript": "5.9.3"
+  }
+}

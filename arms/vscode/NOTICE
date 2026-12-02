@@ -1,0 +1,7 @@
+GuardTrellis for VS Code
+
+This extension invokes the separately installed GuardTrellis Python SDK,
+which is distributed under the Apache License, Version 2.0.
+https://github.com/guardtrellis/guardtrellis
+
+The VSIX does not redistribute the Python SDK or its dependencies.

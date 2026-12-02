@@ -1,0 +1,275 @@
+const assert = require('node:assert/strict');
+const { setTimeout: delay } = require('node:timers/promises');
+const vscode = require('vscode');
+
+const extensionId = process.env.GUARDTRELLIS_TEST_EXTENSION_ID || 'SahilMathur.guardtrellis-vscode';
+const settings = 'guardtrellis';
+const previewScheme = 'guardtrellis-preview';
+const prepare = 'guardtrellis.prepareDraft';
+const copy = 'guardtrellis.copyDraft';
+const discard = 'guardtrellis.discardDraft';
+const checkSetup = 'guardtrellis.checkSetup';
+const checkWithPolicy = 'guardtrellis.checkWithPolicy';
+const checkActiveFile = 'guardtrellis.checkActiveFile';
+const showFindings = 'guardtrellis.showFindings';
+
+async function openSource(text) {
+  const document = await vscode.workspace.openTextDocument({ language: 'plaintext', content: text });
+  return vscode.window.showTextDocument(document, { preview: false });
+}
+
+function select(editor, start = 0, end = editor.document.getText().length) {
+  editor.selection = new vscode.Selection(editor.document.positionAt(start), editor.document.positionAt(end));
+}
+
+function preview() {
+  const editor = vscode.window.activeTextEditor;
+  assert.equal(editor?.document.uri.scheme, previewScheme, 'Expected the GuardTrellis review editor to be active');
+  return editor;
+}
+
+function hasPreviewTab() {
+  return vscode.window.tabGroups.all.flatMap(group => group.tabs).some(tab =>
+    tab.input instanceof vscode.TabInputText && tab.input.uri.scheme === previewScheme,
+  );
+}
+
+function assertNoPreviewTabs() {
+  assert.equal(hasPreviewTab(), false, 'An old GuardTrellis review tab remains open');
+}
+
+async function assertPreviewEmpty(uri) {
+  const document = await vscode.workspace.openTextDocument(uri);
+  for (let attempt = 0; attempt < 80 && document.getText() !== ''; attempt++) {
+    await delay(25);
+  }
+  assert.equal(document.getText(), '');
+}
+
+async function chooseInCommand(command, choices) {
+  const waiting = vscode.commands.executeCommand(command);
+  for (const choice of choices) {
+    await delay(250);
+    if (typeof choice === 'number') {
+      for (let index = 0; index < choice; index++) {
+        await vscode.commands.executeCommand('workbench.action.quickOpenSelectNext');
+      }
+    }
+    await vscode.commands.executeCommand(choice === 'cancel'
+      ? 'workbench.action.closeQuickOpen'
+      : 'workbench.action.acceptSelectedQuickOpenItem');
+  }
+  const timeout = new AbortController();
+  try {
+    await Promise.race([
+      waiting,
+      delay(15_000, undefined, { signal: timeout.signal }).then(() => {
+        throw new Error(`Expected the quick picks for ${command} to complete`);
+      }),
+    ]);
+  } finally {
+    timeout.abort();
+    await vscode.commands.executeCommand('workbench.action.closeQuickOpen');
+  }
+}
+
+async function run() {
+  const extension = vscode.extensions.getExtension(extensionId);
+  if (process.env.GUARDTRELLIS_TEST_RESTRICTED === '1') {
+    assert.equal(vscode.workspace.isTrusted, false, 'Restricted Mode test requires an untrusted workspace');
+    assert.equal(extension?.isActive ?? false, false);
+    assert.equal((await vscode.commands.getCommands(true)).includes(prepare), false);
+    process.stdout.write('PASS Restricted Mode leaves GuardTrellis commands inactive\n');
+    return;
+  }
+
+  assert.ok(extension, `Extension ${extensionId} is installed`);
+  assert.equal(vscode.workspace.isTrusted, true);
+  const python = process.env.GUARDTRELLIS_TEST_PYTHON;
+  assert.ok(python, 'Set GUARDTRELLIS_TEST_PYTHON to a dedicated Python interpreter with the pinned SDK');
+  const configuration = vscode.workspace.getConfiguration(settings);
+  const originalPath = configuration.inspect('pythonPath')?.globalValue;
+  const originalJsonSchema = configuration.inspect('jsonSchema')?.globalValue;
+  const originalToolName = configuration.inspect('toolName')?.globalValue;
+  const originalToolSchema = configuration.inspect('toolSchema')?.globalValue;
+  const originalClipboard = await vscode.env.clipboard.readText();
+  const clipboardSentinel = 'GuardTrellis host test clipboard sentinel';
+
+  try {
+    await configuration.update('pythonPath', python, vscode.ConfigurationTarget.Global);
+    await vscode.env.clipboard.writeText(clipboardSentinel);
+
+    // The synthetic source contains an unselected prefix that must not enter the review.
+    const prefix = 'Unselected line\n';
+    const selected = 'Mira mira@example.org +12025550123.\nSecond line: café 🧪';
+    const masked = 'Mira [PII] [PII].\nSecond line: café 🧪';
+    const source = await openSource(prefix + selected);
+    select(source, prefix.length);
+    await vscode.commands.executeCommand(prepare);
+    assert.equal(extension.isActive, true, 'The contributed prepare command activated the extension');
+    const review = preview();
+    assert.equal(review.document.getText(), masked);
+    assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
+    assert.equal(source.document.getText(), prefix + selected);
+    await vscode.commands.executeCommand('type', { text: 'Unexpected edit' });
+    assert.equal(review.document.getText(), masked);
+    await vscode.commands.executeCommand(copy);
+    assert.equal(await vscode.env.clipboard.readText(), masked);
+    await vscode.commands.executeCommand(discard);
+    assertNoPreviewTabs();
+    await assertPreviewEmpty(review.document.uri);
+    process.stdout.write('PASS selected text, read-only masked review, explicit copy and discard\n');
+
+    await vscode.env.clipboard.writeText(clipboardSentinel);
+    const cleanText = 'A plain draft with no supported patterns.';
+    const clean = await openSource(cleanText);
+    select(clean);
+    await vscode.commands.executeCommand(prepare);
+    const cleanReview = preview();
+    assert.equal(cleanReview.document.getText(), cleanText);
+    await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+    assertNoPreviewTabs();
+    await vscode.commands.executeCommand(copy);
+    assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
+    await assertPreviewEmpty(cleanReview.document.uri);
+    process.stdout.write('PASS clean draft review and closing the preview disables copy\n');
+
+    const toEdit = await openSource('Source changes invalidate its checked draft.');
+    select(toEdit);
+    await vscode.commands.executeCommand(prepare);
+    const toInvalidate = preview().document.uri;
+    const editingSource = await vscode.window.showTextDocument(toEdit.document);
+    assert.equal(await editingSource.edit(builder => builder.insert(new vscode.Position(0, 0), 'Updated: ')), true);
+    for (let attempt = 0; attempt < 80 && hasPreviewTab(); attempt++) {
+      await delay(25);
+    }
+    assertNoPreviewTabs();
+    await assertPreviewEmpty(toInvalidate);
+    process.stdout.write('PASS editing the source clears its previous checked draft\n');
+
+    const syntheticSecret = '-----BEGIN PRIVATE KEY-----\nSYNTHETIC TEST DATA\n-----END PRIVATE KEY-----';
+    const blocked = await openSource(syntheticSecret);
+    select(blocked);
+    await vscode.commands.executeCommand(prepare);
+    assertNoPreviewTabs();
+    await vscode.commands.executeCommand(copy);
+    assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
+    process.stdout.write('PASS supported secret withholds preview and preserves the clipboard\n');
+
+    const cleanAgain = await vscode.window.showTextDocument(clean.document);
+    select(cleanAgain, 0, 0);
+    await vscode.commands.executeCommand(prepare);
+    assertNoPreviewTabs();
+    const start = new vscode.Position(0, 0);
+    const next = new vscode.Position(0, 2);
+    cleanAgain.selections = [new vscode.Selection(start, next), new vscode.Selection(next.translate(0, 1), next.translate(0, 3))];
+    await vscode.commands.executeCommand(prepare);
+    assertNoPreviewTabs();
+
+    select(cleanAgain);
+    await vscode.commands.executeCommand(prepare);
+    assert.equal(preview().document.getText(), cleanText);
+    const blockedAgain = await vscode.window.showTextDocument(blocked.document);
+    await vscode.commands.executeCommand(copy);
+    assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
+    select(blockedAgain);
+    await vscode.commands.executeCommand(prepare);
+    assertNoPreviewTabs();
+    process.stdout.write('PASS invalid selections are ignored and a new blocked check discards the previous draft\n');
+
+    await configuration.update('pythonPath', 'relative-path-is-invalid', vscode.ConfigurationTarget.Global);
+    const withInvalidRuntime = await vscode.window.showTextDocument(clean.document);
+    select(withInvalidRuntime);
+    await vscode.commands.executeCommand(prepare);
+    assertNoPreviewTabs();
+    await vscode.commands.executeCommand(copy);
+    assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
+    await configuration.update('pythonPath', python, vscode.ConfigurationTarget.Global);
+    await vscode.commands.executeCommand(checkSetup);
+    assertNoPreviewTabs();
+    process.stdout.write('PASS invalid runtime withholds output and setup check opens no preview\n');
+
+    const sourcePrefix = 'Owner: ';
+    const email = 'mira@example.org';
+    const filtered = await openSource(`${sourcePrefix}${email}`);
+    select(filtered, sourcePrefix.length);
+    await chooseInCommand(checkWithPolicy, ['accept', 'accept', 'accept']);
+    assert.equal(preview().document.getText(), '[PII]');
+    assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
+    await chooseInCommand(showFindings, ['accept']);
+    const navigation = vscode.window.activeTextEditor;
+    assert.equal(navigation?.document, filtered.document);
+    assert.equal(navigation.selection.isEmpty, true, 'Finding navigation should not select the matched value');
+    assert.equal(navigation.selection.start.character, sourcePrefix.length);
+    await vscode.commands.executeCommand(discard);
+    assertNoPreviewTabs();
+    process.stdout.write('PASS stage and Privacy policy pickers, checked selection, and safe finding navigation\n');
+
+    const workspace = vscode.workspace.workspaceFolders?.[0];
+    assert.ok(workspace, 'The Extension Host workspace fixture must be available');
+    const activeFileUri = vscode.Uri.joinPath(workspace.uri, 'guardtrellis-active.txt');
+    const savedText = 'Saved line.';
+    await vscode.workspace.fs.writeFile(activeFileUri, Buffer.from(savedText));
+    const activeFile = await vscode.window.showTextDocument(activeFileUri);
+    // VS Code converts inserted newlines to the document's EOL (CRLF by default on Windows).
+    const eol = activeFile.document.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
+    const unsavedText = `${savedText}${eol}Unsaved: ${email}`;
+    assert.equal(await activeFile.edit(builder => builder.insert(new vscode.Position(0, savedText.length), `\nUnsaved: ${email}`)), true);
+    select(activeFile, 0, savedText.length);
+    await chooseInCommand(checkActiveFile, ['cancel']);
+    assertNoPreviewTabs();
+    await chooseInCommand(checkActiveFile, ['accept', 'accept', 'accept', 'accept']);
+    assert.equal(preview().document.getText(), `${savedText}${eol}Unsaved: [PII]`);
+    assert.equal(activeFile.document.getText(), unsavedText);
+    assert.equal(Buffer.from(await vscode.workspace.fs.readFile(activeFileUri)).toString(), savedText);
+    assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
+    process.stdout.write('PASS active-file confirmation, cancel, unsaved buffer coverage, and unchanged source file\n');
+    await vscode.commands.executeCommand(discard);
+
+    const schema = {
+      type: 'object', properties: { status: { type: 'string' } }, required: ['status'], additionalProperties: false,
+    };
+    await configuration.update('jsonSchema', schema, vscode.ConfigurationTarget.Global);
+    const compliantJson = '{"status":"ready"}';
+    select(await openSource(compliantJson));
+    // Output stage, JSON Validation profile, no optional checks.
+    await chooseInCommand(checkWithPolicy, [1, 3, 'accept']);
+    assert.equal(preview().document.getText(), compliantJson);
+    await vscode.commands.executeCommand(discard);
+    select(await openSource('{"status":7}'));
+    await chooseInCommand(checkWithPolicy, [1, 3, 'accept']);
+    assertNoPreviewTabs();
+    assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
+    process.stdout.write('PASS JSON validation accepts matching schema and withholds mismatches\n');
+
+    await configuration.update('toolName', 'status_check', vscode.ConfigurationTarget.Global);
+    await configuration.update('toolSchema', schema, vscode.ConfigurationTarget.Global);
+    select(await openSource(compliantJson));
+    // Tool stage, Tool Validation profile, prefilled proposed name, no optional checks.
+    await chooseInCommand(checkWithPolicy, [3, 4, 'accept', 'accept']);
+    assert.equal(preview().document.getText(), compliantJson);
+    await vscode.commands.executeCommand(discard);
+    process.stdout.write('PASS Tool Validation accepts a matching configured name and argument schema\n');
+
+    const auditText = 'Review\u200b this draft.';
+    select(await openSource(auditText));
+    // Input stage, Audit policy, no optional checks.
+    await chooseInCommand(checkWithPolicy, ['accept', 2, 'accept']);
+    assert.equal(preview().document.getText(), auditText);
+    assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
+    await chooseInCommand(showFindings, ['accept']);
+    assert.equal(vscode.window.activeTextEditor?.selection.start.character, 'Review'.length);
+    process.stdout.write('PASS Audit warning retains the draft and offers a finding without copying\n');
+  } finally {
+    if (extension.isActive) {
+      await vscode.commands.executeCommand(discard);
+    }
+    await configuration.update('pythonPath', originalPath, vscode.ConfigurationTarget.Global);
+    await configuration.update('jsonSchema', originalJsonSchema, vscode.ConfigurationTarget.Global);
+    await configuration.update('toolName', originalToolName, vscode.ConfigurationTarget.Global);
+    await configuration.update('toolSchema', originalToolSchema, vscode.ConfigurationTarget.Global);
+    await vscode.env.clipboard.writeText(originalClipboard);
+  }
+}
+
+module.exports = { run };
