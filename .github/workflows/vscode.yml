@@ -1,6 +1,7 @@
 name: vscode
 
-# WS2.5: the VS Code arm (arms/vscode/), on Linux, macOS and Windows. Each job
+# WS2.5: the VS Code arm (arms/vscode/), on Linux, macOS and Windows, one job per platform
+# VSIX target (all five in packaging/targets.toml). Each job
 #   - builds the one-folder `guardtrellis` binary for its runner (packaging/binary/build.py,
 #     which also runs the conformance suite against it). Linux builds on the runner itself:
 #     the release binary comes from binaries.yml's manylinux2014 build, this one only tests;
@@ -44,12 +45,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Every target in packaging/targets.toml, on the runners binaries.yml builds them on.
         include:
           - target: linux-x64
             runner: ubuntu-24.04
             executable: guardtrellis
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            executable: guardtrellis
           - target: darwin-arm64
             runner: macos-26
+            executable: guardtrellis
+          - target: darwin-x64
+            runner: macos-15-intel
             executable: guardtrellis
           - target: windows-x64
             runner: windows-2025
@@ -73,6 +81,13 @@ jobs:
       - name: Install uv (pinned, with hashes)
         run: |
           python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
+      - name: Make sure xvfb is there for the desktop tests (Linux)
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          if ! command -v xvfb-run >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends xvfb
+          fi
       - name: Install the extension's locked dependencies
         working-directory: arms/vscode
         run: npm ci --ignore-scripts --no-audit --no-fund

@@ -24,7 +24,7 @@ Only local files and untitled editors are checked. A newer edit cancels a check 
 
 ## Set up GitHub Copilot hooks
 
-Run **GuardTrellis: Set Up GitHub Copilot Hooks** in a project folder. GuardTrellis first shows what `guardtrellis install copilot --scope project` would write to `.github/hooks/guardtrellis.json`, without other values from your configuration, and applies it only after you confirm. If the project changes between the preview and your confirmation, nothing is written and you can review again. The hook file names this computer's `guardtrellis` binary by its absolute path, so commit it only if your collaborators use the same path.
+Run **GuardTrellis: Set Up GitHub Copilot Hooks** in a project folder. GuardTrellis first shows what `guardtrellis install copilot --scope project` would write to `.github/hooks/guardtrellis.json`, without other values from your configuration, and applies it only after you confirm. If the project changes between the preview and your confirmation, nothing is written and you can review again. The hook file names this computer's `guardtrellis` binary by its absolute path. With the bundled binary that path includes the extension's version, so run the command again after the extension updates: until then GitHub Copilot cannot start the old binary and denies tool calls. Commit the file only if your collaborators use the same path.
 
 ## Prepare and review a draft
 
