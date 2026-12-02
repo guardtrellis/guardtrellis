@@ -298,3 +298,54 @@ def test_cli_writes_next_to_the_artifact(archive: Path) -> None:
         )
         == 1
     )
+
+
+def test_extras_reached_after_a_plain_visit_are_added(tmp_path: Path) -> None:
+    """Review 1: B reached first plainly, then as B[x], must still bring x's dependencies."""
+    lock = _lock(
+        tmp_path,
+        """
+[[package]]
+name = "app"
+version = "1.0.0"
+source = { editable = "." }
+dependencies = [{ name = "a" }, { name = "b", extra = ["x"] }]
+
+[package.optional-dependencies]
+cli = [{ name = "c" }]
+
+[[package]]
+name = "a"
+version = "1.0.0"
+dependencies = [{ name = "b" }]
+
+[[package]]
+name = "b"
+version = "1.0.0"
+
+[package.optional-dependencies]
+x = [{ name = "d" }]
+
+[[package]]
+name = "c"
+version = "1.0.0"
+
+[[package]]
+name = "d"
+version = "1.0.0"
+""",
+    )
+    top, nodes = gt_sbom.lock_closure(lock, "app", "linux-x64", "3.12")
+    assert {n.name for n in nodes} == {"a", "b", "d"}
+    b = next(n for n in nodes if n.name == "b")
+    assert b.depends_on == ["pkg:pypi/d@1.0.0"]
+    _, with_cli = gt_sbom.lock_closure(lock, "app", "linux-x64", "3.12", extras=["cli"])
+    assert {n.name for n in with_cli} == {"a", "b", "c", "d"}
+
+
+def test_cli_extra_flag(tmp_path: Path, archive: Path) -> None:
+    out = tmp_path / "sbom.json"
+    args = ["--version", VERSION, "--artifact", str(archive), "--out", str(out)]
+    assert gt_sbom.main(["python", "--lock", str(LOCK), "--extra", "openai", *args]) == 0
+    names = {c["name"] for c in json.loads(out.read_text())["components"]}
+    assert "openai" in names
