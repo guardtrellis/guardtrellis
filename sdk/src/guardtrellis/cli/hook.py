@@ -454,14 +454,17 @@ def _main(run: _Run) -> int:
         from .. import __version__
 
         wanted = args.protocol or "none"
-        return run.fail(
-            _Failure(
-                "unsupported_protocol",
-                f"GuardTrellis {__version__} speaks hook protocol 1, not {wanted}. Install the "
-                f"GuardTrellis version this hook was written for, then run "
-                f"`guardtrellis install {args.host}`.",
-            )
+        if not re.fullmatch(r"[0-9A-Za-z._-]{1,16}", wanted):
+            wanted = "another one"  # the flag's value comes from a hook config: never echo it
+        message = (
+            f"GuardTrellis {__version__} speaks hook protocol 1, not {wanted}. Install the "
+            f"GuardTrellis version this hook was written for, then run "
+            f"`guardtrellis install {args.host}`."
         )
+        # Some answers have no room for a message (Copilot's prompt event drops output), so
+        # the version to install is always on stderr too (e2e E4).
+        _stderr(message)
+        return run.fail(_Failure("unsupported_protocol", message))
     if args.policy is not None:
         from .. import policies
 
