@@ -41,7 +41,7 @@ Opt-in coverage is reported next to them under its own keys.
 | `real_file_non_blocking_per_100k_lines` | no, held under ceilings | As above | Default detectors; every finding agent-default does not block (`secret_weak`, `pii`, `invisible`, `coverage_partial`, `sensitive_path`: they warn or redact) |
 | `real_file_all_families_non_blocking_per_100k_lines` | no, held under ceilings | As above | The same classes with every opt-in secret family and every PII format on |
 | `real_file_controls_off_per_100k_lines` | no | As above | Default detectors with the false-positive controls off (documented examples, private-key markers, Twilio and card context; JWTs and Google keys counted as blocking) |
-| `scan_ms_per_100k` | no | `corpus.cost_text()`, 100k characters that reach the normalised view | Every secret family, every PII format, invisible characters, through a plain `Guard`; best of 11, measured before the corpus scan (the 60 ms budget is WS1.4b's, #8). `details.scan_cost.ms_per_100k_with_shared_views` is the same scan inside `shared_views()`, and `ratio_to_normalize_false` the ratio the SDK suite bounds at 3.5 |
+| `scan_ms_per_100k` | no | `corpus.cost_text()`, 100k characters that reach the normalised view | Every secret family, every PII format, invisible characters, through a plain `Guard`; best of 15, measured before the corpus scan (the 60 ms budget is WS1.4b's, #8). `details.scan_cost.ms_per_100k_with_shared_views` is the same scan inside `shared_views()`; `view_to_raw` and `full_to_reference` are the ratios the SDK suite bounds (0.55 and 1.5), timed in turns |
 
 Every credential-shaped value is generated at run time from a fixed seed; no file here
 holds one, and invisible or escape characters are built with `chr()`.

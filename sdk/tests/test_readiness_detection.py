@@ -12,7 +12,6 @@ import hashlib
 import os
 import random
 import string
-import time
 
 import pytest
 from _secret_corpus import (
@@ -23,7 +22,7 @@ from _secret_corpus import (
     secret_cases,
 )
 
-from evaluation.readiness_v2 import corpus
+from evaluation.readiness_v2 import corpus, run
 from guardtrellis import Action, Guard, InvisibleScanner, PIIScanner, SecretScanner, Stage
 from guardtrellis._pii_checksums import _D, _P, card_ok, iban_ok, luhn_ok
 from guardtrellis._secret_formats import WEAK_CODES, normalized_view
@@ -273,35 +272,23 @@ def test_card_validator_rejects_non_issuer_prefixes_and_repeats():
 # --- Cost ----------------------------------------------------------------------
 #
 # The WS1.4b budget (gates/thresholds.toml, [latency] scan_ms_per_100k, 60 ms) is #8's
-# gate, not a test here; evaluation/readiness_v2/run.py records the absolute cost
-# (details.scan_cost). The guard below does not depend on the machine: it times the
-# full scan against a normalize=False scan of the same text, interleaved in one
-# process, best of 9 each, and bounds the ratio; a noisy spell gets up to two more
-# attempts, which a real regression fails as well. An absolute bound catches only a
-# catastrophic regression. GT_SKIP_STRICT_TIMING=1 skips it on a runner too noisy even
-# for that.
+# benchmark, not a test here; evaluation/readiness_v2/run.py records the absolute cost
+# (details.scan_cost). GT_SKIP_STRICT_TIMING=1 skips the guard below on a runner too
+# noisy even for it.
 
 _cost_text = corpus.cost_text
 
-
-ALL_PII_LIST = list(ALL_PII)
-# The cost of the normalised view (built by the secret and PII scanners each) and the
-# encoded pass, as a ratio to a raw scan. Measured, best of 3 attempts, 20 times per
-# Python on one machine: 3.12 2.46-2.81, 3.13 2.01-2.16, 3.14 2.48-2.52. A single
-# attempt reached 3.15 in a noisy spell.
-MAX_VIEW_COST_RATIO = 3.5
+# Bounds, from run.cost_samples() on one machine with other jobs running (load average
+# 3 to 4.5 on 2 CPUs), single attempts, best of 15 each; 3.12 is a uv build and the
+# system build together:
+#                    today: 3.12   3.13       3.14       | 3.12: normaliser 2x  PII x3 (+55%)
+#   view/raw         0.32-0.64     0.11-0.22  0.25-0.41  |      0.67-1.13       -
+#   full/reference   0.82-1.34     0.62-0.83  1.01-1.54  |      -               1.65-2.09
+# The test itself, 20 runs on 3.12: view/raw 0.35-0.54, full/reference 1.00-1.42, one to
+# three attempts. The single highest readings pass on a further attempt.
+MAX_VIEW_TO_RAW = 0.55
+MAX_FULL_TO_REFERENCE = 1.5
 CATASTROPHIC_MS_PER_100K = 300.0
-
-
-def _full_guard(pii_formats: list[str] | None = None, *, normalize: bool = True) -> Guard:
-    # Every secret family, every PII format and invisible characters: the widest scan.
-    return Guard(
-        input_scanners=[
-            SecretScanner(action=Action.BLOCK, normalize=normalize, **ALL_SECRET_FLAGS),
-            PIIScanner(formats=pii_formats or ALL_PII_LIST, normalize=normalize),
-            InvisibleScanner(),
-        ]
-    )
 
 
 def test_cost_text_reaches_the_normalised_view():
@@ -313,40 +300,59 @@ def test_cost_text_reaches_the_normalised_view():
     assert len(view.text) < len(text)  # escapes decoded, and so shorter
 
 
-def _best_scan_ms(guards: list[Guard], text: str, runs: int = 9) -> list[float]:
-    """Best of runs for each guard, the guards taking turns so noise hits them alike."""
-    for guard in guards:
-        guard.scan(text)
-    best = [float("inf")] * len(guards)
-    for _ in range(runs):
-        for index, guard in enumerate(guards):
-            started = time.perf_counter()
-            guard.scan(text)
-            best[index] = min(best[index], time.perf_counter() - started)
-    return [seconds * 1000 for seconds in best]
-
-
 @pytest.mark.skipif(
     os.environ.get("GT_SKIP_STRICT_TIMING") == "1",
     reason="GT_SKIP_STRICT_TIMING=1: timing skipped on a slow or shared runner",
 )
 def test_scan_cost_regression_guard():
-    text = _cost_text()
-    guards = [_full_guard(), _full_guard(normalize=False)]
+    """A regression guard on scan cost that does not depend on the machine's speed.
+
+    Everything is timed in one process, in turns, best of 15 (run.cost_samples), with up
+    to four more attempts for a noisy spell; a real regression fails every attempt.
+
+    It guarantees, on Python 3.12 (shown with mutated copies of the SDK; 3.11 and 3.14
+    read alike):
+    - a normalised view twice as slow as today fails: one view build against a
+      normalize=False scan of the same text (view/raw);
+    - a full scan made about 1.5 times as slow fails wherever the time goes, including
+      code the normalising and raw scans share (shown with the PII patterns three times
+      as slow, +55% overall): the full scan against a fixed workload of stdlib regular
+      expressions and a Python loop that is not SDK code (full/reference);
+    - 300 ms of CPU time per 100,000 characters fails on any machine (CPU time, so a
+      busy machine does not inflate it).
+
+    It does not guarantee:
+    - the 60 ms per 100,000 characters budget, or any absolute figure: that is WS1.4b's
+      benchmark (#8);
+    - smaller regressions, or the same sensitivity on faster interpreters: on 3.13 the
+      view is about 0.15 of a raw scan and full/reference about 0.8, so only a view over
+      three and a half times as slow, or a scan about twice as slow, fails there;
+    - the cost of other inputs than corpus.cost_text(), memory use, or the shape of the
+      cost as input grows (other tests cover linear time on adversarial input).
+    """
     attempts = []
-    for _ in range(3):
-        full, raw = _best_scan_ms(guards, text)
-        attempts.append((full / raw, full, raw))
-        if full / raw <= MAX_VIEW_COST_RATIO:
+    for _ in range(5):
+        samples = run.cost_samples()
+        view_to_raw = samples["view"] / samples["raw"]
+        full_to_reference = samples["full"] / samples["reference"]
+        attempts.append((view_to_raw, full_to_reference, samples["full_cpu"]))
+        if view_to_raw <= MAX_VIEW_TO_RAW and full_to_reference <= MAX_FULL_TO_REFERENCE:
             break
-    ratio, full, raw = min(attempts)
-    per_100k = min(attempt[1] for attempt in attempts) * 100_000 / len(text)
-    print(f"scan cost: {per_100k:.1f} ms per 100k, {ratio:.2f}x a normalize=False scan")
-    assert ratio <= MAX_VIEW_COST_RATIO, (
-        f"the normalised view and encoded pass cost {ratio:.2f}x a raw scan "
-        f"({full:.1f} ms against {raw:.1f} ms; bound {MAX_VIEW_COST_RATIO}x)"
+    view_to_raw = min(attempt[0] for attempt in attempts)
+    full_to_reference = min(attempt[1] for attempt in attempts)
+    per_100k = min(attempt[2] for attempt in attempts) * 100_000 / len(_cost_text())
+    print(
+        f"scan cost: {per_100k:.1f} CPU ms per 100k, view/raw {view_to_raw:.3f}, "
+        f"full/reference {full_to_reference:.3f}, {len(attempts)} attempt(s)"
     )
-    assert per_100k <= CATASTROPHIC_MS_PER_100K, f"{per_100k:.1f} ms per 100,000 characters"
+    assert view_to_raw <= MAX_VIEW_TO_RAW, (
+        f"one normalised view costs {view_to_raw:.3f} of a raw scan (bound {MAX_VIEW_TO_RAW})"
+    )
+    assert full_to_reference <= MAX_FULL_TO_REFERENCE, (
+        f"a full scan costs {full_to_reference:.3f} times the reference workload "
+        f"(bound {MAX_FULL_TO_REFERENCE})"
+    )
+    assert per_100k <= CATASTROPHIC_MS_PER_100K, f"{per_100k:.1f} CPU ms per 100,000 characters"
 
 
 def test_secret_and_pii_scanners_share_one_view_per_scan(monkeypatch):
