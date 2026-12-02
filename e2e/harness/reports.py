@@ -106,10 +106,12 @@ def write_results_json(path: Path, results: list[dict[str, Any]], meta: dict[str
     path.write_text(json.dumps({"meta": meta, "results": results}, indent=1, default=str), encoding="utf-8")
 
 
-def _real_host_evidence(today: dt.date, max_age: int) -> dict[str, dict[str, str]]:
-    """``{host: {channel: "verified"}}`` from fresh, passing real-host evidence files."""
+def _real_host_evidence(today: dt.date, max_age: int, directory: Path = EVIDENCE_DIR) -> dict[str, dict[str, str]]:
+    """``{host: {channel: "verified"}}`` from fresh real-host evidence files; a channel with
+    any failed result in a fresh file is not verified."""
     verified: dict[str, dict[str, str]] = defaultdict(dict)
-    for path in sorted(EVIDENCE_DIR.glob("*.json")):
+    failed: set[tuple[str, str]] = set()
+    for path in sorted(directory.glob("*.json")):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             measured = dt.date.fromisoformat(str(data["date"])[:10])
@@ -118,16 +120,25 @@ def _real_host_evidence(today: dt.date, max_age: int) -> dict[str, dict[str, str
         if measured > today or (today - measured).days > max_age:
             continue
         for result in data.get("results", []):
-            if result.get("status") == "pass" and result.get("channel") in CHANNELS and result.get("protected"):
-                verified[str(data.get("host"))][result["channel"]] = "verified"
+            channel = result.get("channel")
+            if channel not in CHANNELS:
+                continue
+            if result.get("status") != "pass":
+                failed.add((str(data.get("host")), channel))
+            elif result.get("protected"):
+                verified[str(data.get("host"))][channel] = "verified"
+    for host, channel in failed:
+        verified.get(host, {}).pop(channel, None)
     return verified
 
 
-def enforcement_matrix(results: list[dict[str, Any]], today: dt.date | None = None) -> dict[str, dict[str, str]]:
+def enforcement_matrix(
+    results: list[dict[str, Any]], today: dt.date | None = None, evidence_dir: Path = EVIDENCE_DIR
+) -> dict[str, dict[str, str]]:
     thresholds = _thresholds()
     hosts = thresholds["enforcement"]["hosts"]
     today = today or dt.date.today()
-    real = _real_host_evidence(today, int(thresholds["evidence"]["max_age_days"]))
+    real = _real_host_evidence(today, int(thresholds["evidence"]["max_age_days"]), evidence_dir)
     by_cell: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for r in _matrix(results):
         if r.get("channel") in CHANNELS:

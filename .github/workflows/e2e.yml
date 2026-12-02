@@ -1,0 +1,156 @@
+name: e2e
+
+# The end-to-end suite (e2e/README.md): black-box tests of the `guardtrellis` command, the
+# host configs it writes, and each agent host's documented hook semantics, through one
+# entry point, `python e2e/run.py`. Pull requests run the fast tier on Linux; the trunk and
+# the nightly run the full tier on Linux, macOS and Windows; the nightly also drives real
+# Claude Code and Codex CLIs against a loopback model. Reports are uploaded as artifacts.
+# Each job runs only for its events, so none of them is meant as a required check yet.
+# The suite runs on the SDK environment's locked pytest but never imports the SDK (an
+# import hook in e2e/conftest.py refuses it); uv comes from scripts/ci-requirements.txt.
+
+on:
+  pull_request:
+  push:
+    branches: [feat/platform, main]
+  schedule:
+    - cron: "47 20 * * *" # 02:17 IST
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: Tier for the matrix job
+        type: choice
+        options: [full, fast]
+        default: full
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The binary under test: this checkout's SDK, from its locked environment.
+  GT_E2E_BINARY: uv run --frozen --project sdk guardtrellis
+  PYTHONUTF8: "1"
+
+jobs:
+  fast:
+    name: e2e fast
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install uv (pinned, with hashes)
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
+      - name: Install the SDK's locked environment (pytest comes from its dev group)
+        working-directory: sdk
+        run: uv sync --frozen --python 3.12
+      - name: Fast tier
+        run: >-
+          uv run --frozen --project sdk python e2e/run.py --tier fast --binary "$GT_E2E_BINARY"
+          --junit e2e-report/junit.xml --report e2e-report/matrix.md
+          --readiness e2e-report/enforcement.json
+      - name: Matrix to the run summary
+        if: ${{ !cancelled() }}
+        run: if [ -f e2e-report/matrix.md ]; then cat e2e-report/matrix.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: e2e-fast
+          path: e2e-report/
+          if-no-files-found: ignore
+
+  full:
+    name: e2e full (${{ matrix.os }})
+    if: ${{ github.event_name != 'pull_request' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-26, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    env:
+      TIER: ${{ github.event.inputs.tier || 'full' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install uv (pinned, with hashes)
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
+      - name: Install the SDK's locked environment (pytest comes from its dev group)
+        working-directory: sdk
+        run: uv sync --frozen --python 3.12
+      - name: Let the managed-scope scenarios write system paths (disposable Linux runner)
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          sudo mkdir -p /etc/guardtrellis /etc/claude-code /etc/codex /etc/cursor
+          sudo chown "$(id -u):$(id -g)" /etc/guardtrellis /etc/claude-code /etc/codex /etc/cursor
+          echo "GT_E2E_SYSTEM_SCOPE=1" >> "$GITHUB_ENV"
+      - name: Matrix tier
+        run: >-
+          uv run --frozen --project sdk python e2e/run.py --tier "$TIER" --binary "$GT_E2E_BINARY"
+          --junit e2e-report/junit.xml --report e2e-report/matrix.md
+          --readiness e2e-report/enforcement.json
+      - name: Matrix to the run summary
+        if: ${{ !cancelled() }}
+        run: if [ -f e2e-report/matrix.md ]; then cat e2e-report/matrix.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: e2e-full-${{ matrix.os }}
+          path: e2e-report/
+          if-no-files-found: ignore
+
+  real-hosts:
+    name: e2e real hosts
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install uv (pinned, with hashes)
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
+      - name: Install the SDK's locked environment (pytest comes from its dev group)
+        working-directory: sdk
+        run: uv sync --frozen --python 3.12
+      - name: Install the agent host CLIs (pinned)
+        run: npm install --global @anthropic-ai/claude-code@2.1.334 @openai/codex@0.173.0
+      - name: Managed hooks for Codex (disposable runner)
+        run: |
+          sudo mkdir -p /etc/codex
+          sudo chown "$(id -u):$(id -g)" /etc/codex
+          echo "GT_E2E_SYSTEM_SCOPE=1" >> "$GITHUB_ENV"
+      - name: Real-host tier
+        run: >-
+          uv run --frozen --project sdk python e2e/run.py --tier real-hosts --binary "$GT_E2E_BINARY"
+          --junit e2e-report/junit.xml --report e2e-report/matrix.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: e2e-real-hosts
+          path: |
+            e2e-report/
+            e2e/evidence/*.json
+          if-no-files-found: ignore

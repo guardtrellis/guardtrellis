@@ -131,6 +131,8 @@ on a planted violation in `tests/structure/`:
   A test whose skip depends on the machine (root, a local corpus, an environment variable)
   is listed under its suite's `varies`, which also needs a new reason.
 
+The end-to-end suite runs from one entry point, `python e2e/run.py`: see [e2e/README.md](../e2e/README.md).
+
 A wave gate needs a green nightly run on the gate commit. During the local phase, the
 integrator runs the same steps locally and records the result in the gate issue draft.
 
