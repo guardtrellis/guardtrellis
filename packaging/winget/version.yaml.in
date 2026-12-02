@@ -1,0 +1,7 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.@MANIFEST_VERSION@.schema.json
+# Rendered by packaging/render.py from a release's SHA256SUMS; never edit a rendered copy.
+PackageIdentifier: @PACKAGE_IDENTIFIER@
+PackageVersion: @VERSION@
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: @MANIFEST_VERSION@

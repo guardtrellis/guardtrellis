@@ -1,0 +1,433 @@
+#!/bin/sh
+# GuardTrellis installer for macOS and Linux (POSIX sh).
+#
+# Download this script, check it, then run it. Never pipe a download into a shell:
+#
+#   curl -fsSLO https://github.com/guardtrellis/guardtrellis/releases/download/v<VERSION>/install.sh
+#   gh attestation verify install.sh --repo guardtrellis/guardtrellis
+#   sh install.sh
+#
+# What it does:
+#   1. Detects the OS and CPU (darwin-arm64, darwin-x64, linux-x64, linux-arm64).
+#   2. Fetches the pinned version's archive and SHA256SUMS, from the GitHub release or from
+#      a local directory (--offline DIR), into a private temporary directory.
+#   3. Checks SHA256SUMS against the hash pinned in this script (release copies only), then
+#      the archive against SHA256SUMS.
+#   4. Verifies the archive's Sigstore attestation with `gh attestation verify`, or with
+#      `cosign verify-blob` when gh is missing. With neither, it refuses unless
+#      --skip-attestation is given.
+#   5. Unpacks into <prefix>/versions/<version>/, runs `guardtrellis version --json` to
+#      confirm the binary works and carries the pinned version, writes install-receipt.json,
+#      and points <prefix>/bin/guardtrellis at it (an atomic rename, so hooks never see a gap).
+#   6. Prints the absolute path to use in hook configs, alone on stdout. Everything else
+#      goes to stderr.
+#
+# Options:
+#   --version V         Install version V instead of the pinned one (no pinned hash then).
+#   --offline DIR       Install from DIR, which holds the archive and SHA256SUMS, plus for
+#                       attestation <archive>.intoto.jsonl (gh) or <archive>.sigstore.json
+#                       (cosign) and optionally trusted_root.jsonl. Same checks, no network.
+#   --prefix DIR        Install root. Default: ${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis
+#   --base-url URL      Download from this https:// mirror of the release assets.
+#   --skip-attestation  Install without checking the attestation. Not recommended.
+#   -h, --help          Show this help.
+#
+# Exit status: 0 installed, 1 refused or failed, 2 usage error.
+#
+# Names below mirror packaging/targets.toml; tests/delivery/test_targets.py keeps them equal.
+
+set -eu
+
+# --- Pinned by packaging/render.py when a release is cut. Empty in the source tree. ---
+GT_VERSION='' # @rendered version
+GT_SHA256SUMS_SHA256='' # @rendered sha256sums
+# --- end of pinned values ---
+
+GT_REPO='guardtrellis/guardtrellis'
+GT_DOWNLOAD_BASE='https://github.com/guardtrellis/guardtrellis/releases/download/v{version}'
+GT_SIGNER_WORKFLOW='guardtrellis/guardtrellis/.github/workflows/release.yml'
+GT_OIDC_ISSUER='https://token.actions.githubusercontent.com'
+GT_CERT_IDENTITY_REGEXP='^https://github\.com/guardtrellis/guardtrellis/\.github/workflows/release\.yml@refs/tags/v'
+GT_CHECKSUMS='SHA256SUMS'
+GT_ATTESTATION_SUFFIX='.intoto.jsonl'
+GT_SIGNATURE_SUFFIX='.sigstore.json'
+GT_TRUSTED_ROOT='trusted_root.jsonl'
+GT_RECEIPT='install-receipt.json'
+GT_EXECUTABLE='guardtrellis'
+
+gt_target_for() {
+  # $1: uname -s, $2: uname -m. Prints the target name, or fails for an unknown platform.
+  case "$1/$2" in
+    Darwin/arm64) echo darwin-arm64 ;;
+    Darwin/x86_64) echo darwin-x64 ;;
+    Linux/x86_64|Linux/amd64) echo linux-x64 ;;
+    Linux/aarch64|Linux/arm64) echo linux-arm64 ;;
+    *) return 1 ;;
+  esac
+}
+
+say() { printf '%s\n' "$*" >&2; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+usage_error() { printf 'error: %s\nRun with --help for usage.\n' "$*" >&2; exit 2; }
+
+usage() {
+  # Print the comment block at the top of this file, without the leading "# ".
+  sed -n '2,/^# Names below/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//' >&2
+}
+
+gt_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{ print tolower($1) }'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{ print tolower($1) }'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 -r "$1" | awk '{ print tolower($1) }'
+  else
+    return 1
+  fi
+}
+
+gt_hash_of() {
+  # Prints the SHA-256 of $1, or dies: never returns an empty or malformed hash.
+  _h=$(gt_sha256 "$1") || die "no SHA-256 tool found (need sha256sum, shasum or openssl)"
+  gt_is_hex64 "$_h" || die "could not hash $1"
+  printf '%s\n' "$_h"
+}
+
+gt_is_hex64() {
+  [ "${#1}" -eq 64 ] || return 1
+  case "$1" in *[!0-9a-f]*) return 1 ;; esac
+  return 0
+}
+
+gt_expected_hash() {
+  # $1: SHA256SUMS file, $2: file name. Prints the listed hash. Exit 3: malformed file,
+  # 4: listed twice with different hashes, 5: not listed.
+  awk -v name="$2" '
+    { sub(/\r$/, "") }
+    /^[ \t]*$/ { next }
+    {
+      if ($0 !~ /^[0-9a-fA-F]+ [ *][^ \t]+$/ || length($1) != 64) { bad = 1; next }
+      file = $2
+      sub(/^\*/, "", file)
+      if (file != name) { next }
+      hash = tolower($1)
+      count++
+      if (count == 1) { first = hash } else if (hash != first) { conflict = 1 }
+    }
+    END {
+      if (bad) { exit 3 }
+      if (conflict) { exit 4 }
+      if (count == 0) { exit 5 }
+      print first
+    }
+  ' "$1"
+}
+
+gt_json_string() {
+  # A JSON string literal for $1 (backslash and double quote escaped; callers reject
+  # control characters before they get here).
+  printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
+}
+
+gt_has_control_chars() {
+  case "$1" in *[[:cntrl:]]*) return 0 ;; esac
+  return 1
+}
+
+gt_fetch() {
+  # $1: URL, $2: output file. HTTPS only; never executes what it fetches.
+  case "$1" in https://*) ;; *) die "refusing to download from a non-https URL: $1" ;; esac
+  if command -v curl >/dev/null 2>&1; then
+    curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+      --retry 3 --output "$2" "$1"
+  elif command -v wget >/dev/null 2>&1; then
+    wget --https-only --quiet --tries=3 --output-document="$2" "$1"
+  else
+    die "need curl or wget to download; or use --offline DIR"
+  fi
+}
+
+gt_is_musl() {
+  if command -v ldd >/dev/null 2>&1 && ldd --version 2>&1 | grep -qi musl; then
+    return 0
+  fi
+  for _f in /lib/ld-musl-*.so.1; do
+    [ -e "$_f" ] && return 0
+  done
+  return 1
+}
+
+# --- arguments ---------------------------------------------------------------------------
+
+version=''
+offline=''
+prefix=''
+base_url=''
+skip_attestation=0
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --version) [ "$#" -ge 2 ] || usage_error "--version needs a value"; version=$2; shift 2 ;;
+    --version=*) version=${1#*=}; shift ;;
+    --offline) [ "$#" -ge 2 ] || usage_error "--offline needs a directory"; offline=$2; shift 2 ;;
+    --offline=*) offline=${1#*=}; shift ;;
+    --prefix) [ "$#" -ge 2 ] || usage_error "--prefix needs a directory"; prefix=$2; shift 2 ;;
+    --prefix=*) prefix=${1#*=}; shift ;;
+    --base-url) [ "$#" -ge 2 ] || usage_error "--base-url needs a URL"; base_url=$2; shift 2 ;;
+    --base-url=*) base_url=${1#*=}; shift ;;
+    --skip-attestation) skip_attestation=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage_error "unknown option: $1" ;;
+  esac
+done
+
+[ -n "$offline" ] && [ -n "$base_url" ] && usage_error "--offline and --base-url cannot be combined"
+
+if [ -z "$version" ]; then
+  version=$GT_VERSION
+  [ -n "$version" ] || usage_error "this copy of the script pins no version; pass --version X.Y.Z"
+fi
+case "$version" in
+  *[!0-9A-Za-z.+-]*|'') usage_error "not a release version: $version" ;;
+esac
+printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z][0-9A-Za-z.-]*)?$' \
+  || usage_error "not a release version: $version"
+
+pinned_sums=''
+if [ "$version" = "$GT_VERSION" ] && [ -n "$GT_SHA256SUMS_SHA256" ]; then
+  pinned_sums=$GT_SHA256SUMS_SHA256
+fi
+
+# --- platform ----------------------------------------------------------------------------
+
+uname_s=$(uname -s)
+uname_m=$(uname -m)
+case "$uname_s" in
+  MINGW*|MSYS*|CYGWIN*|Windows_NT) die "this is Windows; use install.ps1 instead" ;;
+esac
+if [ "$uname_s" = Darwin ] && [ "$uname_m" = x86_64 ] \
+  && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then
+  uname_m=arm64 # a Rosetta shell on Apple silicon: install the native build
+fi
+target=$(gt_target_for "$uname_s" "$uname_m") \
+  || die "unsupported platform: $uname_s $uname_m (supported: darwin-arm64, darwin-x64, linux-x64, linux-arm64)"
+if [ "$uname_s" = Linux ] && gt_is_musl; then
+  die "unsupported platform: Linux with musl libc; the Linux builds need glibc"
+fi
+
+archive="guardtrellis-$version-$target.tar.gz"
+root="guardtrellis-$version-$target"
+
+# --- install root ------------------------------------------------------------------------
+
+if [ -z "$prefix" ]; then
+  [ -n "${HOME:-}" ] || die "HOME is not set; pass --prefix"
+  prefix="${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis"
+fi
+gt_has_control_chars "$prefix" && die "the install prefix contains control characters"
+mkdir -p "$prefix" || die "cannot create $prefix"
+prefix=$(cd "$prefix" && pwd -P) || die "cannot enter $prefix"
+gt_has_control_chars "$prefix" && die "the install prefix contains control characters"
+
+# --- work area ---------------------------------------------------------------------------
+
+work=''
+staging=''
+cleanup() {
+  [ -n "$work" ] && rm -rf "$work"
+  [ -n "$staging" ] && rm -rf "$staging"
+  return 0
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/guardtrellis-install.XXXXXX") || die "cannot create a temporary directory"
+chmod 700 "$work"
+
+# --- fetch -------------------------------------------------------------------------------
+
+if [ -n "$offline" ]; then
+  [ -d "$offline" ] || die "offline directory not found: $offline"
+  source_kind=offline
+  [ -f "$offline/$archive" ] || die "offline directory has no $archive"
+  [ -f "$offline/$GT_CHECKSUMS" ] || die "offline directory has no $GT_CHECKSUMS"
+  # Copy first, then check the copies, so nothing can change between check and use.
+  cp "$offline/$archive" "$work/$archive"
+  cp "$offline/$GT_CHECKSUMS" "$work/$GT_CHECKSUMS"
+  for extra in "$archive$GT_ATTESTATION_SUFFIX" "$archive$GT_SIGNATURE_SUFFIX" "$GT_TRUSTED_ROOT"; do
+    if [ -f "$offline/$extra" ]; then cp "$offline/$extra" "$work/$extra"; fi
+  done
+else
+  source_kind=download
+  if [ -z "$base_url" ]; then
+    base_url=$(printf '%s\n' "$GT_DOWNLOAD_BASE" | sed "s/{version}/$version/")
+  fi
+  base_url=${base_url%/}
+  say "Downloading GuardTrellis $version for $target"
+  gt_fetch "$base_url/$GT_CHECKSUMS" "$work/$GT_CHECKSUMS" || die "could not download $GT_CHECKSUMS"
+  gt_fetch "$base_url/$archive" "$work/$archive" || die "could not download $archive"
+fi
+
+# --- checksums ---------------------------------------------------------------------------
+
+if [ -n "$pinned_sums" ]; then
+  sums_hash=$(gt_hash_of "$work/$GT_CHECKSUMS")
+  [ "$sums_hash" = "$pinned_sums" ] \
+    || die "$GT_CHECKSUMS does not match the hash pinned in this script; refusing to install"
+  say "$GT_CHECKSUMS matches the hash pinned in this script"
+else
+  say "note: no $GT_CHECKSUMS hash is pinned for $version; relying on the attestation"
+fi
+
+status=0
+expected=$(gt_expected_hash "$work/$GT_CHECKSUMS" "$archive") || status=$?
+case "$status" in
+  0) ;;
+  3) die "$GT_CHECKSUMS is malformed; refusing to install" ;;
+  4) die "$GT_CHECKSUMS lists $archive twice with different hashes; refusing to install" ;;
+  5) die "$GT_CHECKSUMS has no checksum for $archive; refusing to install" ;;
+  *) die "could not read $GT_CHECKSUMS" ;;
+esac
+gt_is_hex64 "$expected" || die "$GT_CHECKSUMS has a malformed checksum for $archive"
+actual=$(gt_hash_of "$work/$archive")
+[ "$actual" = "$expected" ] \
+  || die "checksum mismatch for $archive: the file is corrupt or has been tampered with; refusing to install"
+say "SHA-256 of $archive matches $GT_CHECKSUMS"
+
+# --- attestation -------------------------------------------------------------------------
+
+attestation_state=''
+attestation_method=''
+if [ "$skip_attestation" -eq 1 ]; then
+  say ''
+  say 'WARNING ****************************************************************'
+  say 'WARNING  --skip-attestation: the Sigstore attestation was NOT checked.'
+  if [ -n "$pinned_sums" ]; then
+    say 'WARNING  Only the SHA-256 pinned in this script protects this install.'
+  else
+    say "WARNING  Only $GT_CHECKSUMS protects this install, and it came from the"
+    say 'WARNING  same place as the archive. Anyone who could change one could'
+    say 'WARNING  change both.'
+  fi
+  say 'WARNING ****************************************************************'
+  say ''
+  attestation_state=skipped
+  attestation_method=none
+else
+  gh_bundle="$work/$archive$GT_ATTESTATION_SUFFIX"
+  cosign_bundle="$work/$archive$GT_SIGNATURE_SUFFIX"
+  trusted_root="$work/$GT_TRUSTED_ROOT"
+  if [ "$source_kind" = download ] && command -v gh >/dev/null 2>&1; then
+    # Optional: with the bundle, gh needs no GitHub API call (and no gh login).
+    gt_fetch "$base_url/$archive$GT_ATTESTATION_SUFFIX" "$gh_bundle" 2>/dev/null || rm -f "$gh_bundle"
+  fi
+  if command -v gh >/dev/null 2>&1 && { [ "$source_kind" = download ] || [ -f "$gh_bundle" ]; }; then
+    set -- attestation verify "$work/$archive" --repo "$GT_REPO" --signer-workflow "$GT_SIGNER_WORKFLOW"
+    if [ -f "$gh_bundle" ]; then set -- "$@" --bundle "$gh_bundle"; fi
+    if [ -f "$trusted_root" ]; then set -- "$@" --custom-trusted-root "$trusted_root"; fi
+    say "Verifying the attestation with gh"
+    gh "$@" >&2 || die "gh attestation verify failed for $archive; refusing to install"
+    attestation_method=gh
+  elif command -v cosign >/dev/null 2>&1; then
+    if [ ! -f "$cosign_bundle" ]; then
+      if [ "$source_kind" = download ]; then
+        gt_fetch "$base_url/$archive$GT_SIGNATURE_SUFFIX" "$cosign_bundle" \
+          || die "could not download $archive$GT_SIGNATURE_SUFFIX for cosign"
+      else
+        die "offline directory has no $archive$GT_SIGNATURE_SUFFIX (cosign) or $archive$GT_ATTESTATION_SUFFIX (gh); cannot verify the attestation"
+      fi
+    fi
+    set -- verify-blob "$work/$archive" --bundle "$cosign_bundle" \
+      --certificate-identity-regexp "$GT_CERT_IDENTITY_REGEXP" \
+      --certificate-oidc-issuer "$GT_OIDC_ISSUER"
+    if [ "$source_kind" = offline ]; then
+      set -- "$@" --offline=true
+      if [ -f "$trusted_root" ]; then set -- "$@" --trusted-root "$trusted_root"; fi
+    fi
+    say "Verifying the signature with cosign"
+    cosign "$@" >&2 || die "cosign verify-blob failed for $archive; refusing to install"
+    attestation_method=cosign
+  elif command -v gh >/dev/null 2>&1; then
+    die "offline directory has no $archive$GT_ATTESTATION_SUFFIX for gh; cannot verify the attestation"
+  else
+    die "neither gh nor cosign is installed, so the Sigstore attestation cannot be checked. Install gh (https://cli.github.com) or cosign, or re-run with --skip-attestation to install without it (not recommended)."
+  fi
+  attestation_state=verified
+fi
+
+# --- unpack and check --------------------------------------------------------------------
+
+mkdir -p "$prefix/versions"
+staging=$(mktemp -d "$prefix/versions/.staging.XXXXXX") || die "cannot create a staging directory in $prefix"
+tar -xzf "$work/$archive" -C "$staging" || die "could not unpack $archive"
+for entry in "$staging"/* "$staging"/.[!.]* "$staging"/..?*; do
+  [ -e "$entry" ] || [ -L "$entry" ] || continue
+  [ "$entry" = "$staging/$root" ] || die "$archive holds unexpected top-level entry: ${entry#"$staging"/}"
+done
+executable="$staging/$root/$GT_EXECUTABLE"
+if [ ! -d "$staging/$root" ] || [ -L "$staging/$root" ]; then
+  die "$archive has no $root/ directory"
+fi
+if [ ! -f "$executable" ] || [ -L "$executable" ]; then
+  die "$archive has no $root/$GT_EXECUTABLE"
+fi
+[ -x "$executable" ] || die "$root/$GT_EXECUTABLE in $archive is not executable"
+
+reported=$("$executable" version --json 2>/dev/null) \
+  || die "the unpacked binary does not run on this machine ($target); refusing to install"
+case "$(printf '%s' "$reported" | tr -d ' \t\r\n')" in
+  *"\"version\":\"$version\""*) ;;
+  *) die "the unpacked binary does not report version $version; refusing to install" ;;
+esac
+binary_hash=$(gt_hash_of "$executable")
+
+# --- install -----------------------------------------------------------------------------
+
+dest="$prefix/versions/$version"
+stable="$prefix/bin/$GT_EXECUTABLE"
+installed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+{
+  printf '{\n'
+  printf '  "schema": 1,\n'
+  printf '  "tool": "install.sh",\n'
+  printf '  "version": %s,\n' "$(gt_json_string "$version")"
+  printf '  "target": %s,\n' "$(gt_json_string "$target")"
+  printf '  "archive": %s,\n' "$(gt_json_string "$archive")"
+  printf '  "archive_sha256": "%s",\n' "$actual"
+  printf '  "binary_sha256": "%s",\n' "$binary_hash"
+  printf '  "sha256sums_pinned": %s,\n' "$([ -n "$pinned_sums" ] && echo true || echo false)"
+  printf '  "attestation": {"state": "%s", "method": "%s"},\n' "$attestation_state" "$attestation_method"
+  printf '  "source": "%s",\n' "$source_kind"
+  printf '  "stable_path": %s,\n' "$(gt_json_string "$stable")"
+  printf '  "installed_at": "%s"\n' "$installed_at"
+  printf '}\n'
+} >"$staging/$root/$GT_RECEIPT"
+
+old=''
+if [ -e "$dest" ] || [ -L "$dest" ]; then
+  old="$prefix/versions/.old.$$"
+  rm -rf "$old"
+  mv "$dest" "$old"
+fi
+mv "$staging/$root" "$dest"
+rm -rf "$staging"
+staging=''
+
+mkdir -p "$prefix/bin"
+if [ -d "$stable" ] && [ ! -L "$stable" ]; then
+  die "$stable is a directory; move it away and re-run"
+fi
+link_tmp="$prefix/bin/.$GT_EXECUTABLE.$$"
+rm -f "$link_tmp"
+ln -s "../versions/$version/$GT_EXECUTABLE" "$link_tmp"
+mv -f "$link_tmp" "$stable"
+[ -n "$old" ] && rm -rf "$old"
+
+say "Installed GuardTrellis $version ($target) in $dest"
+case "$attestation_state" in
+  verified) say "Attestation verified with $attestation_method" ;;
+  *) say "Attestation NOT verified (--skip-attestation)" ;;
+esac
+say "Use this absolute path in hook configs (it stays the same across upgrades):"
+printf '%s\n' "$stable"
