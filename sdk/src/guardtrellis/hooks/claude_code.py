@@ -50,11 +50,6 @@ PATH_TOOLS = {
 }
 
 
-def _name(payload: Mapping[str, Any], flag: str | None) -> str | None:
-    name = payload.get("hook_event_name")
-    return name if isinstance(name, str) else flag
-
-
 def identify(payload: Mapping[str, Any], flag: str | None) -> str:
     name = payload.get("hook_event_name")
     if not isinstance(name, str) or (flag is not None and flag != name):
@@ -67,8 +62,12 @@ def identify(payload: Mapping[str, Any], flag: str | None) -> str:
 
 
 def hint(payload: Mapping[str, Any] | None, flag: str | None) -> str | None:
-    name = _name(payload or {}, flag)
-    if name == "PreToolUse" and (payload or {}).get("tool_name") == "Read":
+    """The event as best known: --event first (install always writes it), then the
+    payload's name."""
+    payload = payload or {}
+    named = payload.get("hook_event_name")
+    name = flag or (named if isinstance(named, str) else None)
+    if name == "PreToolUse" and payload.get("tool_name") == "Read":
         return READ_EVENT
     return name
 
@@ -158,13 +157,16 @@ def fail_closed(
     """Claude Code's block for an event that could not be decided."""
     if event in ("PreToolUse", READ_EVENT):
         return _deny(message)
-    if event == "PostToolUse" and payload is not None and "tool_response" in payload:
+    if event == "PostToolUse":
+        # Always replace the output, in the tool's own shape where it can be known.
+        payload = payload or {}
         tool = payload.get("tool_name")
-        replacement = _shapes.blocked(
-            payload["tool_response"],
-            tool if isinstance(tool, str) else None,
-            f"[GuardTrellis withheld this tool output: {message}]",
-        )
+        tool = tool if isinstance(tool, str) else None
+        text = f"[GuardTrellis withheld this tool output: {message}]"
+        if "tool_response" in payload:
+            replacement = _shapes.blocked(payload["tool_response"], tool, text)
+        else:
+            replacement = _shapes.placeholder(tool, text)
         return _hook_output(event, updatedToolOutput=replacement, additionalContext=message)
     if event == "PostToolUseFailure":
         return _warn(event, message)

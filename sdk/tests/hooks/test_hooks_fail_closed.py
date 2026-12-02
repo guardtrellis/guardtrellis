@@ -99,8 +99,9 @@ EVENTS: dict[str, dict[str, tuple[str, str, Callable[[dict[str, Any]], bool] | N
             "tool_output",
             _replaced("updated_mcp_tool_output"),
         ),
-        # Cursor cannot replace non-MCP or shell output: these answer {} and exit 2.
-        "postToolUse": ("postToolUse", "tool_output", None),
+        # Which postToolUse is MCP output is not documented: every one is decided as MCP.
+        "postToolUse": ("postToolUse", "tool_output", _replaced("updated_mcp_tool_output")),
+        # Cursor cannot replace shell output: this answers {} and exits 2.
         "afterShellExecution": ("afterShellExecution", "output", None),
     },
 }
@@ -119,16 +120,17 @@ def rows() -> list[tuple[str, str]]:
     return [(host, event) for host, events in EVENTS.items() for event in events]
 
 
-def _event(host: str, event: str) -> tuple[dict[str, Any], str | None]:
+def _event(host: str, event: str, flagged: bool = True) -> tuple[dict[str, Any], str | None]:
+    """The fixture with a planted secret, and the --event install writes for it."""
     fixture, _, _ = EVENTS[host][event]
     payload = load_fixture(f"{host}/{fixture}.json")["payload"]
     planted = {**payload, "planted": SECRET}
-    flag = event.split(":")[0] if host in FLAG_EVENT else None
+    flag = event.split(":")[0] if flagged or host in FLAG_EVENT else None
     return planted, flag
 
 
-def _broken(host: str, event: str, case: str) -> tuple[bytes, str | None]:
-    payload, flag = _event(host, event)
+def _broken(host: str, event: str, case: str, flagged: bool = True) -> tuple[bytes, str | None]:
+    payload, flag = _event(host, event, flagged)
     field = EVENTS[host][event][1]
     if case == "invalid_json":
         return b'{"prompt": "' + SECRET.encode() + b'", ', flag
@@ -171,6 +173,7 @@ REPLACING = {
     ("codex", "PostToolUse"),
     ("copilot", "postToolUse"),
     ("cursor", "postToolUse:mcp"),
+    ("cursor", "postToolUse"),
 }
 
 
@@ -180,28 +183,39 @@ def expected_status(host: str, event: str, identified: bool) -> int:
 
 
 def _check(host: str, event: str, case: str, proc: Any, known: bool) -> None:
-    identified = case in KNOWN_EVENT
-    assert proc.returncode == expected_status(host, event, identified), (host, event, case)
+    assert proc.returncode == expected_status(host, event, known), (host, event, case)
     text = (proc.stdout + proc.stderr).decode(errors="replace")
     assert SECRET not in text
     lines = proc.stdout.decode().splitlines()
     assert len(lines) == 1
     out = json.loads(lines[0])
     assert isinstance(out, dict)
-    check = EVENTS[host][event][2] if known else GENERIC[host]
-    if check is not None:
-        assert check(out), (host, event, case, out)
+    own = EVENTS[host][event][2]
+    if known:
+        assert own is None or own(out), (host, event, case, out)
+    else:
+        # A guessed event (sniffed from broken content) shapes the answer but never the
+        # exit status.
+        assert GENERIC[host](out) or own is None or own(out), (host, event, case, out)
     assert proc.stderr.startswith(b"guardtrellis: ") and proc.stderr.count(b"\n") == 1
 
 
 @pytest.mark.parametrize("case", CASES)
 @pytest.mark.parametrize("host,event", rows())
 def test_malformed_events_fail_closed_with_exit_2(run_hook, host, event, case):
+    """As installed: --event names the event, so it is known however broken stdin is."""
     data, flag = _broken(host, event, case)
     proc = run_hook(host, data, event=flag)
-    # A host that names the event on the command line keeps it however broken stdin is.
-    known = case in KNOWN_EVENT or (host in FLAG_EVENT and case != "unknown_event")
-    _check(host, event, case, proc, known)
+    _check(host, event, case, proc, case != "unknown_event")
+
+
+@pytest.mark.parametrize("case", CASES)
+@pytest.mark.parametrize("host,event", [r for r in rows() if r[0] not in FLAG_EVENT])
+def test_malformed_events_without_event_flag_still_fail_closed(run_hook, host, event, case):
+    """Run by hand, without --event: only a payload that names its event counts."""
+    data, flag = _broken(host, event, case, flagged=False)
+    proc = run_hook(host, data, event=flag)
+    _check(host, event, case, proc, case in KNOWN_EVENT)
 
 
 @pytest.mark.parametrize("host,event", rows())
@@ -209,7 +223,7 @@ def test_an_oversized_event_is_not_read_and_fails_closed(run_hook, host, event):
     payload, flag = _event(host, event)
     data = json.dumps({**payload, "pad": "x" * hook.MAX_EVENT_BYTES}).encode()
     proc = run_hook(host, data, event=flag)
-    _check(host, event, "oversized", proc, host in FLAG_EVENT)
+    _check(host, event, "oversized", proc, True)
     assert b"too_large" in proc.stderr
 
 
@@ -249,7 +263,8 @@ def test_bad_arguments_fail_closed_before_reading(monkeypatch, isolate, host, ar
     status = cli.main(["hook", host, *argv, *(["--event", flag] if flag else [])])
     assert status == 2 and streams.stdin.tell() == 0
     out = streams.output()
-    assert GENERIC[host](out) or EVENTS[host][next(iter(EVENTS[host]))][2] is None
+    own = EVENTS[host][next(iter(EVENTS[host]))][2]
+    assert GENERIC[host](out) or own is None or own(out)
 
 
 def test_an_unknown_host_blocks_generically_with_exit_2(run_hook):
@@ -343,13 +358,20 @@ def test_the_internal_deadline_answers_with_the_hosts_block(env, tmp_path, host,
 
 
 def test_nothing_heavy_is_imported_before_the_event_is_parsed(env, tmp_path):
+    # Review 1 (N2): checked when the hook answers, before the audit (which may load the
+    # policies once WS1.7 is merged) runs.
     script = (
         "import sys\n"
         "from guardtrellis.cli import hook\n"
-        "status = hook.main(['claude-code', '--protocol', '1'])\n"
         "heavy = ('guardtrellis.engine', 'guardtrellis.policies')\n"
-        "loaded = [m for m in heavy if m in sys.modules]\n"
-        "sys.stderr.write(repr(loaded))\n"
+        "seen = []\n"
+        "real = hook._Run.audit\n"
+        "def audit(self, *a, **k):\n"
+        "    seen.append([m for m in heavy if m in sys.modules])\n"
+        "    return real(self, *a, **k)\n"
+        "hook._Run.audit = audit\n"
+        "hook.main(['claude-code', '--protocol', '1', '--event', 'PreToolUse'])\n"
+        "sys.stderr.write(repr(seen))\n"
     )
     proc = subprocess.run(
         [sys.executable, "-c", script],
@@ -359,4 +381,4 @@ def test_nothing_heavy_is_imported_before_the_event_is_parsed(env, tmp_path):
         cwd=tmp_path,
         timeout=60,
     )
-    assert proc.stderr.endswith(b"[]"), proc.stderr
+    assert proc.stderr.endswith(b"[[]]"), proc.stderr

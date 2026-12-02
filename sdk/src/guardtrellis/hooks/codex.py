@@ -15,7 +15,6 @@ Hook errors let the tool run on Codex, and its hooks are trusted by their hash, 
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from typing import Any
 
@@ -49,8 +48,10 @@ def identify(payload: Mapping[str, Any], flag: str | None) -> str:
 
 
 def hint(payload: Mapping[str, Any] | None, flag: str | None) -> str | None:
+    if flag is not None:
+        return flag
     name = (payload or {}).get("hook_event_name")
-    return name if isinstance(name, str) else flag
+    return name if isinstance(name, str) else None
 
 
 def _deny(text: str) -> dict[str, Any]:
@@ -64,7 +65,9 @@ def _deny(text: str) -> dict[str, Any]:
 
 
 def _shown(value: Any) -> str:
-    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    from . import _json
+
+    return value if isinstance(value, str) else _json.dumps(value)
 
 
 def handle(ctx: Context, payload: Mapping[str, Any]) -> tuple[dict[str, Any], Verdict]:

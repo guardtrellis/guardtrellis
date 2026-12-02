@@ -221,14 +221,16 @@ def test_cursor_blocks_prompts_reads_shell_and_mcp_calls_with_a_secret(run_hook)
             assert out["agent_message"] == out["user_message"]
 
 
-def test_cursor_replaces_only_mcp_output(run_hook):
+def test_cursor_decides_every_output_as_mcp_output_but_not_shell_output(run_hook):
     token = secret()
     mcp = base("cursor/postToolUse__mcp.json", tool_output=json.dumps({"content": token, "n": 1}))
     out = clean(run_hook("cursor", mcp), token)
     assert out == {"updated_mcp_tool_output": {"content": "[SECRET]", "n": 1}}
+    # Review 1 (S3): MCP-ness is not documented, so a built-in tool's output is redacted
+    # too; Cursor ignores the replacement for its own tools.
     shell = base("cursor/postToolUse.json", tool_output=json.dumps({"stdout": token}))
     out = clean(run_hook("cursor", shell), token)
-    assert set(out) == {"additional_context"} and "secret_github_classic" in str(out)
+    assert out == {"updated_mcp_tool_output": {"stdout": "[SECRET]"}}
     after = base("cursor/afterShellExecution.json", output=f"{token}\n")
     assert clean(run_hook("cursor", after), token) == {}
 
@@ -241,10 +243,8 @@ def test_cursor_mcp_output_that_is_not_json_is_redacted_as_text(run_hook):
 
 
 @pytest.mark.parametrize("tool", ["mcp__fs__read", "MCP:read", "read_file"])
-def test_cursor_tells_mcp_output_by_tool_name_or_server(run_hook, tool):
+def test_cursor_output_is_mcp_output_whatever_the_tool_name(run_hook, tool):
     token = secret()
     event = base("cursor/postToolUse__mcp.json", tool_name=tool, tool_output=json.dumps([token]))
-    if tool == "read_file":
-        event["mcp_server_name"] = "filesystem"
     out = clean(run_hook("cursor", event), token)
     assert out == {"updated_mcp_tool_output": ["[SECRET]"]}

@@ -265,8 +265,10 @@ def test_read_output_passes_its_path_for_config_excludes(monkeypatch):
 
 
 def test_hook_and_event_flag_must_agree(run_hook):
+    # --event (what install wrote) shapes the answer; the mismatch is never decided.
     proc = run_hook("claude-code", payload("UserPromptSubmit"), event="PreToolUse")
-    assert proc.returncode == 2 and json.loads(proc.stdout)["decision"] == "block"
+    assert proc.returncode == 2
+    assert json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 def test_blocked_shapes_drop_keys_that_could_hold_a_finding():
