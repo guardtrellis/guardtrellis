@@ -62,6 +62,18 @@ CURSOR_IGNORE = (
     "!.env.sample",
     "!.env.template",
     "*.env",
+    ".envrc",
+    "*.p8",
+    "credentials",
+    ".pgpass",
+    ".vault-token",
+    ".config/gh/hosts.yml",
+    ".config/gcloud/credentials.db",
+    ".config/gcloud/access_tokens.db",
+    ".config/gcloud/application_default_credentials.json",
+    ".config/gcloud/legacy_credentials/",
+    ".gem/credentials",
+    ".cargo/credentials*",
     "*.pem",
     "*.key",
     "*.p12",
@@ -101,6 +113,8 @@ class Locations:
     project: Path
     platform: str = sys.platform
     managed_root: Path | None = None
+    # Who must own managed locations: root (tests use their own uid).
+    admin_uid: int = 0
 
     @classmethod
     def default(cls, cwd: Path | None = None) -> Locations:
@@ -237,23 +251,36 @@ def _powershell(argv: Sequence[str]) -> str:
     return "& " + " ".join(quoted)
 
 
-def command(host: str, binary: Sequence[str], event: str | None, windows: bool) -> str:
+def hook_argv(
+    host: str, binary: Sequence[str], event: str | None, policy: str | None = None
+) -> list[str]:
     argv = [*binary, "hook", host, "--protocol", "1"]
+    if policy is not None:
+        argv += ["--policy", policy]
     if event is not None:
         argv += ["--event", event]
-    return _quote(argv, windows)
+    return argv
 
 
-def entries(host: str, binary: Sequence[str], platform: str) -> dict[str, Any]:
+def command(
+    host: str, binary: Sequence[str], event: str | None, windows: bool, policy: str | None = None
+) -> str:
+    return _quote(hook_argv(host, binary, event, policy), windows)
+
+
+def entries(
+    host: str, binary: Sequence[str], platform: str, policy: str | None = None
+) -> dict[str, Any]:
     """The event -> entry GuardTrellis adds for ``host`` (a matcher group for Claude Code and
-    Codex, a hook object for Copilot and Cursor)."""
+    Codex, a hook object for Copilot and Cursor). Every command names its event with
+    ``--event``, so the hook knows it even when the event on stdin cannot be read."""
     windows = platform.startswith(("win", "cygwin"))
     out: dict[str, Any] = {}
     for event in EVENTS[host]:
         if host in ("claude-code", "codex"):
             handler: dict[str, Any] = {
                 "type": "command",
-                "command": command(host, binary, None, windows),
+                "command": command(host, binary, event, windows, policy),
                 "timeout": TIMEOUT_SECONDS,
             }
             if host == "claude-code" and event in _BLOCK_ON_FAILURE:
@@ -262,7 +289,7 @@ def entries(host: str, binary: Sequence[str], platform: str) -> dict[str, Any]:
             group["hooks"] = [handler]
             out[event] = group
         elif host == "copilot":
-            argv = [*binary, "hook", host, "--protocol", "1", "--event", event]
+            argv = hook_argv(host, binary, event, policy)
             out[event] = {
                 "type": "command",
                 "bash": shlex.join(argv),
@@ -270,15 +297,28 @@ def entries(host: str, binary: Sequence[str], platform: str) -> dict[str, Any]:
                 "timeoutSec": TIMEOUT_SECONDS,
             }
         else:
-            out[event] = {"command": command(host, binary, None, windows), "failClosed": True}
+            out[event] = {
+                "command": command(host, binary, event, windows, policy),
+                "failClosed": True,
+            }
     return out
 
 
-def copilot_document(binary: Sequence[str], platform: str) -> dict[str, Any]:
-    return {
-        "version": 1,
-        "hooks": {event: [entry] for event, entry in entries("copilot", binary, platform).items()},
-    }
+def copilot_document(
+    binary: Sequence[str], platform: str, policy: str | None = None
+) -> dict[str, Any]:
+    found = entries("copilot", binary, platform, policy)
+    return {"version": 1, "hooks": {event: [entry] for event, entry in found.items()}}
+
+
+def policy_of(handler: object) -> str | None:
+    """The ``--policy`` a GuardTrellis hook entry was given, if any."""
+    for text in handler_commands(handler):
+        if isinstance(text, str):
+            words = _tokens(text.replace("\\", "/"))
+            if "--policy" in words and words.index("--policy") + 1 < len(words):
+                return words[words.index("--policy") + 1].strip("'\"")
+    return None
 
 
 def _tokens(text: str) -> list[str]:

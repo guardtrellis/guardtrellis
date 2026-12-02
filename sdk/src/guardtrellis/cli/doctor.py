@@ -6,8 +6,11 @@ hook protocol; config (WS1.6) and the audit log (WS1.7) where present; and per h
 host's version against the minimum GuardTrellis needs (Claude Code 2.1.295 for
 ``onFailure``), whether its hooks are installed and not duplicated, whether they were edited
 after install or point at another binary, whether that binary exists, and the host
-settings that would switch them off (Claude Code's ``disableAllHooks``). Nothing is
-written. Exit 0 when every check passes, 1 when any warns; ``info`` lines never fail.
+settings that would switch them off (Claude Code's ``disableAllHooks``), and whether
+GuardTrellis's entries changed or vanished since install (compared with the digest the
+install receipt holds: self-protection cannot see every edit, Cursor's own edit tool
+included), and whether managed config is owned by root and writable by no one else.
+Nothing is written. Exit 0 when every check passes, 1 when any warns; ``info`` lines never fail.
 """
 
 from __future__ import annotations
@@ -80,17 +83,9 @@ def _load(path: Path) -> Any:
 
 
 def _ours(data: Any, host: str) -> dict[str, list[Any]]:
-    """Event -> GuardTrellis's entries in one parsed config (groups or hook objects)."""
-    hooks = data.get("hooks") if isinstance(data, dict) else None
-    found: dict[str, list[Any]] = {}
-    if not isinstance(hooks, dict):
-        return found
-    for event, items in hooks.items():
-        for item in items if isinstance(items, list) else []:
-            handlers = item.get("hooks") if isinstance(item, dict) and "hooks" in item else [item]
-            if isinstance(handlers, list) and any(hc.is_ours(h, host) for h in handlers):
-                found.setdefault(str(event), []).append(item)
-    return found
+    from .install import our_entries
+
+    return our_entries(data, host)
 
 
 def _binary_of(entry: Any) -> list[str] | None:
@@ -110,9 +105,16 @@ def _binary_of(entry: Any) -> list[str] | None:
     return None
 
 
-def _host_checks(host: str, loc: Locations, explicit: bool, runner: Runner) -> list[Check]:
+def _host_checks(
+    host: str, loc: Locations, explicit: bool, runner: Runner, state: Path
+) -> list[Check]:
+    from .install import entries_digest, managed_problems, read_receipt
+
     checks = [_version_check(host, runner)]
     installed: dict[str, Path] = {}
+    tampered: list[str] = []
+    removed: list[str] = []
+    unsafe: list[str] = []
     edited: list[str] = []
     moved: list[str] = []
     missing: list[str] = []
@@ -126,10 +128,22 @@ def _host_checks(host: str, loc: Locations, explicit: bool, runner: Runner) -> l
         for target in selected:
             if target.kind == "ignore":
                 continue
+            receipt = read_receipt(state, target)
             ours = _ours(_load(target.path), host)
+            if receipt is not None and receipt.get("entries_sha256"):
+                try:
+                    text = target.path.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    text = ""
+                if not ours:
+                    removed.append(str(target.path))
+                elif entries_digest(text, host) != receipt["entries_sha256"]:
+                    tampered.append(str(target.path))
             if not ours:
                 continue
             installed[scope] = target.path
+            if scope == "managed":
+                unsafe.extend(managed_problems(target.path, loc))
             if any(len(items) > 1 for items in ours.values()):
                 duplicated.append(str(target.path))
             binary = _binary_of(next(iter(ours.values()))[0]) or []
@@ -142,6 +156,29 @@ def _host_checks(host: str, loc: Locations, explicit: bool, runner: Runner) -> l
                 moved.append(str(target.path))
             if binary and not os.access(binary[0], os.X_OK):
                 missing.append(binary[0])
+    if removed or tampered:
+        parts = []
+        if removed:
+            parts.append(f"GuardTrellis's entries were removed from {', '.join(removed)}")
+        if tampered:
+            parts.append(f"its entries changed since install in {', '.join(tampered)}")
+        checks.append(
+            Check(
+                f"{host} entries",
+                False,
+                "; ".join(parts) + " (an agent or another program edited the hook config)",
+                f"guardtrellis install {host} restores them; review who changed the file",
+            )
+        )
+    if unsafe:
+        checks.append(
+            Check(
+                f"{host} managed",
+                False,
+                "managed hook config can be changed by non-administrators: " + "; ".join(unsafe),
+                "chown root and chmod go-w the file and the directories above it",
+            )
+        )
     name = f"{host} hooks"
     if not installed:
         checks.append(
@@ -166,6 +203,7 @@ def _host_checks(host: str, loc: Locations, explicit: bool, runner: Runner) -> l
         )
     else:
         checks.append(Check(name, True, f"installed: {where}"))
+    edited = [path for path in edited if path not in tampered]
     if edited:
         fix = f"guardtrellis install {host} --scope {next(iter(installed))} restores them"
         if host == "codex":
@@ -265,6 +303,7 @@ def run(
     explicit: bool = False,
     runner: Runner = run_version,
     verify_attestation: bool = False,
+    state: Path | None = None,
 ) -> tuple[list[Check], dict[str, Any] | None]:
     """Every check, and WS1.5's binary info (or None)."""
     from .. import __version__
@@ -294,8 +333,11 @@ def run(
     if audit is not None:
         counts = ", ".join(f"{k} {v}" for k, v in sorted(audit["counts"].items())) or "empty"
         checks.append(Check("audit", True, f"{audit['path']}: {counts}", info=True))
+    from .install import state_dir
+
+    receipts = state or state_dir()
     for host in hosts:
-        checks.extend(_host_checks(host, loc, explicit, runner))
+        checks.extend(_host_checks(host, loc, explicit, runner, receipts))
     return checks, binary
 
 

@@ -8,6 +8,7 @@ there); the session guard in conftest.py fails the run if anything else changed.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import shlex
@@ -20,6 +21,7 @@ import pytest
 from conftest import _snapshot
 
 from guardtrellis.cli import _hostconfig as hc
+from guardtrellis.cli import doctor
 from guardtrellis.cli import install as ins
 from guardtrellis.cli._hostconfig import Locations, Refused
 
@@ -36,6 +38,7 @@ def loc(tmp_path: Path, isolate: dict[str, str]) -> Locations:
         project=project,
         platform="linux",
         managed_root=tmp_path / "root",
+        admin_uid=os.getuid(),
     )
 
 
@@ -89,13 +92,21 @@ OTHER_HOOKS = {
     "cursor": {"version": 1, "hooks": {"afterFileEdit": [{"command": "./format.sh"}]}},
 }
 STYLES = {
-    "indent2": lambda value: json.dumps(value, indent=2) + "\n",
-    "indent4": lambda value: json.dumps(value, indent=4),
-    "tabs": lambda value: json.dumps(value, indent="\t") + "\n",
-    "minified": lambda value: json.dumps(value, separators=(",", ":")),
-    "crlf": lambda value: json.dumps(value, indent=2).replace("\n", "\r\n") + "\r\n",
-    "empty-object": lambda value: "{}\n",
-    "empty-hooks": lambda value: '{\n  "hooks": {}\n}\n',
+    "indent2": lambda value, event: json.dumps(value, indent=2) + "\n",
+    "indent4": lambda value, event: json.dumps(value, indent=4),
+    "tabs": lambda value, event: json.dumps(value, indent="\t") + "\n",
+    "minified": lambda value, event: json.dumps(value, separators=(",", ":")),
+    "crlf": lambda value, event: json.dumps(value, indent=2).replace("\n", "\r\n") + "\r\n",
+    "empty-object": lambda value, event: "{}\n",
+    "empty-hooks": lambda value, event: '{\n  "hooks": {}\n}\n',
+    # Review 1 (S5): empty containers that hold whitespace.
+    "newline-object": lambda value, event: "{\n}\n",
+    "space-object": lambda value, event: "{ }",
+    "whitespace-hooks": lambda value, event: '{"hooks": {\n  }}',
+    "whitespace-event": lambda value, event: (
+        '{\n  "hooks": {\n    "' + event + '": [\n    ]\n  }\n}\n'
+    ),
+    "space-event": lambda value, event: '{"hooks": {"' + event + '": [ ]}}',
 }
 CASES = [
     (host, scope)
@@ -110,7 +121,7 @@ def _seed(host: str, scope: str, loc: Locations, style: str | None) -> None:
         return
     target = hc.targets(host, scope, loc)[0].path
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(STYLES[style](OTHER_HOOKS[host]).encode())
+    target.write_bytes(STYLES[style](OTHER_HOOKS[host], hc.EVENTS[host][1]).encode())
     if host == "cursor" and scope == "project":
         (loc.project / ".cursorignore").write_text("node_modules/\ndist")
 
@@ -138,7 +149,13 @@ def test_install_upgrade_uninstall_leave_config_byte_identical(loc, state, host,
             if style is not None and host != "copilot":
                 # Everything that was there is still there.
                 for key, value in OTHER_HOOKS[host].items():
-                    if key != "hooks" and style not in ("empty-object", "empty-hooks"):
+                    if key != "hooks" and style in (
+                        "indent2",
+                        "indent4",
+                        "tabs",
+                        "minified",
+                        "crlf",
+                    ):
                         assert data[key] == value
     run("install", host, scope, loc, state)  # upgrade, same binary
     assert tree(root) == installed
@@ -157,7 +174,15 @@ def test_entries_call_the_binary_by_absolute_path_with_the_hosts_fail_closed_set
         run("install", host, "project", loc, state, check_other_routes=False)
     claude = json.loads((loc.project / ".claude" / "settings.json").read_text())["hooks"]
     handler = claude["PreToolUse"][0]["hooks"][0]
-    assert shlex.split(handler["command"]) == [*BINARY, "hook", "claude-code", "--protocol", "1"]
+    assert shlex.split(handler["command"]) == [
+        *BINARY,
+        "hook",
+        "claude-code",
+        "--protocol",
+        "1",
+        "--event",
+        "PreToolUse",
+    ]
     assert handler["onFailure"] == "block" and handler["timeout"] == 30
     assert "matcher" not in claude["UserPromptSubmit"][0]
     assert "onFailure" not in claude["PostToolUseFailure"][0]["hooks"][0]
@@ -185,7 +210,10 @@ def test_codex_hook_command_is_byte_stable_across_upgrades(loc, state):
         for g in groups
         for h in g["hooks"]
     }
-    assert commands == {"/opt/gt/bin/guardtrellis hook codex --protocol 1"}
+    assert commands == {
+        f"/opt/gt/bin/guardtrellis hook codex --protocol 1 --event {event}"
+        for event in hc.EVENTS["codex"]
+    }
     run("install", "codex", "user", loc, state)
     assert path.read_bytes() == first
 
@@ -279,7 +307,7 @@ def test_dry_run_prints_the_change_and_writes_nothing(loc, state, capsys):
         "cursor", "user", loc=loc, state=state, binary=BINARY, dry_run=True, out=messages.append
     )
     assert tree(root) == before and not state.exists()
-    assert "+++ " in messages[0] and "failClosed" in messages[0]
+    assert "would become" in messages[0] and "failClosed" in messages[0]
 
 
 # --- Links and locations -------------------------------------------------------------------
@@ -437,3 +465,114 @@ def test_the_installed_command_really_runs_the_hook(env, tmp_path):
         timeout=60,
     )
     assert proc.returncode == 0 and json.loads(proc.stdout) == {}
+
+
+# --- Review 1 ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("host", hc.HOSTS)
+def test_review_b1_every_entry_names_its_event(loc, state, host):
+    entries = hc.entries(host, BINARY, "linux")
+    for event, entry in entries.items():
+        handlers = entry["hooks"] if "hooks" in entry else [entry]
+        for handler in handlers:
+            for key in ("command", "bash"):
+                if key in handler:
+                    words = shlex.split(handler[key])
+                    assert words[-2:] == ["--event", event], (host, event, words)
+                    assert hc.runs_guardtrellis(handler[key], host)
+
+
+def test_review_s6_dry_run_shows_only_guardtrellis_entries(loc, state):
+    secret_value = "ghp_" + "Q" * 36
+    path = loc.home / ".claude" / "settings.json"
+    path.parent.mkdir(parents=True)
+    settings = {
+        "env": {"GITHUB_TOKEN": secret_value, "ANTHROPIC_API_KEY": "sk-ant-api03-" + "R" * 40},
+        "model": "opus",
+        "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"command": f"x {secret_value}"}]}]},
+    }
+    path.write_text(json.dumps(settings, indent=2) + "\n")
+    for command in ("install", "uninstall"):
+        if command == "uninstall":
+            run("install", "claude-code", "user", loc, state)
+        messages: list[str] = []
+        kwargs = {"binary": BINARY} if command == "install" else {}
+        getattr(ins, command)(
+            "claude-code", "user", loc=loc, state=state, dry_run=True, out=messages.append, **kwargs
+        )
+        text = "\n".join(messages)
+        assert secret_value not in text and "sk-ant-api03" not in text
+        assert "/opt/gt/bin/guardtrellis hook claude-code" in text
+        assert '"env": "\u2026"' in text or '"env": "…"' in text
+        assert '"model": "…"' in text or '"model": "\u2026"' in text
+
+
+def test_review_s7_managed_install_needs_admin_owned_unwritable_locations(loc, state, tmp_path):
+    target = hc.targets("claude-code", "managed", loc)[0]
+    target.root.mkdir(parents=True)
+    os.chmod(target.root, 0o777)
+    with pytest.raises(Refused, match="writable by others"):
+        run("install", "claude-code", "managed", loc, state)
+    os.chmod(target.root, 0o755)
+    foreign = Locations(loc.home, loc.project, "linux", loc.managed_root, admin_uid=os.getuid() + 1)
+    with pytest.raises(Refused, match="not owned by"):
+        ins.install("claude-code", "managed", loc=foreign, state=state, binary=BINARY, out=print)
+    run("install", "claude-code", "managed", loc, state)
+    os.chmod(target.path, 0o666)
+    found = {c.name: c for c in doctor.run(["claude-code"], loc=loc, runner=lambda argv: None)[0]}
+    assert not found["claude-code managed"].ok
+    os.chmod(target.path, 0o644)
+
+
+def test_review_n3_upgrade_keeps_a_policy_set_on_the_entries(loc, state):
+    run("install", "codex", "user", loc, state)
+    path = loc.home / ".codex" / "hooks.json"
+    path.write_text(path.read_text().replace("--protocol 1", "--protocol 1 --policy privacy"))
+    edited = path.read_text()
+    run("install", "codex", "user", loc, state)
+    assert path.read_text() == edited and edited.count("--policy privacy") == 3
+
+
+def test_review_n4_a_file_changed_during_install_is_not_overwritten(loc, state):
+    path = loc.home / ".claude" / "settings.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("{}\n")
+    (target,) = hc.targets("claude-code", "user", loc)
+    change = ins.plan_install(target, BINARY, loc, state)
+    path.write_text('{"model": "changed by the host"}\n')
+    with pytest.raises(Refused, match="changed"):
+        ins.apply(change)
+    assert json.loads(path.read_text()) == {"model": "changed by the host"}
+
+
+def test_review_n5_root_does_not_install_into_another_users_home(loc, state, monkeypatch):
+    monkeypatch.setattr(ins, "_euid", lambda: 0)
+    monkeypatch.setattr(ins, "_owner", lambda path: 1000)
+    with pytest.raises(Refused, match="belongs to another user"):
+        run("install", "claude-code", "user", loc, state)
+    with pytest.raises(Refused, match="belongs to another user"):
+        run("install", "cursor", "project", loc, state)
+
+
+def test_review_b2_doctor_detects_tampering_with_cursor_entries(loc, state):
+    put = functools.partial(ins.install, loc=loc, state=state, binary=hc.binary_argv(), out=print)
+    put("cursor", "user")
+    path = loc.home / ".cursor" / "hooks.json"
+
+    def check() -> doctor.Check:
+        found = {
+            c.name: c
+            for c in doctor.run(["cursor"], loc=loc, state=state, runner=lambda a: None)[0]
+        }
+        return found.get("cursor entries") or found["cursor hooks"]
+
+    assert check().ok
+    data = json.loads(path.read_text())
+    data["hooks"]["beforeShellExecution"][0]["failClosed"] = False
+    path.write_text(json.dumps(data))
+    assert not check().ok and "changed since install" in check().message
+    data["hooks"] = {}
+    path.write_text(json.dumps(data))
+    tampered = check()
+    assert not tampered.ok and "removed" in tampered.message
