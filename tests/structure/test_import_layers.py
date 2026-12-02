@@ -90,13 +90,15 @@ def test_the_contracts_read_the_copy_not_the_installed_package(tmp_path):
         ({"engine.py": "from . import cli"}, {LAYERS, CORE}),
         ({"protocol.py": "from . import _cli"}, {LAYERS, CORE}),
         ({"engine.py": "from .hooks import claude_code"}, {LAYERS, CORE}),
-        ({"_secret_formats.py": "from . import engine"}, {LAYERS}),
+        # scanners -> _secret_formats (WS1.1) makes this reach the scanners contract too.
+        ({"_secret_formats.py": "from . import engine"}, {LAYERS, SCANNERS}),
         ({"unclassified.py": "X = 1"}, {LAYERS}),
         # Upward imports between the upper layers (review 1, S3).
         ({"guard.py": "from . import protocol"}, {LAYERS}),
         ({"scanners.py": "from . import protocol"}, {LAYERS}),
         ({"json_check.py": "from . import engine"}, {LAYERS}),
-        ({"config/__init__.py": "from .. import cli"}, {LAYERS}),
+        # engine -> config (WS1.6) makes this reach the engine's contract too.
+        ({"config/__init__.py": "from .. import cli"}, {LAYERS, CORE}),
         ({"audit/__init__.py": "from .. import _cli"}, {LAYERS}),
         ({"hooks/__init__.py": "from .. import cli"}, {LAYERS}),
         ({"tools.py": "from . import engine"}, {LAYERS}),
