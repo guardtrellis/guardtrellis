@@ -1,5 +1,6 @@
 """Fail closed: for every host event, an event the hook cannot decide gets the host's block
-or deny response where the event allows one, and exit status 2 (docs/spec/hook-cli.md).
+or deny response where the event allows one, and exit status 2 (docs/spec/hook-cli.md);
+an answer that replaces tool output exits 0, since hosts read stdout only then.
 
 Each host event is run through at least five malformed cases (invalid JSON, not an object,
 a missing field, a wrong type, invalid UTF-8, empty input, an unknown event, an oversized
@@ -164,8 +165,23 @@ CASES = [
 KNOWN_EVENT = {"missing_field", "wrong_type"}
 
 
+# Events whose fail-closed answer replaces the tool output: hosts apply it only on exit 0.
+REPLACING = {
+    ("claude-code", "PostToolUse"),
+    ("codex", "PostToolUse"),
+    ("copilot", "postToolUse"),
+    ("cursor", "postToolUse:mcp"),
+}
+
+
+def expected_status(host: str, event: str, identified: bool) -> int:
+    """Exit 0 when the answer replaces tool output of an identified event, else 2."""
+    return 0 if identified and (host, event) in REPLACING else 2
+
+
 def _check(host: str, event: str, case: str, proc: Any, known: bool) -> None:
-    assert proc.returncode == 2, (host, event, case, proc.stderr)
+    identified = case in KNOWN_EVENT
+    assert proc.returncode == expected_status(host, event, identified), (host, event, case)
     text = (proc.stdout + proc.stderr).decode(errors="replace")
     assert SECRET not in text
     lines = proc.stdout.decode().splitlines()
@@ -253,7 +269,7 @@ def test_an_exception_inside_the_engine_fails_closed(monkeypatch, inprocess, hos
     monkeypatch.setattr(_paths, "sensitive", _raise)
     payload, flag = _event(host, event)
     status, streams = inprocess(host, payload, event=flag)
-    assert status == 2
+    assert status == expected_status(host, event, True)
     out = streams.output()
     check = EVENTS[host][event][2]
     if check is not None:
@@ -319,7 +335,7 @@ def test_the_internal_deadline_answers_with_the_hosts_block(env, tmp_path, host,
         timeout=60,
     )
     assert time.monotonic() - started < 30
-    assert proc.returncode == 2 and b"timeout" in proc.stderr
+    assert proc.returncode == expected_status(host, event, True) and b"timeout" in proc.stderr
     out = json.loads(proc.stdout)
     check = EVENTS[host][event][2]
     if check is not None:

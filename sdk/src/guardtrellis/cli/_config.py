@@ -42,7 +42,8 @@ class Settings:
         if self.config is None:
             return engine.decide(text, policy=self.policy, host=host, event=event)
         options: dict[str, Any] = {"config": self.config, "origin": "hook"}
-        if file_path is not None:
+        if file_path is not None and os.path.isabs(file_path):
+            # Path excludes apply to reads of absolute paths only; anything else is scanned.
             options["file_path"] = file_path
         decide: Any = engine.decide
         result: Decision = decide(text, host=host, event=event, **options)

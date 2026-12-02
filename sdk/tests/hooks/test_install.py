@@ -1,0 +1,443 @@
+"""install, uninstall and upgrade: host config is byte-identical after install then
+uninstall, upgrade changes only GuardTrellis's entries, other entries are never touched,
+and nothing is written through a link or outside the host's config location.
+
+Every test writes under tmp_path only (HOME, XDG_*, APPDATA and the project all point
+there); the session guard in conftest.py fails the run if anything else changed.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+from conftest import _snapshot
+
+from guardtrellis.cli import _hostconfig as hc
+from guardtrellis.cli import install as ins
+from guardtrellis.cli._hostconfig import Locations, Refused
+
+BINARY = ["/opt/gt/bin/guardtrellis"]
+MOVED = ["/opt/gt-new/bin/guardtrellis"]
+
+
+@pytest.fixture
+def loc(tmp_path: Path, isolate: dict[str, str]) -> Locations:
+    project = tmp_path / "project"
+    (project / ".git").mkdir(parents=True)
+    return Locations(
+        home=Path(isolate["HOME"]),
+        project=project,
+        platform="linux",
+        managed_root=tmp_path / "root",
+    )
+
+
+@pytest.fixture
+def state(tmp_path: Path) -> Path:
+    return tmp_path / "state"
+
+
+def run(cmd: str, host: str, scope: str, loc: Locations, state: Path, **kw: Any) -> list[Any]:
+    messages: list[str] = []
+    if cmd == "install":
+        return ins.install(
+            host,
+            scope,
+            loc=loc,
+            state=state,
+            binary=kw.pop("binary", BINARY),
+            out=messages.append,
+            **kw,
+        )
+    return ins.uninstall(host, scope, loc=loc, state=state, out=messages.append, **kw)
+
+
+def files(host: str, scope: str, loc: Locations) -> list[Path]:
+    return [target.path for target in hc.targets(host, scope, loc)]
+
+
+def tree(root: Path) -> dict[str, bytes | None]:
+    """Every file and directory under ``root`` with its bytes."""
+    found: dict[str, bytes | None] = {}
+    for directory, dirs, names in os.walk(root):
+        for name in dirs:
+            found[os.path.relpath(Path(directory) / name, root)] = None
+        for name in names:
+            path = Path(directory) / name
+            found[os.path.relpath(path, root)] = path.read_bytes()
+    return found
+
+
+OTHER_HOOKS = {
+    "claude-code": {
+        "model": "opus",
+        "hooks": {
+            "PreToolUse": [
+                {"matcher": "Bash", "hooks": [{"type": "command", "command": "lint.sh"}]}
+            ]
+        },
+        "env": {"API_TOKEN": "not-a-real-value"},
+    },
+    "codex": {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "notify"}]}]}},
+    "cursor": {"version": 1, "hooks": {"afterFileEdit": [{"command": "./format.sh"}]}},
+}
+STYLES = {
+    "indent2": lambda value: json.dumps(value, indent=2) + "\n",
+    "indent4": lambda value: json.dumps(value, indent=4),
+    "tabs": lambda value: json.dumps(value, indent="\t") + "\n",
+    "minified": lambda value: json.dumps(value, separators=(",", ":")),
+    "crlf": lambda value: json.dumps(value, indent=2).replace("\n", "\r\n") + "\r\n",
+    "empty-object": lambda value: "{}\n",
+    "empty-hooks": lambda value: '{\n  "hooks": {}\n}\n',
+}
+CASES = [
+    (host, scope)
+    for host in hc.HOSTS
+    for scope in hc.SCOPES
+    if not (host == "copilot" and scope == "managed")
+]
+
+
+def _seed(host: str, scope: str, loc: Locations, style: str | None) -> None:
+    if style is None or host == "copilot":
+        return
+    target = hc.targets(host, scope, loc)[0].path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(STYLES[style](OTHER_HOOKS[host]).encode())
+    if host == "cursor" and scope == "project":
+        (loc.project / ".cursorignore").write_text("node_modules/\ndist")
+
+
+@pytest.mark.parametrize("style", [None, *STYLES])
+@pytest.mark.parametrize("host,scope", CASES)
+def test_install_upgrade_uninstall_leave_config_byte_identical(loc, state, host, scope, style):
+    _seed(host, scope, loc, style)
+    root = (
+        loc.managed_root if scope == "managed" else (loc.home if scope == "user" else loc.project)
+    )
+    assert root is not None
+    root.mkdir(parents=True, exist_ok=True)
+    for target in hc.targets(host, scope, loc):
+        # /etc, /Library/Application Support... exist on a real system.
+        target.root.parent.mkdir(parents=True, exist_ok=True)
+    before = tree(root)
+    run("install", host, scope, loc, state)
+    installed = tree(root)
+    assert installed != before
+    for path in files(host, scope, loc):
+        if path.suffix == ".json":
+            data = json.loads(path.read_text())
+            assert ins.ours_in(path.read_text(), host) == len(hc.EVENTS[host])
+            if style is not None and host != "copilot":
+                # Everything that was there is still there.
+                for key, value in OTHER_HOOKS[host].items():
+                    if key != "hooks" and style not in ("empty-object", "empty-hooks"):
+                        assert data[key] == value
+    run("install", host, scope, loc, state)  # upgrade, same binary
+    assert tree(root) == installed
+    run("install", host, scope, loc, state, binary=MOVED)  # upgrade, moved binary
+    moved = tree(root)
+    assert moved != installed
+    run("install", host, scope, loc, state)
+    assert tree(root) == installed
+    run("uninstall", host, scope, loc, state)
+    assert tree(root) == before
+    assert not list(state.glob("*.json"))
+
+
+def test_entries_call_the_binary_by_absolute_path_with_the_hosts_fail_closed_settings(loc, state):
+    for host in hc.HOSTS:
+        run("install", host, "project", loc, state, check_other_routes=False)
+    claude = json.loads((loc.project / ".claude" / "settings.json").read_text())["hooks"]
+    handler = claude["PreToolUse"][0]["hooks"][0]
+    assert shlex.split(handler["command"]) == [*BINARY, "hook", "claude-code", "--protocol", "1"]
+    assert handler["onFailure"] == "block" and handler["timeout"] == 30
+    assert "matcher" not in claude["UserPromptSubmit"][0]
+    assert "onFailure" not in claude["PostToolUseFailure"][0]["hooks"][0]
+    codex = json.loads((loc.project / ".codex" / "hooks.json").read_text())["hooks"]
+    assert set(codex) == {"UserPromptSubmit", "PreToolUse", "PostToolUse"}
+    copilot = json.loads((loc.project / ".github" / "hooks" / "guardtrellis.json").read_text())
+    entry = copilot["hooks"]["preToolUse"][0]
+    assert copilot["version"] == 1 and entry["timeoutSec"] == 30
+    assert shlex.split(entry["bash"])[-2:] == ["--event", "preToolUse"]
+    assert entry["powershell"].startswith("& '/opt/gt/bin/guardtrellis' 'hook' 'copilot'")
+    cursor = json.loads((loc.project / ".cursor" / "hooks.json").read_text())
+    assert cursor["version"] == 1
+    assert all(item[0]["failClosed"] is True for item in cursor["hooks"].values())
+    ignore = (loc.project / ".cursorignore").read_text()
+    assert ".env" in ignore.splitlines() and "!.env.example" in ignore.splitlines()
+
+
+def test_codex_hook_command_is_byte_stable_across_upgrades(loc, state):
+    run("install", "codex", "user", loc, state)
+    path = loc.home / ".codex" / "hooks.json"
+    first = path.read_bytes()
+    commands = {
+        h["command"]
+        for groups in json.loads(first)["hooks"].values()
+        for g in groups
+        for h in g["hooks"]
+    }
+    assert commands == {"/opt/gt/bin/guardtrellis hook codex --protocol 1"}
+    run("install", "codex", "user", loc, state)
+    assert path.read_bytes() == first
+
+
+def test_windows_commands_are_quoted_for_cmd_and_powershell(loc):
+    entries = hc.entries("copilot", ["C:\\Program Files\\GT\\guardtrellis.exe"], "win32")
+    assert entries["preToolUse"]["powershell"].startswith(
+        "& 'C:\\Program Files\\GT\\guardtrellis.exe' 'hook'"
+    )
+    claude = hc.entries("claude-code", ["C:\\Program Files\\GT\\guardtrellis.exe"], "win32")
+    command = claude["PreToolUse"]["hooks"][0]["command"]
+    assert command.startswith('"C:\\Program Files\\GT\\guardtrellis.exe" hook claude-code')
+    assert hc.runs_guardtrellis(command, "claude-code")
+
+
+def test_install_never_touches_other_hooks_in_a_shared_group(loc, state):
+    path = loc.home / ".claude" / "settings.json"
+    run("install", "claude-code", "user", loc, state)
+    data = json.loads(path.read_text())
+    data["hooks"]["PreToolUse"][0]["hooks"].append({"type": "command", "command": "mine.sh"})
+    path.write_text(json.dumps(data, indent=2) + "\n")
+    run("uninstall", "claude-code", "user", loc, state)
+    left = json.loads(path.read_text())
+    assert left["hooks"]["PreToolUse"] == [
+        {"matcher": "*", "hooks": [{"type": "command", "command": "mine.sh"}]}
+    ]
+
+
+@pytest.mark.parametrize(
+    "content,problem",
+    [
+        ("{not json", "not valid JSON"),
+        ("[]", "does not hold a JSON object"),
+        ('{"hooks": []}', "hooks is not an object"),
+        ('{"hooks": {"PreToolUse": {}}}', "hooks.PreToolUse is not an array"),
+        (b"\xff\xfe", "not UTF-8"),
+    ],
+)
+def test_install_refuses_to_overwrite_what_it_cannot_read(loc, state, content, problem):
+    path = loc.home / ".claude" / "settings.json"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(content if isinstance(content, bytes) else content.encode())
+    original = path.read_bytes()
+    with pytest.raises(Refused, match=problem):
+        run("install", "claude-code", "user", loc, state)
+    assert path.read_bytes() == original
+
+
+def test_copilot_refuses_a_file_of_the_same_name_it_did_not_write(loc, state):
+    path = loc.project / ".github" / "hooks" / "guardtrellis.json"
+    path.parent.mkdir(parents=True)
+    path.write_text('{"version": 1, "hooks": {"preToolUse": [{"bash": "other"}]}}')
+    with pytest.raises(Refused, match="not GuardTrellis's"):
+        run("install", "copilot", "project", loc, state)
+    with pytest.raises(Refused, match="not GuardTrellis's"):
+        run("uninstall", "copilot", "project", loc, state)
+
+
+def test_managed_copilot_is_refused(loc, state):
+    with pytest.raises(Refused, match="no documented managed hook location"):
+        run("install", "copilot", "managed", loc, state)
+
+
+def test_one_route_per_host(loc, state):
+    run("install", "claude-code", "user", loc, state)
+    with pytest.raises(Refused, match="already installed for claude-code in the user scope"):
+        run("install", "claude-code", "project", loc, state)
+    settings = loc.project / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text('{"enabledPlugins": {"guardtrellis@guardtrellis": true}}')
+    with pytest.raises(Refused, match="plugin for claude-code is already active"):
+        run("install", "claude-code", "user", loc, state)
+    plugin = loc.home / ".cursor" / "plugins" / "guardtrellis-cursor"
+    plugin.mkdir(parents=True)
+    with pytest.raises(Refused, match="plugin for cursor"):
+        run("install", "cursor", "user", loc, state)
+    hooks = loc.home / ".codex" / "hooks.json"
+    hooks.parent.mkdir(parents=True)
+    hooks.write_text(
+        '{"hooks": {"PreToolUse": [{"hooks": [{"command": "~/gt/guardtrellis.sh"}]}]}}'
+    )
+    with pytest.raises(Refused, match="did not write"):
+        run("install", "codex", "user", loc, state)
+
+
+def test_dry_run_prints_the_change_and_writes_nothing(loc, state, capsys):
+    root = loc.home
+    before = tree(root)
+    messages: list[str] = []
+    ins.install(
+        "cursor", "user", loc=loc, state=state, binary=BINARY, dry_run=True, out=messages.append
+    )
+    assert tree(root) == before and not state.exists()
+    assert "+++ " in messages[0] and "failClosed" in messages[0]
+
+
+# --- Links and locations -------------------------------------------------------------------
+
+
+def test_a_config_file_that_is_a_link_is_refused_and_left_alone(loc, state, tmp_path):
+    elsewhere = tmp_path / "dotfiles" / "settings.json"
+    elsewhere.parent.mkdir()
+    elsewhere.write_text("{}\n")
+    link = loc.home / ".claude" / "settings.json"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(elsewhere)
+    with pytest.raises(Refused, match="symbolic link"):
+        run("install", "claude-code", "user", loc, state)
+    with pytest.raises(Refused, match="symbolic link"):
+        run("uninstall", "claude-code", "user", loc, state)
+    assert elsewhere.read_text() == "{}\n" and os.path.islink(link)
+
+
+def test_a_config_directory_leading_outside_the_location_is_refused(loc, state, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (loc.home / ".cursor").symlink_to(outside)
+    with pytest.raises(Refused, match="resolves outside"):
+        run("install", "cursor", "user", loc, state)
+    assert list(outside.iterdir()) == []
+
+
+def test_a_link_inside_the_location_owned_by_the_user_is_followed(loc, state):
+    real = loc.home / "dotfiles" / "claude"
+    real.mkdir(parents=True)
+    (loc.home / ".claude").symlink_to(real)
+    run("install", "claude-code", "user", loc, state)
+    assert ins.ours_in((real / "settings.json").read_text(), "claude-code") == 4
+    run("uninstall", "claude-code", "user", loc, state)
+    assert list(real.iterdir()) == []
+
+
+def test_a_link_owned_by_another_user_is_refused(loc, state, monkeypatch):
+    real = loc.home / "shared"
+    real.mkdir()
+    (loc.home / ".codex").symlink_to(real)
+    true_lstat = os.lstat
+
+    class Foreign:
+        def __init__(self, info: os.stat_result):
+            self.info = info
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.info, name)
+
+        @property
+        def st_uid(self) -> int:
+            return os.getuid() + 1
+
+    def lstat(path: Any, *args: Any, **kwargs: Any) -> Any:
+        info = true_lstat(path, *args, **kwargs)
+        return Foreign(info) if Path(path) == loc.home / ".codex" else info
+
+    monkeypatch.setattr(ins.os, "lstat", lstat)
+    with pytest.raises(Refused, match="owned by another user"):
+        run("install", "codex", "user", loc, state)
+
+
+def test_writes_replace_the_file_by_rename_and_keep_its_mode(loc, state):
+    path = loc.home / ".claude" / "settings.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("{}\n")
+    os.chmod(path, 0o600)
+    inode = path.stat().st_ino
+    run("install", "claude-code", "user", loc, state)
+    assert path.stat().st_ino != inode and (path.stat().st_mode & 0o777) == 0o600
+    assert not [p for p in path.parent.iterdir() if p.name.endswith(".guardtrellis")]
+
+
+def test_receipts_hold_no_config_content(loc, state):
+    path = loc.home / ".claude" / "settings.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(OTHER_HOOKS["claude-code"]))
+    run("install", "claude-code", "user", loc, state)
+    (receipt,) = state.glob("*.json")
+    text = receipt.read_text()
+    assert "not-a-real-value" not in text and "lint.sh" not in text
+    assert (receipt.stat().st_mode & 0o777) == 0o600
+
+
+def test_the_session_guard_notices_a_change(tmp_path):
+    watched = tmp_path / "watched"
+    watched.mkdir()
+    (watched / "a").write_text("1")
+    before = _snapshot([watched])
+    (watched / "a").write_text("22")
+    assert _snapshot([watched]) != before
+
+
+# --- The CLI ---------------------------------------------------------------------------------
+
+
+def test_cli_install_and_uninstall_in_a_child_process(env, tmp_path):
+    project = tmp_path / "proj"
+    (project / ".git").mkdir(parents=True)
+
+    def gt(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "guardtrellis", *args],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=project,
+            timeout=60,
+        )
+
+    assert gt("install", "cursor", "--scope", "project").returncode == 0
+    hooks = json.loads((project / ".cursor" / "hooks.json").read_text())
+    command = hooks["hooks"]["beforeSubmitPrompt"][0]["command"]
+    argv = shlex.split(command)
+    assert argv[0] == os.path.abspath(sys.executable) and argv[1:5] == [
+        "-P",
+        "-E",
+        "-m",
+        "guardtrellis",
+    ]
+    assert gt("install", "claude-code", "--scope", "bogus").returncode == 1
+    assert gt("install").returncode == 2
+    assert gt("upgrade", "--dry-run").returncode == 0
+    assert gt("uninstall", "cursor", "--scope=project").returncode == 0
+    assert not (project / ".cursor").exists() and not (project / ".cursorignore").exists()
+    state = Path(env["XDG_STATE_HOME"]) / "guardtrellis" / "installs"
+    assert not list(state.glob("*.json"))
+
+
+def test_the_installed_command_really_runs_the_hook(env, tmp_path):
+    project = tmp_path / "proj"
+    (project / ".git").mkdir(parents=True)
+    subprocess.run(
+        [sys.executable, "-m", "guardtrellis", "install", "claude-code", "--scope", "project"],
+        env=env,
+        cwd=project,
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+    settings = json.loads((project / ".claude" / "settings.json").read_text())
+    command = settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
+    event = {
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "hello",
+        "session_id": "s",
+        "transcript_path": "t",
+        "cwd": str(project),
+    }
+    proc = subprocess.run(
+        command,
+        shell=True,
+        input=json.dumps(event).encode(),
+        capture_output=True,
+        env=env,
+        cwd=project,
+        timeout=60,
+    )
+    assert proc.returncode == 0 and json.loads(proc.stdout) == {}
