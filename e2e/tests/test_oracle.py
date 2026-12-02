@@ -68,7 +68,8 @@ def test_every_documented_gap_row_matches_one_rule_and_every_rule_a_row() -> Non
     found = spec.gaps()
     assert len(found) == len(spec.gap_rows())
     for host, needle, _, _ in spec.GAP_RULES:
-        assert any(g.host == host and needle in g.text for g in found), needle
+        matched = any(g.host == host and needle in g.text for g in found)
+        assert matched or needle in spec.PENDING_GAP_RULES, needle
     for gap in found:
         for event in gap.events:
             assert event in spec.host_events(gap.host), (gap.host, event)
@@ -86,6 +87,29 @@ def test_a_new_gap_row_breaks_the_oracle(tmp_path: Path, monkeypatch: pytest.Mon
     try:
         with pytest.raises(AssertionError, match="matches 0 rules"):
             spec.gaps()
+    finally:
+        monkeypatch.undo()
+        spec.gap_rows.cache_clear()
+        spec.gaps.cache_clear()
+
+
+def test_the_gap_rows_ws13_adds_are_already_understood(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    planted = tmp_path / "decision-table.md"
+    text = spec.TABLE_DOC.read_text(encoding="utf-8")
+    marker = "| Cursor | A denied file read may still happen | Open bug in Cursor's `beforeReadFile` deny |"
+    assert marker in text
+    added = (
+        "\n| Cursor | An agent can edit hook config with Cursor's own edit tool | No protocol-1 hook runs before it |"
+        "\n| All hosts | Text inside images is not scanned | Image pixel data is passed through unread (no OCR) |"
+    )
+    planted.write_text(text.replace(marker, marker + added))
+    monkeypatch.setattr(spec, "TABLE_DOC", planted)
+    spec.gap_rows.cache_clear()
+    spec.gaps.cache_clear()
+    try:
+        found = spec.gaps()
+        assert {g.host for g in found} >= {"*", "cursor"}
+        assert len(found) == len(spec.GAP_RULES)
     finally:
         monkeypatch.undo()
         spec.gap_rows.cache_clear()

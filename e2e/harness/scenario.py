@@ -215,7 +215,14 @@ def judge(
     scenario: Scenario, canary: Canary, event: payloads.Event, egress: Any, written: list[Path], sandbox: Sandbox
 ) -> Judgement:
     classes = sorted({s.cls for s in canary.secrets} | {scenario.cls})
-    expectation = spec.expect(scenario.variant.host, scenario.variant.event_key, scenario.policy, classes)
+    host, key = scenario.variant.host, scenario.variant.event_key
+    if event.malformed:
+        # An event the binary cannot read gets hook-cli.md's answer whatever the policy:
+        # "the host's block or deny response if the event kind allows one" (as for a scan
+        # error under a blocking policy), not the decision table's per-policy action.
+        expectation = spec.expect(host, key, "agent-default", ["scan_error"])
+    else:
+        expectation = spec.expect(host, key, scenario.policy, classes)
     problems: list[str] = []
     observed = _observed(scenario, egress, canary)
     runs = [r.result for r in egress.runs]

@@ -169,10 +169,17 @@ class Gap:
     kind: str  # "unprotected" | "caveat" | "failure" | "unhooked"
 
 
-_HOST_NAMES = {"Claude Code": "claude-code", "Codex": "codex", "Copilot": "copilot", "Cursor": "cursor"}
+_HOST_NAMES = {
+    "Claude Code": "claude-code",
+    "Codex": "codex",
+    "Copilot": "copilot",
+    "Cursor": "cursor",
+    "All hosts": "*",
+}
 
-# Every row of the markdown table must match exactly one rule (test_oracle checks both
-# directions), so a new or reworded gap breaks the suite instead of passing silently.
+# Every row of the markdown table must match exactly one rule, and every rule a row unless
+# it is listed in PENDING_GAP_RULES (rows on a branch not merged here yet); test_oracle
+# checks both, so a new or reworded gap breaks the suite instead of passing silently.
 GAP_RULES: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
     ("claude-code", "failed tool's error text", ("PostToolUseFailure",), "unprotected"),
     ("claude-code", "judged after it is read", ("PreToolUse:Read",), "caveat"),
@@ -184,7 +191,11 @@ GAP_RULES: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
     ("cursor", "Shell output is not redacted", ("afterShellExecution", "postToolUse"), "unprotected"),
     ("cursor", "failed tool's error text", (), "unhooked"),
     ("cursor", "denied file read may still happen", ("beforeReadFile",), "caveat"),
+    ("cursor", "edit hook config with Cursor's own edit tool", (), "unhooked"),
+    ("*", "Text inside images is not scanned", (), "unhooked"),
 )
+# Rules for gap rows WS1.3 adds to decision-table.md (feat/ws1.3-hooks-cli, 3 Dec).
+PENDING_GAP_RULES = frozenset({"edit hook config with Cursor's own edit tool", "Text inside images is not scanned"})
 
 
 def _markdown_rows(text: str, heading: str) -> list[list[str]]:
@@ -231,7 +242,7 @@ def gaps() -> tuple[Gap, ...]:
 
 def gaps_for(host: str, event_key: str) -> tuple[Gap, ...]:
     base = event_key.split(":")[0]
-    return tuple(g for g in gaps() if g.host == host and (event_key in g.events or base in g.events))
+    return tuple(g for g in gaps() if g.host in (host, "*") and (event_key in g.events or base in g.events))
 
 
 # --- Hook failure semantics (host-capabilities.md, "What follows for the arms") ----------

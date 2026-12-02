@@ -85,10 +85,18 @@ def spawn(
     stdin: bytes = b"",
     timeout: float = 60.0,
     shell: bool = False,
+    nonblocking_stdout: bool = False,
+    read_delay: float = 0.0,
 ) -> Result:
     """Run one process the way a host does: stdin written then closed, both streams
     captured, a hard timeout that kills it. A host that stops reading early (the event
-    was too big) gets a broken pipe, which is ignored as hosts ignore it."""
+    was too big) gets a broken pipe, which is ignored as hosts ignore it.
+
+    ``nonblocking_stdout`` gives the child a stdout pipe in non-blocking mode, as a host
+    that shares its own non-blocking pipe does, and starts reading it only after
+    ``read_delay`` seconds, so a large answer meets a full pipe."""
+    if nonblocking_stdout:
+        return _spawn_nonblocking(argv, env=env, cwd=cwd, stdin=stdin, timeout=timeout, read_delay=read_delay)
     start = time.perf_counter()
     args = argv if isinstance(argv, str) else list(argv)
     try:
@@ -124,6 +132,63 @@ def spawn(
     duration = (time.perf_counter() - start) * 1000
     shown = [args] if isinstance(args, str) else [str(a) for a in args]
     return Result(shown, None if timed_out else proc.returncode, out, err, timed_out, duration)
+
+
+def _spawn_nonblocking(
+    argv: Sequence[str] | str, *, env: Mapping[str, str], cwd: Path, stdin: bytes, timeout: float, read_delay: float
+) -> Result:
+    import threading
+
+    start = time.perf_counter()
+    args = argv if isinstance(argv, str) else list(argv)
+    shown = [args] if isinstance(args, str) else [str(a) for a in args]
+    read_end, write_end = os.pipe()
+    os.set_blocking(write_end, False)
+    try:
+        proc = subprocess.Popen(
+            args, stdin=subprocess.PIPE, stdout=write_end, stderr=subprocess.PIPE, env=dict(env), cwd=cwd
+        )
+    except OSError as error:
+        os.close(read_end)
+        os.close(write_end)
+        return Result(shown, None, b"", b"", False, 0.0, type(error).__name__)
+    os.close(write_end)
+    errors: list[bytes] = []
+
+    def feed() -> None:
+        try:
+            assert proc.stdin is not None
+            proc.stdin.write(stdin)
+            proc.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+
+    def drain_stderr() -> None:
+        assert proc.stderr is not None
+        errors.append(proc.stderr.read())
+
+    threads = [threading.Thread(target=feed, daemon=True), threading.Thread(target=drain_stderr, daemon=True)]
+    for thread in threads:
+        thread.start()
+    time.sleep(read_delay)
+    chunks = []
+    with os.fdopen(read_end, "rb") as reader:
+        while True:
+            chunk = reader.read(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    try:
+        code: int | None = proc.wait(timeout=timeout)
+        timed_out = False
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        code, timed_out = None, True
+    for thread in threads:
+        thread.join(timeout=5)
+    duration = (time.perf_counter() - start) * 1000
+    return Result(shown, code, b"".join(chunks), b"".join(errors), timed_out, duration)
 
 
 @dataclass
