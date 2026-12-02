@@ -20,3 +20,9 @@
 #   checks = ["signature"]
 #   reason = "Fake tokens the arm's tests send through the SDK binary to see them blocked"
 #   max = 4
+
+[[allow]]
+path = "arms/vscode/test/fixtures/secrets.cjs"
+checks = ["signature"]
+reason = "WS2.5: the VS Code arm's tests send a GitHub-token shape (prefix plus random characters made at run time) and a fictional PEM key through the real binary to see them blocked"
+max = 2
