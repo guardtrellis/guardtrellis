@@ -97,10 +97,12 @@ One scan of 100,000 characters through every secret family, every PII format and
 invisible scanner, on text that exercises the normalised view (escapes, percent and HTML
 references, characters NFKC changes), takes about 106 ms on Python 3.12 and 65 ms on
 Python 3.13 on a developer machine (`evaluation/readiness_v2/run.py` records it as
-`scan_ms_per_100k`). The 60 ms budget in `gates/thresholds.toml` is WS1.4b's gate; the SDK
-suite keeps a regression guard at twice that. Earlier figures (60 and 47 ms on a faster
-machine) left out building the view: a per-thread cache reused it for repeated scans of
-one string, and kept that string alive after the scan.
+`scan_ms_per_100k`). The 60 ms budget in `gates/thresholds.toml` is WS1.4b's gate. The SDK
+suite's regression guard does not depend on the machine: the full scan may take at most
+3.5 times a `normalize=False` scan of the same text (measured 2.0 to 2.8 on Python 3.12 to
+3.14), and only a catastrophic 300 ms per 100,000 characters fails it outright. Earlier
+figures (60 and 47 ms on a faster machine) left out building the view: a per-thread cache
+reused it for repeated scans of one string, and kept that string alive after the scan.
 
 Each scanner now builds its own normalised view and keeps nothing once its scan returns.
 Inside a `with shared_views():` block (`guardtrellis.scanners`) the secret and PII
