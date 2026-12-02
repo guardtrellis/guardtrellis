@@ -1,32 +1,42 @@
 #!/usr/bin/env python3
 """Stop test counts from dropping silently.
 
-Collects each suite's tests and compares the count with the committed baseline in
-gates/test_counts.json (a protected path):
+Collects each suite and compares two numbers with the committed baseline in
+gates/test_counts.json (a protected path): `count`, the tests pytest collected, and
+`skipped`, how many of them are skipped or xfailed at collection (skip and xfail marks,
+skipif and xfail conditions, quarantine entries, and marks a conftest adds).
 
-  - fewer tests than the baseline fails, unless the baseline was lowered in the same change
-    with a `reason` for that suite that the base revision did not have;
-  - lowering a baseline without such a reason fails, even if no test was lost yet;
-  - more tests than the baseline passes, with a reminder to raise the baseline so the new
-    tests are protected too;
-  - a suite without a baseline, or a baseline for an unknown suite, fails.
+  - Both must equal the baseline exactly. More tests fail until the baseline is raised,
+    so no slack builds up for a later deletion to hide in; fewer skips fail until the
+    baseline is lowered.
+  - Fewer tests, or more skipped ones, is a drop. It passes only when the baseline moves
+    with it, in the same change, with a `reason` for that suite that the base did not have.
+  - A suite without a baseline, a baseline for an unknown suite, a collection error and an
+    unreadable base all fail closed.
 
-Suites (more join as the arms land; each arm adds its own count command here):
-  sdk        the SDK suite, collected from sdk/ with its pytest configuration
+"The same change" is measured from a base revision:
+  - default (local runs): the merge base of HEAD with the trunk (--trunk, feat/platform);
+  - --github (CI): a pull request from the merge base with its base branch, a push from
+    the commit before it (GT_PUSH_BEFORE, github.event.before), a new branch from its
+    merge base with the default branch (GT_DEFAULT_BRANCH); anything else fails closed;
+  - --base REV: that revision.
+
+Counts come from pytest itself, never from its printed output: a small plugin, loaded into
+a separate `python -m pytest --collect-only` process, writes every collected node id and its
+skip state to a file this script creates, tagged with a random nonce. A test module that
+prints a summary line or registers an atexit hook cannot change the count; one that
+tampers with the file makes it unreadable, which fails closed. A test that calls
+pytest.skip() in its body is only visible when tests run; review catches that.
+
+Suites (each arm adds its own count command here when it lands):
+  sdk        the SDK suite, collected from sdk/ with its own pytest configuration
   platform   tests/platform (the gate scripts)
   structure  tests/structure (these guards)
 
-Collection runs `<python> -m pytest --collect-only` with the interpreter running this
-script, so run it from the SDK's environment (uv run), on Linux and Python 3.12 as CI does:
-optional extras and the Python version decide which test modules exist.
-
-Usage:
-  uv run --frozen --project sdk python scripts/check_test_counts.py --base HEAD^1
-  python scripts/check_test_counts.py --counts counts.json     # counts collected elsewhere
-
-`--base` names the revision the change is measured against (in CI the parent commit: on a
-pull request, the base branch side of the merge commit). Without it, lowering is not
-checked. Exit codes: 0 pass, 1 a drop or an unexplained lowering, 2 the guard could not run.
+Run it from the SDK's environment, on Linux and Python 3.12 as CI does: optional extras
+and the Python version decide which test modules exist.
+  uv run --frozen --project sdk python scripts/check_test_counts.py
+Exit codes: 0 pass, 1 a drop or a baseline out of step, 2 the guard could not run.
 """
 
 from __future__ import annotations
@@ -34,15 +44,42 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
+import secrets
 import subprocess
 import sys
+import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE = Path("gates") / "test_counts.json"
+TRUNK = "feat/platform"
+ZERO_SHA = "0" * 40
+PLUGIN_NAME = "_gt_test_count_plugin"
+
+# Loaded into the collecting pytest process with -p. It writes once, with exclusive
+# create, so a file that already exists (something else wrote it) makes collection fail.
+PLUGIN_SOURCE = """
+import json
+import os
+
+
+def pytest_collection_finish(session):
+    from _pytest.skipping import evaluate_skip_marks, evaluate_xfail_marks
+
+    items = []
+    for item in session.items:
+        if evaluate_skip_marks(item) is not None:
+            state = "skip"
+        elif evaluate_xfail_marks(item) is not None:
+            state = "xfail"
+        else:
+            state = "run"
+        items.append([item.nodeid, state])
+    with open(os.environ["GT_COUNT_OUT"], "x", encoding="utf-8") as handle:
+        json.dump({"nonce": os.environ["GT_COUNT_NONCE"], "items": items}, handle)
+"""
 
 
 @dataclass(frozen=True)
@@ -57,18 +94,26 @@ SUITES: dict[str, Suite] = {
     "structure": Suite(".", ("tests/structure",)),
 }
 
-_COLLECTED = re.compile(r"^(?:(\d+)/\d+|(\d+)) tests? collected\b")
-_NONE_COLLECTED = re.compile(r"^no tests collected\b")
-
 
 class GuardError(Exception):
     """The guard cannot run; it fails closed (exit 2)."""
 
 
 @dataclass(frozen=True)
+class Counts:
+    count: int
+    skipped: int
+
+
+@dataclass(frozen=True)
 class Entry:
     count: int
+    skipped: int
     reason: str | None
+
+
+def _whole(value: object) -> bool:
+    return type(value) is int and value >= 0
 
 
 def parse_baseline(text: str, where: str) -> dict[str, Entry]:
@@ -83,134 +128,218 @@ def parse_baseline(text: str, where: str) -> dict[str, Entry]:
         raise GuardError(f"{where} has unknown keys: {sorted(unknown)}")
     entries: dict[str, Entry] = {}
     for name, entry in data["suites"].items():
-        if (
-            not isinstance(entry, dict)
-            or not set(entry) <= {"count", "reason"}
-            or "count" not in entry
-        ):
-            raise GuardError(f"{where}: suites.{name} must have a count and may have a reason")
-        count, reason = entry["count"], entry.get("reason")
-        if type(count) is not int or count < 0:
-            raise GuardError(f"{where}: suites.{name}.count must be a whole number")
+        if not isinstance(entry, dict) or set(entry) - {"reason"} != {"count", "skipped"}:
+            raise GuardError(
+                f"{where}: suites.{name} must have count and skipped, and may have a reason"
+            )
+        count, skipped, reason = entry["count"], entry["skipped"], entry.get("reason")
+        if not _whole(count) or not _whole(skipped) or skipped > count:
+            raise GuardError(f"{where}: suites.{name}: count and skipped must be whole numbers")
         if reason is not None and (not isinstance(reason, str) or not reason.strip()):
             raise GuardError(f"{where}: suites.{name}.reason must be a non-empty string")
-        entries[name] = Entry(count, reason.strip() if reason else None)
+        entries[name] = Entry(count, skipped, reason.strip() if reason else None)
     return entries
+
+
+# --- the base revision ----------------------------------------------------------------------
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+
+
+def _commit(root: Path, revision: str) -> str:
+    found = _git(root, "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}")
+    if found.returncode != 0:
+        raise GuardError(f"cannot read revision {revision!r}; fetch the history (fetch-depth: 0)")
+    return found.stdout.strip()
+
+
+def _merge_base(root: Path, other: str) -> str:
+    _commit(root, other)
+    found = _git(root, "merge-base", "HEAD", other)
+    if found.returncode != 0:
+        raise GuardError(f"HEAD and {other!r} have no merge base")
+    return found.stdout.strip()
+
+
+def _first_ref(root: Path, *candidates: str) -> str:
+    for candidate in candidates:
+        verify = _git(root, "rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}")
+        if verify.returncode == 0:
+            return candidate
+    raise GuardError(f"cannot find {' or '.join(map(repr, candidates))}; pass --base")
+
+
+def github_base(root: Path, env: Mapping[str, str]) -> str:
+    event = env.get("GITHUB_EVENT_NAME", "")
+    if event == "pull_request":
+        base_ref = env.get("GITHUB_BASE_REF", "")
+        if not base_ref:
+            raise GuardError("pull_request without GITHUB_BASE_REF")
+        return _merge_base(root, f"origin/{base_ref}")
+    if event == "push":
+        before = env.get("GT_PUSH_BEFORE", "")
+        if before == ZERO_SHA:
+            default = env.get("GT_DEFAULT_BRANCH", "")
+            if not default:
+                raise GuardError("a new branch was pushed but GT_DEFAULT_BRANCH is not set")
+            return _merge_base(root, f"origin/{default}")
+        if len(before) != 40:
+            raise GuardError("push without GT_PUSH_BEFORE (github.event.before)")
+        return _commit(root, before)
+    raise GuardError(f"no base for the {event or 'unknown'!r} event; pass --base")
 
 
 def read_base_baseline(root: Path, base: str) -> dict[str, Entry] | None:
     """The baseline at `base`, or None when the file did not exist there yet."""
-
-    def git(*args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
-
-    if git("rev-parse", "--verify", "--quiet", f"{base}^{{commit}}").returncode != 0:
-        raise GuardError(
-            f"cannot read base revision {base!r}; fetch enough history (fetch-depth: 2)"
-        )
     spec = f"{base}:{BASELINE.as_posix()}"
-    if git("cat-file", "-e", spec).returncode != 0:
+    if _git(root, "cat-file", "-e", spec).returncode != 0:
         return None
-    shown = git("show", spec)
+    shown = _git(root, "show", spec)
     if shown.returncode != 0:
         raise GuardError(f"cannot read {spec}: {shown.stderr.strip()}")
     return parse_baseline(shown.stdout, spec)
 
 
-def parse_collected(output: str) -> int:
-    """The count in pytest's closing summary line (the last one that is a summary)."""
-    for line in reversed(output.splitlines()):
-        if _NONE_COLLECTED.match(line):
-            return 0
-        found = _COLLECTED.match(line)
-        if found:
-            return int(found.group(1) or found.group(2))
-    raise GuardError("pytest printed no 'N tests collected' summary")
+# --- collecting --------------------------------------------------------------------------------
 
 
-def collect(root: Path, name: str, python: str) -> int:
+def collect(root: Path, name: str, python: str) -> Counts:
     suite = SUITES[name]
-    command = [
-        python,
-        "-m",
-        "pytest",
-        "--collect-only",
-        "-q",
-        "-p",
-        "no:cacheprovider",
-        *suite.args,
-    ]
-    result = subprocess.run(command, cwd=root / suite.cwd, capture_output=True, text=True)
-    output = result.stdout + result.stderr
-    if result.returncode not in (0, 5):  # 5: no tests collected
-        tail = "\n".join(output.strip().splitlines()[-15:])
-        raise GuardError(f"collecting {name} failed (exit {result.returncode}):\n{tail}")
-    return parse_collected(output)
+    with tempfile.TemporaryDirectory(prefix="gt-count-") as scratch:
+        plugin_dir = Path(scratch) / "plugin"
+        plugin_dir.mkdir()
+        (plugin_dir / f"{PLUGIN_NAME}.py").write_text(PLUGIN_SOURCE, encoding="utf-8")
+        out = Path(scratch) / "collected.json"
+        nonce = secrets.token_hex(16)
+        env = dict(os.environ)
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(plugin_dir), env.get("PYTHONPATH")]))
+        env["GT_COUNT_OUT"] = str(out)
+        env["GT_COUNT_NONCE"] = nonce
+        command = [
+            python, "-m", "pytest", "--collect-only", "-q",
+            "-p", "no:cacheprovider", "-p", PLUGIN_NAME, *suite.args,
+        ]  # fmt: skip
+        result = subprocess.run(
+            command, cwd=root / suite.cwd, env=env, capture_output=True, text=True
+        )
+        if result.returncode != 0:
+            tail = "\n".join((result.stdout + result.stderr).strip().splitlines()[-15:])
+            raise GuardError(f"collecting {name} failed (exit {result.returncode}):\n{tail}")
+        try:
+            data = json.loads(out.read_text(encoding="utf-8"))
+            if data["nonce"] != nonce:
+                raise ValueError("nonce")
+            states = [state for _node, state in data["items"]]
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise GuardError(
+                f"collecting {name}: the count file is unreadable ({error!r})"
+            ) from error
+    if any(state not in ("run", "skip", "xfail") for state in states):
+        raise GuardError(f"collecting {name}: unknown item state")
+    return Counts(len(states), sum(state != "run" for state in states))
+
+
+# --- comparing ---------------------------------------------------------------------------------
 
 
 @dataclass
 class Outcome:
     failures: list[str]
     notes: list[str]
-    reminders: list[str]
 
 
 def compare(
-    collected: Mapping[str, int],
+    collected: Mapping[str, Counts],
     baseline: Mapping[str, Entry],
     base: Mapping[str, Entry] | None,
 ) -> Outcome:
     failures: list[str] = []
     notes: list[str] = []
-    reminders: list[str] = []
     where = BASELINE.as_posix()
     for name in sorted(set(baseline) - set(collected)):
         failures.append(f"{name}: has a baseline in {where} but no suite collects it")
     for name in sorted(set(collected) - set(baseline)):
+        got = collected[name]
         failures.append(
-            f"{name}: {collected[name]} tests collected but no baseline; "
-            f'add "{name}": {{"count": {collected[name]}}} to {where}'
+            f"{name}: {got.count} tests collected but no baseline; add "
+            f'"{name}": {{"count": {got.count}, "skipped": {got.skipped}}} to {where}'
         )
     for name in sorted(set(collected) & set(baseline)):
         got, entry = collected[name], baseline[name]
         previous = base.get(name) if base is not None else None
-        lowered_by = previous.count - entry.count if previous is not None else 0
         explained = (
             entry.reason is not None and previous is not None and entry.reason != previous.reason
         )
-        if lowered_by > 0 and not explained:
+        if previous is not None and not explained:
+            if entry.count < previous.count:
+                failures.append(
+                    f"{name}: baseline lowered from {previous.count} to {entry.count} without "
+                    f"a new reason; set suites.{name}.reason in {where} to say why tests were "
+                    f"removed"
+                )
+            if entry.skipped > previous.skipped:
+                failures.append(
+                    f"{name}: skipped baseline raised from {previous.skipped} to "
+                    f"{entry.skipped} without a new reason; set suites.{name}.reason in {where} "
+                    f"to say why tests are skipped"
+                )
+        if got.count < entry.count:
             failures.append(
-                f"{name}: baseline lowered from {entry.count + lowered_by} to {entry.count} "
-                f"without a new reason; set suites.{name}.reason in {where} to say why tests "
-                f"were removed"
+                f"{name}: {got.count} tests collected, baseline {entry.count}. Restore the "
+                f"{entry.count - got.count} missing test(s), or lower suites.{name}.count to "
+                f"{got.count} in {where} in this change with a reason"
             )
-        if got < entry.count:
+        elif got.count > entry.count:
             failures.append(
-                f"{name}: {got} tests collected, baseline {entry.count}. Restore the "
-                f"{entry.count - got} missing test(s), or lower suites.{name}.count to {got} in "
-                f"{where} in this change with a reason"
+                f"{name}: {got.count} tests collected, baseline {entry.count}; raise "
+                f"suites.{name}.count to {got.count} in {where} so the new tests are protected"
             )
-        elif got > entry.count:
-            reminders.append(
-                f"{name}: {got} tests collected, baseline {entry.count}; raise suites.{name}.count "
-                f"to {got} in {where} so the new tests are protected too"
+        if got.skipped > entry.skipped:
+            failures.append(
+                f"{name}: {got.skipped} tests skipped or xfailed at collection, baseline "
+                f"{entry.skipped}. Un-skip them, or raise suites.{name}.skipped to "
+                f"{got.skipped} in {where} in this change with a reason"
             )
-        else:
-            notes.append(f"{name}: {got} tests, as the baseline says")
-        if lowered_by > 0 and explained and got >= entry.count:
-            notes.append(f"{name}: baseline lowered by {lowered_by}: {entry.reason}")
-    return Outcome(failures, notes, reminders)
+        elif got.skipped < entry.skipped:
+            failures.append(
+                f"{name}: {got.skipped} tests skipped or xfailed at collection, baseline "
+                f"{entry.skipped}; lower suites.{name}.skipped to {got.skipped} in {where}"
+            )
+        if got == Counts(entry.count, entry.skipped):
+            notes.append(f"{name}: {got.count} tests ({got.skipped} skipped), as the baseline says")
+        if explained and previous is not None and entry != previous:
+            notes.append(f"{name}: baseline changed in this change: {entry.reason}")
+    return Outcome(failures, notes)
 
 
 def _annotate(kind: str, message: str) -> str:
     return f"::{kind}::{message}" if os.environ.get("GITHUB_ACTIONS") == "true" else message
 
 
+def _read_counts(path: Path) -> dict[str, Counts]:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    counts: dict[str, Counts] = {}
+    for name, value in raw.items() if isinstance(raw, dict) else []:
+        if not isinstance(value, dict) or not _whole(value.get("count")):
+            raise GuardError(f"{path}: {name} needs whole-number count and skipped")
+        if not _whole(value.get("skipped")):
+            raise GuardError(f"{path}: {name} needs whole-number count and skipped")
+        counts[name] = Counts(value["count"], value["skipped"])
+    if not counts:
+        raise GuardError(f"{path} must map suite names to counts")
+    return counts
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Stop test counts from dropping silently.")
     parser.add_argument("--root", type=Path, default=ROOT)
-    parser.add_argument("--base", help="revision to measure the change against (CI: HEAD^1)")
-    parser.add_argument("--counts", type=Path, help="JSON {suite: count} instead of collecting")
+    where = parser.add_mutually_exclusive_group()
+    where.add_argument("--base", help="the revision the change is measured from")
+    where.add_argument("--github", action="store_true", help="take the base from the event")
+    parser.add_argument("--trunk", default=TRUNK, help=f"default base: merge base with {TRUNK}")
+    parser.add_argument("--counts", type=Path, help="JSON {suite: {count, skipped}} (tests)")
     parser.add_argument("--python", default=sys.executable, help="interpreter that runs pytest")
     args = parser.parse_args(argv)
     root = args.root.resolve()
@@ -219,26 +348,26 @@ def main(argv: list[str] | None = None) -> int:
         if not path.is_file():
             raise GuardError(f"{BASELINE.as_posix()} is missing")
         baseline = parse_baseline(path.read_text(encoding="utf-8"), BASELINE.as_posix())
-        base = read_base_baseline(root, args.base) if args.base else None
+        if args.base:
+            base = _commit(root, args.base)
+        elif args.github:
+            base = github_base(root, os.environ)
+        else:
+            base = _merge_base(root, _first_ref(root, args.trunk, f"origin/{args.trunk}"))
+        base_entries = read_base_baseline(root, base)
         if args.counts:
-            raw = json.loads(args.counts.read_text(encoding="utf-8"))
-            if not isinstance(raw, dict) or not all(type(v) is int for v in raw.values()):
-                raise GuardError(f"{args.counts} must map suite names to whole numbers")
-            collected = dict(raw)
+            collected = _read_counts(args.counts)
         else:
             collected = {name: collect(root, name, args.python) for name in SUITES}
     except (GuardError, OSError, json.JSONDecodeError) as error:
         print(_annotate("error", f"check_test_counts: cannot run: {error}"), file=sys.stderr)
         return 2
-    outcome = compare(collected, baseline, base)
+    outcome = compare(collected, baseline, base_entries)
+    print(f"Measured from {base[:12]}.")
     for note in outcome.notes:
         print(note)
-    for reminder in outcome.reminders:
-        print(_annotate("notice", reminder))
     for failure in outcome.failures:
         print(_annotate("error", failure))
-    if not args.base:
-        print("(no --base given: lowering the baseline was not checked)")
     return 1 if outcome.failures else 0
 
 
