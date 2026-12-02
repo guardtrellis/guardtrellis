@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -32,9 +33,9 @@ from typing import Any, Literal
 REPO = "guardtrellis/guardtrellis"
 SIGNER_WORKFLOW = "guardtrellis/guardtrellis/.github/workflows/release.yml"
 OIDC_ISSUER = "https://token.actions.githubusercontent.com"
-CERTIFICATE_IDENTITY_REGEXP = (
-    r"^https://github\.com/guardtrellis/guardtrellis/\.github/workflows/release\.yml@refs/tags/v"
-)
+# Bound to one release: the release workflow, run for the tag of the binary's own version.
+CERTIFICATE_IDENTITY = "https://github.com/guardtrellis/guardtrellis/.github/workflows/release.yml@refs/tags/v{version}"
+SOURCE_REF = "refs/tags/v{version}"
 ATTESTATION_SUFFIX = ".intoto.jsonl"
 SIGNATURE_SUFFIX = ".sigstore.json"
 RECEIPT_NAME = "install-receipt.json"
@@ -58,6 +59,25 @@ Which = Callable[[str], str | None]
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
 _RECEIPT_MAX_BYTES = 64 * 1024
+# Output from gh or cosign meaning "could not check" (login, network, trust root fetch), not
+# "checked and it does not match".
+_CANNOT_CHECK = (
+    "gh auth login",
+    "authentication",
+    "bad credentials",
+    "http 401",
+    "http 403",
+    "rate limit",
+    "no valid sigstore verifiers",
+    "tuf",
+    "dial tcp",
+    "no such host",
+    "could not resolve",
+    "connection refused",
+    "network is unreachable",
+    "tls handshake",
+    "i/o timeout",
+)
 _REASON_MAX_CHARS = 300
 _DEFAULT_TIMEOUT = 60.0
 
@@ -173,8 +193,54 @@ def read_receipt(directory: Path) -> tuple[Receipt | None, str | None]:
     return receipt, None
 
 
+def _absolute(path: str) -> bool:
+    if sys.platform == "win32":
+        # Not "\\foo" or "C:foo": those are relative to the current drive or directory.
+        return bool(re.match(r"^([A-Za-z]:[\\/]|\\\\)", path))
+    return path.startswith("/")
+
+
+def _same_place(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+def clean_path(path: str | None = None) -> list[str]:
+    """PATH without empty, "." or other relative entries, or the current directory itself."""
+    raw = os.environ.get("PATH", "") if path is None else path
+    here = os.getcwd()
+    return [d for d in raw.split(os.pathsep) if d and _absolute(d) and not _same_place(d, here)]
+
+
+def find_tool(name: str) -> str | None:
+    """The absolute path of executable `name`, never from the current directory.
+
+    ``shutil.which`` is not used: on Windows it searches the current directory first, even
+    with an explicit path, so a repository holding gh.cmd or gh.exe would be run. Only
+    ``name.exe`` counts on Windows; a planted .cmd or .bat never does.
+    """
+    filename = f"{name}.exe" if sys.platform == "win32" else name
+    for directory in clean_path():
+        candidate = os.path.join(directory, filename)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def _trusted_tool(found: str | None) -> str | None:
+    """A lookup result we will run: absolute and not in the current directory."""
+    if not found or not _absolute(found):
+        return None
+    if _same_place(os.path.dirname(found), os.getcwd()):
+        return None
+    return found
+
+
 def _run_tool(method: str, command: Sequence[str], timeout: float, run: Runner) -> Attestation:
-    env = dict(os.environ, GH_PROMPT_DISABLED="1", NO_COLOR="1")
+    # NoDefaultCurrentDirectoryInExePath: Windows must not search the current directory for
+    # anything the tool itself starts.
+    env = dict(
+        os.environ, GH_PROMPT_DISABLED="1", NO_COLOR="1", NoDefaultCurrentDirectoryInExePath="1"
+    )
     try:
         result = run(
             list(command),
@@ -192,7 +258,11 @@ def _run_tool(method: str, command: Sequence[str], timeout: float, run: Runner) 
         return Attestation("unknown", f"could not run {method}: {why}", method, True)
     if result.returncode == 0:
         return Attestation("verified", f"verified with {method}", method, True)
+    output = f"{result.stderr or ''}\n{result.stdout or ''}"
     detail = _clean(result.stderr or "") or _clean(result.stdout or "")
+    if any(marker in output.lower() for marker in _CANNOT_CHECK):
+        reason = f"{method} could not check it (exit {result.returncode})"
+        return Attestation("unknown", f"{reason}: {detail}" if detail else reason, method, True)
     reason = f"{method} could not verify it (exit {result.returncode})"
     if detail:
         reason = f"{reason}: {detail}"
@@ -202,25 +272,30 @@ def _run_tool(method: str, command: Sequence[str], timeout: float, run: Runner) 
 def verify_attestation(
     path: Path,
     *,
+    version: str,
     timeout: float = _DEFAULT_TIMEOUT,
-    which: Which = shutil.which,
+    which: Which = find_tool,
     run: Runner = subprocess.run,
 ) -> Attestation:
-    """Check the Sigstore attestation of the file at ``path`` now.
+    """Check the Sigstore attestation of the file at ``path`` now, for release ``version``.
 
     Uses ``gh attestation verify`` (with the bundle next to the file when there is one, else
     GitHub's attestation API), or ``cosign verify-blob`` with the signature bundle next to the
-    file. A tool that runs and does not confirm gives ``unverified``; no tool, a missing
-    bundle, a timeout or a tool that cannot start gives ``unknown``.
+    file, both bound to the release workflow run for tag ``v<version>`` on a GitHub-hosted
+    runner, with the tools' own trust root. Tools are run only by absolute path, never from
+    the current directory. A tool that runs and does not confirm gives ``unverified``; no
+    tool, a missing bundle, a timeout, a tool that cannot start, or one that could not check
+    (not logged in, no network) gives ``unknown``.
     """
-    gh = which("gh")
-    cosign = which("cosign")
+    gh = _trusted_tool(which("gh"))
+    cosign = _trusted_tool(which("cosign"))
     gh_bundle = path.with_name(path.name + ATTESTATION_SUFFIX)
     cosign_bundle = path.with_name(path.name + SIGNATURE_SUFFIX)
     if gh:
         command = [
             gh, "attestation", "verify", str(path),
             "--repo", REPO, "--signer-workflow", SIGNER_WORKFLOW,
+            "--source-ref", SOURCE_REF.format(version=version), "--deny-self-hosted-runners",
         ]  # fmt: skip
         if gh_bundle.is_file():
             command += ["--bundle", str(gh_bundle)]
@@ -229,7 +304,7 @@ def verify_attestation(
         command = [
             cosign, "verify-blob", str(path),
             "--bundle", str(cosign_bundle),
-            "--certificate-identity-regexp", CERTIFICATE_IDENTITY_REGEXP,
+            "--certificate-identity", CERTIFICATE_IDENTITY.format(version=version),
             "--certificate-oidc-issuer", OIDC_ISSUER,
         ]  # fmt: skip
         return _run_tool("cosign", command, timeout, run)
@@ -264,7 +339,7 @@ def binary_info(
     timeout: float = _DEFAULT_TIMEOUT,
     executable: Path | None = None,
     frozen: bool | None = None,
-    which: Which = shutil.which,
+    which: Which = find_tool,
     run: Runner = subprocess.run,
 ) -> BinaryInfo:
     """Describe the running binary. Never raises for a missing or unreadable file.
@@ -299,7 +374,7 @@ def binary_info(
         problem = problem or receipt_problem
 
     attestation = _attestation(
-        is_frozen, path, sha256, receipt, verify_attestation, timeout, which, run
+        is_frozen, path, sha256, receipt, verify_attestation, timeout, which, run, __version__
     )
     return BinaryInfo(
         frozen=is_frozen,
@@ -322,6 +397,7 @@ def _attestation(
     timeout: float,
     which: Which,
     run: Runner,
+    version: str,
 ) -> Attestation:
     if not is_frozen:
         return Attestation(
@@ -333,7 +409,7 @@ def _attestation(
         return Attestation("unknown", "the binary could not be read, so it cannot be checked")
     changed = receipt is not None and receipt.binary_sha256 != sha256
     if verify:
-        live = verify_attestation(path, timeout=timeout, which=which, run=run)
+        live = verify_attestation(path, version=version, timeout=timeout, which=which, run=run)
         if changed:
             note = f"; the binary differs from the one recorded in {RECEIPT_NAME} at install"
             return Attestation(live.state, live.reason + note, live.method, live.checked)
@@ -394,6 +470,9 @@ def doctor_checks(info: BinaryInfo) -> list[DoctorCheck]:
             f"the attestation, then run doctor {VERIFY_FLAG}"
         )
     elif failed:
-        fix = f"install gh (https://cli.github.com) or cosign, then run doctor {VERIFY_FLAG}"
+        fix = (
+            "install gh (https://cli.github.com) or cosign, log in with gh auth login and check "
+            f"the network, then run doctor {VERIFY_FLAG}"
+        )
     checks.append(DoctorCheck("attestation", not failed, f"{att.state}: {att.reason}", fix))
     return checks
