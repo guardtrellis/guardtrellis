@@ -41,9 +41,10 @@ New, all optional:
 - `weak_action` (`WARN`, `REDACT` or `BLOCK`; default `WARN`).
 - `extended_uris` (MySQL/MariaDB, Redis, AMQP URIs with a password; requires `BLOCK`).
 - `credential_assignments` (literal values after `password=`, `secret:`, `api_key=`,
-  `Bearer` and kin, with code, identifiers, word phrases (`test-api-key`), placeholders,
-  a placeholder word with a weak remainder (`password123`) and low-entropy values skipped;
-  weak).
+  `Bearer` and kin, with code, code references, placeholders, word phrases with a
+  placeholder or credential word (`test-api-key`), a placeholder word with a weak
+  remainder (`password123`) and low-entropy values skipped; passphrases such as
+  `correct-horse-battery-staple` are reported; weak).
 - `normalize` (default on; `False` scans only the raw text).
 - `profile` (`"default"` or `"legacy-0.2"`).
 

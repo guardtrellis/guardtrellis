@@ -111,10 +111,28 @@ PLACEHOLDER_VALUE = re.compile(
 )
 # Code rather than a literal value: calls, indexing, interpolation, paths and URLs.
 CODE_VALUE = re.compile(r"[()\[\]{}<>]|\$\{|\$\(|^(?:[~.]?/|[A-Za-z]:\\|[A-Za-z][\w+.\-]*://)")
-# Identifiers, constant names and word phrases (DB_PASSWORD, apiKeyValue, my.config.path,
-# test-api-key): words joined by "-", "_" or "." and nothing else.
+# Code references rather than literal values: constant and environment variable names
+# (DB_PASSWORD, POSTGRES_PASSWORD_2), camelCase names (apiKeyValue) and dotted paths
+# (settings.db.password).
 IDENTIFIER_VALUE = re.compile(
-    r"[A-Za-z]+(?:[-_.][A-Za-z]+)+|[a-z]+(?:[A-Z][a-z]+)+|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+",
+    r"[A-Z]+[0-9]*(?:_[A-Z]+[0-9]*)+(?:_[0-9]{1,3})?|[a-z]+(?:[A-Z][a-z]+)+"
+    r"|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+",
+    re.ASCII,
+)
+# Words joined by "-", "_" or "." (test-api-key, correct-horse-battery-staple). A phrase
+# with a placeholder or credential word in it is a placeholder; any other may be a
+# passphrase, and is reported.
+WORD_PHRASE = re.compile(r"[A-Za-z]+(?:[-_.][A-Za-z]+)+", re.ASCII)
+# Unquoted, a snake_case name is a variable in code (api_key=async_provider); quoted, it
+# may be a passphrase.
+UNQUOTED_NAME = re.compile(r"[a-z]+(?:_[a-z]+)+", re.ASCII)
+PLACEHOLDER_WORD = re.compile(
+    r"(?<![A-Za-z])(?i:your|my|our|example|sample|test(?:ing)?|fake|dummy|mock|demo"
+    r"|change[-_.]?me|here|todo|tbd|fixme|x{3,}|placeholder|replace(?:ment)?|insert"
+    r"|redacted|synthetic|fixture|invalid|local|dev|default|foo|bar|baz|stub|none|null"
+    r"|required|optional|string|value|field|env"
+    r"|secret|password|passwd|pwd|key|token|api|apikey|auth|credential|cred|bearer)s?"
+    r"(?![A-Za-z])",
     re.ASCII,
 )
 # A placeholder word at either end of a value (fakehashedsecret2, password123,
@@ -126,9 +144,10 @@ PLACEHOLDER_AFFIX = (
 )
 PLACEHOLDER_PREFIX = re.compile(PLACEHOLDER_AFFIX + r"[-_.]?", re.ASCII)
 PLACEHOLDER_SUFFIX = re.compile(r"[-_.]?" + PLACEHOLDER_AFFIX + r"\d{0,3}\Z", re.ASCII)
-# Trailing punctuation and string escapes are not part of a value (":param client_secret:
-# Optional.", "KEY=your-key-here\\n" in a notebook cell).
-VALUE_TAIL = re.compile(r"(?:[.,:!?]|\\[nrt])+\Z", re.ASCII)
+# String escapes and a trailing "." or ":" of prose are set aside when judging whether a
+# value is a placeholder (":param client_secret: Optional.", "KEY=your-key-here\\n" in a
+# notebook cell). Length and entropy are judged on the value as written.
+VALUE_TAIL = re.compile(r"(?:[.:]|\\[nrt])+\Z", re.ASCII)
 MIN_ASSIGNMENT_ENTROPY = 3.0  # Shannon entropy, bits per character
 ASSIGNMENTS = {
     "aws_secret_access_key": re.compile(

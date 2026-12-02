@@ -90,16 +90,19 @@ regression in a weak detector shows up even though it never blocks:
 | Configuration | Non-blocking per 100k lines | Findings | By class |
 | --- | --- | --- | --- |
 | Default detectors | 48.07 | 1,550 | `pii` 1,352 (1,314 email addresses), `invisible` 172, `secret_weak` 26 (JWTs) |
-| Every opt-in on | 53.15 | 1,714 | `pii` 1,409, `invisible` 172, `secret_weak` 133 (97 credential assignments, 10 bearer tokens, 26 JWTs) |
+| Every opt-in on | 53.46 | 1,724 | `pii` 1,409, `invisible` 172, `secret_weak` 143 (103 credential assignments, 14 bearer tokens, 26 JWTs) |
 
-`ceilings_v2.json` holds each count plus 5%, rounded up: 1,628 and 1,800 findings, and
-`secret_weak` 28 and 140. A run over any ceiling fails (exit 1), and
+`ceilings_v2.json` holds each count plus 5%, rounded up: 1,628 and 1,811 findings, and
+`secret_weak` 28 and 151. A run over any ceiling fails (exit 1), and
 `tests/test_readiness_v2.py` checks the same ceilings when the corpus is in
 `GT_READINESS_CACHE` (or with `GT_READINESS_FETCH=1`). Lower a ceiling when a fix lowers
 its count; raise one only with the reason in the commit. Before the placeholder fix in the
 re-review of #15, every opt-in on gave 2,206 findings (68.41 per 100k lines), 625 of
 them `secret_weak`: 553 credential assignments and 46 bearer tokens, almost all
-placeholders such as `test-api-key` and `password123`.
+placeholders such as `test-api-key` and `password123`. Reporting passphrases (a word
+phrase with no placeholder or credential word in it, such as
+`correct-horse-battery-staple`) added 10, all false positives on inspection: test values
+such as `should-not-propagate` and `Bearer intentional-override`, and one docstring word.
 
 ## CI hook-up (for the integrator)
 
