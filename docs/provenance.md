@@ -17,8 +17,9 @@ history follows with `git log --follow`.
   import-linter has no contract yet; WS1.4a adds it.
 - `sdk/.github/` holds the SDK's former root workflows unchanged. GitHub only runs workflows
   from the repo root, so they are inert there; the SDK's tests still read
-  `sdk/.github/workflows/release.yml`. Bringing `release.yml` and `codeql.yml` back to the
-  root is on the runbook's "Before the first push" list.
+  `sdk/.github/workflows/release.yml`. Bringing `codeql.yml` back to the root is on the runbook's
+  "Before the first push" list, and `release.yml` on "Before `feat/platform` merges into
+  `main`".
 - The platform work before 2 Dec 2026 was done in a private repo with the SDK as a squashed
   import of the same commit. Every later commit was replayed here with an identical tree, so
   the reviewed states carry over exactly.

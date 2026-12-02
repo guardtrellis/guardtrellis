@@ -113,22 +113,30 @@ grow quietly.
 
 The owner decides when. Until then this list grows; the integrator works through it.
 
-1. **Workflows the SDK had at the root.** `release.yml` publishes to PyPI through trusted
-   publishing, which is tied to this repo, that file name and its `testpypi` and `pypi`
-   environments. Bring it back to `.github/workflows/` with the same name and environments,
-   adapted to `sdk/`. Bring `codeql.yml` back the same way. `sdk/.github/` stays as the
-   reference copy the SDK's tests read.
-2. **Public community files.** Restore the SDK's issue templates under `.github/`, and keep
-   `SECURITY.md`, `CONTRIBUTING.md` and `LICENSE` visible at the root, so GitHub still shows
-   the security policy and the licence.
-3. **Governance.** Add a ruleset on `feat/platform` requiring code owner review and the
+1. **Governance.** Add a ruleset on `feat/platform` requiring code owner review and the
    required checks. Decide how protected changes are approved, given that agents' pull
    requests show as the owner's. Replace the `protected paths` check, or allow
    `pull_request_target` in the org's Actions event policy and put the workflow on `main`.
-4. **Branch shape.** Push `feat/platform` first, then the workstream branches. Open their pull
+2. **CodeQL.** Bring `codeql.yml` back to `.github/workflows/`, adapted to `sdk/`, so pull
+   requests into `feat/platform` are scanned as `main`'s are.
+3. **Branch shape.** Push `feat/platform` first, then the workstream branches. Open their pull
    requests with the local review summaries, and link the plan.
-5. **Issues.** Recreate the Wave 1 issues here, or transfer them from the private platform repo
+4. **Issues.** Recreate the Wave 1 issues here, or transfer them from the private platform repo
    and fix every issue number they mention.
+
+## Before `feat/platform` merges into `main`
+
+Sahil merges; these must hold first, because GitHub reads them from the default branch.
+
+1. **Releases.** `release.yml` publishes to PyPI through trusted publishing, which is tied to
+   this repo, that file name and its `testpypi` and `pypi` environments. Bring it back to
+   `.github/workflows/` with the same name and environments, adapted to `sdk/`. `sdk/.github/`
+   stays as the reference copy the SDK's tests read, or the tests move with it.
+2. **Community files.** Restore the SDK's issue templates under `.github/`, and keep
+   `SECURITY.md`, `CONTRIBUTING.md` and `LICENSE` at the root, so GitHub still shows the
+   security policy and the licence.
+3. **Links and installs.** Links into `src/` on `main` and `pip install git+https://…` need the
+   `sdk/` path (`#subdirectory=sdk`). Say so in the release notes.
 
 ## History of this repo's platform work
 
