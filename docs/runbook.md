@@ -88,10 +88,27 @@ included. The schedule below still keeps pull requests fast.
 
 | When | What runs |
 | --- | --- |
-| Every pull request | Linux, Python 3.12: SDK suite, lint, types; platform script tests; protected-path check |
-| Push to the trunk | Linux, Python 3.11 to 3.14 |
-| Nightly, only if the trunk changed in the last 30 hours | Linux 3.11 to 3.14, macOS and Windows on 3.12 |
+| Every pull request | Linux, Python 3.12: SDK suite, lint, types (`sdk`); the guards (`scripts`); protected-path check |
+| Push to the trunk (`feat/platform`, and `main`) | Linux, Python 3.11 to 3.14 (`sdk`); the guards (`scripts`) |
+| Nightly, only if the trunk changed in the last 30 hours | The trunk on Linux 3.11 to 3.14, macOS and Windows on 3.12 |
 | Run the `sdk` workflow by hand on a branch | The nightly matrix, on demand |
+
+GitHub starts scheduled runs only from the default branch's copy of a workflow, so the nightly
+begins once `sdk.yml` is on `main`; it then checks out the trunk (`TRUNK` in `sdk.yml`). Until
+then, run the `sdk` workflow by hand on `feat/platform` when a full-matrix result is needed.
+
+The `scripts` job (`platform.yml`, Linux, Python 3.12) runs every guard, each of which fails
+on a planted violation in `tests/structure/`:
+
+- `scripts/check_workflows.py`: actionlint and shellcheck, pinned by version and SHA-256, on
+  every workflow.
+- `lint-imports` from `sdk/`: the layering contracts in `sdk/.importlinter`.
+- `scripts/check_duplication.py`: no detection logic under `arms/` or `examples/`. Fixtures
+  that must carry a token go in `tests/structure/duplication_allowlist.toml` with a reason.
+- `scripts/check_version.py`: every artifact, arms' manifests included, carries `VERSION`.
+- `scripts/check_test_counts.py`: collected test counts never fall below
+  `gates/test_counts.json`. Lowering a count needs a new `reason` for that suite in the same
+  change; when tests are added, raise the count.
 
 A wave gate needs a green nightly run on the gate commit. During the local phase, the
 integrator runs the same steps locally and records the result in the gate issue draft.
