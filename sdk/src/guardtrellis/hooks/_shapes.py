@@ -20,10 +20,28 @@ from ._json import Number
 # Keys whose values are a schema's enum (Read's "type": "text", Grep's "mode"...).
 _ENUM_KEYS = frozenset({"type", "mode", "resultType", "result_type", "kind", "codeText", "status"})
 _ENUM_VALUE = re.compile(r"[A-Za-z][A-Za-z_-]{0,31}")
+
+
+def enum_like(value: object) -> bool:
+    """A short value made of letters, "_" and "-", as a schema's enum values are."""
+    return isinstance(value, str) and _ENUM_VALUE.fullmatch(value) is not None
+
+
 _LARGE = 1_000_000
-# Keys a replacement may keep without a scan: a letter, then letters and at most two
-# digits (``filePath``, ``base64``), as built-in tools name theirs. Tokens have more.
-_SAFE_KEY = re.compile(r"(?=(?:[^0-9]*[0-9]){0,2}[^0-9]*\Z)[A-Za-z][A-Za-z0-9]{0,31}")
+# Keys a replacement echoes without a scan: those of Claude Code's built-in tool outputs
+# (the goldens) and of MCP content blocks. Any other key is kept only once scanned clean.
+KNOWN_KEYS = frozenset(
+    {
+        "type", "file", "filePath", "content", "numLines", "startLine", "totalLines",
+        "base64", "originalSize", "mode", "numFiles", "filenames", "numMatches", "stdout",
+        "stderr", "interrupted", "isImage", "returnCodeInterpretation", "noOutputExpected",
+        "bytes", "code", "codeText", "result", "durationMs", "url", "truncated",
+        "oldString", "newString", "originalFile", "structuredPatch", "oldStart",
+        "oldLines", "newStart", "newLines", "lines", "userModified", "replaceAll", "text",
+        "structuredContent", "isError", "data", "mimeType", "source", "media_type",
+        "resource", "uri", "annotations", "appliedLimit", "query", "results", "title",
+    }
+)  # fmt: skip
 # Where a tool's text goes, in order of preference; otherwise the first string leaf.
 _TEXT_KEYS = (
     "content",
@@ -93,14 +111,14 @@ def _blank(
 
 
 def safe_key(key: str) -> bool:
-    return _SAFE_KEY.fullmatch(key) is not None
+    return key in KNOWN_KEYS
 
 
 def blocked(value: Any, tool_name: str | None, text: str, *, keep: Keep | None = None) -> Any:
     """``value`` with every string withheld and ``text`` (the notice) where the tool's text
     was. A scalar becomes the notice; a container without strings keeps its shape. Keys
-    are kept when ``keep`` says so (by default only letter-only names, like every built-in
-    tool's); any other key could hold the finding and is dropped."""
+    are kept when ``keep`` says so (by default only ``KNOWN_KEYS``); any other key was not
+    scanned and is dropped, so nothing unscanned is echoed."""
     if not isinstance(value, Mapping | list):
         return text
     keep = keep or safe_key

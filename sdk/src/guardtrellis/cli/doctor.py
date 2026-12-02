@@ -146,8 +146,12 @@ def _host_checks(
                 unsafe.extend(managed_problems(target.path, loc))
             if any(len(items) > 1 for items in ours.values()):
                 duplicated.append(str(target.path))
-            binary = _binary_of(next(iter(ours.values()))[0]) or []
-            expected = hc.entries(host, binary, loc.platform)
+            first = next(iter(ours.values()))[0]
+            binary = _binary_of(first) or []
+            inner = first.get("hooks") if isinstance(first, dict) else None
+            handlers: list[Any] = inner if isinstance(inner, list) else [first]
+            policy = next((hc.policy_of(h) for h in handlers if hc.policy_of(h) is not None), None)
+            expected = hc.entries(host, binary, loc.platform, policy)
             if set(ours) != set(expected) or any(
                 items[0] != expected[event] for event, items in ours.items() if event in expected
             ):

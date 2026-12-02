@@ -200,8 +200,11 @@ def test_a_blocked_output_is_replaced_in_the_same_shape(tool):
     ctx = _base.Context("claude-code", "PostToolUse", "agent-default", _block_decision, str)
     verdict = _base.check_output(ctx, original, tool_name=tool.split(":")[0])
     assert verdict.action == "block" and verdict.replaced
-    if isinstance(original, dict | list):
+    if isinstance(original, dict | list) and not tool.startswith("mcp__"):
         assert fits(verdict.replacement, original)
+    elif isinstance(original, dict):
+        # MCP output is not schema-checked: keys that were never scanned clean are dropped.
+        assert set(verdict.replacement) <= set(original)
     assert token not in json.dumps(verdict.replacement)
     assert "GuardTrellis withheld this tool output" in json.dumps(verdict.replacement)
 
@@ -212,7 +215,8 @@ def test_blocked_read_keeps_its_enum_and_puts_the_notice_in_the_content():
     assert replaced["file"]["filePath"] == "" and replaced["file"]["numLines"] == 2
     bash = _shapes.blocked(SHAPES["Bash"], "Bash", "NOTICE")
     assert bash == {"stdout": "NOTICE", "stderr": "", "interrupted": False, "isImage": False}
-    assert _shapes.blocked({"card": 4111111111111111, "n": 3}, None, "N") == {"card": 0, "n": 3}
+    numbers = {"card": 4111111111111111, "n": 3}
+    assert _shapes.blocked(numbers, None, "N", keep=lambda key: True) == {"card": 0, "n": 3}
 
 
 def test_a_secret_in_a_key_blocks_the_whole_output(run_hook):
@@ -273,10 +277,11 @@ def test_hook_and_event_flag_must_agree(run_hook):
 
 def test_blocked_shapes_drop_keys_that_could_hold_a_finding():
     token = secret()
-    original = {token: 1, "snake_case": "x", "fine": "y"}
-    assert _shapes.blocked(original, None, "N") == {"fine": "N"}
+    original = {token: 1, "snake_case": "x", "fine": "y", "content": "z"}
+    # Only known keys are echoed unscanned (review 2, WS1.4b's fuzz finding).
+    assert _shapes.blocked(original, None, "N") == {"content": "N"}
     kept = _shapes.blocked(original, None, "N", keep=lambda key: key != token)
-    assert kept == {"snake_case": "N", "fine": ""}
+    assert kept == {"snake_case": "", "fine": "", "content": "N"}
 
 
 @pytest.mark.parametrize(

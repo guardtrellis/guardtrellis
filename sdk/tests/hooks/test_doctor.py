@@ -164,3 +164,12 @@ def test_doctor_is_read_only_and_exits_1_on_a_warning(env, tmp_path):
     warned = [c for c in body["checks"] if not c["ok"] and not c["info"]]
     assert warned and all(c["fix"] for c in warned)
     assert gt("doctor", "--host", "notepad").returncode == 2
+
+
+def test_review2_n1_doctor_accepts_a_policy_upgrade_kept(loc):
+    put(loc, "codex", "user")
+    path = loc.home / ".codex" / "hooks.json"
+    path.write_text(path.read_text().replace("--protocol 1", "--protocol 1 --policy privacy"))
+    put(loc, "codex", "user")  # upgrade keeps the policy
+    found = checks(loc, ["codex"])
+    assert "codex entries" not in found or found["codex entries"].ok
