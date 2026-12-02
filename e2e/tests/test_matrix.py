@@ -16,7 +16,7 @@ _TEMPLATES = pytest.StashKey[dict[str, scenario.Installed]]()
 # for a notice ("Replace the result with modifiedResult" for Copilot; "nothing for other
 # tools" for Cursor's postToolUse): the spec contradicts itself (int-fix1 E3). Strict, so
 # the mark has to go once the spec is settled one way or the other.
-NO_NOTICE_CHANNEL = {("copilot", "postToolUse"), ("cursor", "postToolUse")}
+NO_NOTICE_CHANNEL = {("copilot", "postToolUse"), ("cursor", "postToolUse"), ("cursor", "postToolUse:mcp")}
 SPEC_CONFLICT_E3 = pytest.mark.xfail(
     strict=True,
     reason="spec conflict, int-fix1 E3: decision-table.json lets this event warn; "
