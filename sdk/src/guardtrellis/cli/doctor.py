@@ -1,0 +1,352 @@
+"""``guardtrellis doctor [--host HOST] [--json] [--verify-attestation]``: read-only checks,
+one line each with its fix (docs/spec/hook-cli.md).
+
+Checks: the binary's path, SHA-256, version and attestation (WS1.5's ``delivery``); the
+hook protocol; config (WS1.6) and the audit log (WS1.7) where present; and per host, the
+host's version against the minimum GuardTrellis needs (Claude Code 2.1.295 for
+``onFailure``), whether its hooks are installed and not duplicated, whether they were edited
+after install or point at another binary, whether that binary exists, and the host
+settings that would switch them off (Claude Code's ``disableAllHooks``). Nothing is
+written. Exit 0 when every check passes, 1 when any warns; ``info`` lines never fail.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+from . import _hostconfig as hc
+from ._delivery import Check
+from ._hostconfig import Locations, Refused
+
+Runner = Callable[[Sequence[str]], str | None]
+_VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+_EXECUTABLES = {"claude-code": "claude", "codex": "codex", "copilot": "copilot", "cursor": "cursor"}
+_USAGE = "usage: guardtrellis doctor [--host HOST] [--json] [--verify-attestation]\n"
+
+
+def run_version(argv: Sequence[str]) -> str | None:
+    """The first line ``argv`` prints, or None when it cannot run."""
+    found = shutil.which(argv[0])
+    if found is None:
+        return None
+    try:
+        proc = subprocess.run(
+            [found, *argv[1:]], capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = (proc.stdout or proc.stderr).strip().splitlines()
+    return lines[0] if proc.returncode == 0 and lines else None
+
+
+def _version_check(host: str, runner: Runner) -> Check:
+    name = f"{host} version"
+    output = runner([_EXECUTABLES[host], "--version"])
+    if output is None:
+        return Check(name, True, f"`{_EXECUTABLES[host]}` not found on PATH", info=True)
+    match = _VERSION.search(output)
+    if match is None:
+        return Check(name, True, "version unknown", info=True)
+    found = tuple(int(part) for part in match.groups())
+    minimum = hc.MIN_VERSIONS.get(host)
+    text = ".".join(match.groups())
+    if minimum is not None and found < minimum:
+        needed = ".".join(map(str, minimum))
+        return Check(
+            name,
+            False,
+            f"{text} is older than {needed}: a failed hook lets the action through",
+            f"update {host} to {needed} or later",
+        )
+    return Check(name, True, text)
+
+
+def _load(path: Path) -> Any:
+    try:
+        if os.path.islink(path) or not path.is_file():
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _ours(data: Any, host: str) -> dict[str, list[Any]]:
+    """Event -> GuardTrellis's entries in one parsed config (groups or hook objects)."""
+    hooks = data.get("hooks") if isinstance(data, dict) else None
+    found: dict[str, list[Any]] = {}
+    if not isinstance(hooks, dict):
+        return found
+    for event, items in hooks.items():
+        for item in items if isinstance(items, list) else []:
+            handlers = item.get("hooks") if isinstance(item, dict) and "hooks" in item else [item]
+            if isinstance(handlers, list) and any(hc.is_ours(h, host) for h in handlers):
+                found.setdefault(str(event), []).append(item)
+    return found
+
+
+def _binary_of(entry: Any) -> list[str] | None:
+    """The argv before ``hook`` in an entry's command: the binary it runs."""
+    handlers = entry.get("hooks") if isinstance(entry, dict) and "hooks" in entry else [entry]
+    for handler in handlers if isinstance(handlers, list) else []:
+        if not isinstance(handler, dict):
+            continue
+        text = handler.get("bash", handler.get("command"))
+        if isinstance(text, str):
+            try:
+                words = shlex.split(text)
+            except ValueError:
+                continue
+            if "hook" in words:
+                return words[: words.index("hook")]
+    return None
+
+
+def _host_checks(host: str, loc: Locations, explicit: bool, runner: Runner) -> list[Check]:
+    checks = [_version_check(host, runner)]
+    installed: dict[str, Path] = {}
+    edited: list[str] = []
+    moved: list[str] = []
+    missing: list[str] = []
+    duplicated: list[str] = []
+    current = hc.binary_argv()
+    for scope in hc.SCOPES:
+        try:
+            selected = hc.targets(host, scope, loc)
+        except Refused:
+            continue
+        for target in selected:
+            if target.kind == "ignore":
+                continue
+            ours = _ours(_load(target.path), host)
+            if not ours:
+                continue
+            installed[scope] = target.path
+            if any(len(items) > 1 for items in ours.values()):
+                duplicated.append(str(target.path))
+            binary = _binary_of(next(iter(ours.values()))[0]) or []
+            expected = hc.entries(host, binary, loc.platform)
+            if set(ours) != set(expected) or any(
+                items[0] != expected[event] for event, items in ours.items() if event in expected
+            ):
+                edited.append(str(target.path))
+            if binary and binary != current:
+                moved.append(str(target.path))
+            if binary and not os.access(binary[0], os.X_OK):
+                missing.append(binary[0])
+    name = f"{host} hooks"
+    if not installed:
+        checks.append(
+            Check(
+                name,
+                not explicit,
+                "not installed",
+                f"guardtrellis install {host}" if explicit else None,
+                info=not explicit,
+            )
+        )
+        return checks
+    where = ", ".join(f"{scope} ({path})" for scope, path in installed.items())
+    if len(installed) > 1 or duplicated:
+        checks.append(
+            Check(
+                name,
+                False,
+                f"installed more than once: {where}",
+                f"keep one: guardtrellis uninstall {host} --scope SCOPE",
+            )
+        )
+    else:
+        checks.append(Check(name, True, f"installed: {where}"))
+    if edited:
+        fix = f"guardtrellis install {host} --scope {next(iter(installed))} restores them"
+        if host == "codex":
+            fix += "; Codex will then ask you to trust the hook again"
+        checks.append(
+            Check(f"{host} entries", False, f"edited after install: {', '.join(edited)}", fix)
+        )
+    if moved:
+        fix = f"guardtrellis upgrade {host}"
+        if host == "codex":
+            fix += " (Codex will ask you to trust the changed hook)"
+        checks.append(
+            Check(
+                f"{host} binary path", False, f"hooks call another binary: {', '.join(moved)}", fix
+            )
+        )
+    if missing:
+        checks.append(
+            Check(
+                f"{host} binary",
+                False,
+                f"hooks call a binary that is missing: {', '.join(sorted(set(missing)))}",
+                f"reinstall GuardTrellis, then guardtrellis upgrade {host}",
+            )
+        )
+    checks.extend(_host_settings(host, loc, installed))
+    return checks
+
+
+def _host_settings(host: str, loc: Locations, installed: dict[str, Path]) -> list[Check]:
+    checks: list[Check] = []
+    if host == "claude-code":
+        files = [
+            loc.home / ".claude" / "settings.json",
+            loc.home / ".claude" / "settings.local.json",
+            loc.project / ".claude" / "settings.json",
+            loc.project / ".claude" / "settings.local.json",
+        ]
+        try:
+            files += [t.path for t in hc.targets(host, "managed", loc)]
+        except Refused:
+            pass
+        for path in files:
+            data = _load(path)
+            if not isinstance(data, dict):
+                continue
+            if data.get("disableAllHooks") is True:
+                checks.append(
+                    Check(
+                        "claude-code settings",
+                        False,
+                        f"disableAllHooks is on in {path}: no hook runs",
+                        f"remove disableAllHooks from {path}",
+                    )
+                )
+            if data.get("allowManagedHooksOnly") is True and "managed" not in installed:
+                checks.append(
+                    Check(
+                        "claude-code settings",
+                        False,
+                        f"allowManagedHooksOnly is on in {path}: only managed hooks run",
+                        "guardtrellis install claude-code --scope managed",
+                    )
+                )
+    if host == "codex":
+        checks.append(
+            Check(
+                "codex trust",
+                True,
+                "Codex runs a hook only once it is trusted; GuardTrellis cannot read that state",
+                "open /hooks in Codex and trust GuardTrellis's hooks if it asks",
+                info=True,
+            )
+        )
+    if host == "cursor" and "project" in installed:
+        ignore = loc.project / ".cursorignore"
+        try:
+            present = hc.IGNORE_BEGIN in ignore.read_text(encoding="utf-8")
+        except OSError:
+            present = False
+        if not present:
+            checks.append(
+                Check(
+                    "cursor .cursorignore",
+                    False,
+                    "the sensitive-file list is missing from .cursorignore",
+                    "guardtrellis install cursor --scope project",
+                )
+            )
+    return checks
+
+
+def run(
+    hosts: Sequence[str],
+    *,
+    loc: Locations,
+    explicit: bool = False,
+    runner: Runner = run_version,
+    verify_attestation: bool = False,
+) -> tuple[list[Check], dict[str, Any] | None]:
+    """Every check, and WS1.5's binary info (or None)."""
+    from .. import __version__
+    from . import _audit, _config, _delivery
+
+    checks, binary = _delivery.binary_checks(verify_attestation=verify_attestation)
+    checks.append(Check("version", True, f"guardtrellis {__version__}, hook protocol 1"))
+    try:
+        explained = _config.explain(str(loc.project))
+    except Exception:
+        explained = {"failed_closed": True, "issues": ["config could not be read"]}
+    if explained is None:
+        checks.append(Check("config", True, "config support is not in this build", info=True))
+    elif explained.get("failed_closed"):
+        issues = "; ".join(str(item) for item in explained.get("issues", [])) or "unusable"
+        checks.append(
+            Check(
+                "config",
+                False,
+                f"config fails closed (every action blocks): {issues}",
+                "fix the named file",
+            )
+        )
+    else:
+        checks.append(Check("config", True, f"policy {explained.get('policy')}"))
+    audit = _audit.summary()
+    if audit is not None:
+        counts = ", ".join(f"{k} {v}" for k, v in sorted(audit["counts"].items())) or "empty"
+        checks.append(Check("audit", True, f"{audit['path']}: {counts}", info=True))
+    for host in hosts:
+        checks.extend(_host_checks(host, loc, explicit, runner))
+    return checks, binary
+
+
+def render(checks: Sequence[Check]) -> str:
+    lines = []
+    for check in checks:
+        status = "info" if check.info else ("ok" if check.ok else "warn")
+        fix = f" -- fix: {check.fix}" if check.fix and not check.ok else ""
+        lines.append(f"{status:<5} {check.name}: {check.message}{fix}")
+    return "\n".join(lines) + "\n"
+
+
+def main(args: Sequence[str]) -> int:
+    host: str | None = None
+    as_json = verify = False
+    items = list(args)
+    try:
+        while items:
+            item = items.pop(0)
+            if item == "--json":
+                as_json = True
+            elif item == "--verify-attestation":
+                verify = True
+            elif item == "--host" and items:
+                host = items.pop(0)
+            elif item.startswith("--host="):
+                host = item.partition("=")[2]
+            else:
+                raise ValueError(item)
+        if host is not None and host not in hc.HOSTS:
+            raise ValueError(host)
+    except ValueError:
+        sys.stderr.write(_USAGE)
+        return 2
+    checks, binary = run(
+        [host] if host else list(hc.HOSTS),
+        loc=Locations.default(),
+        explicit=host is not None,
+        verify_attestation=verify,
+    )
+    ok = all(check.ok or check.info for check in checks)
+    if as_json:
+        body = {
+            "ok": ok,
+            "checks": [
+                {"name": c.name, "ok": c.ok, "info": c.info, "message": c.message, "fix": c.fix}
+                for c in checks
+            ],
+            "binary": binary,
+        }
+        sys.stdout.write(json.dumps(body, indent=2) + "\n")
+    else:
+        sys.stdout.write(render(checks))
+    return 0 if ok else 1

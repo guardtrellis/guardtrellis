@@ -1,0 +1,166 @@
+"""doctor: read-only, one line per check with its fix, exit 1 on any warning. Host versions
+come from a mocked runner."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+import pytest
+
+from guardtrellis.cli import _hostconfig as hc
+from guardtrellis.cli import doctor
+from guardtrellis.cli import install as ins
+from guardtrellis.cli._hostconfig import Locations
+
+CURRENT = hc.binary_argv()
+
+
+@pytest.fixture
+def loc(tmp_path: Path, isolate: dict[str, str]) -> Locations:
+    project = tmp_path / "project"
+    (project / ".git").mkdir(parents=True)
+    return Locations(Path(isolate["HOME"]), project, "linux", tmp_path / "root")
+
+
+def versions(**found: str) -> doctor.Runner:
+    def runner(argv: Sequence[str]) -> str | None:
+        return found.get(argv[0])
+
+    return runner
+
+
+def put(loc: Locations, host: str, scope: str, binary: list[str] = CURRENT) -> None:
+    ins.install(
+        host,
+        scope,
+        loc=loc,
+        state=loc.home / "state",
+        binary=binary,
+        out=lambda _: None,
+        check_other_routes=False,
+    )
+
+
+def checks(loc: Locations, hosts: Sequence[str], **kw: object) -> dict[str, doctor.Check]:
+    found, _ = doctor.run(hosts, loc=loc, runner=kw.pop("runner", versions()), **kw)  # type: ignore[arg-type]
+    return {check.name: check for check in found}
+
+
+def test_nothing_installed_is_information_not_a_warning(loc):
+    found = checks(loc, hc.HOSTS)
+    assert all(check.ok or check.info for check in found.values())
+    assert found["claude-code hooks"].info and found["claude-code hooks"].message == "not installed"
+
+
+def test_asking_about_one_host_that_is_not_installed_warns_with_the_fix(loc):
+    found = checks(loc, ["cursor"], explicit=True)
+    assert (
+        not found["cursor hooks"].ok and found["cursor hooks"].fix == "guardtrellis install cursor"
+    )
+
+
+@pytest.mark.parametrize(
+    "output,ok",
+    [("2.1.334 (Claude Code)", True), ("2.1.294 (Claude Code)", False), ("1.0.0", False)],
+)
+def test_claude_code_needs_2_1_295_for_on_failure(loc, output, ok):
+    check = checks(loc, ["claude-code"], runner=versions(claude=output))["claude-code version"]
+    assert check.ok is ok
+    if not ok:
+        assert "2.1.295" in check.fix
+
+
+def test_a_clean_install_passes(loc):
+    for host in hc.HOSTS:
+        put(loc, host, "project")
+    found = checks(loc, hc.HOSTS, runner=versions(claude="2.1.300", codex="codex-cli 0.9.1"))
+    failing = [c for c in found.values() if not (c.ok or c.info)]
+    assert not failing, failing
+    assert found["codex version"].message == "0.9.1"
+    assert found["codex trust"].info
+
+
+def test_duplicates_edits_moved_and_missing_binaries_warn(loc):
+    put(loc, "claude-code", "user")
+    put(loc, "claude-code", "project")
+    found = checks(loc, ["claude-code"])
+    assert (
+        not found["claude-code hooks"].ok and "more than once" in found["claude-code hooks"].message
+    )
+
+    path = loc.project / ".claude" / "settings.json"
+    data = json.loads(path.read_text())
+    del data["hooks"]["PreToolUse"][0]["hooks"][0]["onFailure"]
+    path.write_text(json.dumps(data))
+    found = checks(loc, ["claude-code"])
+    assert not found["claude-code entries"].ok and str(path) in found["claude-code entries"].message
+
+    put(loc, "codex", "user", binary=["/nowhere/guardtrellis"])
+    found = checks(loc, ["codex"])
+    assert not found["codex binary path"].ok and "trust" in found["codex binary path"].fix
+    assert not found["codex binary"].ok and "/nowhere/guardtrellis" in found["codex binary"].message
+
+
+def test_claude_code_settings_that_switch_hooks_off_warn(loc):
+    put(loc, "claude-code", "user")
+    local = loc.project / ".claude" / "settings.local.json"
+    local.parent.mkdir(parents=True)
+    local.write_text('{"disableAllHooks": true}')
+    found, _ = doctor.run(["claude-code"], loc=loc, runner=versions())
+    assert any("disableAllHooks" in c.message and not c.ok for c in found)
+
+
+def test_cursor_project_install_without_its_ignore_block_warns(loc):
+    put(loc, "cursor", "project")
+    (loc.project / ".cursorignore").unlink()
+    found = checks(loc, ["cursor"])
+    assert not found["cursor .cursorignore"].ok
+
+
+def _tree(root: Path) -> dict[str, tuple[int, int]]:
+    out = {}
+    for directory, dirs, files in os.walk(root):
+        for name in [*dirs, *files]:
+            info = os.lstat(Path(directory) / name)
+            out[os.path.join(directory, name)] = (info.st_size, info.st_mtime_ns)
+    return out
+
+
+def test_doctor_is_read_only_and_exits_1_on_a_warning(env, tmp_path):
+    project = tmp_path / "proj"
+    (project / ".git").mkdir(parents=True)
+
+    def gt(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "guardtrellis", *args],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=project,
+            timeout=60,
+        )
+
+    assert gt("install", "codex", "--scope", "project").returncode == 0
+    before = _tree(tmp_path)
+    proc = gt("doctor")
+    assert _tree(tmp_path) == before
+    assert proc.returncode == 0, proc.stdout
+    lines = proc.stdout.splitlines()
+    assert all(line.split()[0] in ("ok", "warn", "info") for line in lines)
+    assert any(line.startswith("ok    codex hooks: installed: project") for line in lines)
+    hooks = project / ".codex" / "hooks.json"
+    data = json.loads(hooks.read_text())
+    data["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 1
+    hooks.write_text(json.dumps(data))
+    proc = gt("doctor", "--host", "codex", "--json")
+    assert proc.returncode == 1
+    body = json.loads(proc.stdout)
+    assert body["ok"] is False and body["binary"] is None
+    warned = [c for c in body["checks"] if not c["ok"] and not c["info"]]
+    assert warned and all(c["fix"] for c in warned)
+    assert gt("doctor", "--host", "notepad").returncode == 2

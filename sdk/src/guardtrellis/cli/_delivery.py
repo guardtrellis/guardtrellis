@@ -57,18 +57,22 @@ class Check:
     info: bool = False
 
 
-def binary_checks(*, verify_attestation: bool = False) -> list[Check]:
-    """The ``binary`` and ``attestation`` doctor lines from WS1.5, or "unknown" lines."""
+def binary_checks(*, verify_attestation: bool = False) -> tuple[list[Check], dict[str, Any] | None]:
+    """WS1.5's ``binary`` and ``attestation`` doctor lines and ``binary_info().to_dict()``,
+    or an "unknown" line and None while the module is absent."""
     module = _module()
+    unknown = [
+        Check("binary", True, "path, SHA-256 and attestation unknown in this build", info=True)
+    ]
     if module is None:
-        return [
-            Check("binary", True, "path, SHA-256 and attestation unknown in this build", info=True)
-        ]
+        return unknown, None
     try:
         info = module.binary_info(verify_attestation=verify_attestation)
-        return [
+        checks = [
             Check(str(item.name), bool(item.ok), str(item.message), item.fix)
             for item in module.doctor_checks(info)
         ]
+        data = info.to_dict()
+        return checks, data if isinstance(data, dict) else None
     except Exception:
-        return [Check("binary", True, "path, SHA-256 and attestation unknown", info=True)]
+        return [Check("binary", True, "path, SHA-256 and attestation unknown", info=True)], None
