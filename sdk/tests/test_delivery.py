@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import subprocess
 import sys
 import tomllib
@@ -199,10 +198,12 @@ def test_gh_verifies_with_the_release_identity(binary: Path) -> None:
     assert command == [
         "/opt/tools/gh", "attestation", "verify", str(binary.resolve()),
         "--repo", delivery.REPO, "--signer-workflow", delivery.SIGNER_WORKFLOW,
+        "--source-ref", f"refs/tags/v{guardtrellis.__version__}", "--deny-self-hosted-runners",
     ]  # fmt: skip
     kwargs = run.kwargs[0]
     assert kwargs["stdin"] is subprocess.DEVNULL and kwargs["timeout"] == 60.0
     assert kwargs["env"]["GH_PROMPT_DISABLED"] == "1"
+    assert kwargs["env"]["NoDefaultCurrentDirectoryInExePath"] == "1"
     checks = {c.name: c for c in delivery.doctor_checks(info)}
     assert checks["attestation"].ok and checks["attestation"].message.startswith("verified")
 
@@ -211,13 +212,13 @@ def test_gh_uses_the_bundle_next_to_the_binary(binary: Path) -> None:
     bundle = binary.with_name(binary.name + delivery.ATTESTATION_SUFFIX)
     bundle.write_text("{}")
     run = FakeRun(0)
-    delivery.verify_attestation(binary, which=which_of("gh"), run=run)
+    delivery.verify_attestation(binary, version="0.3.0", which=which_of("gh"), run=run)
     assert run.calls[0][-2:] == ["--bundle", str(bundle)]
 
 
 def test_gh_failure_is_unverified_with_its_last_line(binary: Path) -> None:
     run = FakeRun(1, stderr="Loaded digest\n\x1b[31mX\x1b[0m no matching attestations found\n")
-    att = delivery.verify_attestation(binary, which=which_of("gh"), run=run)
+    att = delivery.verify_attestation(binary, version="0.3.0", which=which_of("gh"), run=run)
     assert att.state == "unverified"
     assert att.checked and att.method == "gh"
     assert "exit 1" in att.reason and "no matching attestations found" in att.reason
@@ -240,19 +241,22 @@ def test_live_failure_on_a_changed_binary_says_both(binary: Path) -> None:
 
 def test_cosign_needs_its_bundle(binary: Path) -> None:
     run = FakeRun(0)
-    att = delivery.verify_attestation(binary, which=which_of("cosign"), run=run)
+    att = delivery.verify_attestation(binary, version="9.8.7", which=which_of("cosign"), run=run)
     assert att.state == "unknown" and run.calls == []
     assert binary.name + delivery.SIGNATURE_SUFFIX in att.reason
     bundle = binary.with_name(binary.name + delivery.SIGNATURE_SUFFIX)
     bundle.write_text("{}")
-    att = delivery.verify_attestation(binary, which=which_of("cosign"), run=run)
+    att = delivery.verify_attestation(binary, version="9.8.7", which=which_of("cosign"), run=run)
     assert att == delivery.Attestation("verified", "verified with cosign", "cosign", True)
     (command,) = run.calls
     assert command[:3] == ["/opt/tools/cosign", "verify-blob", str(binary)]
     flags = dict(zip(command[3::2], command[4::2], strict=True))
     assert flags == {
         "--bundle": str(bundle),
-        "--certificate-identity-regexp": delivery.CERTIFICATE_IDENTITY_REGEXP,
+        "--certificate-identity": (
+            "https://github.com/guardtrellis/guardtrellis/.github/workflows/release.yml"
+            "@refs/tags/v9.8.7"
+        ),
         "--certificate-oidc-issuer": delivery.OIDC_ISSUER,
     }
 
@@ -277,7 +281,7 @@ def test_no_tool_is_unknown_and_a_failed_doctor_check(binary: Path) -> None:
 )
 def test_tool_errors_are_unknown(binary: Path, raises: BaseException, expected: str) -> None:
     att = delivery.verify_attestation(
-        binary, timeout=5, which=which_of("gh"), run=FakeRun(raises=raises)
+        binary, version="0.3.0", timeout=5, which=which_of("gh"), run=FakeRun(raises=raises)
     )
     assert att.state == "unknown" and att.checked
     assert expected in att.reason
@@ -294,7 +298,7 @@ def test_real_subprocess_with_a_fake_gh_on_path(
     gh.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{log}"\necho "nope: tampered" >&2\nexit 1\n')
     gh.chmod(0o755)
     monkeypatch.setenv("PATH", str(bindir))
-    att = delivery.verify_attestation(binary)
+    att = delivery.verify_attestation(binary, version="0.3.0")
     assert att.state == "unverified"
     assert att.reason == "gh could not verify it (exit 1): nope: tampered"
     assert log.read_text().splitlines()[:3] == ["attestation", "verify", str(binary)]
@@ -346,14 +350,11 @@ def test_constants_match_targets_toml(targets_toml: dict[str, Any]) -> None:
     assert delivery.REPO == att["repo"]
     assert delivery.SIGNER_WORKFLOW == att["signer_workflow"]
     assert delivery.OIDC_ISSUER == att["oidc_issuer"]
-    assert delivery.CERTIFICATE_IDENTITY_REGEXP == att["certificate_identity_regexp"]
+    assert delivery.CERTIFICATE_IDENTITY == att["certificate_identity"]
+    assert delivery.SOURCE_REF == att["source_ref"]
     assert delivery.ATTESTATION_SUFFIX == att["attestation_suffix"]
     assert delivery.SIGNATURE_SUFFIX == att["signature_suffix"]
     assert delivery.RECEIPT_NAME == targets_toml["install"]["receipt"]
-    assert re.fullmatch(
-        delivery.CERTIFICATE_IDENTITY_REGEXP + ".*",
-        "https://github.com/guardtrellis/guardtrellis/.github/workflows/release.yml@refs/tags/v0.3.0",
-    )
 
 
 def test_platform_table_matches_targets_toml(targets_toml: dict[str, Any]) -> None:
@@ -366,3 +367,99 @@ def test_platform_table_matches_targets_toml(targets_toml: dict[str, Any]) -> No
         for arch in table.get("windows_arch", []):
             expected[("win32", arch.lower())] = name
     assert dict(delivery.TARGETS) == expected
+
+
+# --- review 1: where gh and cosign come from, and what they are bound to ---------------------
+
+PLANTED = "#!/bin/sh\ntouch '{marker}'\nexit 0\n"
+
+
+def _plant(directory: Path, marker: Path) -> None:
+    for name in ("gh", "gh.exe", "gh.cmd", "gh.bat", "cosign", "cosign.exe"):
+        tool = directory / name
+        tool.write_text(PLANTED.format(marker=marker))
+        tool.chmod(0o755)
+
+
+def test_tools_are_never_found_in_the_current_directory(
+    binary: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review 1, B2: a repository with gh.cmd or gh at its top level, doctor run inside it."""
+    repo = tmp_path / "cloned-repo"
+    repo.mkdir()
+    marker = tmp_path / "planted-ran"
+    _plant(repo, marker)
+    elsewhere = tmp_path / "empty-bin"
+    elsewhere.mkdir()
+    monkeypatch.chdir(repo)
+    path = os.pathsep.join(["", ".", "relative" + os.sep + "..", str(repo), str(elsewhere)])
+    monkeypatch.setenv("PATH", path)
+    assert delivery.find_tool("gh") is None
+    assert delivery.find_tool("cosign") is None
+    att = delivery.verify_attestation(binary, version="0.3.0")
+    assert att.state == "unknown" and "neither gh nor cosign" in att.reason
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("found", [".\\gh.EXE", "gh", "./gh", "bin/gh"])
+def test_a_relative_lookup_result_is_never_run(binary: Path, found: str) -> None:
+    run = FakeRun(0)
+    att = delivery.verify_attestation(binary, version="0.3.0", which=lambda name: found, run=run)
+    assert att.state == "unknown"
+    assert run.calls == []
+
+
+def test_a_lookup_result_in_the_current_directory_is_never_run(
+    binary: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    run = FakeRun(0)
+    planted = str(tmp_path / "gh")
+    att = delivery.verify_attestation(binary, version="0.3.0", which=lambda name: planted, run=run)
+    assert att.state == "unknown"
+    assert run.calls == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses a POSIX shell script as the tool")
+def test_find_tool_returns_an_absolute_executable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "gh").write_text("#!/bin/sh\n")
+    (bindir / "gh").chmod(0o644)
+    monkeypatch.setenv("PATH", str(bindir))
+    assert delivery.find_tool("gh") is None, "not executable"
+    (bindir / "gh").chmod(0o755)
+    assert delivery.find_tool("gh") == str(bindir / "gh")
+
+
+def test_verification_is_bound_to_the_binarys_own_version(binary: Path) -> None:
+    """Review 1, S1: an attestation from another branch or tag must not count."""
+    run = FakeRun(0)
+    delivery.binary_info(
+        executable=binary, frozen=True, verify_attestation=True, which=which_of("gh"), run=run
+    )
+    (command,) = run.calls
+    assert command[command.index("--source-ref") + 1] == f"refs/tags/v{guardtrellis.__version__}"
+    assert "--deny-self-hosted-runners" in command
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "To get started with GitHub CLI, please run:  gh auth login",
+        "error creating Sigstore verifier: no valid Sigstore verifiers could be initialized",
+        "Get https://api.github.com/...: dial tcp: lookup api.github.com: no such host",
+        "HTTP 401: Bad credentials",
+    ],
+)
+def test_gh_that_cannot_check_is_unknown_not_unverified(binary: Path, stderr: str) -> None:
+    att = delivery.verify_attestation(
+        binary, version="0.3.0", which=which_of("gh"), run=FakeRun(1, stderr=stderr)
+    )
+    assert att.state == "unknown" and att.checked
+    assert "could not check" in att.reason
+    info = delivery.BinaryInfo(True, binary, "ab" * 32, "0.3.0", "linux-x64", None, att)
+    check = delivery.doctor_checks(info)[1]
+    assert check.ok is False and check.fix and "gh auth login" in check.fix
