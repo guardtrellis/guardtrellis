@@ -73,7 +73,7 @@ A credential shape with weaker evidence. agent-default warns going out and redac
 | --- | --- | --- | --- |
 | `secret_aws_secret_access_key` | secret_weak | `credential_assignments` | 40-character value assigned to `aws_secret_access_key` |
 | `secret_bearer_token` | secret_weak | `credential_assignments` | Literal value after `Bearer` |
-| `secret_credential_assignment` | secret_weak | `credential_assignments` | Literal value assigned to `password`, `secret`, `api_key`, `access_token` and kin (code, placeholders and low-entropy values skipped) |
+| `secret_credential_assignment` | secret_weak | `credential_assignments` | Literal value assigned to `password`, `secret`, `api_key`, `access_token` and kin (code, identifiers and word phrases such as `test-api-key`, placeholders, a placeholder word with a weak remainder such as `password123`, and low-entropy values skipped) |
 | `secret_datadog_api_key` | secret_weak | `credential_assignments` | 32-hex value assigned to `DD_API_KEY` |
 | `secret_encoded_google_api_key` | secret_weak | default | `secret_google_api_key` found inside base64 (wrapped, nested once, UTF-16LE) |
 | `secret_encoded_jwt` | secret_weak | default | `secret_jwt` found inside base64 (wrapped, nested once, UTF-16LE) |

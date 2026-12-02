@@ -232,3 +232,57 @@ def test_a_header_with_key_material_after_an_escaped_newline_is_still_a_key():
     body = "\\n".join(_r(64, AN + "+/") for _ in range(3))
     text = 'KEY = b"-----BEGIN ENCRYPTED PRIVATE KEY-----\\n' + body + '\\n"'
     assert SecretScanner().scan(text, stage=Stage.INPUT).action == Action.BLOCK
+
+
+# --- Re-review of #15, should-fix 1: placeholders around assignments ---------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'api_key="test-api-key"',
+        'api_key="fake-live-key"',
+        '"OPENAI_API_KEY": "example-test-key"',
+        'api_key="replacement-api-key"',
+        'api_key = "replace-with-your-key"',
+        'headers["authorization"] = "Bearer fake-client-override"',
+        'password="password123"',
+        "password='testpassword'",
+        'api_key = "changeme123"',
+        'password = "dummy_password1"',
+        '"hashed_password": "fakehashedsecret2"',
+        ":param client_secret: Optional.",
+        "api_key: Required, the key for the account.",
+        'secret = "my-test-secret"',
+        'access_token = "mock_access_token_value"',
+        '"export YOUTUBE_API_KEY=your-youtube-api-key-here\\n",',
+        '"hashed_password": "$argon2id$v=19$m=65536,t=3,p=4$c2FsdA$aGFzaA"',
+    ],
+)
+def test_placeholder_families_are_not_reported_as_credentials(text):
+    check = SecretScanner(credential_assignments=True).scan(text, stage=Stage.INPUT)
+    assert check.action == Action.ALLOW, (text, [f.code for f in check.findings])
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        'DB_PASSWORD="{}Example"',
+        'DB_PASSWORD="eXaMpLe{}"',
+        'DB_PASSWORD="EXAMPLE-{}"',
+        'DB_PASSWORD="{}-test"',
+        'DB_PASSWORD="fake_{}"',
+        'DB_PASSWORD="password{}"',
+        'api_key = "test-{}-key"',
+        "Authorization: Bearer fake-{}",
+        '"export API_KEY={}\\n",',
+        'hashed_password = "$argon2id$v=19${}"',
+    ],
+)
+def test_a_real_value_inside_placeholder_words_is_still_found(template):
+    value = _r(16)
+    text = template.format(value)
+    check = SecretScanner(credential_assignments=True).scan(text, stage=Stage.INPUT)
+    assert check.action == Action.WARN, text
+    redacted = _redact(text, credential_assignments=True)
+    assert redacted is not None and value not in redacted

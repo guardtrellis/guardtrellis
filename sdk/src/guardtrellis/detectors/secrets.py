@@ -104,16 +104,31 @@ PLACEHOLDER_VALUE = re.compile(
     r"|(?i:change_?me|password|passwd|secret|example|sample|dummy|fake|mock|test|demo"
     r"|redacted|hidden|masked|null|nil|none|undefined|true|false|todo|tbd|fixme"
     r"|placeholder|insert|replace|required|optional|string|str|env)"
-    r"|(?:your|my|the)[_\-][a-z_\-]+",
+    r"|(?:your|my|the)[_\-][a-z_\-]+"
+    # The parameters of a password hash, without salt or hash ($argon2id$v=19$m=65536).
+    r"|\$[a-z][a-z0-9-]{1,31}(?:\$[a-z]=[0-9]{1,10})+",
     re.ASCII,
 )
 # Code rather than a literal value: calls, indexing, interpolation, paths and URLs.
 CODE_VALUE = re.compile(r"[()\[\]{}<>]|\$\{|\$\(|^(?:[~.]?/|[A-Za-z]:\\|[A-Za-z][\w+.\-]*://)")
-# Identifiers and constant names (DB_PASSWORD, apiKeyValue, my.config.path).
+# Identifiers, constant names and word phrases (DB_PASSWORD, apiKeyValue, my.config.path,
+# test-api-key): words joined by "-", "_" or "." and nothing else.
 IDENTIFIER_VALUE = re.compile(
-    r"[A-Za-z]+(?:_[A-Za-z]+)+|[a-z]+(?:[A-Z][a-z]+)+|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+",
+    r"[A-Za-z]+(?:[-_.][A-Za-z]+)+|[a-z]+(?:[A-Z][a-z]+)+|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+",
     re.ASCII,
 )
+# A placeholder word at either end of a value (fakehashedsecret2, password123,
+# EXAMPLE<value>). The value counts only if what is left still reads as a secret, so a
+# real value with one of these words attached is still reported.
+PLACEHOLDER_AFFIX = (
+    r"(?i:example|sample|dummy|fake|mock|test|demo|change_?me|password|passwd|secret"
+    r"|placeholder|replace(?:ment)?|insert|redacted|todo|your|my|the|x{3,})"
+)
+PLACEHOLDER_PREFIX = re.compile(PLACEHOLDER_AFFIX + r"[-_.]?", re.ASCII)
+PLACEHOLDER_SUFFIX = re.compile(r"[-_.]?" + PLACEHOLDER_AFFIX + r"\d{0,3}\Z", re.ASCII)
+# Trailing punctuation and string escapes are not part of a value (":param client_secret:
+# Optional.", "KEY=your-key-here\\n" in a notebook cell).
+VALUE_TAIL = re.compile(r"(?:[.,:!?]|\\[nrt])+\Z", re.ASCII)
 MIN_ASSIGNMENT_ENTROPY = 3.0  # Shannon entropy, bits per character
 ASSIGNMENTS = {
     "aws_secret_access_key": re.compile(
