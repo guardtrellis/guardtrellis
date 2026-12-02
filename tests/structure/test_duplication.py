@@ -419,13 +419,14 @@ def test_signatures_cover_the_known_families(dup):
     signatures = {s.text: s for s in dup.derive_signatures(SDK_SRC)}
     for prefix in FAMILIES:
         assert prefix in signatures, prefix
-    assert len(signatures) >= dup.MIN_SIGNATURES
+    derived = {s.text for s in signatures.values() if s.patterns != ("floor",)}
+    assert len(derived) >= dup.MIN_SIGNATURES
     assert all(len(text) >= dup.MIN_SIGNATURE_CHARS for text in signatures)
     for word in ("password", "secret", "your_", "the_", "REDACTED", "postgres://"):
         assert word not in signatures
     assert signatures["ghp_"].patterns  # every signature says where it came from
     if (SDK_SRC / "detectors" / "secrets.py").is_file():
-        derived = {s.text for s in signatures.values() if s.patterns != ("floor",)}
+        assert dup.MIN_SIGNATURES >= 45, "raise the floor now that WS1.1 is merged"
         for prefix in WS1_1_FAMILIES:
             assert prefix in derived, f"{prefix} is no longer derived from the SDK"
 
@@ -465,6 +466,68 @@ def test_derivation_folds_names_branches_and_skips_unanchored_patterns(dup, tmp_
     assert found["PLACEHOLDER"] == set(), "a branch that starts anywhere is not a format"
     assert found["KEYWORD"] == set() and found["LOWER"] == set(), "case-insensitive words"
     assert found["WIDE"] == set()
+
+
+HELPER_BUILT = (
+    "import re\n"
+    "def _after(boundary: str, prefix: str) -> str:\n"
+    '    """Docstring."""\n'
+    "    literal = re.escape(prefix)\n"
+    '    return f"{literal}(?<!{boundary}{literal})"\n'
+    "def _token(prefix: str) -> str:\n"
+    '    return _after(r"[A-Za-z0-9_\\-]", prefix)\n'
+    "CORE = {\n"
+    '    "github_classic": re.compile(_after(r"\\w", "gh") + r"[pousr]_[A-Za-z0-9]{36}"),\n'
+    '    "aws": re.compile(_after(r"\\w", "A") + r"(?:KIA|SIA)[A-Z0-9]{16}"),\n'
+    "}\n"
+    'SLACK = re.compile(_token("x") + r"(?:ox[bp]-[0-9]+|app-[0-9]+)", re.ASCII)\n'
+    'SG = re.compile(_token(prefix="SG.") + r"[A-Za-z0-9]{22}")\n'
+)
+
+
+def test_derivation_reads_patterns_built_by_string_helpers(dup, tmp_path):
+    # WS1.4b builds anchored patterns with helpers (_after, _token) for speed.
+    module = tmp_path / "secrets.py"
+    module.write_text(HELPER_BUILT)
+    found: dict[str, set[str]] = {}
+    for name, pattern, flags in dup.compiled_patterns(module):
+        found.setdefault(name, set()).update(dup.literal_prefixes(pattern, flags))
+    assert found["github_classic"] == {"ghp_", "gho_", "ghu_", "ghs_", "ghr_"}
+    assert found["aws"] == {"AKIA", "ASIA"}
+    assert found["SLACK"] == {"xoxb-", "xoxp-", "xapp-"}
+    assert found["SG"] == {"SG."}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'X = re.compile(make("ghp_"))\n',
+        'X = re.compile(_after(r"\\w", unknown) + "x")\n',
+        'X = {"k": re.compile(f"{os.sep}ghp_")}\n',
+        'X = re.compile("ghp_", flags=FLAGS)\n',
+    ],
+    ids=["unknown-function", "unknown-name", "unreadable-fstring", "unreadable-flags"],
+)
+def test_an_unreadable_data_pattern_fails_closed(dup, tmp_path, line):
+    # Review of the merge: a reshape of the pattern data must never drop a family silently.
+    sdk = tmp_path / "guardtrellis"
+    (sdk / "detectors").mkdir(parents=True)
+    (sdk / "detectors" / "secrets.py").write_text(HELPER_BUILT + line)
+    with pytest.raises(dup.GuardError, match="cannot read"):
+        dup.derive(sdk)
+
+
+def test_patterns_built_at_run_time_inside_functions_are_not_data(dup, tmp_path, monkeypatch):
+    monkeypatch.setattr(dup, "MIN_SIGNATURES", 1)
+    sdk = tmp_path / "guardtrellis"
+    (sdk / "detectors").mkdir(parents=True)
+    runtime = 'def scan(listed):\n    return re.compile(f"[{listed}]+")\n'
+    floor = "".join(
+        f'P{i} = re.compile(r"{prefix}[A-Za-z0-9]{{20}}")\n'
+        for i, prefix in enumerate(["glpat-", "npm_", "AIza", "shpat_", "hf_x", "pypi-"] * 3)
+    )
+    (sdk / "detectors" / "secrets.py").write_text(HELPER_BUILT + floor + runtime)
+    assert dup.derive(sdk).signatures
 
 
 def test_list_signatures_prints_what_is_checked(dup, capsys):

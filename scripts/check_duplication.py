@@ -93,9 +93,9 @@ FLOOR_SIGNATURES = (
     "glpat-", "gldt-", "glptt-", "AIza", "sk-ant-", "sk-proj-", "sk-svcacct-", "sk-admin-",
 )  # fmt: skip
 MIN_SIGNATURE_CHARS = 4
-# Derived from the SDK alone: 13 before WS1.1, 47 with it. Fewer than this means the pattern
-# data moved or the folding no longer understands it. Raise it to 45 when WS1.1 merges.
-MIN_SIGNATURES = 12
+# Derived from the SDK alone: 47 since WS1.1 (13 before). Fewer than this means the
+# pattern data moved or the folding no longer understands it.
+MIN_SIGNATURES = 45
 MIN_CODES = 10
 # A pattern whose prefixes branch out past this is not anchored on a literal prefix.
 MAX_PREFIXES_PER_PATTERN = 256
@@ -206,16 +206,125 @@ class Violation:
 # --- deriving signatures from the SDK ---------------------------------------------------
 
 
-def _fold_str(node: ast.AST | None, names: dict[str, str]) -> str | None:
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    if isinstance(node, ast.Name):
-        return names.get(node.id)
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        left, right = _fold_str(node.left, names), _fold_str(node.right, names)
-        if left is not None and right is not None:
-            return left + right
-    return None
+class _Folder:
+    """Constant-folds the string expressions of one module, without running it: string
+    constants, names bound to folded strings, `+`, f-strings of folded parts, re.escape(),
+    and calls to the module's own small string-building functions (a docstring, then
+    assignments and one return of the same kinds of expression), such as the _after() and
+    _token() helpers WS1.4b uses to put a pattern's literal prefix first."""
+
+    MAX_DEPTH = 16
+
+    def __init__(self, tree: ast.Module) -> None:
+        self.functions = {s.name: s for s in tree.body if isinstance(s, ast.FunctionDef)}
+        self.strings: dict[str, str] = {}
+        for statement in tree.body:
+            if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
+                target, value = statement.targets[0], statement.value
+            elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
+                target, value = statement.target, statement.value
+            else:
+                continue
+            if isinstance(target, ast.Name):
+                folded = self.fold(value)
+                if folded is not None:
+                    self.strings[target.id] = folded
+
+    def fold(
+        self, node: ast.AST | None, env: dict[str, str] | None = None, depth: int = 0
+    ) -> str | None:
+        env = env if env is not None else {}
+        if node is None or depth > self.MAX_DEPTH:
+            return None
+        if isinstance(node, ast.Constant):
+            return node.value if isinstance(node.value, str) else None
+        if isinstance(node, ast.Name):
+            return env[node.id] if node.id in env else self.strings.get(node.id)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            left = self.fold(node.left, env, depth + 1)
+            right = self.fold(node.right, env, depth + 1)
+            return left + right if left is not None and right is not None else None
+        if isinstance(node, ast.JoinedStr):
+            parts = []
+            for value in node.values:
+                if isinstance(value, ast.FormattedValue):
+                    if value.conversion != -1 or value.format_spec is not None:
+                        return None
+                    folded = self.fold(value.value, env, depth + 1)
+                else:
+                    folded = self.fold(value, env, depth + 1)
+                if folded is None:
+                    return None
+                parts.append(folded)
+            return "".join(parts)
+        if isinstance(node, ast.Call):
+            return self._call(node, env, depth)
+        return None
+
+    def _call(self, call: ast.Call, env: dict[str, str], depth: int) -> str | None:
+        func = call.func
+        if (
+            isinstance(func, ast.Attribute)
+            and func.attr == "escape"
+            and isinstance(func.value, ast.Name)
+            and func.value.id == "re"
+            and len(call.args) == 1
+            and not call.keywords
+        ):
+            folded = self.fold(call.args[0], env, depth + 1)
+            return re.escape(folded) if folded is not None else None
+        if not isinstance(func, ast.Name) or func.id not in self.functions:
+            return None
+        definition = self.functions[func.id]
+        arguments = definition.args
+        if (
+            arguments.vararg
+            or arguments.kwarg
+            or arguments.kwonlyargs
+            or arguments.posonlyargs
+            or arguments.defaults
+        ):
+            return None
+        params = [a.arg for a in arguments.args]
+        if len(call.args) > len(params):
+            return None
+        local: dict[str, str] = {}
+        for param, argument in zip(params, call.args, strict=False):
+            folded = self.fold(argument, env, depth + 1)
+            if folded is None:
+                return None
+            local[param] = folded
+        for keyword in call.keywords:
+            if keyword.arg not in params or keyword.arg in local:
+                return None
+            folded = self.fold(keyword.value, env, depth + 1)
+            if folded is None:
+                return None
+            local[keyword.arg] = folded
+        if set(local) != set(params):
+            return None
+        for index, statement in enumerate(definition.body):
+            if (
+                index == 0
+                and isinstance(statement, ast.Expr)
+                and isinstance(statement.value, ast.Constant)
+                and isinstance(statement.value.value, str)
+            ):
+                continue  # the docstring
+            if (
+                isinstance(statement, ast.Assign)
+                and len(statement.targets) == 1
+                and isinstance(statement.targets[0], ast.Name)
+            ):
+                folded = self.fold(statement.value, local, depth + 1)
+                if folded is None:
+                    return None
+                local[statement.targets[0].id] = folded
+            elif isinstance(statement, ast.Return):
+                return self.fold(statement.value, local, depth + 1)
+            else:
+                return None
+        return None
 
 
 def _fold_flags(node: ast.AST | None) -> int | None:
@@ -230,23 +339,6 @@ def _fold_flags(node: ast.AST | None) -> int | None:
     if isinstance(node, ast.Constant) and type(node.value) is int:
         return node.value
     return None
-
-
-def _module_strings(tree: ast.Module) -> dict[str, str]:
-    """Module-level names bound to string constants (or sums of them), in order."""
-    names: dict[str, str] = {}
-    for statement in tree.body:
-        if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
-            target, value = statement.targets[0], statement.value
-        elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
-            target, value = statement.target, statement.value
-        else:
-            continue
-        if isinstance(target, ast.Name):
-            folded = _fold_str(value, names)
-            if folded is not None:
-                names[target.id] = folded
-    return names
 
 
 def _pattern_name(call: ast.Call, parents: dict[ast.AST, ast.AST]) -> str:
@@ -266,10 +358,23 @@ def _pattern_name(call: ast.Call, parents: dict[ast.AST, ast.AST]) -> str:
     return f"L{call.lineno}"
 
 
+def _in_function(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
+    parent = parents.get(node)
+    while parent is not None:
+        if isinstance(parent, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            return True
+        parent = parents.get(parent)
+    return False
+
+
 def compiled_patterns(path: Path) -> Iterator[tuple[str, str, int]]:
-    """(name, pattern, flags) for each re.compile in a module whose pattern folds to a str."""
+    """(name, pattern, flags) for each re.compile in a module.
+
+    A compile at module or class level is pattern data, and must fold to a string: one the
+    guard cannot read raises GuardError, so a reshape of the SDK's data never drops a
+    family silently. A compile inside a function is built at run time and is skipped."""
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    names = _module_strings(tree)
+    folder = _Folder(tree)
     parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
     for node in ast.walk(tree):
         if not (
@@ -281,15 +386,24 @@ def compiled_patterns(path: Path) -> Iterator[tuple[str, str, int]]:
             and node.args
         ):
             continue
-        pattern = _fold_str(node.args[0], names)
+        first = node.args[0]
+        if isinstance(first, ast.Constant) and isinstance(first.value, bytes):
+            continue  # a bytes pattern, read and skipped: the guard checks text
+        pattern = folder.fold(first)
         flag_node = node.args[1] if len(node.args) > 1 else None
         for keyword in node.keywords:
             if keyword.arg == "flags":
                 flag_node = keyword.value
         flags = _fold_flags(flag_node)
+        name = _pattern_name(node, parents)
         if pattern is None or flags is None:
-            continue
-        yield _pattern_name(node, parents), pattern, flags
+            if _in_function(node, parents):
+                continue
+            raise GuardError(
+                f"cannot read the pattern {name} at {path.name}:{node.lineno}; the SDK's "
+                f"pattern data changed shape, so teach scripts/check_duplication.py to fold it"
+            )
+        yield name, pattern, flags
 
 
 def _class_members(items: list) -> list[str] | None:
@@ -451,7 +565,7 @@ def _engine_codes(sdk_src: Path) -> set[str]:
     """Before WS1.1: the strings in the engine's code tables (the shim and its own codes)."""
     path = sdk_src / "engine.py"
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    names = _module_strings(tree)
+    folder = _Folder(tree)
     codes: set[str] = set()
     for statement in tree.body:
         targets = (
@@ -465,7 +579,7 @@ def _engine_codes(sdk_src: Path) -> set[str]:
             if not any(isinstance(t, ast.Name) and t.id == "_ENGINE_CLASSES" for t in targets):
                 continue
         for node in ast.walk(statement):
-            value = _fold_str(node, names) if isinstance(node, ast.Name) else None
+            value = folder.fold(node) if isinstance(node, ast.Name) else None
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 value = node.value
             if value and re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+", value):
@@ -637,12 +751,12 @@ def scan_file(relative: str, data: bytes, rules: Rules) -> list[Violation]:
     if text is None:
         return violations
     newlines = [i for i, ch in enumerate(text) if ch == "\n"]
-    seen: set[tuple[int, str, str]] = set()
+    seen: set[tuple[int, str]] = set()  # one finding per line and check
 
     def add(offset: int, check: str, detail: str) -> None:
         line = _line_of(newlines, offset)
-        if (line, check, detail) not in seen:
-            seen.add((line, check, detail))
+        if (line, check) not in seen:
+            seen.add((line, check))
             violations.append(Violation(relative, line, check, detail))
 
     def owner(prefix: str) -> str:
