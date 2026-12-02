@@ -137,9 +137,20 @@ class Emulator(ABC):
     host: str = ""
     default_timeout: float = 600.0
 
-    def __init__(self, sandbox: Sandbox, *, env: Mapping[str, str] | None = None, timeout_cap: float | None = None):
+    def __init__(
+        self,
+        sandbox: Sandbox,
+        *,
+        env: Mapping[str, str] | None = None,
+        timeout_cap: float | None = None,
+        nonblocking_stdout: bool = False,
+        read_delay: float = 0.0,
+    ):
         self.sandbox = sandbox
         self.extra_env = dict(env or {})
+        # A host whose hook stdout pipe is non-blocking and read late (see spawn()).
+        self.nonblocking_stdout = nonblocking_stdout
+        self.read_delay = read_delay
         # Tests cap waits so a hung hook costs seconds, not the host's ten minutes; a cap
         # never shortens a timeout the config sets below it.
         self.timeout_cap = timeout_cap
@@ -171,6 +182,8 @@ class Emulator(ABC):
             cwd=handler.cwd or self.sandbox.project,
             stdin=stdin,
             timeout=timeout,
+            nonblocking_stdout=self.nonblocking_stdout,
+            read_delay=self.read_delay,
         )
         return HookRun(handler, result)
 

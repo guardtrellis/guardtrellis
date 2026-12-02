@@ -37,6 +37,7 @@ BLIND_REPLACEABLE = (
     "copilot/postToolUse/cli-bash",
     "copilot/postToolUse/cloud-bash",
     "copilot/postToolUse/cli-view",
+    "copilot/postToolUse/cli-bash-failed",
     "cursor/postToolUse:mcp/mcp",
 )
 OVERSIZED_FAST = (

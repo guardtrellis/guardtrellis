@@ -58,7 +58,10 @@ Environment:
    allowed) must match. Where the host can block or redact, no planted value may reach the
    model in any normalised form, whole or in part; nothing planted may ever appear on the
    hook's stdout or stderr or in a file the binary wrote (the audit log included).
-6. **Gaps.** Where the host cannot protect an event (decision-table.md, "What the table
+6. **Robustness.** Large answers go through a non-blocking stdout pipe read late, with
+   `PYTHONUNBUFFERED=1`; hostile tool output (huge numbers, `1e999`, deep nesting) must not
+   turn redaction off; malformed, truncated and oversized events fail closed.
+7. **Gaps.** Where the host cannot protect an event (decision-table.md, "What the table
    leaves unprotected"), the documented outcome is asserted and the test is reported as
    `xfail` "documented gap", never as a pass.
 

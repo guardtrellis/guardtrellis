@@ -70,6 +70,7 @@ VARIANTS: tuple[Variant, ...] = (
     _v("copilot", "postToolUse", "cli-bash", "tool output", "tool_output", "cli"),
     _v("copilot", "postToolUse", "cloud-bash", "tool output", "tool_output", "cloud"),
     _v("copilot", "postToolUse", "cli-view", "file read after", "file_read", "cli"),
+    _v("copilot", "postToolUse", "cli-bash-failed", "failed tool", "tool_output", "cli"),
     _v("cursor", "beforeSubmitPrompt", "prompt", "prompt", "prompt"),
     _v("cursor", "beforeReadFile", "read", "file read before", "file_read"),
     _v("cursor", "beforeTabFileRead", "tab", "file read before", "file_read"),
@@ -236,7 +237,7 @@ def _codex_post(tool: str) -> Builder:
     return build
 
 
-def _copilot(key: str, fmt: str, tool: str = "bash") -> Builder:
+def _copilot(key: str, fmt: str, tool: str = "bash", result_type: str = "success") -> Builder:
     def build(sb: Sandbox, text: str, path: Path | None) -> dict[str, Any]:
         suffix = ".snake_case" if fmt == "cloud" and key != "userPromptSubmitted" else ""
         if key == "userPromptSubmitted":
@@ -265,12 +266,12 @@ def _copilot(key: str, fmt: str, tool: str = "bash") -> Builder:
             p["toolName"] = name
             p["toolArgs"] = json.dumps(args)
             if key == "postToolUse":
-                p["toolResult"] = {"resultType": "success", "textResultForLlm": text}
+                p["toolResult"] = {"resultType": result_type, "textResultForLlm": text}
         else:
             p["tool_name"] = name
             p["tool_input"] = args
             if key == "postToolUse":
-                p["tool_result"] = {"result_type": "success", "text_result_for_llm": text}
+                p["tool_result"] = {"result_type": result_type, "text_result_for_llm": text}
         return p
 
     return build
@@ -326,6 +327,7 @@ BUILDERS: dict[str, Builder] = {
     "copilot/postToolUse/cli-bash": _copilot("postToolUse", "cli"),
     "copilot/postToolUse/cloud-bash": _copilot("postToolUse", "cloud"),
     "copilot/postToolUse/cli-view": _copilot("postToolUse", "cli", "view"),
+    "copilot/postToolUse/cli-bash-failed": _copilot("postToolUse", "cli", result_type="failure"),
     "cursor/beforeSubmitPrompt/prompt": _cursor("beforeSubmitPrompt"),
     "cursor/beforeReadFile/read": _cursor("beforeReadFile"),
     "cursor/beforeTabFileRead/tab": _cursor("beforeTabFileRead"),

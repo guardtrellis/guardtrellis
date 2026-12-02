@@ -4,8 +4,10 @@
     fake_hook.py SPEC.json
 
 SPEC: {"stdout": str or JSON value, "stderr": str, "exit": int, "sleep": seconds,
-"record": path}. It records what the host gave it (stdin, argv, cwd and selected
-environment variables) to ``record``, sleeps, prints, and exits as told.
+"record": path, "pad": n, "careful": bool}. ``pad`` appends n spaces inside the JSON
+(a large answer); ``careful`` writes with os.write in a loop that waits on a full
+non-blocking pipe, where the default print path may lose data. It records what the host
+gave it (stdin, argv, cwd and selected environment variables) to ``record``, sleeps, prints, and exits as told.
 """
 
 import json
@@ -32,9 +34,27 @@ def main() -> int:
             )
     time.sleep(float(spec.get("sleep", 0)))
     out = spec.get("stdout", "")
-    sys.stdout.write(out if isinstance(out, str) else json.dumps(out))
+    text = out if isinstance(out, str) else json.dumps(out)
+    if spec.get("pad"):
+        text = text[:-1] + " " * int(spec["pad"]) + text[-1:]
+    if spec.get("careful"):
+        import select
+
+        data = text.encode()
+        while data:
+            try:
+                written = os.write(1, data)
+            except BlockingIOError:
+                select.select([], [1], [])
+                continue
+            data = data[written:]
+    else:
+        try:
+            sys.stdout.write(text)
+            sys.stdout.flush()
+        except BlockingIOError:
+            pass
     sys.stderr.write(spec.get("stderr", ""))
-    sys.stdout.flush()
     return int(spec.get("exit", 0))
 
 

@@ -14,7 +14,9 @@ Payloads come in two formats: the CLI's camelCase and the cloud agent's snake_ca
   ``modifiedArgs`` rewrites arguments; ``ask`` asks on the CLI and counts as deny on the
   cloud agent. A crash or any non-zero exit denies; a timeout lets the call through.
 - postToolUse: ``modifiedResult`` (``resultType``, ``textResultForLlm``) replaces the
-  result; anything else, or a failure, leaves it.
+  result only when its ``resultType`` is ``"success"`` (a WS1.3 review finding: Copilot
+  ignores a modified result that carries ``"failure"``, even for a tool that failed);
+  anything else, or a failure, leaves the result as it was.
 """
 
 from __future__ import annotations
@@ -120,8 +122,11 @@ class Copilot(Emulator):
                 answer, _ = run.json()
                 modified = answer.get("modifiedResult") if answer else None
                 if isinstance(modified, dict) and isinstance(modified.get("textResultForLlm"), str):
-                    output = modified["textResultForLlm"]
-                    egress.replaced = True
+                    if modified.get("resultType") == "success":
+                        output = modified["textResultForLlm"]
+                        egress.replaced = True
+                    else:
+                        egress.notes.append("modifiedResult without resultType success; ignored")
                 elif answer:
                     egress.notes.append("no modifiedResult; the result stands")
         if name == "preToolUse" and not egress.blocked:
