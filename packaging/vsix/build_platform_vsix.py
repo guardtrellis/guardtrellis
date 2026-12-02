@@ -10,10 +10,15 @@
         --binary linux-x64=build/guardtrellis \\
         --binary win32-x64=dist/guardtrellis-0.3.0-windows-x64.zip
 
+vsce and its whole dependency tree come from packaging/vsix/tools/package-lock.json, which
+pins every package with an integrity hash; they are installed with `npm ci --ignore-scripts`
+into a temporary directory once per run, and vsce must be the version in
+packaging/targets.toml ([vsix] vsce_version).
+
 Targets may be named as release targets (windows-x64) or VS Code targets (win32-x64). For
 each one: copy the extension to a staging directory, put the one-folder binary at
 bin/guardtrellis/ (packaging/targets.toml, [vsix] binary_dir), make sure `files` or
-.vscodeignore lets it in, run `npx @vscode/vsce@<pinned> package --target <t>`, and then
+.vscodeignore lets it in, run the pinned vsce (`vsce package --target <t>`), and then
 open the VSIX and check that the binary is there byte for byte, executable on macOS and
 Linux, and that the manifest names the target. The extension finds its binary at
 <extensionPath>/bin/guardtrellis/guardtrellis[.exe].
@@ -139,19 +144,44 @@ def stage_extension(
     return manifest
 
 
+TOOLS = HERE / "tools"
+
+
+def install_vsce(npm: str, node: str, into: Path, vsce_version: str) -> list[str]:
+    """`npm ci` the pinned packaging tools into `into`; the command prefix that runs vsce."""
+    lock = json.loads((TOOLS / "package-lock.json").read_text(encoding="utf-8"))
+    locked = lock["packages"].get("node_modules/@vscode/vsce", {}).get("version")
+    if locked != vsce_version:
+        raise ReleaseError(
+            f"the tools lockfile pins vsce {locked}, targets.toml says {vsce_version}"
+        )
+    gt_targets.ensure_dir(into)
+    for name in ("package.json", "package-lock.json"):
+        gt_targets.write_file(into / name, (TOOLS / name).read_bytes())
+    result = subprocess.run(
+        [npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+        cwd=into,
+        env=_npm_env(),
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=900,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()[-500:]
+        raise ReleaseError(f"npm ci of the pinned packaging tools failed: {detail}")
+    package = into / "node_modules" / "@vscode" / "vsce"
+    manifest = json.loads((package / "package.json").read_text(encoding="utf-8"))
+    if manifest.get("version") != vsce_version:
+        raise ReleaseError(f"npm ci installed vsce {manifest.get('version')}, not {vsce_version}")
+    bin_entry = manifest["bin"]["vsce"] if isinstance(manifest["bin"], dict) else manifest["bin"]
+    return [node, str(package / bin_entry)]
+
+
 def vsce_command(
-    npx: str, vsce_version: str, target: Target, out: Path, pre_release: bool, no_dependencies: bool
+    vsce: list[str], target: Target, out: Path, pre_release: bool, no_dependencies: bool
 ) -> list[str]:
-    command = [
-        npx,
-        "--yes",
-        f"@vscode/vsce@{vsce_version}",
-        "package",
-        "--target",
-        target.vscode_target,
-        "--out",
-        str(out),
-    ]
+    command = [*vsce, "package", "--target", target.vscode_target, "--out", str(out)]
     if pre_release:
         command.append("--pre-release")
     if no_dependencies:
@@ -223,6 +253,7 @@ def build_one(
     no_dependencies: bool,
     sbom: bool,
     binary_sbom: Path | None,
+    vsce: list[str],
 ) -> Built:
     if os.name == "nt" and not target.is_windows:
         raise ReleaseError(
@@ -230,16 +261,13 @@ def build_one(
         )
     vsix_cfg = config.section("vsix")
     binary_dir = str(vsix_cfg["binary_dir"])
-    npx = shutil.which("npx")
-    if npx is None:
-        raise ReleaseError("npx (Node.js) is needed to run vsce")
     real_extension = extension.resolve()
     real_temp = Path(tempfile.gettempdir()).resolve()
     if real_temp.is_relative_to(real_extension):
         raise ReleaseError("the temporary directory must lie outside the extension folder")
     with tempfile.TemporaryDirectory(prefix="guardtrellis-vsix.") as tmp:
         scratch = Path(tmp)
-        # npx and npm run only in this fresh staging copy, never in the extension folder or
+        # vsce and npm run only in this fresh staging copy, never in the extension folder or
         # anywhere else of the user's.
         real_extension, real_scratch = extension.resolve(), scratch.resolve()
         if real_scratch.is_relative_to(real_extension) or real_extension.is_relative_to(
@@ -259,9 +287,7 @@ def build_one(
         )
         gt_targets.ensure_dir(out_dir)
         staged_vsix = scratch / name
-        command = vsce_command(
-            npx, str(vsix_cfg["vsce_version"]), target, staged_vsix, pre_release, no_dependencies
-        )
+        command = vsce_command(vsce, target, staged_vsix, pre_release, no_dependencies)
         result = subprocess.run(
             command,
             cwd=stage,
@@ -362,18 +388,27 @@ def main(argv: list[str] | None = None) -> int:
             binaries[target.name] = Path(path)
         if not binaries:
             raise ReleaseError("give --release-dir or at least one --binary")
+        npm, node = shutil.which("npm"), shutil.which("node")
+        if npm is None or node is None:
+            raise ReleaseError("Node.js (node and npm) is needed to install and run vsce")
+        if Path(tempfile.gettempdir()).resolve().is_relative_to(args.extension.resolve()):
+            raise ReleaseError("the temporary directory must lie outside the extension folder")
         built = []
-        for target_name, path in binaries.items():
-            target = config.target(target_name)
-            sidecar = path.with_name(config.sbom_name(path.name))
-            built.append(
-                build_one(
-                    args.extension, target, path, args.out, config,
-                    version=args.version, pre_release=args.pre_release,
-                    no_dependencies=args.no_dependencies, sbom=args.sbom,
-                    binary_sbom=sidecar if sidecar.is_file() else None,
-                )
-            )  # fmt: skip
+        with tempfile.TemporaryDirectory(prefix="guardtrellis-vsce.") as tools:
+            vsce = install_vsce(
+                npm, node, Path(tools) / "tools", str(config.section("vsix")["vsce_version"])
+            )
+            for target_name, path in binaries.items():
+                target = config.target(target_name)
+                sidecar = path.with_name(config.sbom_name(path.name))
+                built.append(
+                    build_one(
+                        args.extension, target, path, args.out, config,
+                        version=args.version, pre_release=args.pre_release,
+                        no_dependencies=args.no_dependencies, sbom=args.sbom,
+                        binary_sbom=sidecar if sidecar.is_file() else None, vsce=vsce,
+                    )
+                )  # fmt: skip
     except (ReleaseError, OSError, subprocess.TimeoutExpired, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
