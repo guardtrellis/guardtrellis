@@ -7,10 +7,26 @@ your machine and make no network connections: no telemetry, no analytics, no cra
 no update checks. Nothing you check, and nothing about what was found, leaves your machine
 through GuardTrellis.
 
-This is enforced, not just intended. `sdk/tests/test_privacy.py` fails the build when SDK
-source uses a network API (`socket`, `urllib`, `http.client`, `requests`, `httpx` and the
-like) outside an explicit allowlist, and that allowlist is empty. JSON Schema checks are set
-up never to fetch remote references.
+### How this is checked
+
+Two tests in `sdk/tests/test_privacy.py` check it on every build:
+
+- **A source scan** parses every SDK source file. It fails on imports of network, process
+  and native-code modules (`socket`, `_socket`, `ssl`, `urllib`, `http.client`, `requests`,
+  `httpx`, `ftplib`, `smtplib`, `logging.handlers`, `multiprocessing.connection`,
+  `subprocess`, `ctypes` and others, also when vendored inside another package), on
+  connection calls, on `os.system`, `os.popen` and the `os.exec` and `os.spawn` families,
+  on every dynamic import (`importlib.import_module`, `__import__`), on `exec`, `eval` and
+  `compile`, and on those module names written as strings. The one allowed use is listed in
+  the test with its reason: the engine imports its own detector catalogue by its fixed name.
+- **A run-time test** runs the engine on every host event and policy, the audit log, the
+  JSON check, the editor protocol and the `check` command under Python's audit hooks, and
+  fails if any of them opens a socket, resolves a name or starts a process.
+
+What they cannot show. The source scan reads code without running it, so code written to
+evade it can get past, and it does not read the SDK's dependencies (`jsonschema` and
+`referencing`) or compiled code. The run-time test sees only the paths it runs. JSON Schema
+checks are set up never to fetch remote references, and the run-time test tries one.
 
 Outside GuardTrellis, the network is still involved:
 
@@ -44,10 +60,13 @@ exactly those entries.
 | Windows | `%LOCALAPPDATA%\GuardTrellis\logs\audit.jsonl` |
 
 On Linux and macOS the folder is private to you (mode 0700) and the files are readable only by
-you (mode 0600); GuardTrellis tightens them if they were looser, refuses a folder another user
-owns, and never writes through a symlink. On Windows the folder sits in your own profile and
-has its permissions. The log is not encrypted: anyone who can read your user account's files
-(an administrator, a backup) can read it.
+you (mode 0600). GuardTrellis tightens its own folder and files if they were looser, refuses a
+folder another user owns, and never writes through a symlink. A program that names its own
+log file in an existing folder keeps that folder's permissions: GuardTrellis never changes
+them, and refuses a folder others can write to unless it has the sticky bit (as `/tmp` has).
+On Windows the folder sits in your own profile and has its permissions. The log is not
+encrypted: anyone who can read your user account's files (an administrator, a backup) can
+read it.
 
 ### What a record holds
 
@@ -67,7 +86,7 @@ One JSON object per line, for example:
 | `kind` | The kind of event: `prompt`, `file_read_pre`, `file_read_content`, `tool_args`, `tool_output` or `tool_error` |
 | `policy` | The policy applied, such as `agent-default` |
 | `action` | What GuardTrellis did: `allow`, `log`, `warn`, `redact` or `block` |
-| `codes` | Each finding code and how many times it was found, such as `secret_github_classic: 1`. `unknown_code` counts codes GuardTrellis does not know; `audit_truncated` counts findings left off a line that would pass 4 KB |
+| `codes` | Each finding code and how many of the listed findings have it, such as `secret_github_classic: 1`. A decision lists at most 256 findings; `over_cap: 1` means there were more. `unknown_code` counts codes GuardTrellis does not know; `audit_truncated` counts listed findings left off a line that would pass 4 KB |
 | `duration_ms` | How long the check took, in milliseconds (-1 when unknown) |
 | `outcome` | How the check ended (below) |
 
@@ -92,9 +111,9 @@ The log is on by default. A program that calls the SDK turns it off by passing
 `enabled=False` to `guardtrellis.audit.record`; the GuardTrellis configuration file will
 offer the same switch.
 
-If the log cannot be written (a full disk, a read-only folder, a symlink), GuardTrellis goes
-on enforcing exactly as before and prints one line to stderr that names only the kind of
-failure.
+If the log cannot be written (a full disk, a read-only folder, a symlink, or on Windows a
+lock another process held too long), GuardTrellis goes on enforcing exactly as before, skips
+that record, and prints one line to stderr that names only the kind of failure.
 
 ### Deleting it
 
