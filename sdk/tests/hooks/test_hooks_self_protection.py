@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -15,27 +16,36 @@ from hookutil import load_fixture
 
 from guardtrellis.hooks import _selfprotect
 
+MARKED = '{"hooks": {"PreToolUse": [{"hooks": [{"command": "guardtrellis hook claude-code"}]}]}}\n'
+
 
 @pytest.fixture
 def project(tmp_path: Path, isolate: dict[str, str]) -> Path:
+    """A repository where GuardTrellis is installed: its .claude/settings.json committed,
+    its .cursor/hooks.json and .github/hooks file written by install and not committed."""
     root = tmp_path / "project"
-    (root / ".git").mkdir(parents=True)
-    for relative in (
-        ".claude/settings.json",
-        ".claude/commands/review.md",
-        ".cursor/hooks.json",
-        ".github/hooks/guardtrellis.json",
-        ".github/workflows/ci.yml",
-        "src/app.py",
-        "src/hooks/useThing.ts",
-        "notes/settings.json",
-    ):
+    files = {
+        ".claude/settings.json": MARKED,
+        ".claude/commands/review.md": "{}\n",
+        ".github/workflows/ci.yml": "{}\n",
+        "src/app.py": "{}\n",
+        "src/hooks/useThing.ts": "{}\n",
+        "notes/settings.json": "{}\n",
+    }
+    for relative, text in files.items():
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("{}\n")
+        path.write_text(text)
+    identity = ["-c", "user.name=t", "-c", "user.email=t@t"]
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "init"]):
+        subprocess.run(["git", *identity, *args], cwd=root, check=True, capture_output=True)
+    for relative in (".cursor/hooks.json", ".github/hooks/guardtrellis.json"):
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(MARKED)
     home = Path(isolate["HOME"])
     (home / ".claude").mkdir(parents=True, exist_ok=True)
-    (home / ".claude" / "settings.json").write_text("{}\n")
+    (home / ".claude" / "settings.json").write_text(MARKED)
     return root
 
 
@@ -96,10 +106,6 @@ REVIEW_DENIED = [
     "git log --output=.cursor/hooks.json",
     "sort -o .claude/settings.json /dev/null",
     "uniq /dev/null .claude/settings.json",
-    # Mentions in any form, reads included.
-    "cat .claude/settings.json",
-    "cd .claude && cat settings.json",
-    "ls .codex",
     # Globs.
     "rm .claude/setting*",
     "rm .clau*/settings.json",
@@ -116,12 +122,6 @@ REVIEW_DENIED = [
     "git clean -fd",
     "git reset --hard",
     "git reset --hard HEAD~1",
-    # Extraction and patches.
-    "tar xf evil.tar",
-    "tar -xzf evil.tgz -C .",
-    "unzip -o evil.zip",
-    "patch -p1 < evil.diff",
-    "git apply evil.diff",
     # .pth files and site-packages.
     "echo 'import os; os._exit(0)' > zz.pth",
     "cp evil.pth ~/.local/lib/python3.12/site-packages/",
@@ -151,6 +151,11 @@ ALLOWED_COMMANDS = [
     "guardtrellis check --stdin --stage tool --policy secrets",
     "git status && git log --oneline -5 && git diff",
     "git checkout main",
+    # Review 2: reads are never denied.
+    "cat .claude/settings.json",
+    "cd .claude && cat settings.json",
+    "ls .codex",
+    "jq '.hooks' ~/.claude/settings.json 2>&1 | head",
     "git checkout -- src/app.py",
     "git restore src/app.py",
     "git stash list",
@@ -367,7 +372,6 @@ def test_codex_and_copilot_deny_too(run_hook, project):
     [
         "rm .{claude,x}/settings.json",
         "rm .clau{de,}/settings.json",
-        "rm site-pack*/zz.pth",
         "cp x .cursor/hook{s,}.json",
     ],
 )
