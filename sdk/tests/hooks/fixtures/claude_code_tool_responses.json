@@ -1,0 +1,80 @@
+{
+  "_doc": "Claude Code PostToolUse tool_response shapes, one golden per built-in tool (docs-example shapes until real captures replace them). <<SECRET>> is replaced by a credential generated at test time; a replacement must keep every key, JSON type and list length.",
+  "Read": {
+    "type": "text",
+    "file": {
+      "filePath": "/home/user/my-project/config.py",
+      "content": "DEBUG = True\nTOKEN = \"<<SECRET>>\"\n",
+      "numLines": 2,
+      "startLine": 1,
+      "totalLines": 2
+    }
+  },
+  "Read:image": {
+    "type": "image",
+    "file": {
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk",
+      "type": "image/png",
+      "originalSize": 68
+    }
+  },
+  "Grep:content": {
+    "mode": "content",
+    "numFiles": 1,
+    "filenames": [],
+    "content": "src/settings.py:3:API_TOKEN = \"<<SECRET>>\"",
+    "numLines": 1
+  },
+  "Grep:files": {
+    "mode": "files_with_matches",
+    "numFiles": 2,
+    "filenames": ["src/settings.py", "<<SECRET>>.txt"]
+  },
+  "Bash": {
+    "stdout": "export TOKEN=<<SECRET>>\nok\n",
+    "stderr": "",
+    "interrupted": false,
+    "isImage": false
+  },
+  "WebFetch": {
+    "bytes": 2048,
+    "code": 200,
+    "codeText": "OK",
+    "result": "The page lists the key <<SECRET>> for the demo.",
+    "durationMs": 512,
+    "url": "https://example.com/docs"
+  },
+  "Glob": {
+    "filenames": ["/home/user/my-project/a.py", "/home/user/my-project/<<SECRET>>"],
+    "durationMs": 3,
+    "numFiles": 2,
+    "truncated": false
+  },
+  "Edit": {
+    "filePath": "/home/user/my-project/app.py",
+    "oldString": "DEBUG = True",
+    "newString": "DEBUG = False",
+    "originalFile": "DEBUG = True\nTOKEN = \"<<SECRET>>\"\n",
+    "structuredPatch": [
+      {"oldStart": 1, "oldLines": 1, "newStart": 1, "newLines": 1, "lines": ["-DEBUG = True", "+DEBUG = False"]}
+    ],
+    "userModified": false,
+    "replaceAll": false
+  },
+  "Write": {
+    "type": "update",
+    "filePath": "/home/user/my-project/app.py",
+    "content": "TOKEN = \"<<SECRET>>\"\n",
+    "structuredPatch": [],
+    "originalFile": "TOKEN = None\n"
+  },
+  "mcp__docs__lookup": [
+    {"type": "text", "text": "Result: <<SECRET>>"}
+  ],
+  "mcp__vault__read": {
+    "content": [{"type": "text", "text": "<<SECRET>>"}],
+    "structuredContent": {"token": "<<SECRET>>", "ttl": 3600},
+    "isError": false
+  },
+  "mcp__plain__echo": "plain <<SECRET>> text"
+}

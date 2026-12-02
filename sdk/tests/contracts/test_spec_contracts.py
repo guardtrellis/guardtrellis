@@ -16,6 +16,7 @@ import random
 import string
 import subprocess
 import sys
+import tempfile
 from itertools import combinations
 from pathlib import Path
 
@@ -267,10 +268,20 @@ def _run_hook(host: str, event: str, payload: dict) -> subprocess.CompletedProce
     args = [sys.executable, "-m", "guardtrellis", "hook", host, "--protocol", "1"]
     if host == "copilot":
         args += ["--event", event.split(":")[0]]
-    return subprocess.run(args, input=json.dumps(payload).encode(), capture_output=True, timeout=30)
+    # The hook writes an audit record per event: keep it out of the real home.
+    with tempfile.TemporaryDirectory() as home:
+        env = {
+            **os.environ,
+            "HOME": home,
+            "XDG_STATE_HOME": os.path.join(home, "state"),
+            "LOCALAPPDATA": home,
+            "APPDATA": home,
+        }
+        return subprocess.run(
+            args, input=json.dumps(payload).encode(), capture_output=True, timeout=30, env=env
+        )
 
 
-@pytest.mark.xfail(strict=True, reason="WS1.3 implements `guardtrellis hook`")
 @pytest.mark.parametrize("path", fixtures(), ids=lambda p: f"{p.parent.name}/{p.stem}")
 def test_hook_command_answers_every_fixture_with_one_json_object(path):
     fixture = load(path)
@@ -339,7 +350,6 @@ def _blocking_cases(secret: str):
     ]
 
 
-@pytest.mark.xfail(strict=True, reason="WS1.3 implements `guardtrellis hook`")
 def test_hook_command_blocks_a_secret_in_each_host_deny_shape_without_echoing_it():
     secret = _runtime_secret()
     failures = []
@@ -357,7 +367,6 @@ def test_hook_command_blocks_a_secret_in_each_host_deny_shape_without_echoing_it
     assert not failures, failures
 
 
-@pytest.mark.xfail(strict=True, reason="WS1.3 implements `guardtrellis version --json`")
 def test_version_json_lists_protocol_1():
     proc = subprocess.run(
         [sys.executable, "-m", "guardtrellis", "version", "--json"], capture_output=True, timeout=30
