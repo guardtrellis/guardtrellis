@@ -205,6 +205,7 @@ def test_real_file_evaluation_reports_slices_configs_and_the_controls_off_rate(
         "docs/setup.md": f"Set `aws_access_key_id = {aws_example}`.\n" + "prose\n" * 50,
         "config/db.yml": "url: postgres://user:pass@localhost/app\n",
         "pkg/notes.c": "/* ignored */\n",
+        "pkg/client.py": 'API_KEY = "' + "Kq7vR2mXw9LpT4sZ" + '"\nNAME = "a' + chr(0x200B) + 'b"\n',
     }
     data = _fake_sdist(tmp_path, files)
     cache = tmp_path / "cache"
@@ -215,7 +216,7 @@ def test_real_file_evaluation_reports_slices_configs_and_the_controls_off_rate(
         "filename": "fake-1.0.tar.gz",
         "url": "https://files.pythonhosted.org/fake-1.0.tar.gz",
         "sha256": hashlib.sha256(data).hexdigest(),
-        "lines": {"non_python": 52, "python": 3},
+        "lines": {"non_python": 52, "python": 5},
     }
     triage = tmp_path / "triage.json"
     triage.write_text(
@@ -240,7 +241,7 @@ def test_real_file_evaluation_reports_slices_configs_and_the_controls_off_rate(
     monkeypatch.setattr(run, "TRIAGE", triage)
     result = run.evaluate_real_files({"tuned": {"fake": entry}, "held_out": {}})
     assert result["drift"] == []
-    assert result["lines_by_group_and_slice"] == {"tuned/non_python": 52, "tuned/python": 3}
+    assert result["lines_by_group_and_slice"] == {"tuned/non_python": 52, "tuned/python": 5}
     groups = result["groups"]
     # Controls on: the marker and the documented example pass; the URI needs the opt-in.
     assert groups["default/tuned/python"]["blocking"] == 0
@@ -252,6 +253,20 @@ def test_real_file_evaluation_reports_slices_configs_and_the_controls_off_rate(
     assert groups["controls_off/tuned/non_python"]["by_code"] == {"secret_aws_access_key_id": 1}
     assert result["per_100k_lines"] == 0.0
     assert result["controls_off_per_100k_lines"] > result["per_100k_lines"]
+    # Non-blocking findings are counted next to the blocking ones: the invisible character
+    # by default, and the opt-in credential assignment only with every opt-in on.
+    assert groups["default/tuned/python"]["non_blocking_by_code"] == {"invisible_control": 1}
+    assert groups["all_families/tuned/python"]["non_blocking_by_code"] == {
+        "invisible_control": 1,
+        "secret_credential_assignment": 1,
+    }
+    assert "non_blocking" not in groups["controls_off/tuned/python"]
+    assert result["non_blocking"]["default"]["by_class"] == {"invisible": 1}
+    assert result["non_blocking"]["all_families"]["by_class"] == {
+        "invisible": 1,
+        "secret_weak": 1,
+    }
+    assert result["all_families_non_blocking_per_100k_lines"] == round(2 / 57 * 100_000, 3)
     # A changed artifact is drift, found before any scan.
     (cache / "fake-1.0.tar.gz").write_bytes(data + b"x")
     assert (
@@ -336,3 +351,69 @@ def test_a_run_on_a_drifted_corpus_writes_no_scorable_evidence(tmp_path, monkeyp
     out = tmp_path / "detection.json"
     assert run.main(["--out", str(out)]) == 2
     assert not out.exists()
+
+
+# --- Re-review of #15: non-blocking findings on the real-file corpus, under ceilings ------
+
+
+def _non_blocking(findings, **by_class):
+    return {"findings": findings, "by_class": by_class}
+
+
+def test_a_non_blocking_count_over_its_ceiling_is_a_problem():
+    ceilings = {
+        "non_blocking": {
+            "default": _non_blocking(10, pii=8, invisible=2),
+            "all_families": _non_blocking(20, pii=8, invisible=2, secret_weak=10),
+        }
+    }
+    within = {
+        "default": _non_blocking(10, pii=8, invisible=2),
+        "all_families": _non_blocking(20, pii=8, invisible=2, secret_weak=10),
+    }
+    assert run.ceiling_problems(within, ceilings) == []
+    regressed = dict(within, all_families=_non_blocking(21, pii=8, invisible=2, secret_weak=11))
+    assert run.ceiling_problems(regressed, ceilings) == [
+        "non-blocking findings over the ceiling in ceilings_v2.json: all_families findings 21 > 20",
+        "non-blocking findings over the ceiling in ceilings_v2.json: "
+        "all_families secret_weak 11 > 10",
+    ]
+    # A class with no recorded ceiling has a ceiling of zero.
+    new_class = dict(within, default=_non_blocking(10, pii=7, invisible=2, coverage_partial=1))
+    assert run.ceiling_problems(new_class, ceilings) == [
+        "non-blocking findings over the ceiling in ceilings_v2.json: default coverage_partial 1 > 0"
+    ]
+
+
+def test_the_recorded_ceilings_cover_the_measured_configurations():
+    ceilings = json.loads(run.CEILINGS.read_text(encoding="utf-8"))["non_blocking"]
+    measured = {name for name, _, controls, _ in run.CONFIGS if controls}
+    assert set(ceilings) == measured
+    for limits in ceilings.values():
+        assert set(limits["by_class"]) <= run.NON_BLOCKING
+        assert sum(limits["by_class"].values()) >= limits["findings"]
+
+
+def _pinned_corpus_available() -> bool:
+    import os
+
+    if os.environ.get("GT_READINESS_FETCH") == "1":
+        return True
+    manifest = json.loads(run.MANIFEST.read_text(encoding="utf-8"))
+    cache = run._cache_dir()
+    entries = [*manifest["tuned"].values(), *manifest["held_out"].values()]
+    return all((cache / entry["filename"]).exists() for entry in entries)
+
+
+@pytest.mark.skipif(
+    not _pinned_corpus_available(),
+    reason="needs the pinned real-file corpus in GT_READINESS_CACHE (or GT_READINESS_FETCH=1); "
+    "run.py enforces the same ceilings",
+)
+def test_non_blocking_findings_on_the_pinned_corpus_stay_under_their_ceilings():
+    # The opt-in credential detector once went from 382 to 599 findings here unnoticed:
+    # a placeholder regression shows up as non-blocking findings, not blocking ones.
+    real = run.evaluate_real_files(json.loads(run.MANIFEST.read_text(encoding="utf-8")))
+    assert real["drift"] == []
+    ceilings = json.loads(run.CEILINGS.read_text(encoding="utf-8"))
+    assert run.ceiling_problems(real["non_blocking"], ceilings) == [], real["non_blocking"]

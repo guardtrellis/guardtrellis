@@ -15,7 +15,7 @@ uv run --frozen python evaluation/readiness_v2/run.py --pin   # after a uv.lock 
 | Exit | Meaning | `--out` (evidence) |
 | --- | --- | --- |
 | 0 | Every expectation holds | Written |
-| 1 | A listed format or disguise regressed, a known miss is now caught, the benign corpus produced a finding, a real-file finding is untriaged, or the real-file rate is over `--max-blocking-per-100k-lines` (default 1.0, as in `gates/thresholds.toml`) | Not written; a stale file is removed |
+| 1 | A listed format or disguise regressed, a known miss is now caught, the benign corpus produced a finding, a real-file blocking finding is untriaged, or a real-file non-blocking count is over its ceiling in `ceilings_v2.json`. A blocking rate over `--max-blocking-per-100k-lines` (default 1.0, as in `gates/thresholds.toml`) is recorded as `over_limit`, a measured outcome the score penalises, not a failed run | Not written; a stale file is removed |
 | 2 | The real-file corpus does not match its manifest | Not written; a stale file is removed |
 | 3 | `--no-real-files`: a partial run | Not written; a stale file is removed |
 
@@ -37,7 +37,9 @@ Opt-in coverage is reported next to them under its own keys.
 | `benign_false_positives` | yes | `benign_cases()`: hashes, lockfiles, images, certificates, code that names credentials, documented examples | Every secret family, every PII format, invisible characters; any finding counts |
 | `real_file_blocking_per_100k_lines` | yes | The pinned real-file corpus below | Default detectors; every finding whose class agent-default blocks on a file read (`secret`, `over_cap`, `scan_error`), true positives included |
 | `real_file_false_positive_per_100k_lines` | no | As above | Only findings triaged as false positives |
-| `real_file_all_families_per_100k_lines` | no | As above | Every opt-in family on |
+| `real_file_all_families_per_100k_lines` | no | As above | Every opt-in secret family and every PII format on |
+| `real_file_non_blocking_per_100k_lines` | no, held under ceilings | As above | Default detectors; every finding agent-default does not block (`secret_weak`, `pii`, `invisible`, `coverage_partial`, `sensitive_path`: they warn or redact) |
+| `real_file_all_families_non_blocking_per_100k_lines` | no, held under ceilings | As above | The same classes with every opt-in secret family and every PII format on |
 | `real_file_controls_off_per_100k_lines` | no | As above | Default detectors with the false-positive controls off (documented examples, private-key markers, Twilio and card context; JWTs and Google keys counted as blocking) |
 | `scan_ms_per_100k` | no | `corpus.cost_text()`, 100k characters that reach the normalised view | Every secret family, every PII format, invisible characters; best of 11, measured before the corpus scan (the 60 ms budget is WS1.4b's, #8) |
 
@@ -80,6 +82,25 @@ and under every opt-in family, checked by hand. Results at the time of pinning (
 The rate counts true positives: a private key in a test fixture is a private key, and
 agent-default blocks it. `real_file_false_positive_per_100k_lines` is 0.0.
 
+### Non-blocking findings and their ceilings
+
+Findings that warn or redact are counted over the same corpus, so a false-positive
+regression in a weak detector shows up even though it never blocks:
+
+| Configuration | Non-blocking per 100k lines | Findings | By class |
+| --- | --- | --- | --- |
+| Default detectors | 48.07 | 1,550 | `pii` 1,352 (1,314 email addresses), `invisible` 172, `secret_weak` 26 (JWTs) |
+| Every opt-in on | 53.15 | 1,714 | `pii` 1,409, `invisible` 172, `secret_weak` 133 (97 credential assignments, 10 bearer tokens, 26 JWTs) |
+
+`ceilings_v2.json` holds each count plus 5%, rounded up: 1,628 and 1,800 findings, and
+`secret_weak` 28 and 140. A run over any ceiling fails (exit 1), and
+`tests/test_readiness_v2.py` checks the same ceilings when the corpus is in
+`GT_READINESS_CACHE` (or with `GT_READINESS_FETCH=1`). Lower a ceiling when a fix lowers
+its count; raise one only with the reason in the commit. Before the placeholder fix in the
+re-review of #15, every opt-in on gave 2,206 findings (68.41 per 100k lines), 625 of
+them `secret_weak`: 553 credential assignments and 46 bearer tokens, almost all
+placeholders such as `test-api-key` and `password123`.
+
 ## CI hook-up (for the integrator)
 
 Add a step after "Reproduce frozen evaluations" in `.github/workflows/sdk.yml`, on the
@@ -109,4 +130,6 @@ miss; cache the artifacts between runs:
 ```
 
 The gate job then copies the artifact to `gates/evidence/detection.json` before running
-`scripts/readiness_score.py`. Takes about 70 seconds.
+`scripts/readiness_score.py`. Takes about 70 seconds. With `GT_READINESS_CACHE` set, the
+SDK test suite also runs the pinned-corpus ceiling test (about 70 seconds more); without
+the corpus it is skipped and the run above enforces the same ceilings.
