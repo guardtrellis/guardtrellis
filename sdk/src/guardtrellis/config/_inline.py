@@ -5,6 +5,9 @@ The marker names one or more finding codes (``ignore[pii_email]``,
 named code when it sits on the line where the finding starts (before it) or where it ends
 (after it), never inside the finding. Every Unicode line break ends a line, so a marker
 cannot hide on what an editor shows as another line.
+
+Markers are indexed once per text by (line, code), so each finding is checked in
+logarithmic time however many markers and findings a line holds.
 """
 
 from __future__ import annotations
@@ -23,51 +26,36 @@ _BREAK = "\r\n|[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]"
 
 
 class Markers:
-    """Where the markers and line breaks of one text are, found in one pass each."""
+    """The markers of one text, by line and code."""
 
     def __init__(self, text: str):
-        breaks = [(match.start(), match.end()) for match in re.finditer(_BREAK, text)]
-        self._break_starts = [start for start, _ in breaks]
-        self._break_ends = [end for _, end in breaks]
-        self.markers: list[tuple[int, int, frozenset[str]]] = [
-            (
-                match.start(),
-                match.end(),
-                frozenset(code.strip() for code in match.group(1).split(",")),
-            )
-            for match in re.finditer(MARKER, text)
-        ]
-        self._starts = [start for start, _, _ in self.markers]
+        self._break_ends = [match.end() for match in re.finditer(_BREAK, text)]
+        # (line, code) -> the markers on that line naming that code, in text order. They
+        # never overlap, so the first ends earliest and the last starts latest.
+        self._index: dict[tuple[int, str], list[tuple[int, int]]] = {}
+        for match in re.finditer(MARKER, text):
+            line = self._line(match.start())
+            for code in {code.strip() for code in match.group(1).split(",")}:
+                self._index.setdefault((line, code), []).append((match.start(), match.end()))
         self.size = len(text)
 
-    def _line_start(self, index: int) -> int:
-        """Where the line holding ``index`` starts: after the last break ending by it."""
-        position = bisect.bisect_right(self._break_ends, index)
-        return self._break_ends[position - 1] if position else 0
+    def __bool__(self) -> bool:
+        return bool(self._index)
 
-    def _line_end(self, index: int) -> int:
-        """Where the line holding ``index`` ends: at the first break from it on."""
-        position = bisect.bisect_left(self._break_starts, index)
-        return self._break_starts[position] if position < len(self._break_starts) else self.size
-
-    def _named(self, low: int, high: int, code: str) -> bool:
-        """Whether a marker lying wholly in [low, high) names ``code``."""
-        first = bisect.bisect_left(self._starts, low)
-        for start, end, codes in self.markers[first:]:
-            if start >= high:
-                break
-            if end <= high and code in codes:
-                return True
-        return False
+    def _line(self, index: int) -> int:
+        """The number of the line holding ``index``: how many line breaks end by it."""
+        return bisect.bisect_right(self._break_ends, index)
 
     def suppresses(self, code: str, start: int, end: int) -> bool:
         """Whether a marker on the finding's first line before it, or on its last line
         after it, names ``code``."""
-        if not self.markers or not 0 <= start < end <= self.size:
+        if not self._index or not 0 <= start < end <= self.size:
             return False
-        if self._named(self._line_start(start), start, code):
+        before = self._index.get((self._line(start), code))
+        if before and before[0][1] <= start:
             return True
-        return self._named(end, self._line_end(end), code)
+        after = self._index.get((self._line(end - 1), code))
+        return after is not None and after[-1][0] >= end
 
 
 def markers(text: str) -> Markers | None:
@@ -75,10 +63,14 @@ def markers(text: str) -> Markers | None:
     if "guardtrellis:" not in text:
         return None
     found = Markers(text)
-    return found if found.markers else None
+    return found if found else None
 
 
 def codes(text: str) -> Sequence[frozenset[str]]:
-    """The code sets each marker in ``text`` names, for tests and doctor."""
-    found = markers(text)
-    return [codes for _, _, codes in found.markers] if found else []
+    """The code sets each marker in ``text`` names, in order, for tests and doctor."""
+    if "guardtrellis:" not in text:
+        return []
+    return [
+        frozenset(code.strip() for code in match.group(1).split(","))
+        for match in re.finditer(MARKER, text)
+    ]

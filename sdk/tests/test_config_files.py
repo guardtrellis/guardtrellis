@@ -7,7 +7,7 @@ import json
 import os
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -20,7 +20,13 @@ from guardtrellis.config import (
     managed_config_file,
     user_config_dir,
 )
-from tests.config_layers import Layers, cells, named
+from tests.config_layers import (
+    Layers,
+    cells,
+    home_in_tmp,  # noqa: F401 (autouse: HOME and XDG_* in tmp)
+    named,
+    rank,
+)
 
 SECRET_SHAPED = "ghp_" + "A1b2C3d4E5" * 3 + "f6G7h8"
 
@@ -124,8 +130,9 @@ def test_any_unusable_file_fails_closed_to_the_strictest_policy(layers, layer, p
     ("body", "message"),
     [
         ("", "schema_version: is required"),
-        ("schema_version = 2\n", "schema_version: 2 is newer than supported"),
-        ("schema_version = 0\n", "schema_version: 0 is not supported"),
+        ("schema_version = 2\n", "schema_version: unsupported (newer than this"),
+        ("schema_version = 0\n", "schema_version: unsupported (older than this"),
+        ("schema_version = 987654\n", "schema_version: unsupported (newer than this"),
         ("schema_version = '1'\n", "schema_version: must be an integer"),
         ("schema_version = true\n", "schema_version: must be an integer"),
     ],
@@ -135,6 +142,7 @@ def test_the_schema_version_is_required_and_checked(layers, body, message):
     config = layers.load()
     assert_strictest(config)
     assert message in config.issues[0]
+    assert "987654" not in config.issues[0]
 
 
 def test_a_managed_path_that_is_not_a_readable_file_fails_closed(layers):
@@ -284,8 +292,8 @@ def test_find_project_root(tmp_path):
 
 def test_explain_says_where_each_value_came_from(layers):
     managed = layers.spec("managed", {"classes": {"secret": "block"}, "audit": True})
-    user = layers.spec("user", {"name": "secrets", "audit": False, "inline": True})
     project = layers.spec("project", {"classes": {"pii": "redact"}, "excludes": ["tests/**"]})
+    layers.spec("user", {"name": "secrets", "audit": False, "inline": True, "excludes": ["a/**"]})
     report = layers.load().explain()
     json.dumps(report)
     by_key = {item["key"]: item for item in report["settings"]}
@@ -293,7 +301,7 @@ def test_explain_says_where_each_value_came_from(layers):
         "key": "policy.name",
         "value": "secrets",
         "source": "user",
-        "path": str(user),
+        "path": str(layers.path("user")),
         "notes": [],
     }
     assert by_key["policy.tool_output.secret"]["source"] == "managed"
@@ -306,7 +314,11 @@ def test_explain_says_where_each_value_came_from(layers):
     assert "forbids" in by_key["audit.enabled"]["notes"][0]
     assert by_key["suppressions.inline"]["source"] == "user"
     assert by_key["excludes.paths"]["value"] == "1 patterns"
-    assert by_key["excludes.paths"]["source"] == "1 from project"
+    assert by_key["excludes.paths"]["source"] == "1 from user"
+    notes = by_key["excludes.paths"]["notes"]
+    assert "excluded reads are still scanned for secret and secret_weak" in notes
+    assert any("pnpm" in note for note in notes)
+    assert any("project config's excludes.paths" in note for note in notes)
     assert [s["status"] for s in report["sources"]] == ["loaded", "loaded", "loaded"]
     keys = {item["key"] for item in report["settings"]}
     assert {f"policy.{k}.{c}" for (k, c) in named("agent-default")} <= keys
@@ -317,3 +329,352 @@ def test_engine_accepts_the_config_policy_but_not_both(layers):
     assert engine.resolve_action(classes=["secret"], kind="prompt", config=config) == "block"
     with pytest.raises(ValueError):
         engine.resolve_action(policy="audit", classes=[], kind="prompt", config=config)
+    # N8: forgetting both is an error, as forgetting the policy always was.
+    with pytest.raises(TypeError):
+        engine.resolve_action(classes=["secret"], kind="prompt")
+
+
+# --- Parser failures fail closed (S4) ----------------------------------------------------------
+
+DEEP = {
+    "nested arrays": "x = " + "[" * 5000 + "]" * 5000 + "\n",
+    "nested inline tables": "x = " + "{a=" * 3000 + "1" + "}" * 3000 + "\n",
+    "long dotted key": ".".join(["a"] * 50_000) + " = 1\n",
+}
+
+
+@pytest.mark.parametrize("shape", sorted(DEEP))
+@pytest.mark.parametrize("layer", ["managed", "user", "project"])
+def test_deeply_nested_files_fail_closed(layers, layer, shape):
+    layers.write(layer, DEEP[shape])
+    config = layers.load()
+    assert_strictest(config)
+    assert config.issues[0].startswith(str(layers.path(layer)))
+
+
+@pytest.mark.parametrize(
+    "error", [RecursionError("deep"), MemoryError(), KeyError("x"), RuntimeError("parser bug")]
+)
+@pytest.mark.parametrize("layer", ["managed", "user", "project"])
+def test_any_parser_exception_fails_closed(layers, monkeypatch, layer, error):
+    from guardtrellis.config import _effective
+
+    layers.write(layer, "[policy]\nname = 'audit'\n")
+
+    def broken(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(_effective, "parse", broken)
+    config = layers.load()
+    assert_strictest(config)
+    assert "parser bug" not in config.issues[0] and "'x'" not in config.issues[0]
+
+
+def test_an_error_while_merging_fails_closed(layers, monkeypatch):
+    from guardtrellis.config import _effective
+
+    layers.write("user", "[policy]\nname = 'audit'\n")
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(_effective, "_merge", broken)
+    config = layers.load()
+    assert_strictest(config)
+    assert "internal error" in config.issues[0]
+
+
+# --- A managed file must be an administrator's to loosen anything (S5) --------------------------
+
+
+def untrusted(path):
+    return "someone else could have written it"
+
+
+WEAK_MANAGED = {
+    "name": "audit",
+    "lock": ["policy", "audit"],
+    "audit": False,
+    "inline": True,
+    "excludes": ["**"],
+    "unprotect": ["**"],
+    "excludes_cover_secrets": True,
+    "suppressions_on_hooks": True,
+    "secret_suppressions_on_hooks": True,
+}
+
+
+def test_an_untrusted_managed_file_cannot_loosen_anything(layers):
+    layers.spec("managed", WEAK_MANAGED)
+    layers.spec("user", {"name": "privacy"})
+    config = layers.load(managed_check=untrusted)
+    assert not config.failed_closed
+    assert cells(config) == named("privacy")
+    assert config.audit_enabled and not config.inline_suppressions
+    assert not config.excludes and not config.unprotect
+    assert not config.excludes_cover_secrets
+    assert not config.suppressions_on_hooks and not config.secret_suppressions_on_hooks
+    source = next(s for s in config.sources if s.layer == "managed")
+    assert source.status == "untrusted" and "someone else could have written it" in source.problem
+    assert any("not trusted to loosen" in issue for issue in config.issues)
+    item = next(i for i in config.explanation if i.key == "managed.trusted")
+    assert item.value == "false" and any("it can only tighten" in n for n in item.notes)
+    # Without a user policy, the untrusted file's weaker policy does not become the start:
+    # it only raises actions where it is stricter (audit warns on PII).
+    layers.path("user").unlink()
+    floors = {
+        key: max(a, named("audit")[key], key=rank) for key, a in named("agent-default").items()
+    }
+    assert cells(layers.load(managed_check=untrusted)) == floors
+    # Trusted, the same file does loosen.
+    assert cells(layers.load()) == named("audit")
+
+
+def test_an_untrusted_managed_file_still_tightens(layers):
+    layers.write(
+        "managed",
+        "[policy.classes]\npii = 'block'\n[audit]\nenabled = true\n"
+        "[suppressions]\ninline = false\n"
+        "[managed]\nallowlist_classes = ['pii']\nnever_exclude = ['src/**']\n",
+    )
+    layers.spec("user", {"audit": False, "inline": True, "name": "secrets", "excludes": ["**"]})
+    config = layers.load(managed_check=untrusted)
+    assert all(a == "block" for (_, c), a in cells(config).items() if c == "pii")
+    assert config.audit_enabled and not config.inline_suppressions
+    assert config.allowlist_classes == {"pii"} and config.never_exclude == ("src/**",)
+    app = layers.project / "src" / "app.py"
+    app.parent.mkdir()
+    app.write_text("x")
+    assert not config.is_excluded(app)
+
+
+def test_an_untrusted_but_broken_managed_file_still_fails_closed(layers):
+    layers.write("managed", "[nonsense]\n")
+    assert_strictest(layers.load(managed_check=untrusted))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_posix_managed_files_must_be_roots_and_unwritable_by_others(tmp_path):
+    from guardtrellis.config._locations import _posix_problem, managed_problem
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o1777)
+    planted = shared / "config.toml"
+    planted.write_text("schema_version = 1\n")
+    # Under a directory anyone can write to, nothing can be trusted, whoever owns the file.
+    assert "can be written by users other than root" in managed_problem(planted)
+    system = Path("/etc/passwd")
+    if all(
+        p.stat().st_uid == 0 and not p.stat().st_mode & 0o022 for p in (system, *system.parents)
+    ):
+        assert managed_problem(system) is None
+
+    class Info:
+        def __init__(self, uid, mode, gid=0):
+            self.st_uid, self.st_mode, self.st_gid = uid, mode, gid
+
+    def fake(table):
+        return lambda path: table[str(path)]
+
+    root_dir, root_file = Info(0, 0o040755), Info(0, 0o100644)
+    good = {"/": root_dir, "/etc": root_dir, "/etc/gt": root_dir, "/etc/gt/c.toml": root_file}
+    path = Path("/etc/gt/c.toml")
+    assert _posix_problem(path, fake(good)) is None
+    for entry, info, problem in [
+        ("/etc/gt/c.toml", Info(1000, 0o100644), "is not owned by root"),
+        ("/etc/gt/c.toml", Info(0, 0o100664, gid=20), "can be written"),
+        ("/etc/gt/c.toml", Info(0, 0o100646), "can be written"),
+        ("/etc/gt", Info(1000, 0o040755), "is not owned by root"),
+        ("/etc/gt", Info(0, 0o040775, gid=80), "can be written"),
+        ("/etc", Info(0, 0o041777), "can be written"),
+    ]:
+        assert problem in _posix_problem(path, fake({**good, entry: info})), entry
+    # A group write bit for root's own group is root's.
+    assert _posix_problem(path, fake({**good, "/etc/gt": Info(0, 0o040775, gid=0)})) is None
+
+    def failing(path):
+        raise PermissionError(13, "Permission denied")
+
+    assert "cannot be checked" in _posix_problem(path, failing)
+
+
+def test_windows_managed_files_must_be_administrators(monkeypatch):
+    from guardtrellis.config import _locations
+
+    admin, system, user = "S-1-5-32-544", "S-1-5-18", "S-1-5-21-1-2-3-1001"
+    users = "S-1-5-32-545"
+    file = PureWindowsPath("C:/ProgramData/GuardTrellis/config.toml")
+    folder = file.parent
+    good = {
+        str(file): (admin, [(system, 0x1F01FF), (admin, 0x1F01FF), (users, 0x1200A9)]),
+        str(folder): (admin, [(admin, 0x1F01FF), (users, 0x6)]),  # users may add files
+        str(folder.parent): (system, [(users, 0x6)]),
+        str(folder.parent.parent): (system, [(system, 0x1F01FF)]),
+    }
+
+    def describe(table):
+        def look(path):
+            if str(path) not in table:
+                raise OSError("unknown")
+            return table[str(path)]
+
+        return look
+
+    assert _locations._windows_problem(file, describe(good)) is None
+    cases = [
+        ({str(file): (user, good[str(file)][1])}, "is not owned by"),
+        ({str(file): (admin, [(user, 0x2)])}, "can be changed"),
+        ({str(file): (admin, [("S-1-1-0", 0xFFFFFFFF)])}, "can be changed"),
+        ({str(folder): (user, [])}, "is not owned by"),
+        ({str(folder): (admin, [(users, 0x40)])}, "can be changed"),  # delete a child
+        ({str(folder.parent): (system, [(users, 0x10000)])}, "can be changed"),
+    ]
+    for change, problem in cases:
+        assert problem in _locations._windows_problem(file, describe({**good, **change}))
+    assert "cannot be checked" in _locations._windows_problem(file, describe({}))
+    monkeypatch.setattr(_locations, "_windows_problem", lambda path: "checked on Windows")
+    assert _locations.managed_problem(file, "win32") == "checked on Windows"
+
+
+# --- No account entry means no user config (S6) -------------------------------------------------
+
+
+def test_without_an_account_entry_there_is_no_user_config(layers, monkeypatch, tmp_path):
+    from guardtrellis.config import _locations, fingerprint, load_effective
+    from guardtrellis.config.fingerprints import FingerprintError
+
+    planted = tmp_path / "planted"
+    (planted / ".config" / "guardtrellis").mkdir(parents=True)
+    (planted / ".config" / "guardtrellis" / "config.toml").write_text(
+        "schema_version = 1\n[policy]\nname = 'audit'\n"
+    )
+    monkeypatch.setenv("HOME", str(planted))
+    monkeypatch.setenv("APPDATA", str(planted))
+    monkeypatch.setattr(_locations, "_home", lambda system=None: None)
+    monkeypatch.setattr(_locations, "_known_folder", lambda folder: None)
+    assert user_config_dir("linux") is None and user_config_dir("win32") is None
+    config = load_effective(layers.project, managed_file=layers.managed)
+    assert config.policy == policies.policy("agent-default")
+    source = next(s for s in config.sources if s.layer == "user")
+    assert source.status == "unavailable" and not config.failed_closed
+    with pytest.raises(FingerprintError, match="no home directory"):
+        fingerprint("value")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX account database")
+def test_a_failed_account_lookup_never_follows_home(layers, monkeypatch, tmp_path):
+    import pwd
+
+    from guardtrellis.config import load_effective
+
+    planted = tmp_path / "planted"
+    (planted / ".config" / "guardtrellis").mkdir(parents=True)
+    (planted / ".config" / "guardtrellis" / "config.toml").write_text(
+        "schema_version = 1\n[policy]\nname = 'audit'\n"
+    )
+    monkeypatch.setenv("HOME", str(planted))
+
+    def no_entry(uid):
+        raise KeyError(uid)
+
+    monkeypatch.setattr(pwd, "getpwuid", no_entry)
+    assert user_config_dir() is None
+    config = load_effective(layers.project, managed_file=layers.managed)
+    assert config.policy == policies.policy("agent-default")
+
+
+# --- Project roots (S7, N9) -----------------------------------------------------------------------
+
+
+def test_project_roots_need_the_current_users_marker(tmp_path, monkeypatch):
+    from guardtrellis.config import _locations
+
+    repo = tmp_path / "repo"
+    (repo / "a").mkdir(parents=True)
+    (repo / ".guardtrellis.toml").write_text("schema_version = 1\n")
+    assert find_project_root(repo / "a") == repo.resolve()
+    # Someone else's marker ends the search with no project.
+    real_lstat = os.lstat
+
+    def foreign(path, *args, **kwargs):
+        info = real_lstat(path, *args, **kwargs)
+        if Path(path).name in (".git", ".guardtrellis.toml"):
+            values = list(info)
+            values[4] = os.getuid() + 1  # st_uid
+            return os.stat_result(values)
+        return info
+
+    monkeypatch.setattr(_locations.os, "lstat", foreign)
+    assert find_project_root(repo / "a") is None
+
+
+def test_project_roots_never_come_from_a_shared_directory(tmp_path):
+    shared = tmp_path / "shared"
+    (shared / "work" / "notes").mkdir(parents=True)
+    (shared / ".git").mkdir()
+    shared.chmod(0o1777)
+    try:
+        assert find_project_root(shared / "work" / "notes") is None
+    finally:
+        shared.chmod(0o755)
+    assert find_project_root(shared / "work" / "notes") == shared.resolve()
+
+
+def test_project_roots_stop_at_home_and_filesystem_boundaries(tmp_path, monkeypatch):
+    from guardtrellis.config import _locations
+
+    home = tmp_path / "home"
+    (home / "work").mkdir(parents=True)
+    (tmp_path / ".git").mkdir()  # above home: never reached
+    monkeypatch.setattr(_locations, "_home", lambda system=None: home.resolve())
+    assert find_project_root(home / "work") is None
+    monkeypatch.setattr(_locations, "_home", lambda system=None: None)
+    assert find_project_root(home / "work") == tmp_path.resolve()
+    real_stat = os.stat
+
+    def other_device(path, *args, **kwargs):
+        info = real_stat(path, *args, **kwargs)
+        if Path(path) == tmp_path.resolve():
+            values = list(info)
+            values[2] = info.st_dev + 1  # st_dev
+            return os.stat_result(values)
+        return info
+
+    monkeypatch.setattr(_locations.os, "stat", other_device)
+    assert find_project_root(home / "work") is None
+
+
+def test_project_root_search_survives_unreadable_parents(tmp_path, monkeypatch):
+    from guardtrellis.config import _locations
+
+    real_lstat = os.lstat
+
+    def denied(path, *args, **kwargs):
+        if Path(path).name in (".git", ".guardtrellis.toml"):
+            raise PermissionError(13, "Permission denied")
+        return real_lstat(path, *args, **kwargs)
+
+    (tmp_path / "a").mkdir()
+    monkeypatch.setattr(_locations.os, "lstat", denied)
+    assert find_project_root(tmp_path / "a") is None
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_a_project_file_another_user_owns_is_ignored(layers, monkeypatch):
+    from guardtrellis.config import _effective
+
+    layers.write("project", "[nonsense]\n")  # would fail closed if it were read
+    real_fstat = os.fstat
+
+    def foreign(descriptor):
+        info = real_fstat(descriptor)
+        values = list(info)
+        values[4] = os.getuid() + 1
+        return os.stat_result(values)
+
+    monkeypatch.setattr(_effective.os, "fstat", foreign)
+    config = layers.load()
+    assert not config.failed_closed
+    source = next(s for s in config.sources if s.layer == "project")
+    assert source.status == "ignored" and "another user owns it" in source.problem

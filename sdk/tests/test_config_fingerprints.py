@@ -16,7 +16,10 @@ import pytest
 
 from guardtrellis.config import FingerprintError, fingerprint, read_value
 from guardtrellis.config import fingerprints as fp
-from tests.config_layers import Layers
+from tests.config_layers import (
+    Layers,
+    home_in_tmp,  # noqa: F401 (autouse: HOME and XDG_* in tmp)
+)
 
 
 def token() -> str:
@@ -228,3 +231,88 @@ def test_a_repository_cannot_ship_a_fingerprint_that_matches_here(layers, tmp_pa
     fingerprint("make a salt", user_dir=layers.user_dir)
     layers.spec("project", {"fingerprints": [elsewhere]})
     assert not layers.load().is_allowlisted(value, "secret")
+
+
+# --- The salt is never written through a link (common rule, 2 Dec) ---------------------------
+
+
+def listing(path):
+    return sorted(
+        (p.relative_to(path).as_posix(), p.read_bytes() if p.is_file() else b"")
+        for p in path.rglob("*")
+    )
+
+
+@pytest.fixture
+def victim(tmp_path):
+    """A directory standing for one GuardTrellis must never write into."""
+    directory = tmp_path / "victim"
+    directory.mkdir()
+    (directory / "keep.txt").write_text("keep")
+    return directory
+
+
+def test_a_symlinked_salt_directory_is_refused(tmp_path, victim):
+    before = listing(victim)
+    linked = tmp_path / "cfg"
+    linked.symlink_to(victim, target_is_directory=True)
+    with pytest.raises(FingerprintError, match="link"):
+        fingerprint(token(), user_dir=linked)
+    assert listing(victim) == before
+
+
+def test_a_symlinked_parent_of_the_salt_directory_is_refused(tmp_path, victim):
+    before = listing(victim)
+    dotconfig = tmp_path / "home" / ".config"
+    dotconfig.parent.mkdir()
+    dotconfig.symlink_to(victim, target_is_directory=True)
+    with pytest.raises(FingerprintError, match="link"):
+        fingerprint(token(), user_dir=dotconfig / "guardtrellis")
+    assert listing(victim) == before
+
+
+@pytest.mark.parametrize("dangling", [False, True])
+def test_a_planted_salt_link_is_never_written_through(tmp_path, dangling):
+    user_dir = tmp_path / "u"
+    user_dir.mkdir(mode=0o700)
+    target = tmp_path / ("missing.txt" if dangling else "existing.txt")
+    if not dangling:
+        target.write_text("keep")
+    (user_dir / "fingerprint-salt").symlink_to(target)
+    with pytest.raises(FingerprintError):
+        fingerprint(token(), user_dir=user_dir)
+    assert target.exists() is not dangling
+    if not dangling:
+        assert target.read_text() == "keep"
+    assert [p.name for p in user_dir.iterdir()] == ["fingerprint-salt"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_a_salt_directory_another_user_owns_is_refused(tmp_path):
+    user_dir = tmp_path / "someone-elses"
+    user_dir.mkdir(mode=0o755)
+    os.chown(user_dir, os.getuid() + 1, -1)  # a directory this test created
+    with pytest.raises(FingerprintError, match="belong to the current user"):
+        fingerprint(token(), user_dir=user_dir)
+    assert list(user_dir.iterdir()) == []
+
+
+def test_missing_salt_directories_are_created_owner_only(tmp_path):
+    user_dir = tmp_path / "home" / ".config" / "guardtrellis"
+    fingerprint(token(), user_dir=user_dir)
+    assert sorted(p.name for p in user_dir.iterdir()) == ["fingerprint-salt"]
+    if os.name == "posix":
+        assert stat.S_IMODE(user_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(user_dir.parent.stat().st_mode) == 0o700
+
+
+def test_creating_the_salt_never_writes_through_a_planted_link(tmp_path):
+    # Planted between our check and our write: the new salt is not written through it.
+    user_dir = tmp_path / "u"
+    user_dir.mkdir(mode=0o700)
+    target = tmp_path / "victim-created.txt"
+    (user_dir / "fingerprint-salt").symlink_to(target)
+    fp._create_salt(user_dir)
+    assert not target.exists()
+    assert (user_dir / "fingerprint-salt").is_symlink()
+    assert [p.name for p in user_dir.iterdir()] == ["fingerprint-salt"]
