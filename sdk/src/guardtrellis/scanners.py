@@ -4,12 +4,36 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from itertools import chain
 from typing import Literal
 
 from ._connection_strings import ConnectionStringLimitError, find_connection_strings
+from ._pii_checksums import aadhaar_ok, card_ok, iban_ok
+from ._secret_formats import (
+    WEAK_CODES,
+    find_assignments,
+    find_encoded,
+    find_prefixed,
+    needs_view,
+    private_key_spans,
+    shared_view,
+)
+from ._secret_formats import shared_views as shared_views  # re-exported
 from ._stripe_keys import StripeKeyLimitError, find_stripe_keys
+from .detectors import pii, secrets
+from .detectors.allowlist import documented_pii, documented_secret
+from .detectors.pii import CARD_CONTEXT as _CARD_CONTEXT
+from .detectors.pii import CARD_CONTEXT_AFTER, CARD_CONTEXT_BEFORE
+from .detectors.pii import PHONE_START as _PHONE_START
+from .detectors.profiles import (
+    DEFAULT_PII_FORMATS,
+    LEGACY,
+    LEGACY_PII_FORMATS,
+    Profile,
+    check_profile,
+)
+from .detectors.secrets import MAX_PEM_CHARS as MAX_PEM_CHARS  # re-exported
 from .guard import FINDING_LIMIT_EXCEEDED, MAX_FINDINGS, OVER_CAP, capped_findings_enabled
 from .models import Action, Check, Edit, Finding, Stage
 
@@ -49,7 +73,54 @@ def _decision(findings: Iterable[Finding], action: Action, replacement: str) -> 
     return Check(action, ordered, tuple(edits))
 
 
-_PHONE_START = re.compile(r"(?<![\w+])\+[1-9]")
+def _with_notes(check: Check, notes: Sequence[Finding]) -> Check:
+    """Attach span-less coverage notes; on their own they warn and change nothing.
+
+    With capped findings on, notes are markers like ``over_cap`` and do not count against
+    the cap: every listed finding stays listed (and masked), so nothing is dropped. With it
+    off (the 0.2.1 default), going past the cap is still an ERROR.
+    """
+    if not notes or check.action == Action.ERROR:
+        return check
+    if check.action == Action.ALLOW:
+        return Check(Action.WARN, tuple(notes))
+    extra = tuple(note for note in notes if note not in check.findings)
+    if len(check.findings) + len(extra) > MAX_FINDINGS and not capped_findings_enabled():
+        return Check(Action.ERROR, (Finding(FINDING_LIMIT_EXCEEDED),))
+    return Check(check.action, check.findings + extra, check.edits)
+
+
+def _spanned(findings: Iterable[Finding], notes: list[Finding]) -> Iterable[Finding]:
+    for finding in findings:
+        if finding.start is None:
+            if finding not in notes:
+                notes.append(finding)
+        else:
+            yield finding
+
+
+def _unique(findings: Iterable[Finding]) -> Iterable[Finding]:
+    seen: set[tuple[str, int | None, int | None]] = set()
+    for finding in findings:
+        key = (finding.code, finding.start, finding.end)
+        if key not in seen:
+            seen.add(key)
+            yield finding
+
+
+def _in_view(text: str, find: Callable[[str], Iterable[Finding]]) -> Iterable[Finding]:
+    """Findings in the normalised view of text, mapped back to original offsets."""
+    if not needs_view(text):
+        return
+    view = shared_view(text)
+    if view.text == text:
+        return
+    for finding in find(view.text):
+        if finding.start is None or finding.end is None:
+            yield finding
+            continue
+        start, end = view.span(finding.start, finding.end)
+        yield Finding(finding.code, start, end)
 
 
 def _formatted_phone_end(text: str, start: int) -> int | None:
@@ -103,68 +174,119 @@ def _formatted_phone_end(text: str, start: int) -> int | None:
 
 
 class PIIScanner:
-    """ASCII email, international +phone (8-15 digits), and US SSN shapes.
+    """ASCII email, international +phone (8-15 digits), US SSN, payment card and IBAN shapes.
 
-    Phone formatting is opt-in; the default accepts only contiguous digits.
+    Card numbers must pass Luhn and a known issuer prefix, and a bare digit run needs a
+    payment word nearby; IBANs must pass ISO 13616 mod-97 with the country's length.
+    Aadhaar (Verhoeff), Indian PAN and Indian mobile shapes are opt-in through
+    ``formats``. Phone formatting is opt-in; the default accepts only contiguous digits.
+    With ``normalize`` (the default profile's default) the same shapes are also matched
+    in the normalised view the secret scanner uses; spans refer to the original text.
     This does not identify people, validate issuance, or cover all PII formats.
     """
 
     name = "pii"
-    _patterns = {
-        "email": re.compile(
-            r"(?<![\w.!#$%&'*+/=?^`{|}~@-])"
-            r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]"
-            r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{0,63}"
-            r"@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.){1,8}"
-            r"[A-Za-z]{2,63}(?![\w@-])"
-        ),
-        "phone": re.compile(r"(?<![\w+])\+[1-9][0-9]{7,14}(?!\w)"),
-        "ssn": re.compile(
-            r"(?<!\w)(?!000|666|9[0-9]{2})[0-9]{3}-(?!00)[0-9]{2}-(?!0000)[0-9]{4}(?!\w)"
-        ),
-    }
+    _patterns = pii.PATTERNS
+    _validators = {"card": card_ok, "iban": iban_ok, "aadhaar": aadhaar_ok}
 
     def __init__(
         self,
         *,
-        formats: Sequence[str] = ("email", "phone", "ssn"),
+        formats: Sequence[str] | None = None,
         action: Action = Action.REDACT,
         phone_mode: Literal["contiguous", "formatted"] = "contiguous",
+        normalize: bool | None = None,
+        profile: Profile = "default",
     ):
         _validate_action(action)
-        if not formats or any(name not in self._patterns for name in formats):
+        legacy = check_profile(profile) == LEGACY
+        if normalize is None:
+            normalize = not legacy
+        if formats is None:
+            formats = LEGACY_PII_FORMATS if legacy else DEFAULT_PII_FORMATS
+        supported = LEGACY_PII_FORMATS if legacy else self._patterns
+        if not formats or any(name not in supported for name in formats):
             raise ValueError("Unsupported or empty PII format selection")
         if not isinstance(phone_mode, str) or phone_mode not in ("contiguous", "formatted"):
             raise ValueError("phone_mode must be contiguous or formatted")
+        if type(normalize) is not bool:
+            raise ValueError("normalize must be a boolean")
+        if legacy and normalize:
+            raise ValueError("The legacy-0.2 profile has only the 0.2.1 detectors")
         self._formats = tuple(dict.fromkeys(formats))
         self.action = action
         self._phone_mode = phone_mode
+        self._normalize = normalize
+        self._legacy = legacy
+        self.profile = profile
 
-    def _find(self, text: str) -> Iterable[Finding]:
+    def _direct(self, text: str) -> Iterable[Finding]:
         for name in self._formats:
+            hint = pii.HINTS.get(name)
+            if hint is not None and hint not in text:
+                continue
             if name == "phone" and self._phone_mode == "formatted":
                 for match in _PHONE_START.finditer(text):
                     end = _formatted_phone_end(text, match.start())
                     if end is not None:
                         yield Finding("pii_phone", match.start(), end)
             else:
+                valid = self._validators.get(name)
                 for match in self._patterns[name].finditer(text):
-                    yield Finding(f"pii_{name}", match.start(), match.end())
+                    if valid is None or valid(match.group()):
+                        if not self._legacy and (
+                            documented_pii(name, match.group())
+                            or name == "card"
+                            and not self._card_in_context(text, match)
+                        ):
+                            continue
+                        yield Finding(f"pii_{name}", match.start(), match.end())
+
+    def _card_in_context(self, text: str, match: re.Match[str]) -> bool:
+        if self._legacy or any(char in " -" for char in match.group()):
+            return True
+        start, end = match.span()
+        window = _CARD_CONTEXT.search(
+            text, max(0, start - CARD_CONTEXT_BEFORE), end + CARD_CONTEXT_AFTER
+        )
+        return window is not None
+
+    def _find(self, text: str) -> Iterable[Finding]:
+        if not self._normalize:
+            return self._direct(text)
+        return _unique(chain(self._direct(text), _in_view(text, self._direct)))
 
     def scan(self, text: str, *, stage: Stage) -> Check:
-        return _decision(self._find(text), self.action, "[PII]")
+        if self._legacy:
+            return _decision(self._find(text), self.action, "[PII]")
+        try:
+            return _decision(self._find(text), self.action, "[PII]")
+        except Exception:
+            return Check(Action.ERROR, (Finding("scanner_error"),))
 
 
 class SecretScanner:
-    """Selected token signatures, private-key envelopes and opt-in URI/Stripe shapes."""
+    """Vendor-prefixed token signatures, private-key envelopes and opt-in families.
+
+    Defaults: GitHub, AWS key IDs, PEM private keys and the prefixed formats in
+    ``_secret_formats.PREFIXED`` (OpenAI, Anthropic, Slack, GitLab, npm, PyPI, SendGrid,
+    Telegram, Hugging Face, DigitalOcean, Shopify, Azure storage), Twilio API keys with
+    the word Twilio nearby, and the weak formats (Google API keys, JWTs), which are
+    reported with ``weak_action`` (WARN by default) when nothing stronger is found.
+    With ``normalize`` (the default profile's default) the same signatures are also
+    matched in a normalised view (NFKC; format, combining and control characters and
+    terminal escapes removed; backslash, percent and HTML escapes decoded) and inside
+    bounded base64 runs; spans always refer to the original text. If the base64 pass
+    runs out of budget, a span-less ``coverage_partial_encoded`` finding is added.
+    Opt-in: ``connection_strings`` (PostgreSQL/MongoDB), ``extended_uris``
+    (MySQL/MariaDB/Redis/AMQP), ``stripe_keys`` and ``credential_assignments``
+    (keyword-anchored values such as ``password=`` or ``Authorization: Bearer``, weak).
+    Connection strings and Stripe keys refuse inputs over 100,000 characters.
+    """
 
     name = "secrets"
-    _patterns = {
-        "github_classic": re.compile(r"(?<!\w)gh[pousr]_[A-Za-z0-9]{36}(?!\w)"),
-        "github_fine_grained": re.compile(r"(?<!\w)github_pat_[A-Za-z0-9_]{82}(?!\w)"),
-        "aws_access_key_id": re.compile(r"(?<!\w)(?:AKIA|ASIA)[A-Z0-9]{16}(?!\w)"),
-    }
-    _pem = re.compile(r"-----BEGIN ((?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY)-----")
+    _patterns = secrets.CORE
+    _pem = secrets.PRIVATE_KEY_HEADER
 
     def __init__(
         self,
@@ -172,19 +294,44 @@ class SecretScanner:
         action: Action = Action.BLOCK,
         connection_strings: bool = False,
         stripe_keys: bool = False,
+        extended_uris: bool = False,
+        credential_assignments: bool = False,
+        normalize: bool | None = None,
+        weak_action: Action = Action.WARN,
+        profile: Profile = "default",
     ):
         _validate_action(action)
-        if type(connection_strings) is not bool:
-            raise ValueError("connection_strings must be a boolean")
-        if type(stripe_keys) is not bool:
-            raise ValueError("stripe_keys must be a boolean")
-        if connection_strings and action != Action.BLOCK:
+        _validate_action(weak_action)
+        legacy = check_profile(profile) == LEGACY
+        if normalize is None:
+            normalize = not legacy
+        for flag_name, flag in (
+            ("connection_strings", connection_strings),
+            ("stripe_keys", stripe_keys),
+            ("extended_uris", extended_uris),
+            ("credential_assignments", credential_assignments),
+            ("normalize", normalize),
+        ):
+            if type(flag) is not bool:
+                raise ValueError(f"{flag_name} must be a boolean")
+        if legacy and (
+            extended_uris or credential_assignments or normalize or weak_action != Action.WARN
+        ):
+            raise ValueError("The legacy-0.2 profile has only the 0.2.1 detectors")
+        if (connection_strings or extended_uris) and action != Action.BLOCK:
             raise ValueError("Connection-string detection requires BLOCK")
         self.action = action
         self._connection_strings = connection_strings
+        self._extended_uris = extended_uris
         self._stripe_keys = stripe_keys
+        self._assignments = credential_assignments
+        self._normalize = normalize
+        self._legacy = legacy
+        self.weak_action = weak_action
+        self.profile = profile
 
-    def _find(self, text: str) -> Iterable[Finding]:
+    def _legacy_find(self, text: str) -> Iterable[Finding]:
+        # The 0.2.1 detectors, unchanged: no prefixed formats, views or envelope bound.
         for name, pattern in self._patterns.items():
             for match in pattern.finditer(text):
                 yield Finding(f"secret_{name}", match.start(), match.end())
@@ -196,16 +343,90 @@ class SecretScanner:
                 "secret_private_key", match.start(), len(text) if end < 0 else end + len(footer)
             )
 
+    def _private_keys(self, text: str) -> Iterable[Finding]:
+        for start, end in private_key_spans(text, self._pem):
+            yield Finding("secret_private_key", start, end)
+
+    def _direct(self, text: str) -> Iterable[Finding]:
+        for name, pattern in self._patterns.items():
+            for match in pattern.finditer(text):
+                if not documented_secret(match.group()):
+                    yield Finding(f"secret_{name}", match.start(), match.end())
+        yield from self._private_keys(text)
+        yield from find_prefixed(text)
+        if self._assignments:
+            yield from find_assignments(text)
+
+    def _find(self, text: str) -> Iterable[Finding]:
+        if self._legacy:
+            return self._legacy_find(text)
+        if not self._normalize:
+            return _unique(self._direct(text))
+        return _unique(
+            chain(
+                self._direct(text),
+                _in_view(text, self._direct),
+                find_encoded(text, legacy=self._patterns),
+            )
+        )
+
     def scan(self, text: str, *, stage: Stage) -> Check:
-        if not self._connection_strings and not self._stripe_keys:
+        if self._legacy:
+            return self._legacy_scan(text)
+        try:
+            return self._scan(text)
+        except ConnectionStringLimitError:
+            return Check(Action.ERROR, (Finding("connection_string_limit_exceeded"),))
+        except StripeKeyLimitError:
+            return Check(Action.ERROR, (Finding("stripe_key_limit_exceeded"),))
+        except Exception:
+            return Check(Action.ERROR, (Finding("scanner_error"),))
+
+    def _scan(self, text: str) -> Check:
+        uris = self._connection_strings or self._extended_uris
+        if uris and self.action is not Action.BLOCK:
+            return Check(Action.ERROR, (Finding("connection_string_configuration_error"),))
+        # Complete selected preflights before other matches or the shared cap can win.
+        uri_findings: tuple[Finding, ...] = ()
+        if self._connection_strings:
+            uri_findings += tuple(find_connection_strings(text))
+        if self._extended_uris:
+            uri_findings += tuple(find_connection_strings(text, extended=True))
+        stripe_findings: tuple[Finding, ...] = ()
+        if self._stripe_keys:
+            stripe_findings = tuple(
+                finding
+                for finding in find_stripe_keys(text)
+                if not documented_secret(text[finding.start : finding.end])
+            )
+        notes: list[Finding] = []
+        found = chain(uri_findings, self._find(text), stripe_findings)
+        collected = _decision(_spanned(found, notes), Action.WARN, "[SECRET]")
+        if collected.action == Action.ERROR:
+            return collected
+        if not collected.findings:
+            return _with_notes(collected, notes)
+        if any(finding.code not in WEAK_CODES for finding in collected.findings):
+            action = Action.BLOCK if uris else self.action
+        else:
+            action = self.weak_action
+        return _with_notes(_decision(collected.findings, action, "[SECRET]"), notes)
+
+    def _legacy_scan(self, text: str) -> Check:
+        uris = self._connection_strings or self._extended_uris
+        if not uris and not self._stripe_keys:
             return _decision(self._find(text), self.action, "[SECRET]")
-        if self._connection_strings and self.action is not Action.BLOCK:
+        if uris and self.action is not Action.BLOCK:
             return Check(Action.ERROR, (Finding("connection_string_configuration_error"),))
         try:
             # Complete selected preflights before legacy matches or the shared cap can win.
-            uri_findings = tuple(find_connection_strings(text)) if self._connection_strings else ()
+            uri_findings: tuple[Finding, ...] = ()
+            if self._connection_strings:
+                uri_findings += tuple(find_connection_strings(text))
+            if self._extended_uris:
+                uri_findings += tuple(find_connection_strings(text, extended=True))
             stripe_findings = tuple(find_stripe_keys(text)) if self._stripe_keys else ()
-            action = Action.BLOCK if self._connection_strings else self.action
+            action = Action.BLOCK if uris else self.action
             return _decision(
                 chain(uri_findings, self._find(text), stripe_findings), action, "[SECRET]"
             )
@@ -227,12 +448,18 @@ class InvisibleScanner:
         self.action = action
 
     def scan(self, text: str, *, stage: Stage) -> Check:
+        # Classify each distinct character once; most text has none to flag.
+        flagged = {
+            char
+            for char in set(text)
+            if char not in "\t\r\n" and unicodedata.category(char) in ("Cc", "Cf")
+        }
         findings = (
             Finding("invisible_control", index, index + 1)
             for index, char in enumerate(text)
-            if char not in "\t\r\n" and unicodedata.category(char) in ("Cc", "Cf")
+            if char in flagged
         )
-        return _decision(findings, self.action, "")
+        return _decision(findings if flagged else (), self.action, "")
 
 
 class LiteralScanner:

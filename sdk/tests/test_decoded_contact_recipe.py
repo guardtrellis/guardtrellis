@@ -224,10 +224,16 @@ def test_surrogates_reject_before_any_decoded_scanning(field, value, monkeypatch
 
 
 def test_valid_surrogate_pair_and_literal_backslashes_decode_once():
-    wire = r'{"email":"\ud83d\ude00","phone":"casey\\u0040example.org"}'
+    wire = r'{"email":"\ud83d\ude00","phone":"note\\u0041b"}'
     assert demo.check_contact("contact", wire).require_call() == (
         "contact",
-        {"email": "😀", "phone": r"casey\u0040example.org"},
+        {"email": "😀", "phone": r"note\u0041b"},
+    )
+    # Since 0.3.0 the default detectors read through an escape left in the decoded text.
+    wire = r'{"email":"a","phone":"casey\\u0040example.org"}'
+    assert demo.check_contact("contact", wire).require_call() == (
+        "contact",
+        {"email": "a", "phone": "[PII]"},
     )
 
 

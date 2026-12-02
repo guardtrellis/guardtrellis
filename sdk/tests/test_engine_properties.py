@@ -14,6 +14,7 @@ import string
 import tomllib
 from pathlib import Path
 
+import pytest
 from hypothesis import HealthCheck, given, seed, settings
 from hypothesis import strategies as st
 
@@ -287,3 +288,26 @@ def test_every_match_is_reported_exactly_or_lies_in_the_unread_part(text, scan, 
         assert unread and unread[0] is not None and start >= unread[0], (start, unread)
     if scan >= len(text):
         assert spans == expected and not unread
+
+
+@pytest.mark.parametrize(
+    ("lines", "left"),
+    [
+        (["0"] * 7, 118),  # the key fits inside one window
+        (["0", "0", "0", "0", "0" * 16, "0" * 23, "0" * 28], 54),  # longer than the overlap
+    ],
+)
+@pytest.mark.parametrize("invisible", ["", "​"])
+def test_a_disguised_key_scanned_by_internal_normalisation_keeps_its_exact_span(
+    lines, left, invisible
+):
+    # Found by the merge of WS1.1 and WS1.2: scanners that normalise internally also find a
+    # fullwidth-hyphen key in the raw pass, where the ASCII footer search cannot see its
+    # footer. The view pass owns such keys, so the span stays the key's own.
+    disguised = disguise_pem(pem_block(lines), True, invisible)
+    prefix = filler(left, []) + " "
+    text = prefix + disguised + " "
+    hits = [item for item in run(text).findings if item.code == "secret_private_key"]
+    assert [(item.start, item.end) for item in hits] == [
+        (len(prefix), len(prefix) + len(disguised))
+    ]

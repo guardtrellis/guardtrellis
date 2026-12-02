@@ -213,8 +213,13 @@ def worker(cell, count):
     case = load_fixtures()[cell["family"]]
     policy = Guard(
         input_scanners=[
-            SecretScanner(action=Action.BLOCK),
-            PIIScanner(formats=["phone"], action=Action.REDACT, phone_mode="formatted"),
+            SecretScanner(action=Action.BLOCK, profile="legacy-0.2"),
+            PIIScanner(
+                formats=["phone"],
+                action=Action.REDACT,
+                phone_mode="formatted",
+                profile="legacy-0.2",
+            ),
         ]
     )
     emit({"event": "prepared", "setup_ms": (time.perf_counter() - started) * 1000})

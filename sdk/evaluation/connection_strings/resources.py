@@ -84,7 +84,7 @@ def worker(mode):
     applied = limits.apply_limits(cpu_seconds=2, memory_mib=512)
     from guardtrellis import Action, Guard, SecretScanner, Stage
 
-    scanner = SecretScanner(connection_strings=True)
+    scanner = SecretScanner(connection_strings=True, profile="legacy-0.2")
     guard = Guard(input_scanners=[scanner])
     rows = []
     for name, text, expected, _, _ in scenarios(mode):

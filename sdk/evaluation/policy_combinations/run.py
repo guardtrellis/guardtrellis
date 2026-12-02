@@ -116,9 +116,11 @@ class FailingScanner:
 
 def policy(profile):
     """Named, fixed policies are part of this evaluation, not a configuration API."""
-    pii = PIIScanner()
+    pii = PIIScanner(profile="legacy-0.2")
     if profile.startswith("secret_"):
-        return Guard(input_scanners=[SecretScanner(action=Action(profile[7:]))])
+        return Guard(
+            input_scanners=[SecretScanner(action=Action(profile[7:]), profile="legacy-0.2")]
+        )
     if profile in ("json_pii", "json_pii_min_length"):
         schema = LONG_VALUE_SCHEMA if profile.endswith("min_length") else VALUE_SCHEMA
         return Guard(input_scanners=[JSONScanner(), pii, JSONScanner(schema)])
@@ -129,18 +131,20 @@ def policy(profile):
     if profile == "two_redactions":
         return Guard(input_scanners=[pii, LiteralScanner(["private"], action=Action.REDACT)])
     if profile == "warning_then_block":
-        return Guard(input_scanners=[InvisibleScanner(), SecretScanner()])
+        return Guard(input_scanners=[InvisibleScanner(), SecretScanner(profile="legacy-0.2")])
     if profile == "run_pii":
-        return Guard(input_scanners=[pii], output_scanners=[PIIScanner()])
+        return Guard(input_scanners=[pii], output_scanners=[PIIScanner(profile="legacy-0.2")])
     if profile in ("run_pii_warn", "run_pii_block"):
         return Guard(
-            input_scanners=[PIIScanner(action=Action(profile.removeprefix("run_pii_")))],
-            output_scanners=[PIIScanner()],
+            input_scanners=[
+                PIIScanner(action=Action(profile.removeprefix("run_pii_")), profile="legacy-0.2")
+            ],
+            output_scanners=[PIIScanner(profile="legacy-0.2")],
         )
     if profile == "run_secret_input":
-        return Guard(input_scanners=[SecretScanner()])
+        return Guard(input_scanners=[SecretScanner(profile="legacy-0.2")])
     if profile == "run_secret_output":
-        return Guard(output_scanners=[SecretScanner()])
+        return Guard(output_scanners=[SecretScanner(profile="legacy-0.2")])
     if profile == "run_scanner_error":
         return Guard(input_scanners=[FailingScanner()])
     if profile == "run_callback_error":
@@ -148,13 +152,19 @@ def policy(profile):
     if profile == "tool_query_pii":
         return ToolGuard(
             {"search": QUERY_SCHEMA},
-            argument_scanners=[SecretScanner(), PIIScanner(formats=["email", "phone"])],
+            argument_scanners=[
+                SecretScanner(profile="legacy-0.2"),
+                PIIScanner(formats=["email", "phone"], profile="legacy-0.2"),
+            ],
             max_chars=decoded_query.MAX_JSON_CHARS,
             max_depth=decoded_query.MAX_DEPTH,
         )
     if profile == "decoded_query_pii":
         return Guard(
-            tool_scanners=[SecretScanner(), PIIScanner(formats=["email", "phone"])],
+            tool_scanners=[
+                SecretScanner(profile="legacy-0.2"),
+                PIIScanner(formats=["email", "phone"], profile="legacy-0.2"),
+            ],
             max_chars=decoded_query.MAX_QUERY_CHARS,
         )
     if profile.startswith("tool_"):
@@ -162,7 +172,7 @@ def policy(profile):
         scanner = (
             FailingScanner()
             if profile == "tool_scanner_error"
-            else SecretScanner()
+            else SecretScanner(profile="legacy-0.2")
             if profile == "tool_secret"
             else pii
         )

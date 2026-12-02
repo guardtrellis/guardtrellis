@@ -298,8 +298,11 @@ def test_classes_the_table_does_not_know_and_classifier_failures_are_scan_errors
         assert decision.classes == (("scan_error", 1),) and decision.masked is None
 
 
-def test_default_classifier_uses_the_catalogue_or_the_marked_shim():
+def test_default_classifier_uses_the_catalogue():
+    from guardtrellis.detectors import catalogue
+
     classifier = engine._default_classifier()
+    assert classifier is catalogue.finding_class
     assert classifier("secret_github_classic") in ("secret", "secret_weak")
     assert classifier("pii_email") == "pii"
     assert classifier("invisible_control") == "invisible"
@@ -307,6 +310,26 @@ def test_default_classifier_uses_the_catalogue_or_the_marked_shim():
 
 
 # --- normalisation -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("char", "width"), [("\uff21", 1), ("\ufb01", 2), ("\u33c2", 4)])
+@pytest.mark.parametrize("count", [1, 7, 50])
+def test_normalize_never_claims_text_its_view_does_not_hold(char, width, count):
+    """The consumed index alone decides what was read. It may fall short (that only blocks
+    more), but it must never cover a character whose folding is not wholly in the view."""
+    text = ("x" + char) * count + "tail"
+    full = unicodedata.normalize("NFKC", text)
+    for limit in sorted({0, 1, width, len(full) // 2, len(full) - 1, len(full), len(full) + 1}):
+        view, consumed = engine._normalize(text, limit)
+        assert 0 <= consumed <= len(text)
+        held = unicodedata.normalize("NFKC", text[:consumed])
+        assert view is not None
+        assert view.text.startswith(held), (limit, consumed)
+        if limit >= len(full):
+            assert consumed == len(text)
+        else:
+            # Short of the whole text, it still reads up to the budget, less one expansion.
+            assert len(held) >= limit - (width + 1), (limit, consumed)
 
 
 def fullwidth(text: str) -> str:
