@@ -1,0 +1,171 @@
+name: e2e
+
+# The end-to-end suite (e2e/README.md): black-box tests of the `guardtrellis` command, the
+# host configs it writes, and each agent host's documented hook semantics, through one
+# entry point, `python e2e/run.py`. Pull requests run the fast tier; the trunk and the
+# nightly run the full tier; the nightly also drives real Claude Code, Codex and Copilot
+# CLIs against a loopback model. Reports are uploaded as artifacts.
+# Every job runs on Linux, as root (sudo), with GT_E2E_REQUIRE_CONFINE=1: each run of the
+# binary is confined (an overlay over every filesystem, an unprivileged uid, the sandbox's
+# HOME), so every write outside the sandbox is captured and judged, and the run fails if
+# confinement is unavailable. The unconfined best-effort mode (macOS, Windows, non-root
+# machines) is for local use only, so CI has no macOS or Windows e2e job.
+# Each job runs only for its events, so none of them is meant as a required check yet.
+# The binary under test is the default, `uv run --frozen --project sdk guardtrellis` from this
+# checkout, and every command it lacks is a failure (no --allow-missing in CI). Managed
+# scope stays out of CI: it needs root-owned system paths; see GT_E2E_SYSTEM_SCOPE.
+# The suite runs on the SDK environment's locked pytest but never imports the SDK (an
+# import hook in e2e/conftest.py refuses it); uv comes from scripts/ci-requirements.txt.
+
+on:
+  pull_request:
+  push:
+    branches: [feat/platform, main]
+  schedule:
+    - cron: "47 20 * * *" # 02:17 IST
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: Tier for the matrix job
+        type: choice
+        options: [full, fast]
+        default: full
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  fast:
+    name: e2e fast
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install uv (pinned, with hashes)
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
+      - name: Install the SDK's locked environment (pytest comes from its dev group)
+        # Bytecode is compiled now: the confined uid that runs the binary cannot write it.
+        working-directory: sdk
+        run: |
+          uv sync --frozen --python 3.12 --compile-bytecode
+          uv run --frozen python -m compileall -q src
+      - name: Let root read this checkout with git (the suite checks it is unchanged)
+        run: sudo git config --system --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Fast tier (as root, confined runs required)
+        run: >-
+          sudo --preserve-env=PATH,PYTHONUTF8 env GT_E2E_REQUIRE_CONFINE=1
+          "$(command -v uv)" run --frozen --project sdk python e2e/run.py --tier fast
+          --junit e2e-report/junit.xml --report e2e-report/matrix.md
+          --readiness e2e-report/enforcement.json
+      - name: Matrix to the run summary
+        if: ${{ !cancelled() }}
+        run: if [ -f e2e-report/matrix.md ]; then cat e2e-report/matrix.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: e2e-fast
+          path: e2e-report/
+          if-no-files-found: ignore
+
+  full:
+    name: e2e full
+    if: ${{ github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      TIER: ${{ github.event.inputs.tier || 'full' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install uv (pinned, with hashes)
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
+      - name: Install the SDK's locked environment (pytest comes from its dev group)
+        # Bytecode is compiled now: the confined uid that runs the binary cannot write it.
+        working-directory: sdk
+        run: |
+          uv sync --frozen --python 3.12 --compile-bytecode
+          uv run --frozen python -m compileall -q src
+      - name: Real-host drivers in the same run, so its readiness file can say verified
+        run: |
+          npm install --global @anthropic-ai/claude-code@2.1.335 @openai/codex@0.173.0 @github/copilot@1.0.119
+          echo "GT_E2E_WITH_REAL_HOSTS=1" >> "$GITHUB_ENV"
+      - name: Let root read this checkout with git (the suite checks it is unchanged)
+        run: sudo git config --system --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Matrix tier (as root, confined runs required)
+        run: >-
+          sudo --preserve-env=PATH,PYTHONUTF8,TIER,GT_E2E_WITH_REAL_HOSTS env GT_E2E_REQUIRE_CONFINE=1
+          "$(command -v uv)" run --frozen --project sdk python e2e/run.py --tier "$TIER"
+          --junit e2e-report/junit.xml --report e2e-report/matrix.md
+          --readiness e2e-report/enforcement.json
+      - name: Matrix to the run summary
+        if: ${{ !cancelled() }}
+        run: if [ -f e2e-report/matrix.md ]; then cat e2e-report/matrix.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: e2e-full
+          path: e2e-report/
+          if-no-files-found: ignore
+
+  real-hosts:
+    name: e2e real hosts
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install uv (pinned, with hashes)
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
+      - name: Install the SDK's locked environment (pytest comes from its dev group)
+        # Bytecode is compiled now: the confined uid that runs the binary cannot write it.
+        working-directory: sdk
+        run: |
+          uv sync --frozen --python 3.12 --compile-bytecode
+          uv run --frozen python -m compileall -q src
+      - name: Install the agent host CLIs (pinned)
+        # Claude Code (install route and the arm's plugin route), Codex (user scope, its hooks
+        # trusted for each run with --dangerously-bypass-hook-trust) and Copilot CLI (user
+        # scope and the portable repository file). Claude Code's package needs its
+        # postinstall (it fetches the native CLI). Copilot unpacks its runtime into a cache
+        # the suite fills once per session, outside every sandbox.
+        run: npm install --global @anthropic-ai/claude-code@2.1.335 @openai/codex@0.173.0 @github/copilot@1.0.119
+      - name: Let root read this checkout with git (the suite checks it is unchanged)
+        run: sudo git config --system --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Real-host tier (as root; the host CLI runs confined)
+        run: >-
+          sudo --preserve-env=PATH,PYTHONUTF8 env GT_E2E_REQUIRE_CONFINE=1
+          "$(command -v uv)" run --frozen --project sdk python e2e/run.py --tier real-hosts
+          --junit e2e-report/junit.xml --report e2e-report/matrix.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: e2e-real-hosts
+          path: |
+            e2e-report/
+            e2e/evidence/*.json
+          if-no-files-found: ignore
