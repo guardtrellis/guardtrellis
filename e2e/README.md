@@ -225,9 +225,11 @@ judges.
   redacted, warned, allowed, gap or FAIL, with the other scenarios
   (lifecycle, self-protection, fail-closed, robustness, delivery, performance) below; all
   results as JSON beside it.
-- `--readiness FILE`: evidence for `scripts/readiness_score.py` (copy it to
-  `gates/evidence/enforcement.json`), with a `coverage` section stating, per host and
-  channel, the tier and exactly what it rests on. A channel is `contract-tested` when every
+- `--readiness FILE`: the suite's own reading of the enforcement matrix, with a `coverage`
+  section stating, per host and channel, the tier and exactly what it rests on. The gate's
+  evidence is not this file: `scripts/evidence/enforcement.py --e2e-report DIR` reads the
+  report directory (`junit.xml`, `matrix.json`, this file), checks it is a confined run of
+  the checked-out commit, and writes `gates/evidence/enforcement.json`. A channel is `contract-tested` when every
   matrix, fail-closed and robustness result for it passed with its outside-write check
   complete, none pending, at least one
   matrix scenario passed protected, and no `unprotected` or `unenforced` gap row names any
