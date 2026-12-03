@@ -80,8 +80,28 @@ def commit(root: Path = ROOT) -> str:
     return out.stdout.decode().strip() if out.returncode == 0 else ""
 
 
-def python_identity() -> dict[str, str]:
-    return {"python": sys.version.split()[0], "platform": sys.platform}
+VERSION = re.compile(r"\d+\.\d+\.\d+[a-z0-9]*")
+
+
+def tests_python(uv: str, sdk: Path) -> str:
+    """The version of the interpreter the suites ran on (the SDK's locked environment, not
+    the one running this script); '' if it cannot be told."""
+    try:
+        out = subprocess.run(
+            [uv, "run", "--frozen", "python", "-c", "import platform; print(platform.python_version())"],
+            cwd=sdk,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    version = out.stdout.strip()
+    return version if out.returncode == 0 and VERSION.fullmatch(version) else ""
+
+
+def identity(tests_python: str) -> dict[str, str]:
+    return {"tests_python": tests_python, "platform": sys.platform}
 
 
 # --- writing -------------------------------------------------------------------------------

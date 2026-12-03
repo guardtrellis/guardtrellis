@@ -14,6 +14,7 @@ import datetime as dt
 import importlib.util
 import json
 import os
+import platform
 import random
 import string
 import subprocess
@@ -188,9 +189,13 @@ GOOD_SDK = junit([("a", "passed"), ("b", "passed"), ("c", "skipped")])
 GOOD_PLATFORM = junit([("p", "passed")])
 
 
-def run_cq(tmp_path, runner) -> tuple[int, Path]:
+def run_cq(tmp_path, runner, sdk_cases: int = 3) -> tuple[int, Path]:
     out = tmp_path / "evidence" / "code_quality.json"
-    code = cq.main(["--out", str(out), "--work", str(tmp_path / "work"), "--uv", "uv"], runner=runner)
+    counts = tmp_path / "test_counts.json"
+    suites = {"sdk": {"count": sdk_cases}, "platform": {"count": 1}, "structure": {"count": 0}}
+    counts.write_text(json.dumps({"suites": suites}))
+    argv = ["--out", str(out), "--work", str(tmp_path / "work"), "--uv", "uv", "--counts", str(counts)]
+    code = cq.main(argv, runner=runner, probe=lambda uv, sdk: "3.12.13")
     return code, out
 
 
@@ -202,6 +207,7 @@ def test_complete_clean_results_write_code_quality_evidence(tmp_path, capsys):
     assert data["metrics"] == {"tests_passed": 3, "tests_failed": 0, "typecheck_ok": True, "lint_ok": True}
     assert data["commit"] == "0123abc" and data["measured_on"] == ev.today().isoformat()
     assert "mutation_score" not in data["metrics"]
+    assert data["details"]["tests_python"] == "3.12.13"  # the suites' interpreter, not ours
     assert [s["name"] for s in data["details"]["typecheck"]] == [name for name, _, _ in cq.MYPY_RUNS]
     assert runner.ran == [
         "pytest-sdk",
@@ -282,6 +288,30 @@ def test_a_partial_result_writes_nothing_and_removes_stale_evidence(tmp_path, ca
     assert code == 2
     assert not out.exists()
     assert "no evidence written" in capsys.readouterr().err
+
+
+def test_a_suite_with_fewer_cases_than_its_baseline_writes_nothing(tmp_path, capsys):
+    # A module skipped at import (a missing extra) leaves tests out of an otherwise clean run.
+    code, out = run_cq(tmp_path, fake_code_quality(sdk=GOOD_SDK, platform=GOOD_PLATFORM), sdk_cases=6439)
+    assert code == 2 and not out.exists()
+    assert "part of the suite did not run" in capsys.readouterr().err
+
+
+def test_unreadable_baseline_counts_write_nothing_before_running(tmp_path):
+    runner = fake_code_quality(sdk=GOOD_SDK, platform=GOOD_PLATFORM)
+    out = tmp_path / "code_quality.json"
+    argv = ["--out", str(out), "--work", str(tmp_path / "w"), "--counts", str(tmp_path / "absent.json")]
+    assert cq.main(argv, runner=runner, probe=lambda uv, sdk: "") == 2
+    assert runner.ran == [] and not out.exists()
+
+
+def test_the_baseline_names_the_suites_each_step_runs():
+    expected = cq.expected_cases(ROOT / "gates" / "test_counts.json")
+    counts = json.loads((ROOT / "gates" / "test_counts.json").read_text())["suites"]
+    assert expected == {
+        "pytest-sdk": counts["sdk"]["count"],
+        "pytest-platform-structure": counts["platform"]["count"] + counts["structure"]["count"],
+    }
 
 
 def test_stale_junit_from_an_earlier_run_is_not_read(tmp_path):
@@ -583,13 +613,20 @@ def fake_robustness(
     status: int = 0,
     xml: str | None = "match",
     record: dict | None = None,
+    python: str = "3.12.13",
 ):
     def runner(step: ev.Step) -> int:
         work = Path(step.env[ev.RECORD_ENV]).parent
         assert step.env["GT_FUZZ_EXAMPLES"] == str(MIN) and "GT_FUZZ_SEED" in step.unset
         assert str(ev.PLUGIN_DIR) in step.env["PYTHONPATH"].split(os.pathsep)
         if rows is not None:
-            data = record or {"version": 1, "exitstatus": status, "collected": len(rows), "tests": rows}
+            data = record or {
+                "version": 1,
+                "python": python,
+                "exitstatus": status,
+                "collected": len(rows),
+                "tests": rows,
+            }
             (work / "robustness-record.json").write_text(json.dumps(data))
         if xml == "match" and rows is not None:
             (work / "robustness.xml").write_text(
@@ -613,6 +650,7 @@ def test_a_complete_run_writes_robustness_evidence(tmp_path):
     assert code == 0
     data = json.loads(out.read_text())
     assert data["metrics"]["hosts_fail_closed"] == 4 and data["commit"] == "0123abc"
+    assert data["details"]["tests_python"] == "3.12.13"
     assert data["details"]["command"].startswith("uv run --frozen pytest")
     assert "--junitxml=<junit>" in data["details"]["command"]
 
@@ -671,6 +709,11 @@ def test_a_partial_robustness_result_writes_nothing(tmp_path, capsys, make):
     code, _ = run_rb(tmp_path, make(good_rows()))
     assert code == 2 and not out.exists()
     assert PLANTED not in capsys.readouterr().err
+
+
+def test_an_interpreter_version_that_is_not_one_is_dropped(tmp_path):
+    code, out = run_rb(tmp_path, fake_robustness(good_rows(), python=f"3.12 {PLANTED}"))
+    assert code == 0 and json.loads(out.read_text())["details"]["tests_python"] == ""
 
 
 def test_an_out_of_date_definition_writes_nothing_and_exits_3(tmp_path):
@@ -799,7 +842,8 @@ def test_the_plugin_records_outcomes_and_hosts_but_never_values(tmp_path):
     work.mkdir()
     (work / "robustness-record.json").write_text(text)
     (work / "robustness.xml").write_text(xml.read_text())
-    assert len(rb.collect(rb.plan(ROOT, "uv", work, THRESHOLDS), 1, work)) == 9
+    collected, python = rb.collect(rb.plan(ROOT, "uv", work, THRESHOLDS), 1, work)
+    assert len(collected) == 9 and python == platform.python_version()
     step = ev.Step("pytest-sdk", ["uv", f"--junitxml={xml}"], tmp_path)
     metrics, details = cq.build([(step, 1, xml)], [], [])
     evidence = json.dumps(ev.envelope(metrics, details, measured_on=dt.date(2026, 12, 3), sha="x"))

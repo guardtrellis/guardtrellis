@@ -341,7 +341,7 @@ def judge_hypothesis(
 
 
 def build(
-    results: Sequence[ev.TestResult], thresholds: dict[str, Any]
+    results: Sequence[ev.TestResult], thresholds: dict[str, Any], tests_python: str = ""
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     seed = thresholds["property_tests"]["seed"]
     minimum = thresholds["property_tests"]["min_examples"]
@@ -363,7 +363,7 @@ def build(
         "fuzz": fuzz,
         "property_tests": prop,
         "run": ev.tally(results),
-        **ev.python_identity(),
+        **ev.identity(tests_python),
     }
     return metrics, details
 
@@ -398,7 +398,7 @@ def plan(root: Path, uv: str, work: Path, thresholds: dict[str, Any]) -> ev.Step
     )
 
 
-def collect(step: ev.Step, status: int, work: Path) -> list[ev.TestResult]:
+def collect(step: ev.Step, status: int, work: Path) -> tuple[list[ev.TestResult], str]:
     if status not in ev.PYTEST_COMPLETE:
         raise ev.IncompleteResult(f"pytest exited {status}, not a complete run")
     results, record = ev.read_record(work / "robustness-record.json")
@@ -408,7 +408,8 @@ def collect(step: ev.Step, status: int, work: Path) -> list[ev.TestResult]:
     failing = sum(1 for r in results if r.outcome in ev.FAILING)
     if junit.cases != len(results) or junit.failed_or_errored != failing:
         raise ev.IncompleteResult("the JUnit XML and the per-test record disagree")
-    return results
+    python = record.get("python")
+    return results, python if isinstance(python, str) and ev.VERSION.fullmatch(python) else ""
 
 
 def main(argv: list[str] | None = None, runner: Callable[[ev.Step], int] = ev.run_step) -> int:
@@ -430,8 +431,8 @@ def main(argv: list[str] | None = None, runner: Callable[[ev.Step], int] = ev.ru
         ev.remove_stale(work / name)
     step = plan(args.root.resolve(), args.uv, work, thresholds)
     try:
-        results = collect(step, runner(step), work)
-        metrics, details = build(results, thresholds)
+        results, python = collect(step, runner(step), work)
+        metrics, details = build(results, thresholds, python)
     except ev.IncompleteResult as error:
         ev.remove_stale(args.out)
         print(f"robustness: {error}; no evidence written", file=sys.stderr)

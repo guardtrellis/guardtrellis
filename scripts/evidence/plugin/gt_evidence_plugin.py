@@ -3,7 +3,7 @@
 Loaded with ``-p gt_evidence_plugin`` (this directory on PYTHONPATH) and
 GT_EVIDENCE_RECORD naming the output file. At the end of the session it writes:
 
-    {"version": 1, "exitstatus": <pytest's>, "collected": <n>,
+    {"version": 1, "python": <version>, "exitstatus": <pytest's>, "collected": <n>,
      "tests": [{"file", "function", "outcome", "host", "hypothesis"}, ...]}
 
 - file: the test's path relative to the rootdir; function: its function name (with its
@@ -24,6 +24,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import platform
 import re
 import sys
 import tempfile
@@ -95,6 +96,7 @@ class Recorder:
             tests.append(row)
         data = {
             "version": 1,
+            "python": platform.python_version(),
             "exitstatus": int(exitstatus),
             "collected": len(self.order),
             "tests": tests,
