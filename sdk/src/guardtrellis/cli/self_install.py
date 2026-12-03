@@ -8,9 +8,10 @@ one-folder build into the layout install.sh and install.ps1 use, and hooks then 
 stable path:
 
 - ``<prefix>/versions/<version>.<six random characters>/``: the copy, with an
-  ``install-receipt.json`` (``tool`` is ``guardtrellis self-install``; the attestation is
-  recorded as ``skipped``: the binary came inside a signed extension package, not from a
-  release archive this command could verify);
+  ``install-receipt.json`` (``tool`` is ``guardtrellis self-install``; the attestation state
+  is ``editor-package``: the binary came inside the editor extension, checked against the
+  SHA-256 it was built with, and no release attestation was checked; doctor reports it as
+  ``unknown``, and ``doctor --verify-attestation`` checks it);
 - ``<prefix>/bin/guardtrellis``: a symbolic link to ``../versions/<copy>/guardtrellis``,
   switched with one rename (macOS, Linux); on Windows ``<prefix>\\current``, a directory
   junction retargeted in place, so ``<prefix>\\current\\guardtrellis.exe`` never stops
@@ -482,7 +483,7 @@ def self_install(
                 "version": version,
                 "target": target,
                 "binary_sha256": expected,
-                "attestation": {"state": "skipped", "method": "none"},
+                "attestation": {"state": "editor-package", "method": "sha256"},
                 "source": "bundled",
                 "stable_path": str(layout.stable),
                 "installed_at": now().strftime("%Y-%m-%dT%H:%M:%SZ"),

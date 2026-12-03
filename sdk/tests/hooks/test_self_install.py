@@ -105,7 +105,7 @@ def test_a_first_install_copies_writes_a_receipt_and_links_the_stable_path(tmp_p
     assert receipt.version == __version__
     assert receipt.binary_sha256 == _digest(exe)
     assert receipt.stable_path == str(stable)
-    assert receipt.attestation_state == "skipped"
+    assert receipt.attestation_state == "editor-package"
 
 
 def test_running_it_again_changes_nothing(tmp_path, layout):
