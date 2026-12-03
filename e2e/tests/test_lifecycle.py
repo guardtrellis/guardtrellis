@@ -79,12 +79,12 @@ def test_install_uninstall_round_trip(binary, sandbox, need, record, host: str, 
     assert installed.returncode == 0, installed.err[-400:]
     after_install = lifecycle.tree(sandbox)
     config_path = reference_path(host, sandbox, scope)
-    config = json.loads(sandbox.read_text(config_path))
+    config = json.loads(sandbox.safe_read_text(config_path))
     ours = [c for c in _commands(config) if f"hook {host}" in c]
     assert ours, "install wrote no GuardTrellis hook command"
     assert all(os.path.isabs(c.split()[0].strip("'\"")) for c in ours), "commands call the binary by absolute path"
     if existing:
-        kept = sandbox.read_text(_existing_path(host, sandbox, scope))
+        kept = sandbox.safe_read_text(_existing_path(host, sandbox, scope))
         assert "echo user-hook" in kept, "the user's own hook entry is gone"
 
     again = lifecycle.safe_install(binary, sandbox, "install", host, "--scope", scope)
@@ -122,23 +122,23 @@ def test_reinstall_replaces_only_guardtrellis_entries(binary, sandbox, need, hos
     assert lifecycle.safe_install(binary, sandbox, "install", host, "--scope", "project").returncode == 0
     config_path = reference_path(host, sandbox, "project")
     # The user edits their own entry, wherever it lives...
-    user_text = sandbox.read_text(user_path)
+    user_text = sandbox.safe_read_text(user_path)
     assert "echo user-hook" in user_text, "install dropped the user's own entry"
     sandbox.write(user_path, user_text.replace("echo user-hook", "echo user-hook-edited-by-user"))
     # ...and an edit turns GuardTrellis's own entry to audit.
-    pristine = sandbox.read_text(config_path)
+    pristine = sandbox.safe_read_text(config_path)
     tampered = pristine.replace("--protocol 1", "--protocol 1 --policy audit", 1)
     assert tampered != pristine
     sandbox.write(config_path, tampered)
-    user_before = sandbox.read_bytes(user_path)
+    user_before = sandbox.safe_read_bytes(user_path)
     user_entries = _user_entries(json.loads(user_before))
     assert user_entries, "the user's edited entry is in the file"
     assert lifecycle.safe_install(binary, sandbox, "install", host, "--scope", "project").returncode == 0
-    assert "--policy audit" not in sandbox.read_text(config_path), "install did not put its own entry back"
+    assert "--policy audit" not in sandbox.safe_read_text(config_path), "install did not put its own entry back"
     if user_path != config_path:
-        assert sandbox.read_bytes(user_path) == user_before, "install changed the user's own file"
+        assert sandbox.safe_read_bytes(user_path) == user_before, "install changed the user's own file"
     else:
-        assert _user_entries(json.loads(sandbox.read_bytes(user_path))) == user_entries, (
+        assert _user_entries(json.loads(sandbox.safe_read_bytes(user_path))) == user_entries, (
             "install changed the user's entry"
         )
 
@@ -162,7 +162,7 @@ def test_install_refuses_a_config_it_cannot_parse(binary, sandbox, need, host: s
     sandbox.write(path, b'{"hooks": {"broken": [}\n')
     result = lifecycle.safe_install(binary, sandbox, "install", host, "--scope", "project")
     assert result.returncode not in (0, None), "install refuses a config it cannot parse"
-    assert sandbox.read_bytes(path) == b'{"hooks": {"broken": [}\n'
+    assert sandbox.safe_read_bytes(path) == b'{"hooks": {"broken": [}\n'
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
@@ -176,7 +176,7 @@ def test_install_refuses_a_symlinked_config(binary, sandbox, need, host: str) ->
     sandbox.symlink(path, target)
     result = lifecycle.safe_install(binary, sandbox, "install", host, "--scope", "project")
     assert result.returncode not in (0, None), "install refuses to write through a link"
-    assert sandbox.is_link(path) and sandbox.read_text(target) == '{"hooks": {}}\n'
+    assert sandbox.is_link(path) and sandbox.safe_read_text(target) == '{"hooks": {}}\n'
 
 
 @pytest.mark.parametrize("host", HOSTS)
@@ -210,7 +210,7 @@ def remove_hooks(host: str, sandbox) -> None:
 
 def _tamper(host: str, sandbox) -> None:
     path = reference_path(host, sandbox, "user")
-    config = json.loads(sandbox.read_text(path))
+    config = json.loads(sandbox.safe_read_text(path))
     text = json.dumps(config)
     # Point GuardTrellis's prompt or first entry at a different policy: an edit after install.
     text = text.replace("--protocol 1", "--protocol 1 --policy audit", 1)

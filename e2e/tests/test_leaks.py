@@ -106,3 +106,51 @@ def test_many_windows_use_the_ngram_index() -> None:
     canary = CanaryFactory(18).make("keys_over_cap")
     partial = canary.secrets[-1].fragments[0][:8]
     assert [leak.secret_index for leak in leaks.search(canary, "egress", ["x " + partial])] == [len(canary.secrets) - 1]
+
+
+def test_compressed_layers_are_searched(canaries) -> None:
+    """N4: gzip, zlib, bz2, xz and zip members (and zstd where Python has it), nested, and
+    base64 of compressed data."""
+    import base64
+    import bz2
+    import gzip
+    import io
+    import lzma
+    import zipfile
+    import zlib
+
+    from harness import leaks
+
+    canary = canaries.make("github_classic")
+    raw = canary.text.encode()
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("logs/today.log", raw)
+    forms = {
+        "gzip": gzip.compress(raw),
+        "zlib": zlib.compress(raw),
+        "bz2": bz2.compress(raw),
+        "xz": lzma.compress(raw),
+        "zip": packed.getvalue(),
+        "gzip in xz": lzma.compress(gzip.compress(raw)),
+    }
+    zstd = leaks._zstd()  # noqa: SLF001
+    if zstd is not None:
+        forms["zstd"] = zstd.compress(raw)
+    for name, data in forms.items():
+        assert leaks.search(canary, name, leaks.expanded_texts(data)), name
+    as_base64 = base64.b64encode(gzip.compress(raw)).decode()
+    assert leaks.search(canary, "base64 of gzip", [f"log={as_base64}"])
+
+
+def test_a_decompression_bomb_is_bounded() -> None:
+    import gzip
+    import time
+
+    from harness import leaks
+
+    bomb = gzip.compress(b"\0" * (256 * 1024 * 1024))
+    start = time.perf_counter()
+    out = leaks.expand(bomb)
+    assert sum(len(d) for d in out) <= leaks.EXPAND_CAP * 2
+    assert time.perf_counter() - start < 30

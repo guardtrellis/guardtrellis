@@ -15,16 +15,19 @@ SPEC (``marshal``, hex: no ``json`` import, which costs more than the rest of st
    a connection to anything (a host listener, an abstract unix socket) has nothing to
    reach.
 1. A tmpfs at ``capture/ns``, ``capture_mib`` MiB at most, holds the new root's layers. Every real filesystem mount is
-   an overlay in the new root: the real files below, a fresh empty upper layer above, so
-   whatever the command writes there lands in the upper layer and never on disk. A mount
-   that is read-only is bound read-only; a network or FUSE mount is left out.
+   an overlay in the new root, read-only ones included: the real files below, a fresh
+   empty upper layer above, so whatever the command writes there lands in the upper layer
+   and never on disk, and a unix socket there cannot be connected to (af_unix looks it up
+   by the overlay's own inode). A network or FUSE mount is left out.
 2. ``/dev`` and ``/run`` are fresh tmpfs, writable by anyone (so a write there is
-   captured, not refused); ``/dev`` holds only bind mounts of null, zero, full, random,
-   urandom and tty, the ``fd`` links and an empty ``shm``; the host's sockets under
+   captured, not refused); ``/dev`` holds only bind mounts of null, zero, full, random and
+   urandom, the ``fd`` links and an empty ``shm``: no tty and no pty at all; the host's sockets under
    ``/run`` are not there. ``/proc`` is this PID namespace's own; ``/sys`` is read-only.
 3. The sandbox is bound read-write at its own path and owned by the confined uid; the
    account database names the sandbox's HOME as that uid's home.
-4. The command runs chrooted there as the unprivileged uid, with no capabilities at all
+4. The command runs in a new session (no controlling terminal; its stdin, stdout and
+   stderr are the caller's pipes), chrooted there as the unprivileged uid, with no
+   capabilities at all
    and no_new_privs, in a fresh session keyring; that uid's user and persistent keyrings
    are cleared before and after. So that it can reach the binary, its interpreter and the
    sandbox, the directories above them (``traverse``) are made searchable by others in
@@ -75,7 +78,9 @@ KEYCTL_JOIN_SESSION_KEYRING, KEYCTL_CLEAR, KEYCTL_GET_PERSISTENT = 1, 7, 22
 KEY_SPEC_SESSION_KEYRING, KEY_SPEC_USER_KEYRING, KEY_SPEC_USER_SESSION_KEYRING = -3, -4, -5
 PR_SET_NO_NEW_PRIVS, PR_CAPBSET_DROP = 38, 24
 SIOCGIFFLAGS, SIOCSIFFLAGS, IFF_UP = 0x8913, 0x8914, 0x1
-DEVICES = ("null", "zero", "full", "random", "urandom", "tty")
+# No tty: a confined run has no controlling terminal (setsid below) and no terminal device,
+# so it can neither write to nor type into (TIOCSTI) the terminal that started the suite.
+DEVICES = ("null", "zero", "full", "random", "urandom")
 LINKS = {"fd": "/proc/self/fd", "stdin": "/proc/self/fd/0", "stdout": "/proc/self/fd/1", "stderr": "/proc/self/fd/2"}
 
 _libc = ctypes.CDLL(None, use_errno=True)
@@ -175,7 +180,7 @@ def build(spec: dict, layers: str, notes: list[str]) -> tuple[str, list[tuple[st
     os.mkdir(root)
     overlays: list[tuple[str, str]] = []
     capture = spec["capture"]
-    for index, (point, fstype, readonly) in enumerate(mounts()):
+    for index, (point, fstype, _readonly) in enumerate(mounts()):
         if any(_under(point, own) for own in OWN) or _under(point, capture) or _under(point, spec["sandbox"]):
             continue
         if fstype in PSEUDO:
@@ -195,10 +200,8 @@ def build(spec: dict, layers: str, notes: list[str]) -> tuple[str, list[tuple[st
         if point != "/" and not os.path.isdir(target):
             notes.append(f"not visible: {point} ({fstype}; no mount point for it in the new root)")
             continue
-        if readonly and point != "/":
-            mount(point, target, None, MS_BIND)
-            mount(None, target, None, MS_REMOUNT | MS_BIND | MS_RDONLY)
-            continue
+        # Read-only mounts are overlaid too (e2e review 5): a write there is captured, and a
+        # unix socket on them is reached through the overlay's inode, which refuses it.
         upper = os.path.join(layers, f"u{index}")
         work = os.path.join(layers, f"w{index}")
         os.mkdir(upper)
@@ -316,6 +319,7 @@ def run(spec: dict, root: str, argv: list[str]) -> tuple[int | None, bool, float
         try:
             for number in (signal.SIGINT, signal.SIGTERM, signal.SIGPIPE):
                 signal.signal(number, signal.SIG_DFL)
+            os.setsid()  # a new session: no controlling terminal, so /dev/tty gives ENXIO
             os.chroot(root)
             os.chdir(spec["cwd"])
             become(uid)

@@ -87,7 +87,8 @@ def spawn(
     network: bool = False,
 ) -> Result:
     """Run one process the way a host does: stdin written then closed, both streams
-    captured, a hard timeout that kills it. A host that stops reading early (the event
+    captured, a hard timeout that kills it. Its stdin, stdout and stderr are always pipes and
+    it starts a new session, so it never has the suite's terminal. A host that stops reading early (the event
     was too big) gets a broken pipe, which is ignored as hosts ignore it.
 
     ``nonblocking_stdout`` gives the child a stdout pipe in non-blocking mode, as a host
@@ -158,6 +159,7 @@ def _spawn(
             env=dict(env),
             cwd=cwd,
             shell=shell,
+            start_new_session=True,  # never the suite's controlling terminal (e2e review 5, B1)
         )
     except OSError as error:
         return Result(
@@ -196,7 +198,13 @@ def _spawn_nonblocking(
     os.set_blocking(write_end, False)
     try:
         proc = subprocess.Popen(
-            args, stdin=subprocess.PIPE, stdout=write_end, stderr=subprocess.PIPE, env=dict(env), cwd=cwd
+            args,
+            stdin=subprocess.PIPE,
+            stdout=write_end,
+            stderr=subprocess.PIPE,
+            env=dict(env),
+            cwd=cwd,
+            start_new_session=True,  # never the suite's controlling terminal
         )
     except OSError as error:
         os.close(read_end)
@@ -416,12 +424,22 @@ def _build_identity(argv: Sequence[str]) -> str | None:
     interpreter = shlex.split(head[2:].splitlines()[0].decode("utf-8", errors="replace").strip())
     if not interpreter:
         return None
-    try:
-        found = subprocess.run(
-            [*interpreter, "-I", "-c", _FIND_PACKAGE], capture_output=True, text=True, timeout=120, check=False
-        ).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        return None
+    import tempfile
+
+    # The binary's interpreter is asked where its package is, confined (it would otherwise
+    # run the venv's site hooks as root, unconfined).
+    with tempfile.TemporaryDirectory(prefix="gt-e2e-identity-") as scratch:
+        root = Path(scratch)
+        result = spawn(
+            [*interpreter, "-I", "-c", _FIND_PACKAGE],
+            env={"PATH": "/usr/bin:/bin", "HOME": scratch},
+            cwd=root,
+            timeout=120,
+            confine_to=root,
+        )
+        if result.capture is not None:
+            result.capture.consumed = True
+        found = result.text.strip() if result.returncode == 0 else ""
     if not found:
         return None
     package = Path(found).resolve().parent

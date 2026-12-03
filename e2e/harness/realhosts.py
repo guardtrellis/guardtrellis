@@ -25,7 +25,6 @@ import json
 import os
 import platform
 import shutil
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -48,30 +47,32 @@ LOOPBACK_KEY = "e2e-loopback-key"
 
 
 def version_of(executable: str) -> str | None:
-    """The host CLI's version, asked with a throwaway HOME and XDG_* (a CLI may write its
-    own state on any start; never into a real home)."""
+    """The host CLI's version, asked confined (where available) in a throwaway home: a CLI
+    may write its own state on any start, and must never have the suite's terminal."""
     import tempfile
+
+    from . import confine
+    from .binary import spawn
 
     found = shutil.which(executable)
     if not found:
         return None
-    with tempfile.TemporaryDirectory(prefix="gt-e2e-version-home-") as home:
-        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": home, **QUIET}
+    confine.trust(found)
+    with tempfile.TemporaryDirectory(prefix="gt-e2e-version-home-") as scratch:
+        root = Path(scratch)
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": scratch, **QUIET}
         for variable, relative in (
             ("XDG_CONFIG_HOME", ".config"),
             ("XDG_STATE_HOME", ".local/state"),
             ("XDG_DATA_HOME", ".local/share"),
             ("XDG_CACHE_HOME", ".cache"),
         ):
-            env[variable] = os.path.join(home, relative)
-        try:
-            proc = subprocess.run(
-                [found, "--version"], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL, env=env
-            )
-        except (OSError, subprocess.SubprocessError):
-            return None
-    line = (proc.stdout or proc.stderr).strip().splitlines()
-    return line[0] if proc.returncode == 0 and line else None
+            env[variable] = os.path.join(scratch, relative)
+        result = spawn([found, "--version"], env=env, cwd=root, timeout=60, confine_to=root)
+        if result.capture is not None:
+            result.capture.consumed = True
+    out = (result.text or result.err).strip().splitlines()
+    return out[0] if result.returncode == 0 and out else None
 
 
 def _host_run(argv: list[str], sandbox: Sandbox, env: dict[str, str], timeout: float) -> HostRun:
@@ -81,8 +82,10 @@ def _host_run(argv: list[str], sandbox: Sandbox, env: dict[str, str], timeout: f
     disk. Those writes cannot be told apart (the host writes its own files), so they are
     listed for the evidence, not judged: the outside-write check of a real-host run is
     "unchecked"."""
+    from . import confine
     from .binary import spawn
 
+    confine.trust(*(shutil.which(p) or "" for p in (argv[0], "node")))
     result = spawn(argv, env=env, cwd=sandbox.project, timeout=timeout, confine_to=sandbox.root, network=True)
     outside: list[str] = []
     if result.capture is not None:

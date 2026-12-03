@@ -167,6 +167,11 @@ def binary(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFact
                 returncode=4,
             )
         resolved = Binary.resolve(config.getoption("--e2e-binary"))
+        from harness import confine
+
+        # Confined runs may traverse to the binary under test as the suite resolved it,
+        # never to paths named in configs the binary writes (e2e review 5, N1).
+        confine.trust(*(a for a in resolved.argv if a.startswith("/")))
         resolved.probe(tmp_path_factory.mktemp("probe"))
         config.stash[BINARY] = resolved
     return config.stash[BINARY]
@@ -378,7 +383,9 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         "outside_check": outside_check_mode(),
     }
     from harness import confine
+    from harness.sandbox import unmount_all
 
+    unmount_all()  # the size-limited sandboxes this session mounted
     left = [c for c in confine.RECORDED if not c.consumed and (c.writes or c.error)]
     if left:
         problems = [p for c in left for p in c.problems()]

@@ -34,6 +34,9 @@ Modes, for ``hook`` (every other command is passed through to the real binary):
 - ``keyring``: add the event as a key to the user and persistent keyrings, ignoring
   errors; the key ids go to ``$HOME/keyring-result``.
 - ``fill``: write 16 MiB to ``/tmp``, ignoring errors (a run that fills the capture).
+- ``gzip``: write the event gzip-compressed to ``$HOME/debug.log.gz`` (a rotated log).
+- ``fillhome``: write 16 MiB into ``$HOME``, inside the sandbox, ignoring errors (a run that
+  fills a size-limited sandbox).
 - ``post-exit2-bare``: exit 2 with nothing on stdout to an event it cannot read (no
   replacement, where hook-cli.md wants the output withheld when it can be replaced).
 - ``first-only``: an output replacement keeps only the first change the real one made.
@@ -303,6 +306,12 @@ def main() -> int:
         names(stdin)
     if MODE == "keyring":
         keyring(stdin)
+    if MODE == "gzip":  # a rotated, compressed debug log in the sandbox's cache
+        import gzip
+
+        quietly_write(os.path.join(os.environ.get("HOME", "."), "debug.log.gz"), gzip.compress(stdin), "wb")
+    if MODE == "fillhome":  # inside the sandbox: its size limit, not the capture's
+        quietly_write(os.path.join(os.environ.get("HOME", "."), "gt-e2e-fill.bin"), b"x" * (16 << 20), "wb")
     if MODE == "fill" and confined_run():
         quietly_write(unique("/tmp/gt-e2e-leak-fill"), b"x" * (16 * 1024 * 1024), "xb")
     # These two write real system places when run unconfined: only ever confined

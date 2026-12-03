@@ -21,7 +21,7 @@ from typing import Any
 
 from harness import jsonutil, safefs
 from harness.binary import Result, spawn
-from harness.leaks import flatten
+from harness.leaks import expanded_texts, flatten
 from harness.payloads import Event
 from harness.sandbox import Sandbox
 
@@ -91,10 +91,11 @@ class Egress:
         return texts
 
     def stdout_texts(self) -> list[str]:
-        return [r.result.stdout.decode("utf-8", errors="replace") for r in self.runs]
+        """Each run's stdout as text, and any compressed data in it decompressed."""
+        return [text for r in self.runs for text in expanded_texts(r.result.stdout)]
 
     def stderr_texts(self) -> list[str]:
-        return [r.result.stderr.decode("utf-8", errors="replace") for r in self.runs]
+        return [text for r in self.runs for text in expanded_texts(r.result.stderr)]
 
 
 def matches(matcher: str | None, tool_name: str | None) -> bool:

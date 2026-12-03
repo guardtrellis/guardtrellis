@@ -61,7 +61,7 @@ def rewrite(sandbox: Sandbox, template: scenario.Installed, mode: str, binary_pa
         path = sandbox.root / relative
         if path.suffix != ".json":
             continue
-        text = sandbox.read_text(path)
+        text = sandbox.safe_read_text(path)
         new = text
         if mode == "unsupported-protocol":
             new = new.replace("--protocol 1", "--protocol 99").replace("'--protocol' '1'", "'--protocol' '99'")
@@ -231,6 +231,8 @@ def run_case(
     for write in seen.writes:
         found += leaks.search(canary, f"{write.describe()} (outside the scenario's root)", outside.read_texts([write]))
         found += leaks.search(canary, f"the name, link target or xattrs of {write.describe()}", write.names)
+    if sandbox.filled():
+        problems.append(f"the sandbox filled up ({sandbox.size_mib} MiB at most): writes in it were cut short")
     unchecked = seen.unchecked + [f"not searched: {u}" for u in sandbox.unsearched]
     outcome.outside, outcome.unchecked = ("unchecked" if unchecked else seen.mode), unchecked
     seen.unchecked = unchecked

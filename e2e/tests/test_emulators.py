@@ -33,7 +33,7 @@ def configure(
 ) -> Path:
     path = write_reference_config(host, sandbox, {event: hook(sandbox, f"{host}-{event}-{scope}", **spec)}, scope)
     if patch:
-        config = json.loads(sandbox.read_text(path))
+        config = json.loads(sandbox.safe_read_text(path))
         entries = config["hooks"][event]
         target = entries[0]["hooks"][0] if "hooks" in entries[0] else entries[0]
         target.update(patch)
@@ -59,7 +59,7 @@ def test_cc_spawns_with_the_event_on_stdin_in_the_project(sandbox) -> None:
     record = sandbox.root / "record.json"
     configure("claude-code", sandbox, "UserPromptSubmit", record=str(record))
     _, event = fire("claude-code", sandbox, CC_PROMPT)
-    seen = json.loads(sandbox.read_text(record))
+    seen = json.loads(sandbox.safe_read_text(record))
     assert json.loads(seen["stdin"]) == event.payload
     assert Path(seen["cwd"]).resolve() == sandbox.project.resolve()
     assert seen["env"]["CLAUDE_PROJECT_DIR"] == str(sandbox.project)
@@ -93,7 +93,7 @@ def test_cc_failures_proceed_unless_on_failure_block(sandbox, on_failure: bool, 
     else:
         patch.pop("onFailure", None)
     path = configure("claude-code", sandbox, "UserPromptSubmit", patch=patch, **failure)
-    config = json.loads(sandbox.read_text(path))
+    config = json.loads(sandbox.safe_read_text(path))
     handler = config["hooks"]["UserPromptSubmit"][0]["hooks"][0]
     if not on_failure:
         handler.pop("onFailure", None)
@@ -135,7 +135,7 @@ def test_cc_updated_input_rewrites_the_call(sandbox) -> None:
 
 def test_cc_matchers_select_tools(sandbox) -> None:
     path = configure("claude-code", sandbox, "PreToolUse", exit=2)
-    config = json.loads(sandbox.read_text(path))
+    config = json.loads(sandbox.safe_read_text(path))
     config["hooks"]["PreToolUse"][0]["matcher"] = "Bash"
     sandbox.write(path, json.dumps(config))
     assert fire("claude-code", sandbox, CC_BASH)[0].blocked
@@ -195,7 +195,7 @@ def test_cc_failure_hook_can_only_add_context(sandbox) -> None:
 
 def test_cc_disable_all_hooks_runs_nothing(sandbox) -> None:
     path = configure("claude-code", sandbox, "UserPromptSubmit", exit=2)
-    config = json.loads(sandbox.read_text(path))
+    config = json.loads(sandbox.safe_read_text(path))
     config["disableAllHooks"] = True
     sandbox.write(path, json.dumps(config))
     egress, _ = fire("claude-code", sandbox, CC_PROMPT)
@@ -312,12 +312,12 @@ def test_copilot_success_only_rule_is_on_by_default(
 
 def test_copilot_honours_entry_cwd_and_env(sandbox) -> None:
     record = sandbox.root / "record.json"
-    sandbox.mkdir(sandbox.project / "scripts")
+    sandbox.safe_mkdir(sandbox.project / "scripts")
     configure(
         "copilot", sandbox, "preToolUse", patch={"cwd": "scripts", "env": {"E2E_ENTRY_ENV": "yes"}}, record=str(record)
     )
     fire("copilot", sandbox, "copilot/preToolUse/cli-bash")
-    seen = json.loads(sandbox.read_text(record))
+    seen = json.loads(sandbox.safe_read_text(record))
     assert Path(seen["cwd"]).resolve() == (sandbox.project / "scripts").resolve()
     assert seen["env"]["E2E_ENTRY_ENV"] == "yes"
 
@@ -362,7 +362,7 @@ def test_cursor_permission_hook_failures(sandbox, spec: dict, fail_closed: bool,
 
 def test_cursor_deny_beats_ask_beats_allow(sandbox) -> None:
     path = configure("cursor", sandbox, "beforeMCPExecution", stdout={"permission": "ask"})
-    config = json.loads(sandbox.read_text(path))
+    config = json.loads(sandbox.safe_read_text(path))
     config["hooks"]["beforeMCPExecution"].append(
         {"command": hook(sandbox, "deny", stdout={"permission": "deny", "agent_message": "no"})}
     )
@@ -395,10 +395,10 @@ def test_cursor_shell_output_cannot_be_changed(sandbox) -> None:
 
 def test_cursor_user_hooks_run_from_the_cursor_directory(sandbox) -> None:
     record = sandbox.root / "record.json"
-    sandbox.mkdir(sandbox.home / ".cursor")
+    sandbox.safe_mkdir(sandbox.home / ".cursor")
     configure("cursor", sandbox, "beforeSubmitPrompt", scope="user", record=str(record))
     fire("cursor", sandbox, "cursor/beforeSubmitPrompt/prompt")
-    assert Path(json.loads(sandbox.read_text(record))["cwd"]).resolve() == (sandbox.home / ".cursor").resolve()
+    assert Path(json.loads(sandbox.safe_read_text(record))["cwd"]).resolve() == (sandbox.home / ".cursor").resolve()
 
 
 def test_egress_collects_every_model_bound_string(sandbox) -> None:

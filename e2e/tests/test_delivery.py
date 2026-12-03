@@ -52,7 +52,7 @@ def _target() -> str:
 
 def _release(sandbox, binary, version: str, target: str) -> tuple[Path, str]:
     directory = sandbox.root / "release"
-    sandbox.mkdir(directory)
+    sandbox.safe_mkdir(directory)
     root = f"guardtrellis-{version}-{target}"
     shim = f'#!/bin/sh\nexec {shlex.join(binary.argv)} "$@"\n'.encode()
     archive = directory / f"{root}.tar.gz"
@@ -81,6 +81,9 @@ def _run_installer(sandbox, script: Path, release: Path, version: str, digest: s
 def release(binary, sandbox, need):
     need("version")
     script = _install_sh()
+    from harness import confine
+
+    confine.trust(script)  # the checkout's installer, run confined
     version = str(binary.version_info["version"])
     directory, digest = _release(sandbox, binary, version, _target())
     return script, directory, version, digest
@@ -94,7 +97,7 @@ def test_offline_install_then_a_hook_through_the_installed_binary(release, sandb
     stable = Path(result.text.strip())
     assert stable == prefix / "bin" / "guardtrellis" and sandbox.exists(stable)
     receipt = next((prefix / "versions").glob(f"{version}.*/install-receipt.json"))
-    assert json.loads(sandbox.read_text(receipt))["archive_sha256"] == digest
+    assert json.loads(sandbox.safe_read_text(receipt))["archive_sha256"] == digest
     command = shlex.join([str(stable), "hook", "claude-code", "--protocol", "1", "--event", "UserPromptSubmit"])
     write_reference_config("claude-code", sandbox, {"UserPromptSubmit": command}, scope="user")
     canary = canaries.make("github_classic")
@@ -114,7 +117,7 @@ def test_a_tampered_archive_is_refused(release, sandbox, record, tamper: str) ->
     script, directory, version, digest = release
     if tamper == "archive":
         archive = next(directory.glob("*.tar.gz"))
-        sandbox.write(archive, sandbox.read_bytes(archive) + b"\0")
+        sandbox.write(archive, sandbox.safe_read_bytes(archive) + b"\0")
     else:
         digest = "0" * 64
     result, prefix = _run_installer(sandbox, script, directory, version, digest)
