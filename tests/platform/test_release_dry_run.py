@@ -445,7 +445,11 @@ def test_tools_get_an_allowlisted_environment_with_no_credential(tmp_path):
     for name in ("TMPDIR", "npm_config_cache", "npm_config_userconfig", "GIT_CONFIG_GLOBAL"):
         assert Path(env[name]).is_relative_to(tmp_path / "work"), name
     assert env["GIT_CONFIG_NOSYSTEM"] == "1"
-    assert (tmp_path / "work" / "empty.conf").read_text() == ""
+    configs = {
+        env[n] for n in ("npm_config_userconfig", "npm_config_globalconfig", "GIT_CONFIG_GLOBAL")
+    }
+    assert len(configs) == 3  # npm refuses one file as both its user and global config
+    assert all(Path(c).read_text() == "" for c in configs)
 
 
 def test_the_dry_run_never_asks_a_tool_to_publish(tmp_path, monkeypatch):
