@@ -64,10 +64,11 @@ detection logic (`scripts/check_duplication.py`). CI: `.github/workflows/arms.ym
 
 ## Real-host checks
 
-`tests/arms/e2e_drivers/` holds drivers for the E2E suite's real-hosts tier (feat/e2e-suite):
-each installs an arm's route in a sandbox and runs the host's own CLI, confined, against a
-loopback model, with a benign control beside every scenario. Results are in
-`tests/arms/evidence/` (3 Dec 2026, Linux x64):
+The E2E suite's real-hosts tier (`python e2e/run.py --tier real-hosts`; drivers in
+`e2e/tests/test_real_hosts*.py`, see [e2e/README.md](../e2e/README.md)) installs each arm's
+route in a sandbox and runs the host's own CLI, confined, against a loopback model, with a
+benign control beside every scenario. Results from the arms' own runs are in
+`tests/arms/evidence/` (3 Dec 2026, Linux x64); the suite writes new ones to `e2e/evidence/`:
 
 | Host | Route | Checked |
 | --- | --- | --- |
