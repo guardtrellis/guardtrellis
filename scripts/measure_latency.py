@@ -114,6 +114,7 @@ def measure(argv: list[str], payload: bytes, runs: int, warmup: int, home: str) 
         XDG_STATE_HOME=os.path.join(home, "state"),
         XDG_CONFIG_HOME=os.path.join(home, "config"),
         XDG_DATA_HOME=os.path.join(home, "data"),
+        XDG_CACHE_HOME=os.path.join(home, "cache"),
         APPDATA=home,
         LOCALAPPDATA=home,
     )
