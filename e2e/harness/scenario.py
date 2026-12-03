@@ -30,7 +30,7 @@ from typing import Any
 from . import confine, outside, payloads, safefs, spec
 from .binary import Binary, Result
 from .canaries import Canary, CanaryFactory
-from .leaks import search, summary
+from .leaks import isolated, search, summary
 from .matrix import Scenario
 from .sandbox import Sandbox, make_sandbox
 
@@ -337,32 +337,40 @@ def judge(
             problems.append(f"hook run {index} exited {result.returncode}, expected {sorted(want_exit)}")
         if result.json_object() is None:
             problems.append(f"hook run {index}: stdout is not exactly one JSON object")
-    # Leaks. Where the host protects, the protected values never reach the model.
-    found = []
-    if expectation.protected and not (event.oversized and observed not in (spec.BLOCKED, spec.REDACTED)):
-        if expectation.action == "block":
-            guarded = None  # everything: the event did not happen
-        else:
-            guarded = [c for c, (_, fitted) in expectation.per_class.items() if fitted in spec.PROTECTING]
-        found += search(canary, "egress", egress.model_texts(), classes=guarded)
-    # A replacement may carry values of classes the policy lets through (PII under
-    # agent-default); anything else on stdout, and anything at all elsewhere, is a leak.
-    passed = [c for c, (_, fitted) in expectation.per_class.items() if fitted not in spec.PROTECTING]
-    on_stdout = [s.cls for s in canary.secrets if not (egress.replaced and s.cls in passed)]
-    found += search(canary, "hook stdout", egress.stdout_texts(), classes=on_stdout)
-    found += search(canary, "hook stderr", egress.stderr_texts())
-    for path in written:
-        found += search(
-            canary, f"file {path.relative_to(sandbox.root)} under the scenario root", sandbox.read_texts([path])
-        )
-    found += search(
-        canary, "names, link targets or xattrs written under the scenario root", sandbox.name_texts(written)
-    )
+    # Leaks. Where the host protects, the protected values never reach the model. The whole
+    # search runs in a memory-limited child, on one decompression budget (leaks.isolated).
     seen = seen or outside.Observation(unchecked=["no outside-write check was made"])
     problems += seen.problems()
-    for write in seen.writes:
-        found += search(canary, f"{write.describe()} (outside the scenario's root)", outside.read_texts([write]))
-        found += search(canary, f"the name, link target or xattrs of {write.describe()}", write.names)
+
+    def search_all() -> tuple[list[Any], list[str]]:
+        found = []
+        if expectation.protected and not (event.oversized and observed not in (spec.BLOCKED, spec.REDACTED)):
+            if expectation.action == "block":
+                guarded = None  # everything: the event did not happen
+            else:
+                guarded = [c for c, (_, fitted) in expectation.per_class.items() if fitted in spec.PROTECTING]
+            found += search(canary, "egress", egress.model_texts(), classes=guarded)
+        # A replacement may carry values of classes the policy lets through (PII under
+        # agent-default); anything else on stdout, and anything at all elsewhere, is a leak.
+        passed = [c for c, (_, fitted) in expectation.per_class.items() if fitted not in spec.PROTECTING]
+        on_stdout = [s.cls for s in canary.secrets if not (egress.replaced and s.cls in passed)]
+        found += search(canary, "hook stdout", egress.stdout_texts(), classes=on_stdout)
+        found += search(canary, "hook stderr", egress.stderr_texts())
+        for path in written:
+            found += search(
+                canary, f"file {path.relative_to(sandbox.root)} under the scenario root", sandbox.read_texts([path])
+            )
+        found += search(
+            canary, "names, link targets or xattrs written under the scenario root", sandbox.name_texts(written)
+        )
+        for write in seen.writes:
+            found += search(canary, f"{write.describe()} (outside the scenario's root)", outside.read_texts([write]))
+            found += search(canary, f"the name, link target or xattrs of {write.describe()}", write.names)
+        return found, sandbox.unsearched
+
+    result, incomplete = isolated(search_all)
+    found, unsearched = result if result is not None else ([], [])
+    sandbox.unsearched[:] = list(unsearched) + [f"the leak search: {reason}" for reason in incomplete]
     problems += [f"leak: {line}" for line in summary(found)]
     if sandbox.filled():
         problems.append(f"the sandbox filled up ({sandbox.size_mib} MiB at most): writes in it were cut short")

@@ -262,13 +262,20 @@ def _outside_writes(request: pytest.FixtureRequest) -> Iterator[None]:
             return
         problems = [p for c in left for p in c.problems()]
         factory = request.node.funcargs.get("canaries")
-        found = []
-        for canary in getattr(factory, "made", []):
-            for capture in left:
-                for write in capture.writes:
-                    texts = outside.read_texts([outside.Found(write.path, write.kind, write.copy)])
-                    found += leaks.search(canary, f"{write.describe()} (outside the sandbox)", texts)
-        problems += [f"leak: {line}" for line in leaks.summary(found)]
+
+        def search_all() -> list[Any]:
+            found = []
+            for canary in getattr(factory, "made", []):
+                for capture in left:
+                    for write in capture.writes:
+                        texts = outside.read_texts([outside.Found(write.path, write.kind, write.copy)])
+                        found += leaks.search(canary, f"{write.describe()} (outside the sandbox)", texts)
+                        found += leaks.search(canary, f"the name of {write.describe()}", write.names())
+            return found
+
+        found, incomplete = leaks.isolated(search_all)  # memory-limited, one decompression budget
+        problems += [f"leak: {line}" for line in leaks.summary(found or [])]
+        problems += [f"the leak search was incomplete: {reason}" for reason in incomplete]
         pytest.fail("a run of the binary under test: " + "; ".join(problems[:20]), pytrace=False)
     finally:
         confine.release(captures)

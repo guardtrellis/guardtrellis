@@ -27,7 +27,7 @@ SPEC (``marshal``, hex: no ``json`` import, which costs more than the rest of st
    account database names the sandbox's HOME as that uid's home.
 4. The command runs in a new session (no controlling terminal; its stdin, stdout and
    stderr are the caller's pipes), chrooted there as the unprivileged uid, with no
-   capabilities at all
+   capabilities at all, a core-size limit of 0 (soft and hard)
    and no_new_privs, in a fresh session keyring; that uid's user and persistent keyrings
    are cleared before and after. So that it can reach the binary, its interpreter and the
    sandbox, the directories above them (``traverse``) are made searchable by others in
@@ -113,6 +113,10 @@ def become(uid: int) -> None:
     for cap in range(64):
         if _libc.prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) != 0 and ctypes.get_errno() != 22:  # EINVAL: no such cap
             raise OSError(ctypes.get_errno(), f"PR_CAPBSET_DROP {cap}")
+    import resource
+
+    # No core dump, soft or hard, so none can leave through a core-pattern helper.
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     os.setgroups([])
     os.setresgid(uid, uid, uid)
     os.setresuid(uid, uid, uid)

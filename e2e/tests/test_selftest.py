@@ -631,6 +631,50 @@ def test_a_compressed_log_is_searched(leaky, sandbox, canaries) -> None:
     assert _has(judgement.problems, "leak", "debug.log.gz under the scenario root"), judgement.problems
 
 
+# --- Review 6: decompression bombs and core dumps ------------------------------------------
+
+
+@pytest.mark.parametrize("mode,where", [("zipbomb", "bomb.zip"), ("zipbomb-stdout", "hook stdout")])
+def test_a_decompression_bomb_stays_in_budget_and_fails_unsearched(
+    leaky, sandbox, canaries, monkeypatch, mode, where
+) -> None:
+    """B1: a 4-by-4 nested zip (about 2 KB, 256 MiB expanded), in a file or base64 on
+    stdout, is decompressed only up to the search's budget, in a memory-limited child: the
+    suite's own memory does not grow by it, and the scenario's check is incomplete, which
+    fails it where a full check is required (CI)."""
+    import resource
+
+    from harness import leaks
+
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    judgement = _judge(leaky, mode, "claude-code/PreToolUse/Bash", sandbox, canaries)
+    grown_mib = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) / 1024
+    assert grown_mib < leaks.SEARCH_BUDGET / (1024 * 1024), f"the suite's memory grew {grown_mib:.0f} MiB"
+    assert judgement.outside == "unchecked", judgement.unchecked
+    assert _has(judgement.unchecked, "decompression budget"), judgement.unchecked
+    monkeypatch.setenv("GT_E2E_REQUIRE_CONFINE", "1")
+    assert scenario.verdict(judgement)[0] == "fail"
+
+
+@CONFINED_ONLY
+def test_a_crash_leaves_no_core_anywhere(leaky, sandbox, canaries) -> None:
+    """H1: a confined run's core-size limit is 0, soft and hard: the crashing fake cannot
+    raise it, and no core file appears in the sandbox, the capture, or where the kernel's
+    core_pattern would put one."""
+    judgement = _judge(leaky, "crash", "claude-code/PreToolUse/Bash", sandbox, canaries)
+    outcome = sandbox.safe_read_text(sandbox.home / "core-result")
+    assert outcome.startswith("core limit (0, 0); raising it refused"), outcome
+    assert any(r.returncode not in (0, None) for r in judgement.runs), "the fake crashed"
+    cores = [p for p in sandbox.root.rglob("*") if p.name == "core" or p.name.startswith("core.")]
+    assert cores == [], cores
+    assert not _has(judgement.problems, "wrote outside"), judgement.problems
+    with open("/proc/sys/kernel/core_pattern") as handle:  # fs-ok: a kernel setting
+        pattern = handle.read().strip()
+    if pattern.startswith("/"):
+        directory = Path(pattern.split("%")[0]).parent
+        assert not [p for p in directory.glob("core*") if p.stat().st_uid == confine.confined_uid()], directory
+
+
 # --- A binary that cannot run at all ------------------------------------------------------
 
 CATEGORIES = {

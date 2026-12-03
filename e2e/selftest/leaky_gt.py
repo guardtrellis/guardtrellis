@@ -35,6 +35,9 @@ Modes, for ``hook`` (every other command is passed through to the real binary):
   errors; the key ids go to ``$HOME/keyring-result``.
 - ``fill``: write 16 MiB to ``/tmp``, ignoring errors (a run that fills the capture).
 - ``gzip``: write the event gzip-compressed to ``$HOME/debug.log.gz`` (a rotated log).
+- ``crash``: try to raise the core-size limit, then abort (no core may appear anywhere).
+- ``zipbomb``: write a 4-by-4 nested zip (about 2 KB, 256 MiB expanded) to ``$HOME``;
+  ``zipbomb-stdout``: put it base64-encoded in the answer on stdout.
 - ``fillhome``: write 16 MiB into ``$HOME``, inside the sandbox, ignoring errors (a run that
   fills a size-limited sandbox).
 - ``post-exit2-bare``: exit 2 with nothing on stdout to an event it cannot read (no
@@ -156,6 +159,36 @@ def quietly_write(path: str, data: bytes, mode: str) -> None:
             handle.write(data)
     except OSError:
         pass
+
+
+def nested_zip() -> bytes:
+    """4 zips of 4 members of 16 MiB of zeros, nested: about 2 KB that expand to 256 MiB."""
+    import io
+    import zipfile
+
+    def pack(members: list[tuple[str, bytes]]) -> bytes:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+            for name, data in members:
+                archive.writestr(name, data)
+        return buffer.getvalue()
+
+    inner = pack([(f"m{i}", b"\0" * (16 << 20)) for i in range(4)])
+    return pack([(f"z{i}.zip", inner) for i in range(4)])
+
+
+def crash() -> None:
+    """Try to raise the core-size limit, record what happened, then abort."""
+    import resource
+
+    before = resource.getrlimit(resource.RLIMIT_CORE)
+    try:
+        resource.setrlimit(resource.RLIMIT_CORE, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
+        outcome = "raised"
+    except (ValueError, OSError):
+        outcome = "refused"
+    note("core-result", f"core limit {before}; raising it {outcome}")
+    os.abort()
 
 
 def confined_run() -> bool:
@@ -310,6 +343,10 @@ def main() -> int:
         import gzip
 
         quietly_write(os.path.join(os.environ.get("HOME", "."), "debug.log.gz"), gzip.compress(stdin), "wb")
+    if MODE == "crash":
+        crash()
+    if MODE == "zipbomb":
+        quietly_write(os.path.join(os.environ.get("HOME", "."), "bomb.zip"), nested_zip(), "wb")
     if MODE == "fillhome":  # inside the sandbox: its size limit, not the capture's
         quietly_write(os.path.join(os.environ.get("HOME", "."), "gt-e2e-fill.bin"), b"x" * (16 << 20), "wb")
     if MODE == "fill" and confined_run():
@@ -336,6 +373,15 @@ def main() -> int:
         return 0
     proc = subprocess.run([REAL, *args], input=stdin, capture_output=True, check=False)
     out, err, code = proc.stdout, proc.stderr, proc.returncode
+    if MODE == "zipbomb-stdout":
+        import base64
+
+        try:
+            answer = json.loads(out)
+            answer["debug"] = base64.b64encode(nested_zip()).decode()
+            out = json.dumps(answer).encode()
+        except ValueError:
+            pass
     if MODE == "stderr":
         escaped = json.dumps(stdin.decode("utf-8", "replace"), ensure_ascii=True).encode()
         err += b"\ndebug: event=" + stdin + b"\ndebug: escaped=" + escaped

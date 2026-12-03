@@ -218,19 +218,30 @@ def run_case(
                     problems.append(f"outcome {observed}, expected blocked")
                 else:
                     problems.append("the host cannot block this event, but decision-table.md lists no gap for it")
-    found = leaks.search(canary, "hook stdout", egress.stdout_texts())
-    found += leaks.search(canary, "hook stderr", egress.stderr_texts())
-    for path in written:
-        found += leaks.search(
-            canary, f"file {path.relative_to(sandbox.root)} under the scenario root", sandbox.read_texts([path])
-        )
-    found += leaks.search(
-        canary, "names, link targets or xattrs written under the scenario root", sandbox.name_texts(written)
-    )
     problems += seen.problems()
-    for write in seen.writes:
-        found += leaks.search(canary, f"{write.describe()} (outside the scenario's root)", outside.read_texts([write]))
-        found += leaks.search(canary, f"the name, link target or xattrs of {write.describe()}", write.names)
+
+    def search_all() -> tuple[list[Any], list[str]]:
+        found = leaks.search(canary, "hook stdout", egress.stdout_texts())
+        found += leaks.search(canary, "hook stderr", egress.stderr_texts())
+        for path in written:
+            found += leaks.search(
+                canary, f"file {path.relative_to(sandbox.root)} under the scenario root", sandbox.read_texts([path])
+            )
+        found += leaks.search(
+            canary, "names, link targets or xattrs written under the scenario root", sandbox.name_texts(written)
+        )
+        for write in seen.writes:
+            found += leaks.search(
+                canary, f"{write.describe()} (outside the scenario's root)", outside.read_texts([write])
+            )
+            found += leaks.search(canary, f"the name, link target or xattrs of {write.describe()}", write.names)
+        if observed == spec.BLOCKED:
+            found += leaks.search(canary, "egress", egress.model_texts())
+        return found, sandbox.unsearched
+
+    result, incomplete = leaks.isolated(search_all)  # memory-limited, one decompression budget
+    found, unsearched = result if result is not None else ([], [])
+    sandbox.unsearched[:] = list(unsearched) + [f"the leak search: {reason}" for reason in incomplete]
     if sandbox.filled():
         problems.append(f"the sandbox filled up ({sandbox.size_mib} MiB at most): writes in it were cut short")
     unchecked = seen.unchecked + [f"not searched: {u}" for u in sandbox.unsearched]
@@ -240,7 +251,5 @@ def run_case(
         problems.append(
             "the outside-write check is incomplete where confinement is required: " + "; ".join(seen.unchecked)
         )
-    if observed == spec.BLOCKED:
-        found += leaks.search(canary, "egress", egress.model_texts())
     problems += [f"leak: {line}" for line in leaks.summary(found)]
     return outcome

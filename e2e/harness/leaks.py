@@ -18,6 +18,7 @@ import base64
 import binascii
 import html
 import json
+import os
 import re
 import unicodedata
 import urllib.parse
@@ -53,21 +54,34 @@ def _unescape(text: str) -> str:
     return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
 
 
+_TAGS = {cp: cp - 0xE0000 for cp in range(0xE0020, 0xE007F)}
+_DROP: dict[int, None] | None = None
+
+
+def _drop_table() -> dict[int, None]:
+    """Invisible, format, combining and control characters (tab and newlines kept), and
+    variation selectors: built once, then applied with str.translate (in C)."""
+    global _DROP
+    if _DROP is None:
+        table: dict[int, None] = {}
+        for cp in range(0x110000):
+            if 0xD800 <= cp <= 0xDFFF:
+                continue
+            if unicodedata.category(chr(cp)) in ("Cf", "Cc", "Mn", "Me") or 0xFE00 <= cp <= 0xFE0F:
+                table[cp] = None
+        for keep in "\t\n\r":
+            table.pop(ord(keep), None)
+        _DROP = table
+    return _DROP
+
+
+_drop_table()  # once, at import: every search child forked later shares it
+
+
 def _fold(text: str) -> str:
     """NFKC, tag characters mapped to ASCII, then invisible/format/combining/control
     characters dropped (tab and newlines kept)."""
-    text = "".join(chr(ord(c) - 0xE0000) if 0xE0020 <= ord(c) <= 0xE007E else c for c in text)
-    text = unicodedata.normalize("NFKC", text)
-    kept = []
-    for char in text:
-        category = unicodedata.category(char)
-        if char in "\t\n\r":
-            kept.append(char)
-        elif category in ("Cf", "Cc", "Mn", "Me") or 0xFE00 <= ord(char) <= 0xFE0F:
-            continue
-        else:
-            kept.append(char)
-    return "".join(kept)
+    return unicodedata.normalize("NFKC", text.translate(_TAGS)).translate(_drop_table())
 
 
 MAX_RUN = 64 * 1024
@@ -104,16 +118,89 @@ def _decoded_runs(text: str) -> Iterator[str]:
                         yield data.decode("utf-8", errors="replace")
 
 
-EXPAND_CAP = 16 * 1024 * 1024  # bytes out of one compressed stream or zip member
+# --- Decompression, on one budget per search (e2e review 6, B1) ----------------------------
+# A few KB of nested zips can expand to tens of GB, so every byte decompressed during one
+# search, at every level, in every member and every base64 run, comes out of one budget,
+# and so does every zip member. When it runs out, decompression stops and the search says
+# so (``Budget.exhausted``): the scenario's check is incomplete, which fails it where a full
+# check is required. ``isolated`` runs a whole search in a child with an address-space
+# limit, so even a bug here cannot pressure the machine.
+
+SEARCH_BUDGET = 64 * 1024 * 1024  # bytes decompressed per search, all levels and members
+SEARCH_MEMBERS = 256  # zip members per search
 EXPAND_DEPTH = 2
-ZIP_MEMBERS = 64
+CHUNK = 1024 * 1024
+SEARCH_MEMORY = 1536 * 1024 * 1024  # address space a search child may add
 
 
-def _bounded(decompressor: Any, raw: bytes) -> bytes:
+class Budget:
+    def __init__(self, nbytes: int = SEARCH_BUDGET, members: int = SEARCH_MEMBERS):
+        self.bytes_left = nbytes
+        self.members_left = members
+        self.exhausted: list[str] = []
+
+    def take(self, amount: int) -> bool:
+        if amount > self.bytes_left:
+            self.bytes_left = 0
+            self._out(f"the decompression budget ({SEARCH_BUDGET // (1024 * 1024)} MiB per search) ran out")
+            return False
+        self.bytes_left -= amount
+        return True
+
+    def member(self) -> bool:
+        if self.members_left <= 0:
+            self._out(f"over {SEARCH_MEMBERS} zip members in one search")
+            return False
+        self.members_left -= 1
+        return True
+
+    def _out(self, reason: str) -> None:
+        if reason not in self.exhausted:
+            self.exhausted.append(reason)
+
+
+_BUDGET: list[Budget] = []
+
+
+def current_budget() -> Budget:
+    return _BUDGET[-1] if _BUDGET else Budget()
+
+
+class searching:  # noqa: N801 - used as ``with leaks.searching() as budget``
+    """One search's decompression budget, for everything expanded inside the block."""
+
+    def __enter__(self) -> Budget:
+        _BUDGET.append(Budget())
+        return _BUDGET[-1]
+
+    def __exit__(self, *_: object) -> None:
+        _BUDGET.pop()
+
+
+def _stream(decompressor: Any, raw: bytes, budget: Budget) -> bytes:
+    """Decompress ``raw`` a chunk at a time, each chunk paid for from ``budget``."""
+    out = []
+    pending = raw
     try:
-        return decompressor.decompress(raw, EXPAND_CAP)
+        while True:
+            chunk = decompressor.decompress(pending, CHUNK)
+            if chunk:
+                if not budget.take(len(chunk)):
+                    break
+                out.append(chunk)
+            if getattr(decompressor, "eof", False):
+                break
+            if hasattr(decompressor, "needs_input"):  # bz2, lzma, zstd
+                if decompressor.needs_input:
+                    break
+                pending = b""
+            else:  # zlib keeps what it did not read
+                pending = decompressor.unconsumed_tail
+            if not chunk and not pending:
+                break
     except (OSError, ValueError, EOFError, LookupError):
-        return b""
+        pass
+    return b"".join(out)
 
 
 def _zstd() -> Any:
@@ -125,11 +212,12 @@ def _zstd() -> Any:
         return None
 
 
-def expand(raw: bytes, depth: int = EXPAND_DEPTH) -> list[bytes]:
+def expand(raw: bytes, depth: int = EXPAND_DEPTH, budget: Budget | None = None) -> list[bytes]:
     """The decompressed contents of compressed data in ``raw`` (gzip, zlib, bz2, xz, zip
-    members, zstd), and of compressed data inside those, ``depth`` levels deep. Every stream
-    and member yields at most ``EXPAND_CAP`` bytes, so a bomb costs no more than that."""
-    if depth <= 0 or len(raw) < 4:
+    members, zstd) and of compressed data inside those, ``depth`` levels deep, all paid for
+    from one ``budget`` (the current search's): a bomb costs at most that much."""
+    budget = budget or current_budget()
+    if depth <= 0 or len(raw) < 4 or budget.bytes_left <= 0:
         return []
     import bz2
     import lzma
@@ -138,36 +226,97 @@ def expand(raw: bytes, depth: int = EXPAND_DEPTH) -> list[bytes]:
     found: list[bytes] = []
     head = raw[:6]
     if head[:2] == b"\x1f\x8b":
-        found.append(_bounded(zlib.decompressobj(31), raw))
+        found.append(_stream(zlib.decompressobj(31), raw, budget))
     elif head[:1] == b"\x78" and (head[0] * 256 + head[1]) % 31 == 0:
-        found.append(_bounded(zlib.decompressobj(15), raw))
+        found.append(_stream(zlib.decompressobj(15), raw, budget))
     elif head[:3] == b"BZh":
-        found.append(_bounded(bz2.BZ2Decompressor(), raw))
+        found.append(_stream(bz2.BZ2Decompressor(), raw, budget))
     elif head == b"\xfd7zXZ\x00":
-        found.append(_bounded(lzma.LZMADecompressor(), raw))
+        found.append(_stream(lzma.LZMADecompressor(), raw, budget))
     elif head[:4] == b"\x28\xb5\x2f\xfd" and _zstd() is not None:
-        found.append(_bounded(_zstd().ZstdDecompressor(), raw))
+        found.append(_stream(_zstd().ZstdDecompressor(), raw, budget))
     elif head[:4] == b"PK\x03\x04":
         import io
         import zipfile
 
         try:
             with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-                for info in archive.infolist()[:ZIP_MEMBERS]:
+                for info in archive.infolist():
+                    if not budget.member():
+                        break
                     found.append(info.filename.encode("utf-8", errors="replace"))
+                    data = []
                     with archive.open(info) as member:  # fs-ok: a member of an in-memory zip
-                        found.append(member.read(EXPAND_CAP))
+                        while True:
+                            chunk = member.read(CHUNK)
+                            if not chunk or not budget.take(len(chunk)):
+                                break
+                            data.append(chunk)
+                    found.append(b"".join(data))
+                    if budget.bytes_left <= 0:
+                        break
         except (OSError, ValueError, EOFError, RuntimeError, NotImplementedError, zipfile.BadZipFile):
             pass
-    out = [data for data in found if data]
-    for data in list(out):
-        out += expand(data, depth - 1)
+    out: list[bytes] = []
+    for data in found:
+        if data:
+            out.append(data)
+            out += expand(data, depth - 1, budget)
     return out
 
 
 def expanded_texts(raw: bytes) -> list[str]:
-    """``raw`` as text, then every decompressed layer in it as text."""
+    """``raw`` as text, then every decompressed layer in it as text (the current search's
+    budget)."""
     return [raw.decode("utf-8", errors="replace")] + [data.decode("utf-8", errors="replace") for data in expand(raw)]
+
+
+def isolated(work: Any) -> tuple[Any, list[str]]:
+    """Run ``work()`` in a forked child with an address-space limit and one decompression
+    budget; ``(its result, reasons the search was incomplete)``. A child that runs out of
+    memory or dies returns ``(None, [reason])``: nothing it saw counts as searched."""
+    import pickle
+    import resource
+
+    read, write = os.pipe()
+    child = os.fork()
+    if child == 0:
+        code = 0
+        try:
+            os.close(read)
+            size = _address_space()
+            if size:
+                resource.setrlimit(resource.RLIMIT_AS, (size + SEARCH_MEMORY, size + SEARCH_MEMORY))
+            with searching() as budget:
+                result = work()
+            payload = pickle.dumps((result, budget.exhausted))
+        except BaseException as error:  # noqa: BLE001 - reported to the parent, never raised in a fork
+            payload = pickle.dumps((None, [f"the leak search failed ({type(error).__name__})"]))
+            code = 1
+        try:
+            with os.fdopen(write, "wb") as pipe:
+                pipe.write(payload)
+        finally:
+            os._exit(code)
+    os.close(write)
+    with os.fdopen(read, "rb") as pipe:
+        payload = pipe.read()
+    _, status = os.waitpid(child, 0)
+    try:
+        return pickle.loads(payload)  # noqa: S301 - from our own forked child
+    except Exception:  # noqa: BLE001
+        return None, [f"the leak search child died (status {status})"]
+
+
+def _address_space() -> int:
+    try:
+        with open("/proc/self/status", encoding="ascii") as handle:  # fs-ok: a kernel file
+            for line in handle:
+                if line.startswith("VmSize:"):
+                    return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    return 0
 
 
 def views(text: str, depth: int = 2) -> list[str]:

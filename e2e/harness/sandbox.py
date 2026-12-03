@@ -297,6 +297,7 @@ class Sandbox:
                 "TMP": str(self.tmp),
                 "GIT_CONFIG_NOSYSTEM": "1",
                 "GIT_CONFIG_GLOBAL": str(self.home / ".gitconfig"),
+                "GIT_CEILING_DIRECTORIES": str(self.root),  # git never looks above the sandbox
                 "PYTHONDONTWRITEBYTECODE": "1",
                 "NO_COLOR": "1",
             }
