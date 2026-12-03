@@ -27,8 +27,9 @@ MAX_PATTERNS: Final = 256
 # are refused before tomllib sees the file; the deepest real key has four parts.
 MAX_KEY_PARTS: Final = 64
 # Many keys just under that cap still cost tomllib seconds and hundreds of megabytes (1 MiB
-# of 64-part table headers: 4.5-6.7 s, 514 MB), so the dots outside strings in a whole
-# file have a budget too. A real config has a few dozen.
+# of 64-part table headers: 4.5-6.7 s, 514 MB), so the dots outside strings and comments
+# in a whole file (keys' dots, and those of float and time values) have a budget too. A
+# real config has a few dozen.
 MAX_KEY_DOTS: Final = 4096
 
 # Classes a config may set actions for. over_cap and scan_error follow the named policy
@@ -285,7 +286,7 @@ def _key_problem(text: str) -> str | None:
                 if dots >= MAX_KEY_PARTS:
                     return f"has a dotted key of more than {MAX_KEY_PARTS} parts"
                 if total > MAX_KEY_DOTS:
-                    return f"has more than {MAX_KEY_DOTS} dots in its keys"
+                    return f"has more than {MAX_KEY_DOTS} dots outside strings and comments"
             elif char in "=,[]{}\n":
                 dots = 0
             index += 1

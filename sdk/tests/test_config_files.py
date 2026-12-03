@@ -392,7 +392,7 @@ def test_many_keys_just_under_the_part_cap_are_refused_by_a_file_budget(tmp_path
         index += 1
     text = "schema_version = 1\n" + "".join(lines)
     started = time.monotonic()
-    with pytest.raises(_effective.ConfigError, match="more than"):
+    with pytest.raises(_effective.ConfigError, match="dots outside strings and comments"):
         _effective.parse("project", tmp_path / ".guardtrellis.toml", text.encode())
     assert time.monotonic() - started < 2
 
