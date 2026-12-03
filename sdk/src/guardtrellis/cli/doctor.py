@@ -52,7 +52,12 @@ def _same_place(a: str, b: str) -> bool:
 
 def clean_path() -> list[str]:
     """PATH without empty, "." or other relative entries, or the current directory itself:
-    a repository (the usual current directory) must not choose what doctor runs."""
+    a repository (the usual current directory) must not choose what doctor runs.
+
+    An absolute entry below the repository is still searched (``<repo>/node_modules/.bin``,
+    which ``npm run`` puts first), as WS1.5's delivery does: doctor run that way would run
+    a ``claude`` the repository provides there. Run doctor from a shell, not from a package
+    script, where that matters (int-fix 1 review, N7)."""
     separator = ";" if sys.platform == "win32" else os.pathsep
     here = os.getcwd()
     raw = os.environ.get("PATH", "")

@@ -105,7 +105,20 @@ def test_the_digests_live_in_one_marked_place(workflow):
         assert entry["arch"] in ("x86_64", "aarch64")
 
 
-@pytest.mark.parametrize("value", ["", "latest", "sha256:", "sha256:" + "0" * 63, "md5:" + "0" * 64])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "latest",
+        "sha256:",
+        "sha256:" + "0" * 63,
+        "md5:" + "0" * 64,
+        # Review N1: grep matched line by line, so a second line rode into GITHUB_ENV.
+        DIGEST + "\nLD_PRELOAD=/x.so",
+        "x\n" + DIGEST,
+        DIGEST + " ",
+    ],
+)
 def test_the_pin_check_fails_while_a_digest_is_unset_or_malformed(workflow, tmp_path, value):
     for entry in _linux(workflow):
         name = f"MANYLINUX2014_{entry['arch'].upper()}_DIGEST"
@@ -193,3 +206,15 @@ def test_every_file_the_workflow_reads_exists_or_is_a_named_merge_dependency():
         assert path in MERGE_DEPENDENCIES, f"{path} is neither in the repository nor declared"
         assert path in header and MERGE_DEPENDENCIES[path] in header, path
     assert "packaging/targets.toml" in header
+
+
+def test_every_build_uses_the_same_python_patch_release(workflow):
+    """Review N2: only Linux named its Python exactly; macOS and Windows took whatever 3.12
+    setup-python had."""
+    script = MANYLINUX.read_text(encoding="utf-8")
+    pinned = re.findall(r"^python_version=(\S+)$", script, re.MULTILINE)[0]
+    setups = [s for s in _build_steps(workflow) if "setup-python" in s.get("uses", "")]
+    assert [s["with"]["python-version"] for s in setups] == [pinned]
+    native = _step(workflow, "Build, conformance-test and archive")
+    versions = re.findall(r"--python (\S+)", native["run"])
+    assert versions and set(versions) == {pinned}, versions

@@ -48,10 +48,69 @@ Called by an agent host's hook config, once per event.
   `guardtrellis install <host>` rewrites the hook for the running version.
 - **Reasons:** a deny or block reason names finding codes and counts, never matched text,
   lengths or positions.
-- **Self-protection is best effort.** Commands that would change GuardTrellis's own hook
-  entries or binary are denied, but shell commands cannot be fully parsed, so a path built at
-  run time, or a script written with a file tool and then run, can get through. `guardtrellis doctor` detects GuardTrellis entries changed or
-  removed since install.
+- **Self-protection is best effort, precision first.** Commands that would change
+  GuardTrellis's own hook entries, host config files, config or binary are denied;
+  `guardtrellis doctor` detects GuardTrellis entries changed or removed since install, and
+  host-side managed hook settings are the backstop.
+  - **Shell.** Commands are parsed, never run. Wrappers and their options are followed
+    (`sudo`, `doas`, `env`, `nice`, `ionice`, `timeout`, `nohup`, `stdbuf`, `time`, `xargs`),
+    and the string given to `env -S`/`--split-string` is split and read as the command. A
+    shell's `-c` string is followed (`sh`, `bash`, `zsh`, `dash`, `ksh`, `tcsh`, `csh`, `mksh`,
+    `yash`, `rbash`, `fish --command`, `eval`), four levels deep. Not followed: shell
+    functions, `case` bodies, backticks and `$(…)` inside arguments, a command fed to a shell
+    on stdin (`echo … | bash`, `bash <<<`), interpreters (`python3 -c`, `perl -e`, `awk`),
+    words built at run time, git run under another name (a copy or a link), other wrappers
+    (`setsid`, `flock`, `script`, `unshare`…), and a script written with a file tool and then
+    run.
+  - **git, in a repository whose work tree holds a GuardTrellis host config.**
+    - *Commands that target paths* are denied when their pathspec, or the paths a patch
+      names, covers a host config: `checkout` or `restore` from a commit (`<commit> --`,
+      `--source`) or with `-f`; `restore --staged`; `reset [<commit>] [--] <path>`; `rm`
+      (`--cached` too); `mv`; `update-index`; `checkout-index -f <path>`; `--output`/`-o`
+      naming one; and `apply` or `am`, `--cached` and `--index` included (with `--directory`,
+      `-p` and quoted names, from a file, a here-doc or a pipe). Paths read from a file or
+      stdin count as covering it.
+    - *Commands that discard work-tree changes* (`reset --hard`, `--merge` or `--keep`;
+      `stash` and `stash push`; `checkout -f` and `switch -f`; `read-tree -u`;
+      `checkout-index -a -f`; and `checkout`/`restore` of a path or `.` from the index) are
+      denied only when a tracked host config differs from its index entry, or when the index
+      cannot say. A file that matches its entry once CRLF line endings are read as LF counts
+      as unchanged. The index cannot say (`self_protection_git_index_unknown`) when it is over
+      64 MiB or 2,097,152 entries, holds a path over 4,096 bytes, names a host config only in
+      another spelling (case, Unicode, an NTFS short name), has more than 50,000 entries under
+      a host config's directory in any spelling, is missing in a repository with commits, is
+      a split index git could not merge, or cannot be read. A split index is merged with its
+      shared index as git merges it.
+    - *Commands that remove untracked files:* `clean -f` and `stash -u`/`-a` are denied when
+      git would remove an untracked host config. `clean` without `-x` and `stash -u` leave
+      ignored files alone, `clean -x` and `stash -a` remove them, `clean -X` removes only
+      them, and `clean` without `-d` or a pathspec does not enter an untracked directory.
+      Ignore rules are read from the `.gitignore` files, `.git/info/exclude` and
+      `core.excludesFile` (default `$XDG_CONFIG_HOME/git/ignore`) with a simple matcher; when
+      they cannot be read, the command is allowed.
+    - Also denied: writing `.git/index` from the shell, `read-tree` without `-u` while a host
+      config is tracked, a discard under `GIT_INDEX_FILE`, and `-c core.hooksPath`,
+      `core.worktree`, `include.path` or `includeIf.*.path`. git's option grammar is followed
+      (abbreviated long options, bundled flags, option values, `-C`, `--git-dir`,
+      `--work-tree`). Aliases given with `-c` are expanded, and program settings given with
+      `-c` (pager, editor, `core.sshCommand`, `core.fsmonitor`, `core.askPass`, external diff
+      and textconv, filter, credential-helper, gpg and merge-driver programs) are read as
+      commands.
+  - **Allowed, and left to doctor:** branch and commit switches, `merge`, `pull`, `rebase`,
+    `cherry-pick`, `revert`, `sparse-checkout`, `stash apply`, `pop` and `branch`, a
+    discarding command after the change was staged with `git add`, aliases, hooks, filters and
+    other programs set in a git config file or through `GIT_CONFIG_*`, `-c` settings other
+    than those above, `ext::` and `fd::` transports, and `clean`/`stash -u` when ignore rules
+    cannot be read.
+  - **Any repository.** A command that writes the work tree from the index (`checkout`,
+    `checkout-index`, `restore`, `reset`, `stash`, `read-tree`, `switch`) is denied
+    (`self_protection_git_index_refused`) when the index holds an entry git itself would
+    refuse (outside the work tree, a `.git` component), since git could write outside the
+    repository. The index is read as git 2.43 reads it: every entry, with git's tolerance for
+    padding, NUL terminators and length fields; the blocks of an index entry offset table git
+    may read instead; and a split index's shared index. An index over 1 GiB is not read, and
+    the command is allowed. Nothing else about the index is a reason to deny where no host
+    config is at stake.
 - **Latency budget:** p95 round trip for a 10 KB event within `gates/thresholds.toml`
   (`[latency]`): 150 ms on Linux and macOS, 300 ms on Windows.
 

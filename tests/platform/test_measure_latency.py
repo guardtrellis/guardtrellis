@@ -142,3 +142,25 @@ def test_out_appends_by_rename_and_never_through_a_planted_link(tmp_path, capsys
     with pytest.raises(OSError, match="symbolic link"):
         ml.main([*argv, "--out", str(link)])
     assert victim.read_text(encoding="utf-8") == "keep" and link.is_symlink()
+
+
+def test_every_run_has_its_own_home_and_xdg_directories(tmp_path, monkeypatch):
+    """Nothing a measured hook writes (its audit record) may reach the real home: HOME and
+    every XDG base directory point into the temporary home (common.md, 3 Dec incident)."""
+    seen: list[dict[str, str]] = []
+
+    def fake_run(argv, **kwargs):
+        seen.append(kwargs["env"])
+
+        class Done:
+            returncode = 0
+            stdout = b"{}\n"
+            stderr = b""
+
+        return Done()
+
+    monkeypatch.setattr(ml.subprocess, "run", fake_run)
+    ml.measure(["x"], b"{}", 1, 0, str(tmp_path / "home"))
+    env = seen[0]
+    for key in ("HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+        assert env[key].startswith(str(tmp_path / "home")), key

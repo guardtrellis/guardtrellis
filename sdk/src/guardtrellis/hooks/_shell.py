@@ -35,10 +35,15 @@ import glob as globbing
 import os
 import re
 import shlex
+import stat
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from . import _paths
+
+if TYPE_CHECKING:
+    from . import _gitargs
 
 Check = Callable[[str, str | None], str | None]
 
@@ -62,7 +67,30 @@ WRAPPERS = frozenset(
     {"sudo", "doas", "env", "command", "builtin", "exec", "nohup", "time", "nice",
      "ionice", "stdbuf", "busybox", "toybox", "then", "do", "else", "!"}
 )  # fmt: skip
-SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish", "ash"})
+SHELLS = frozenset(
+    {"sh", "bash", "zsh", "dash", "ksh", "fish", "ash", "tcsh", "csh", "mksh", "yash", "rbash"}
+)
+# Wrapper options that take the next word as their value (review 3, item 4): without these
+# `sudo -u root git ...` read "root" as the command.
+_WRAPPER_VALUED: dict[str, frozenset[str]] = {
+    "sudo": frozenset(
+        {"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "-T", "--user", "--group",
+         "--host", "--prompt", "--close-from", "--chdir", "--role", "--type", "--other-user",
+         "--command-timeout"}
+    ),
+    "doas": frozenset({"-u", "-C"}),
+    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "ionice": frozenset({"-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid"}),
+    "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
+    "time": frozenset({"-f", "-o", "--format", "--output"}),
+    "timeout": frozenset({"-s", "-k", "--signal", "--kill-after"}),
+    "xargs": frozenset(
+        {"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--eof",
+         "--replace", "--max-lines", "--max-args", "--max-procs", "--max-chars",
+         "--process-slot-var"}
+    ),
+}  # fmt: skip
 INTERPRETERS = frozenset(
     {"python", "python2", "python3", "perl", "ruby", "node", "nodejs", "deno", "bun", "php",
      "lua", "osascript", "pwsh", "powershell", "awk", "gawk", "mawk", "nawk", "jshell"}
@@ -115,6 +143,9 @@ class Context:
     home: str
     env: dict[str, str] = field(default_factory=dict)
     dotglob: bool = False
+    command: str = ""  # the whole command line, for a here-doc's text
+    stdin: list[str] = field(default_factory=list)  # the stage's input redirections
+    before: list[str] = field(default_factory=list)  # words of the pipeline's earlier stages
 
 
 # --- Tokens -------------------------------------------------------------------------------
@@ -149,6 +180,8 @@ def _tokens(line: str) -> list[str]:
 _SEPARATORS = frozenset({";", "&&", "||", "&", ";;", "|&", ";&"})
 _REDIRECTS = frozenset({">", ">>", ">|", "&>", "&>>", "<>"})
 _INPUTS = frozenset({"<", "<<", "<<<", "<&"})
+HEREDOC = "\x00heredoc"  # stands for a here-document in Stage.inputs
+HERESTRING = "\x00herestring:"  # a here-string's text follows
 
 
 def _pipelines(command: str) -> list[list[Stage]]:
@@ -174,7 +207,12 @@ def _pipelines(command: str) -> list[list[Stage]]:
                         pipeline[-1].writes.append(target)
             elif token in _INPUTS:
                 if index < len(tokens):
-                    pipeline[-1].inputs.append(tokens[index])
+                    target = tokens[index]
+                    if token == "<<":
+                        target = HEREDOC  # the word is its delimiter; the text follows
+                    elif token == "<<<":
+                        target = HERESTRING + target
+                    pipeline[-1].inputs.append(target)
                     index += 1
             elif token in ("(", ")", "$", "$(", "{", "}"):
                 continue
@@ -244,14 +282,27 @@ def _matches(word: str, cwd: str, ctx: Context) -> list[str]:
 
 
 def _hit(word: str, cwd: str, ctx: Context) -> str | None:
-    """The code when writing ``word`` (expanded) would change a protected location."""
+    """The code when writing ``word`` (expanded) would change a protected location: also
+    the git index of a repository holding a host config, which decides what git's
+    discarding commands rewrite (int-fix 1 review 3)."""
     for item in _matches(word, cwd, ctx):
         if _WILD in item:
             continue
         code = ctx.check(item, cwd)
         if code:
             return code
+        code = _index_file(item, cwd)
+        if code:
+            return code
     return None
+
+
+def _index_file(path: str, cwd: str) -> str | None:
+    full = os.path.normpath(os.path.join(cwd, path))
+    if os.path.basename(full) != "index" or os.path.basename(os.path.dirname(full)) != ".git":
+        return None
+    root = os.path.dirname(os.path.dirname(full))
+    return "self_protection_host_config" if guardtrellis_files(root) else None
 
 
 def _candidates(start: str, ctx: Context) -> list[str]:
@@ -464,12 +515,27 @@ def repo_root(start: str) -> str | None:
 
 
 def _marked(path: str) -> bool:
-    """Whether a config file holds GuardTrellis's entries (or its .cursorignore block)."""
+    """Whether a config file holds GuardTrellis's entries (or its .cursorignore block).
+    Opened without blocking, and only a regular file is read: a FIFO planted in its place
+    would otherwise hold the hook until its deadline (int-fix 1 review, N6)."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
-        with open(path, "rb") as handle:
-            data = handle.read(1 << 20)
+        descriptor = os.open(path, flags)
     except OSError:
         return False
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            return False
+        data = b""
+        while len(data) < 1 << 20:
+            chunk = os.read(descriptor, (1 << 20) - len(data))
+            if not chunk:
+                break
+            data += chunk
+    except OSError:
+        return False
+    finally:
+        os.close(descriptor)
     return b"guardtrellis" in data.lower()
 
 
@@ -480,15 +546,6 @@ def guardtrellis_files(root: str) -> list[str]:
         if _marked(path):
             found.append(os.path.relpath(path, root))
     return [path.replace(os.sep, "/") for path in found]
-
-
-def _tracked(root: str, relative: str) -> bool | None:
-    """Whether git tracks ``relative``, from the index file (``_gitindex``): git is never
-    run in the agent's repository, whose own config could make it run anything. None when
-    the index cannot say, which counts as both tracked and untracked below."""
-    from . import _gitindex
-
-    return _gitindex.tracked(root, relative)
 
 
 def _pathspec_hits(spec: str, file: str, root: str, cwd: str) -> bool:
@@ -503,123 +560,401 @@ def _pathspec_hits(spec: str, file: str, root: str, cwd: str) -> bool:
     return full == named or full.startswith(named.rstrip(os.sep) + os.sep)
 
 
-_GIT_VALUED = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
-_FORCE = frozenset({"-f", "--force", "--discard-changes", "--merge", "-m"})
+# Subcommands that write the work tree from the index or a commit. A crafted index can
+# name files outside the work tree (``../``, an absolute path, ``.git/``), which git 2.43
+# writes; so for these the index is read in every repository, host config or not, and one
+# git itself would refuse denies the command (int-fix 1 review 2, S1).
+_FROM_INDEX = frozenset(
+    {"checkout", "checkout-index", "restore", "reset", "stash", "read-tree", "switch"}
+)
+_FORCE = ("--force", "--discard-changes", "--merge", "-f", "-m")
+# -c settings whose value is a command git runs: read like any command line.
+_PROGRAM_KEYS = re.compile(
+    r"^(?:core\.(?:pager|editor|sshcommand|fsmonitor|askpass)|sequence\.editor|pager\..+"
+    r"|diff\.external|diff\..+\.textconv|filter\..+\.(?:clean|smudge|process)"
+    r"|credential(?:\..+)?\.helper|gpg(?:\..+)?\.program|merge\..+\.driver)$"
+)
+# -c settings that point git at programs or files this rule cannot see.
+_HIDDEN_KEYS = re.compile(r"^(?:core\.(?:hookspath|worktree)|include\.path|includeif\..+\.path)$")
+_MAX_ALIAS_DEPTH = 4
 
 
-def _git(words: list[str], cwd: str, ctx: Context) -> str | None:
-    args = words[1:]
-    directory = cwd
-    while args and args[0].startswith("-"):
-        option = args.pop(0)
-        if option in _GIT_VALUED and args:
-            value = args.pop(0)
-            if option == "-C":
-                directory = _absolute(value, directory)
-    if not args:
+def _git(words: list[str], cwd: str, ctx: Context, depth: int = 0) -> str | None:
+    """Self-protection for a git command (int-fix 1 reviews 1 and 2). git's own option
+    grammar is followed (``_gitargs``): prefixes, bundled flags, values, paths from a file,
+    and the options before the subcommand (``-C``, ``--git-dir``, ``--work-tree``, ``-c``,
+    ``--config-env``). An alias given with ``-c`` is expanded and read as what it runs."""
+    from . import _gitargs, _gitignore, _gitindex
+
+    deny = "self_protection_host_config"
+    head = _gitargs.parse_global(words[1:], cwd, ctx.env)
+    directory = head.directory
+    if not head.rest:
         return None
-    sub, rest = args[0], args[1:]
-    for option in ("--output", "-o"):
+    sub, rest = head.rest[0], head.rest[1:]
+    aliases = {
+        key[len("alias.") :]: value for key, value in head.config if key.startswith("alias.")
+    }
+    for key, value in head.config:
+        if _PROGRAM_KEYS.match(key):
+            if value is None:
+                return deny  # a program to run, from a variable the command did not set
+            code = analyze(value.lstrip("!"), directory, ctx.check, ctx.extra, depth + 1)
+            if code:
+                return code
+    if sub.lower() in aliases:
+        body = aliases[sub.lower()]
+        if body is None or depth >= _MAX_ALIAS_DEPTH:
+            return deny  # what it runs is not in the command, or aliases nest too deep
+        tail = " ".join(shlex.quote(word) for word in rest)
+        if body.startswith("!"):
+            return analyze(f"{body[1:]} {tail}", directory, ctx.check, ctx.extra, depth + 1)
+        try:
+            expanded = shlex.split(body)
+        except ValueError:
+            return deny
+        prefix = ["git", "-C", directory]
+        for key, value in head.config:
+            if not key.startswith("alias.") or key[len("alias.") :] != sub.lower():
+                prefix += ["-c", f"{key}={value}"] if value is not None else []
+        return _git([*prefix, *expanded, *rest], directory, ctx, depth + 1)
+
+    parsed = _gitargs.parse(sub, rest)
+    plain, after = parsed.plain, parsed.after
+    for name in ("--output", "-o"):
         for index, word in enumerate(rest):
             target = None
-            if word.startswith(option + "="):
+            if word.startswith(name + "="):
                 target = word.partition("=")[2]
-            elif word == option and index + 1 < len(rest) and sub != "commit":
+            elif word == name and index + 1 < len(rest) and sub != "commit":
                 target = rest[index + 1]
             if target and sub not in ("commit", "tag", "checkout", "switch"):
                 code = _hit(target, directory, ctx)
                 if code:
                     return code
     if sub in ("rm", "mv"):
-        _, named = _options_and_args(rest)
-        for word in named:
+        for word in after or plain:
             code = _hit(word, directory, ctx)
             if code:
                 return code
-    root = repo_root(directory)
+
+    git_dir = head.git_dir or _env_path(ctx, "GIT_DIR", directory)
+    work_tree = head.work_tree or _env_path(ctx, "GIT_WORK_TREE", directory)
+    index_file = _env_path(ctx, "GIT_INDEX_FILE", directory)
+    root = work_tree or (directory if git_dir else repo_root(directory))
     if root is None:
         return None
     files = guardtrellis_files(root)
+    # The index is read at most once, and only by the rules that ask it (review 1, S1).
+    cache: list[_gitindex.Report] = []
+
+    def read_index(whole: bool = True) -> _gitindex.Report:
+        if not cache:
+            cache.append(
+                _gitindex.report(root, files, whole=whole, gitdir=git_dir, index=index_file)
+            )
+        return cache[0]
+
+    # A crafted index can name files outside the work tree, which git 2.43 checks out; so
+    # where a command writes the work tree from the index, an entry git would refuse is
+    # denied in any repository. Nothing else about the index denies where no host config
+    # is at stake: a split, large or malformed index only leaves answers unknown.
+    if sub in _FROM_INDEX and read_index().problem == "refused":
+        return _INDEX_REFUSED
     if not files:
         return None
-    options, plain = _options_and_args(rest)
-    after = rest[rest.index("--") + 1 :] if "--" in rest else []
+    if any(_HIDDEN_KEYS.match(key) for key, _ in head.config):
+        return deny  # hooks or a work tree this rule cannot see, beside a host config
 
     def hits(specs: Iterable[str]) -> list[str]:
         return [f for f in files for spec in specs if _pathspec_hits(spec, f, root, directory)]
 
-    known = {f: _tracked(root, f) for f in files}
-    tracked = [f for f in files if known[f] is not False]
-    untracked = [f for f in files if known[f] is not True]
-    deny = "self_protection_host_config"
-    if sub == "checkout":
-        specs = after or [w for w in plain[1:] if w] + [
-            w
-            for w in plain[:1]
-            if _GLOB.search(w)
-            or w.startswith(":")
-            or w == "."
-            or os.path.exists(os.path.join(directory, w))
-        ]
-        if set(specs) & set(hits(specs)) or any(f in tracked for f in hits(specs)):
-            return deny
-        if not specs and _FORCE & set(options) and tracked:
-            return deny
+    def discards(among: Iterable[str] | None = None) -> str | None:
+        """A command that discards work-tree changes to tracked files (reset --hard, stash,
+        checkout -f, or a checkout or restore from the index) rewrites a host config only
+        when the file differs from its index entry; the integrator's rule for int-fix 1
+        review 3. When the index cannot say, the cause is the code (review 3, N2)."""
+        if index_file:
+            return deny  # GIT_INDEX_FILE: another index decides, and git would reset it too
+        answer = read_index()
+        for name in files if among is None else among:
+            state = answer.states.get(name)
+            if state == _gitindex.ABSENT:
+                continue  # untracked: these commands leave it alone
+            if state is None or state == _gitindex.COVERED:
+                return _INDEX_UNKNOWN
+            differs = _gitindex.worktree_differs(root, name, answer)
+            if differs is None or differs:
+                return deny
         return None
+
+    def removes_untracked(
+        candidates: list[str],
+        *,
+        every: bool = False,
+        only_ignored: bool = False,
+        recurse: bool = True,
+        answer: _gitindex.Report | None = None,
+    ) -> str | None:
+        """clean and stash -u/-a remove a host config without its own index entry, as git
+        would (review 4, S4b): ignored files only with clean -x/-X or stash -a, and without
+        -d (or a pathspec) clean does not descend into an untracked directory. Whether a
+        file is ignored is read from git's rules; when that cannot be told, the command is
+        allowed (precision first)."""
+        if answer is None:
+            parents = sorted({name.rsplit("/", 1)[0] for name in candidates if "/" in name})
+            answer = _gitindex.report(
+                root, [*candidates, *parents], whole=False, gitdir=git_dir, index=index_file
+            )
+        for name in candidates:
+            state = answer.states.get(name)
+            if state == _gitindex.FILE:
+                continue
+            if state is None:
+                return _INDEX_UNKNOWN
+            if not recurse and "/" in name:
+                if answer.states.get(name.rsplit("/", 1)[0]) == _gitindex.ABSENT:
+                    continue  # an untracked directory: clean without -d leaves it
+            if every:
+                return deny
+            ignored = _gitignore.ignored(root, name, git_dir)
+            if (only_ignored and ignored is True) or (not only_ignored and ignored is False):
+                return deny
+        return None
+
+    if sub == "checkout":
+        if parsed.unseen:
+            return deny
+        if parsed.dashdash:
+            specs, source = after, plain
+        else:
+            specs = [w for w in plain[1:] if w] + [
+                w
+                for w in plain[:1]
+                if _GLOB.search(w)
+                or w.startswith(":")
+                or w == "."
+                or os.path.exists(os.path.join(directory, w))
+            ]
+            source = [w for w in plain[:1] if w not in specs]
+        if specs:
+            hit = hits(specs)
+            if not hit:
+                return None
+            # From a commit, a path that covers a host config rewrites it. From the index,
+            # only a host config that differs from its entry changes (review 4, N3).
+            return deny if source or parsed.has(*_FORCE) else discards(hit)
+        if parsed.has(*_FORCE):
+            return discards()
+        return None  # a branch or commit switch: the documented gap
     if sub == "switch":
-        return deny if _FORCE & set(options) and tracked else None
+        return discards() if parsed.has(*_FORCE) else None
     if sub == "restore":
-        if "--staged" in options and not ({"--worktree", "-W"} & set(options)):
+        if parsed.unseen:
+            return deny
+        hit = hits(after or plain)
+        if not hit:
             return None
-        return deny if any(f in tracked for f in hits(after or plain)) else None
+        if parsed.has("--staged", "-S"):
+            # Changing a host config's index entry (--staged, with --source or not) makes a
+            # later reset --hard look harmless: a change to it (review 4, S3).
+            return deny
+        if parsed.has("--source", "-s"):
+            return deny
+        return discards(hit)  # from the index: only a host config that differs changes
     if sub == "reset":
-        return deny if {"--hard", "--merge", "--keep"} & set(options) and tracked else None
+        if parsed.has("--hard", "--merge", "--keep"):
+            return discards()
+        if parsed.unseen:
+            return deny
+        # reset [<commit>] [--] <pathspec> rewrites those index entries (review 4, S3).
+        return deny if hits([*plain, *after]) else None
     if sub == "stash":
-        action = plain[0] if plain else "push"
-        if action not in ("push", "save"):
+        verb = rest[0] if rest and rest[0] in _gitargs.STASH_VERBS else "push"
+        if rest and rest[0] == verb:
+            parsed = _gitargs.parse("stash", rest[1:])
+        if verb not in ("push", "save"):
+            return None  # apply, pop and branch put back a stash: the documented gap
+        if parsed.unseen:
+            return deny
+        if parsed.after and not hits(parsed.after):
             return None
-        if after:
-            return deny if any(f in tracked for f in hits(after)) else None
-        return deny if tracked else None
+        if parsed.has("--include-untracked", "-u", "--all", "-a"):
+            code = removes_untracked(
+                hits(parsed.after) if parsed.after else files,
+                every=parsed.has("--all", "-a"),
+                answer=read_index(),
+            )
+            if code:
+                return code
+        return discards()
     if sub == "read-tree":
-        return deny if "-u" in options and tracked else None
+        if parsed.has("-u"):
+            return discards()
+        # Without -u it replaces the index alone, after which reset --hard would see the
+        # host config as untracked (or unchanged) and rewrite it from HEAD.
+        if parsed.has("--dry-run", "-n"):
+            return None
+        states = read_index().states
+        return deny if any(states.get(f) != _gitindex.ABSENT for f in files) else None
+    if sub == "checkout-index":
+        if not parsed.has("--force", "-f"):
+            return None  # without -f it never overwrites a file that exists
+        if parsed.has("--stdin"):
+            return deny  # the paths come from stdin, unseen
+        if parsed.has("--all", "-a"):
+            return discards()
+        return deny if hits([*plain, *after]) else None
+    if sub == "update-index":
+        if parsed.has("--index-info", "--stdin"):
+            return deny  # the paths come from stdin, unseen
+        # --cacheinfo <mode>,<object>,<path> names its path after the last comma.
+        return deny if hits(w.rsplit(",", 1)[-1] for w in [*plain, *after]) else None
     if sub == "clean":
-        if not (
-            {"-f", "--force"} & set(options)
-            or any("f" in o for o in options if o.startswith("-") and not o.startswith("--"))
-        ):
+        if not parsed.has("--force", "-f"):
             return None
         specs = after or plain
-        if specs:
-            untracked = [f for f in untracked if f in hits(specs)]
-        return deny if untracked else None
+        candidates = hits(specs) if specs else files
+        if not candidates:
+            return None
+        return removes_untracked(
+            candidates,
+            every=parsed.has("-x"),
+            only_ignored=parsed.has("-X"),
+            recurse=parsed.has("-d") or bool(specs),
+        )
     if sub in ("rm", "mv"):
+        if parsed.unseen:
+            return deny
         return deny if hits(after or plain) else None
     if sub in ("apply", "am"):
-        if "--cached" in options:
+        # --cached changes the index alone, which a later reset --hard trusts: a patch that
+        # names a host config is denied with it too (review 4, S3).
+        if sub == "am" and parsed.has("--continue", "--skip", "--abort", "--quit", "--resolved"):
             return None
-        for patch in plain:
-            for path in _patch_paths(_absolute(patch, directory)):
+        strip = _patch_strip(parsed)
+        under = (parsed.values.get("--directory") or [""])[-1].strip("/")
+        texts: list[list[str] | None] = []
+        named = [w for w in [*plain, *after] if w != "-"]
+        for patch in named:
+            texts.append(_patch_paths(_absolute(patch, directory), strip))
+        if not named or "-" in plain:
+            # A patch on stdin: a file or here-doc redirected in, or an earlier stage.
+            for given in ctx.stdin:
+                if given == HEREDOC:
+                    texts.append(_patch_names(ctx.command, strip))
+                elif given.startswith(HERESTRING):
+                    texts.append(_patch_names(given[len(HERESTRING) :], strip))
+                else:
+                    texts.append(_patch_paths(_absolute(given, directory), strip))
+            if not ctx.stdin:
+                if hits(ctx.before):
+                    return deny  # git diff ... -- .claude | git apply
+                for word in ctx.before:
+                    if os.path.isfile(_absolute(word, directory)):
+                        texts.append(_patch_paths(_absolute(word, directory), strip) or [])
+        for names in texts:
+            if names is None:
+                return deny  # a patch this rule cannot read, beside a host config
+            for name in names:
+                path = f"{under}/{name}" if under else name
                 if path in files or ctx.check(os.path.join(root, path), root):
                     return deny
         return None
-    return None
+    return None  # merge, pull, rebase, cherry-pick, revert...: the documented gap
 
 
-_DIFF_PATH = re.compile(r"^(?:\+\+\+|---) (?:[ab]/)?(\S+)|^diff --git a/(\S+) b/(\S+)", re.M)
+_INDEX_REFUSED = "self_protection_git_index_refused"
+_INDEX_UNKNOWN = "self_protection_git_index_unknown"
 
 
-def _patch_paths(path: str) -> list[str]:
+def _patch_strip(parsed: _gitargs.Parsed) -> int:
+    """git apply's -p<n> (1 unless given)."""
+    for value in reversed(parsed.values.get("-p", [])):
+        if value.isdigit():
+            return int(value)
+    return 1
+
+
+def _env_path(ctx: Context, name: str, directory: str) -> str | None:
+    value = ctx.env.get(name)
+    if not value or _WILD in value:
+        return None
+    return _absolute(value, directory)
+
+
+_DIFF_LINE = re.compile(r'^(?:\+\+\+|---) ("(?:[^"\\]|\\.)*"|\S+)|^diff --git (.*)$', re.M)
+_C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
+
+def _unquote(name: str) -> str:
+    """A name as git writes it in a patch: C-quoted when it holds special characters."""
+    if not (len(name) >= 2 and name[0] == name[-1] == '"'):
+        return name
+    out = bytearray()
+    body = name[1:-1]
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if char == "\\" and index + 1 < len(body):
+            following = body[index + 1]
+            if following in _C_ESCAPES:
+                out.append(_C_ESCAPES[following])
+                index += 2
+                continue
+            if re.fullmatch(r"[0-7]{3}", body[index + 1 : index + 4]):  # review 4, N1
+                out.append(int(body[index + 1 : index + 4], 8) & 0xFF)
+                index += 4
+                continue
+        out.extend(char.encode("utf-8", "surrogateescape"))
+        index += 1
+    return out.decode("utf-8", "surrogateescape")
+
+
+def _strip_components(name: str, strip: int) -> str:
+    parts = name.split("/")
+    return "/".join(parts[strip:]) if len(parts) > strip else ""
+
+
+def _patch_paths(path: str, strip: int = 1) -> list[str] | None:
+    """The paths a patch file names, as git apply -p<strip> reads them (C-quoted names
+    unquoted), or None when it cannot be read as a regular file (opened without blocking:
+    a FIFO is not waited on)."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
-        with open(path, "rb") as handle:
+        descriptor = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            return None
+        with os.fdopen(descriptor, "rb") as handle:
+            descriptor = -1
             text = handle.read(8 << 20).decode("utf-8", "replace")
     except OSError:
-        return []
+        return None
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+    return _patch_names(text, strip)
+
+
+def _patch_names(text: str, strip: int = 1) -> list[str]:
+    """The paths named in a patch's text (``---``/``+++`` and ``diff --git`` lines), as git
+    apply -p<strip> reads them, C-quoted names unquoted; each also without an a/ or b/."""
     found: list[str] = []
-    for match in _DIFF_PATH.finditer(text):
-        for group in match.groups():
-            if group and group != "/dev/null":
-                found.append(group)
+    for match in _DIFF_LINE.finditer(text):
+        if match.group(1):
+            names = [match.group(1)]
+        else:
+            names = re.findall(r'"(?:[^"\\]|\\.)*"|\S+', match.group(2))
+        for raw in names:
+            name = _unquote(raw)
+            if name != "/dev/null":
+                stripped = _strip_components(name, strip)
+                if stripped:
+                    found.append(stripped)
+                found.append(name.removeprefix("a/").removeprefix("b/"))
     return found
 
 
@@ -686,7 +1021,7 @@ def _extraction(verb: str, stage: Stage, cwd: str, ctx: Context) -> str | None:
             args[args.index(f) + 1] for f in ("-i", "--input") if f in args and
             args.index(f) + 1 < len(args)
         ]  # fmt: skip
-        members = [m for source in sources for m in _patch_paths(_absolute(source, cwd))]
+        members = [m for source in sources for m in _patch_paths(_absolute(source, cwd)) or []]
     else:
         archive = _archive_name(verb, args, plain)
         if archive:
@@ -719,9 +1054,10 @@ def _archive_name(verb: str, args: list[str], plain: list[str]) -> str | None:
 
 
 def _unwrap(words: list[str], ctx: Context) -> tuple[list[str], bool]:
-    """``words`` without wrappers (``sudo``, ``env X=1``, ``timeout 5``, ``xargs -0``) and
-    leading assignments (which are remembered), and whether it reads its arguments from
-    stdin (``xargs``)."""
+    """``words`` without wrappers (``sudo -u root``, ``env -u X Y=1``, ``nice -n 5``,
+    ``timeout -s KILL 5``, ``xargs -a FILE``) and leading assignments (which are
+    remembered), and whether it reads its arguments from stdin (``xargs``). ``env -C``
+    changes the directory."""
     from_stdin = False
     while words:
         head = words[0]
@@ -732,22 +1068,83 @@ def _unwrap(words: list[str], ctx: Context) -> tuple[list[str], bool]:
             if match.group(1) == "GLOBIGNORE":
                 ctx.dotglob = True
             words = words[1:]
-        elif name in WRAPPERS:
-            words = words[1:]
-            while words and words[0].startswith("-"):
-                words = words[1:]
-        elif name in ("timeout", "watch"):
-            words = words[1:]
-            while words and (words[0].startswith("-") or re.fullmatch(r"[\d.]+[smhd]?", words[0])):
-                words = words[1:]
-        elif name in ("xargs", "parallel"):
-            from_stdin = True
-            words = words[1:]
-            while words and words[0].startswith("-"):
-                words = words[1:]
-        else:
+            continue
+        if name not in WRAPPERS and name not in ("timeout", "watch", "xargs", "parallel"):
             break
+        valued = _WRAPPER_VALUED.get(name, frozenset())
+        words = words[1:]
+        carried: list[str] = []
+        while words and words[0].startswith("-") and words[0] != "-":
+            option = words.pop(0)
+            if option == "--":
+                break
+            key, equals, value = option.partition("=")
+            if option in valued and words:
+                value = words.pop(0)
+                key = option
+            elif name == "env" and option.startswith("-S") and len(option) > 2:
+                key, value = "-S", option[2:]
+            elif not (key in valued and equals):
+                continue
+            if name == "env" and key in ("-C", "--chdir"):
+                ctx.cwd = _absolute(value, ctx.cwd)
+            if name == "env" and key in ("-S", "--split-string"):
+                # The value is the command (and its first arguments): read it as one
+                # (int-fix 1 review 4, S2).
+                try:
+                    carried += shlex.split(value)
+                except ValueError:
+                    carried.append(value)
+        words = carried + words
+        if name in ("timeout", "watch"):
+            while words and re.fullmatch(r"[\d.]+[smhd]?", words[0]):
+                words = words[1:]
+        if name in ("xargs", "parallel"):
+            from_stdin = True
     return words, from_stdin
+
+
+_MAX_DEPTH = 4
+_UNREADABLE = "\x00unreadable"  # a shell's -c with no command string after it
+# Shell options that take the next word as their value (bash -o pipefail, --rcfile x).
+_SHELL_VALUED = frozenset(
+    {"-o", "+o", "-O", "+O", "--rcfile", "--init-file", "-C", "--init-command"}
+)
+
+
+def _shell_command(words: list[str]) -> str | None:
+    """The command string a shell runs with ``-c`` (also inside a cluster: ``-lc``,
+    ``-ec``, ``-xc``; after ``-o pipefail``; fish's ``--command``), _UNREADABLE when ``-c``
+    has nothing after it, or None for a script or stdin."""
+    command = False
+    index = 1
+    while index < len(words):
+        word = words[index]
+        if word == "--":
+            index += 1
+            break
+        if word in ("--command", "-c") or word.startswith("--command="):
+            if word.startswith("--command="):
+                return word.partition("=")[2]
+            command = True
+            index += 1
+            continue
+        if word in _SHELL_VALUED:
+            index += 2
+            continue
+        if word.startswith("--"):
+            index += 1
+            continue
+        if word[:1] in ("-", "+") and len(word) > 1:
+            letters = word[1:]
+            if word[0] == "-" and "c" in letters:
+                command = True
+            index += 2 if letters[-1:] in ("o", "O") else 1
+            continue
+        break
+    if not command:
+        return None
+    return words[index] if index < len(words) else _UNREADABLE
 
 
 def analyze(
@@ -780,15 +1177,21 @@ def analyze(
             if verb in ("cd", "pushd"):
                 ctx.cwd = home if len(words) == 1 else ctx.cwd
                 continue
-            if verb in SHELLS and "-c" in words and depth < 4:
-                inner = words[words.index("-c") + 1 :]
-                if inner:
-                    code = analyze(inner[0], ctx.cwd, check, extra, depth + 1)
-                    if code:
-                        return code
-                continue
-            if verb == "eval" and depth < 4:
-                code = analyze(" ".join(words[1:]), ctx.cwd, check, extra, depth + 1)
+            inner = _shell_command(words) if verb in SHELLS else None
+            if verb == "eval":
+                inner = " ".join(words[1:])
+            if inner is not None:
+                # sh -c, bash -lc, zsh -ec, fish --command, eval: the inner command is read
+                # as deep as a direct one (review 2, S3). Too deep, or not found, a wrapper
+                # that names a protected path is denied.
+                if inner is _UNREADABLE or depth >= _MAX_DEPTH:
+                    for word in words[1:]:
+                        for part in _code_words(word) or [word]:
+                            code = _hit(part, ctx.cwd, ctx)
+                            if code:
+                                return code
+                    continue
+                code = analyze(inner, ctx.cwd, check, extra, depth + 1)
                 if code:
                     return code
                 continue
@@ -799,7 +1202,10 @@ def analyze(
             if from_stdin and verb not in READERS:
                 pipeline_writes = True
             if verb == "git":
-                code = _git(words, ctx.cwd, ctx)
+                ctx.command = command
+                ctx.stdin = [_expand(item, ctx) for item in stage.inputs]
+                ctx.before = everything[: len(everything) - len(words) - len(writes)]
+                code = _git(words, ctx.cwd, ctx, depth)
             elif verb == "find":
                 code = _find(words, ctx.cwd, ctx)
             elif verb in _EXTRACTORS:
