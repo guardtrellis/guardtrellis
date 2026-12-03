@@ -4,6 +4,44 @@ See [PyPI](https://pypi.org/project/guardtrellis/) for package availability and
 [GitHub releases](https://github.com/guardtrellis/guardtrellis/releases) for published
 artifacts and verification evidence.
 
+## 0.3.0
+
+GuardTrellis becomes a local guard for AI agents as well as an SDK. The SDK stays the single
+source of detection and policy; agent hosts and editors reach it through one command.
+
+- **Agent hooks.** `guardtrellis hook <host> --protocol 1` answers Claude Code, Codex,
+  Copilot and Cursor hook events in each host's own format, from `decision-table.json`:
+  policies `agent-default`, `secrets`, `privacy` and `audit` (audit never blocks). Prompts,
+  file reads, tool arguments and tool output are checked where the host allows it; what a
+  host cannot do is a documented gap (`docs/spec/decision-table.md`). Every failure to scan
+  (an event over 16 MiB, invalid JSON, nesting past 200 levels, an unknown or malformed
+  event, the deadline, an internal error) is a `scan_error` with its own code and fails
+  closed under every policy but `audit`.
+- **Install and health.** `guardtrellis install|uninstall|upgrade|doctor|version`: hook
+  entries are written in canonical form from install's own arguments (`--policy` recorded
+  in a receipt), never copied from existing entries; `doctor` checks binary, protocol,
+  attestation, host versions, duplicates, edits since install and the installed policy.
+  Self-protection of hook entries and the binary is best effort and precision first,
+  including git commands that would discard a host config's uncommitted change.
+- **Detection.** A new default detector pack with a detector catalogue, encoded and
+  disguised forms (invisible characters, keys split or glued by them, common encodings),
+  connection strings and Stripe keys; one engine with bounded chunking up to 1,000,000
+  characters. Past 256 findings every finding is still masked (bounded; otherwise
+  `mask_limit_exceeded`). Keys in structured tool output are scanned and masked like values.
+- **Config and audit.** User, project and managed config files with managed > user >
+  project precedence; a project can only tighten. A local audit log in JSON lines with
+  codes and counts only, never matched text.
+- **Editor protocol.** `guardtrellis check --protocol 1` speaks the versioned editor
+  protocol (`docs/spec/protocol-v1.schema.json`).
+- **Delivery.** Standalone binaries for Linux, macOS and Windows with install scripts
+  (`install/`), SHA256SUMS and attestation checks, an install receipt and a stable path.
+
+Upgrade note: every 0.2.1 name imports and resolves as before, and `guardtrellis check`
+without `--protocol` behaves exactly as in 0.2.1. The default detector pack finds more than
+0.2.1 did; select the `legacy-0.2` detector profile to reproduce 0.2.1's detection. The
+console script now enters `guardtrellis.cli:run`, which adds the subcommands above. Python
+3.11–3.14; runtime dependencies are unchanged.
+
 ## 0.2.1
 
 - Add opt-in local detection for selected Stripe secret/restricted test/live account-key
