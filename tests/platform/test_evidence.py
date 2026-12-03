@@ -886,21 +886,36 @@ def given_tests(path: Path) -> dict[str, tuple[str, ...] | None]:
             except ValueError:
                 pass
     found: dict[str, tuple[str, ...] | None] = {}
-    for node in tree.body:
-        if not isinstance(node, ast.FunctionDef) or not any(_is_given(d) for d in node.decorator_list):
-            continue
-        hosts = None
-        for d in node.decorator_list:
-            if (
-                isinstance(d, ast.Call)
-                and isinstance(d.func, ast.Attribute)
-                and d.func.attr == "parametrize"
-                and d.args
-                and isinstance(d.args[0], ast.Constant)
-                and d.args[0].value == "host"
+
+    def visit(body: list[ast.stmt], prefix: str) -> None:
+        # Test classes too (gate review 2, N3), and a test built by assignment
+        # (`test_x = given(...)(f)`), which counts with no hosts it can be read for.
+        for node in body:
+            if isinstance(node, ast.ClassDef):
+                visit(node.body, f"{prefix}{node.name}.")
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                if any(isinstance(n, ast.Call) and _is_given(n) for n in ast.walk(node.value)):
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    for target in targets:
+                        if isinstance(target, ast.Name):
+                            found[prefix + target.id] = None
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+                _is_given(d) for d in node.decorator_list
             ):
-                hosts = _resolve(d.args[1], constants)
-        found[node.name] = hosts
+                hosts = None
+                for d in node.decorator_list:
+                    if (
+                        isinstance(d, ast.Call)
+                        and isinstance(d.func, ast.Attribute)
+                        and d.func.attr == "parametrize"
+                        and d.args
+                        and isinstance(d.args[0], ast.Constant)
+                        and d.args[0].value == "host"
+                    ):
+                        hosts = _resolve(d.args[1], constants)
+                found[prefix + node.name] = hosts
+
+    visit(tree.body, "")
     return found
 
 
@@ -916,6 +931,38 @@ def test_the_expected_lists_match_the_sdks_suites():
         assert _normal(given_tests(ROOT / "sdk" / file)) == _normal(targets), file
     assert len(rb.hypothesis_rows(rb.FUZZ_FILE, rb.FUZZ_TARGETS)) == 14
     assert len(rb.hypothesis_rows(rb.PROPERTY_FILE, rb.PROPERTIES)) == 4
+
+
+@pytest.mark.parametrize(
+    ("extra", "name"),
+    [
+        (
+            "\n\nclass TestMore:\n    @given(st.binary())\n    def test_in_class(self, data):\n        pass\n",
+            "TestMore.test_in_class",
+        ),
+        ("\n\ntest_assigned = seed(1)(given(st.binary())(lambda data: None))\n", "test_assigned"),
+    ],
+    ids=["in-a-class", "by-assignment"],
+)
+def test_the_static_reader_sees_a_target_in_a_class_or_by_assignment(tmp_path, extra, name):
+    # Gate review 2, N3: the run refuses both; the drift test must too, one step earlier.
+    source = (ROOT / "sdk" / rb.FUZZ_FILE).read_text(encoding="utf-8")
+    planted = tmp_path / "test_fuzz_parsers.py"
+    planted.write_text(source + extra)
+    found = given_tests(planted)
+    assert name in found
+    assert _normal(found) != _normal(rb.FUZZ_TARGETS)
+
+
+def test_a_step_that_cannot_start_is_a_protocol_breach(tmp_path):
+    # Gate review 2, N2: a missing uv is not a product failure; nothing is measured.
+    step = ev.Step("missing", [str(tmp_path / "no-such-uv"), "run"], tmp_path)
+    with pytest.raises(ev.ProtocolViolation, match="could not run"):
+        ev.run_step(step)
+    out = ev.EVIDENCE_DIR / "robustness.json"
+    out.write_text("{}")
+    assert rb.main(["--uv", str(tmp_path / "no-such-uv"), "--out", str(out), "--work", str(tmp_path)]) == 2
+    assert not out.exists()
 
 
 def test_the_static_reader_sees_a_planted_new_target(tmp_path):
