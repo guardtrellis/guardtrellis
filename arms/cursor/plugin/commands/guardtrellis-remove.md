@@ -3,7 +3,8 @@ name: guardtrellis-remove
 description: Explain how to remove the GuardTrellis plugin, or switch to installed hooks
 ---
 
-Explain these steps to the user. Do not uninstall anything yourself.
+Explain these steps to the user. Do not uninstall anything yourself: GuardTrellis denies an
+agent deleting or editing its own plugin's folder, so the user does this.
 
 - **Remove the plugin** from Cursor's plugin settings, then restart Cursor. Its hooks stop
   with it; nothing else in the user's hook files changes.

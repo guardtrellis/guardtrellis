@@ -24,8 +24,8 @@ plugin's hooks block every tool call.
 
 2. **Use one route.** This plugin is one way to run GuardTrellis in Claude Code; the other is
    `guardtrellis install claude-code`, which writes the same hooks into `settings.json`.
-   Do not use both: `guardtrellis install claude-code` refuses while this plugin is enabled,
-   and doctor warns when both run.
+   Do not use both: `guardtrellis install claude-code` refuses while this plugin runs, and
+   doctor warns when both run.
 
 3. **Check it** with `/guardtrellis:doctor`.
 

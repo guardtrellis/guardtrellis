@@ -25,7 +25,8 @@ prompt, file read and shell or MCP call.
    `guardtrellis install cursor`, which writes the same hooks into `~/.cursor/hooks.json`
    (or, with `--scope project`, the repository's `.cursor/hooks.json` plus a list of
    sensitive files in `.cursorignore`). Never both: `guardtrellis install cursor` refuses
-   while this plugin is installed, and doctor warns when both run.
+   while this plugin is installed, and doctor warns when both run. An earlier
+   guardtrellis-cursor preview, which only advised, does not count: remove it.
 
 3. **Check it** with `/guardtrellis-health`, then restart Cursor so it loads the hooks.
 

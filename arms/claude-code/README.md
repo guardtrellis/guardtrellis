@@ -38,8 +38,9 @@ add a declared marketplace by itself (Claude Code 2.1.335), so on a single machi
 `claude plugin marketplace add`.
 
 The plugin's hooks call the binary at the stable path above, as the shell expands it for
-you; the plugin names no user or machine path. Until the binary is there, they fail closed:
-every prompt and tool call is blocked. On Windows they cannot find the binary (Claude Code
+you; the plugin names no user or machine path. Where `XDG_DATA_HOME` or `HOME` is not an
+absolute path, they refuse to run rather than look for the binary somewhere relative. Until
+the binary is there, they fail closed: every prompt and tool call is blocked. On Windows they cannot find the binary (Claude Code
 runs them through Git Bash or PowerShell, and the Windows install lives under
 `%LOCALAPPDATA%`), so on Windows use installed hooks instead.
 
@@ -48,13 +49,24 @@ runs them through Git Bash or PowerShell, and the Windows install lives under
 `--scope managed`: see "Organisation rollout"), each calling the binary by its absolute path.
 It changes nothing else in the file, and `--dry-run` shows the change first. `--policy NAME`
 picks the policy (`agent-default`, `secrets`, `privacy`, or `audit`, which never blocks).
+`--scope project` writes your binary's absolute path, under your home folder, into the
+repository's `.claude/settings.json`, a file teams usually commit: do not commit it. To set up
+a whole team, use the plugin, which names no path.
 
 ### One route
 
 The plugin and `guardtrellis install claude-code` must not both be active: every event would
-be checked twice. `guardtrellis install claude-code` refuses while the plugin is enabled, and
+be checked twice. `guardtrellis install claude-code` refuses while the plugin runs, and
 `guardtrellis doctor` warns when both run, naming both, with the command that keeps one. The
 plugin's `/guardtrellis:setup` says the same, and `/guardtrellis:doctor` runs the check.
+
+Doctor and install count the plugin as the route only when it really runs: it is
+GuardTrellis's (its manifest), its hooks are exactly the ones this arm ships (failing closed),
+it is installed for you or this project, the `enabledPlugins` setting that wins (managed,
+then the project's `settings.local.json`, then its `settings.json`, then yours) does not
+disable it, no settings file sets `disableAllHooks`, and managed settings do not set
+`allowManagedHooksOnly`. Otherwise doctor says why and fails (a plugin that was disabled
+included), and install goes ahead with a note.
 
 ## What is protected
 
@@ -92,9 +104,11 @@ Also:
   plugins; the hooks of plugins your organisation's managed settings enable are unaffected.
 - When a prompt is blocked, Claude Code's block message shows the original prompt to you
   (not to the model), so it can appear in your terminal or a CI log.
-- Self-protection is best effort: commands that would change GuardTrellis's hook entries
-  are denied, but a path built at run time can get through. `guardtrellis doctor` detects
-  entries changed or removed since install.
+- Self-protection is best effort: commands and file edits that would change GuardTrellis's
+  hook entries or settings, or disable, uninstall, edit or delete its plugin
+  (`claude plugin disable|uninstall guardtrellis@guardtrellis` included), are denied, but a
+  path built at run time can get through. `guardtrellis doctor` detects entries changed or
+  removed since install, and a plugin that no longer runs.
 
 ## Doctor
 
@@ -133,6 +147,8 @@ policy they run (a warning for `audit`), and settings that switch hooks off. Wit
 | --- | --- |
 | Every prompt and tool call is blocked | The hooks cannot run the binary (not installed at the stable path, or Windows with the plugin). Run `guardtrellis doctor --host claude-code`; install the binary, or switch to installed hooks |
 | `install` says a GuardTrellis plugin is already active | One route per host: disable the plugin first, or keep the plugin and skip `install` |
+| doctor: "claude-code plugin: the GuardTrellis plugin in ... protects nothing" | It names why: disabled (`claude plugin enable guardtrellis@guardtrellis`), `disableAllHooks` (remove it), `allowManagedHooksOnly` (use managed hooks), or hooks that are not this arm's (reinstall the plugin) |
+| doctor: "claude-code plugin: its hooks call ..., which is missing" | The plugin runs but the binary is not at its stable path, so everything is blocked: install the binary with the install script's default location |
 | doctor: "two routes run GuardTrellis's hooks" | Keep one: disable the plugin, or `guardtrellis uninstall claude-code --scope <scope>` |
 | doctor: "hooks call another binary" | The binary moved: `guardtrellis upgrade claude-code` |
 | doctor: "no install receipt" for managed settings | Managed settings deployed by device management have no receipt; doctor and `upgrade` cannot tell which policy was meant. Re-deploy the snippet for upgrades instead of running `upgrade` |
@@ -158,26 +174,16 @@ Install the binary on each machine at a system path, for example with the macOS 
   claude-code --scope managed` as an administrator, which writes the binary's Windows path.
   Add `"allowManagedHooksOnly": true` if users' own hooks should not run at all.
 - **Managed plugin.** Each user needs the binary at the per-user stable path, so this suits
-  machines where users install it themselves. In managed settings:
-
-  ```json
-  {
-    "extraKnownMarketplaces": {
-      "guardtrellis": {
-        "source": {
-          "source": "github",
-          "repo": "guardtrellis/guardtrellis",
-          "ref": "v0.2.1",
-          "path": "arms/claude-code/.claude-plugin/marketplace.json"
-        }
-      }
-    },
-    "enabledPlugins": { "guardtrellis@guardtrellis": true }
-  }
-  ```
-
-  Hooks of a plugin enabled in managed settings keep running under `allowManagedHooksOnly`,
-  and `claude --bare` leaves them on, which it does not promise for hooks defined in settings.
+  machines where users install it themselves. Deploy
+  [`managed/managed-settings.plugin.json`](managed/managed-settings.plugin.json) in managed
+  settings: it declares this marketplace, at a release's tag, and enables the plugin. Take the
+  copy published with a release, whose `ref` names that release (`packaging/render.py` fills
+  `v@VERSION@`); the source copy is a template. This route is untested until a release whose
+  tag contains `arms/` exists. Do not combine it with `allowManagedHooksOnly`: Claude Code's
+  settings schema says that setting stops plugin hooks from loading ("Prevent loading of user,
+  project, and plugin hooks. Only allows managed hooks and SDK hooks"), and doctor then does
+  not count the plugin. `claude --bare` leaves the hooks of plugins managed settings enable
+  on (its help says so), which it does not promise for hooks defined in settings.
 
 Do not combine the two, and do not also run `guardtrellis install claude-code` for users on
 machines that get either. The policy can be fixed for everyone in GuardTrellis's managed
@@ -193,6 +199,7 @@ config (`/Library/Application Support/GuardTrellis/config.toml` or
 | `plugin/hooks/hooks.json` | The hooks: install's entries, calling the binary's stable path | Generated by `tests/arms/gt_arms.py` |
 | `plugin/commands/*.md` | `/guardtrellis:setup`, `/guardtrellis:doctor`, `/guardtrellis:remove` | Hand-written |
 | `managed/managed-settings.json` | Managed hooks for `/usr/local/guardtrellis/bin/guardtrellis` | Generated by `tests/arms/gt_arms.py` |
+| `managed/managed-settings.plugin.json` | Managed plugin: this marketplace at the release's tag, enabled | Template; `packaging/render.py` fills the tag |
 
 `tests/arms/` checks that the generated files are byte for byte what the SDK writes, that
 the manifests pass the published schemas, and that nothing here names a user's path.

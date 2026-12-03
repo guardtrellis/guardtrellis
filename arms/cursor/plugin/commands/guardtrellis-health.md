@@ -16,6 +16,9 @@ show it and let the user decide.
 
 - `cursor hooks: provided by the GuardTrellis plugin`: this plugin is the route that runs
   GuardTrellis. Nothing else to do.
+- `cursor plugin: the GuardTrellis plugin in ... protects nothing`: a plugin named
+  guardtrellis-cursor is installed whose hooks are not the ones GuardTrellis ships, such as
+  the earlier advisory preview. Remove it and install the current plugin.
 - `cursor hooks: two routes run GuardTrellis's hooks`: GuardTrellis was also installed with
   `guardtrellis install cursor`, so every event is checked twice. Keep one: remove this
   plugin, or run the `guardtrellis uninstall` command the fix names.

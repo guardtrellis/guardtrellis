@@ -25,15 +25,18 @@ with the event on stdin and the host's answer on stdout.
 - **Binary first.** Hooks call the binary by an absolute path, because desktop apps do not
   inherit the shell's `PATH`: the path `guardtrellis install` finds, or delivery's stable
   path, `${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis/bin/guardtrellis` (install.sh,
-  `guardtrellis self-install`), as each user's shell expands it. That path survives upgrades,
-  so an upgrade never rewrites a hook. Install the binary with a verified route
+  `guardtrellis self-install`), as each user's shell expands it, refusing to run where that
+  would not be an absolute path. That path survives upgrades, so an upgrade never rewrites a
+  hook. Install the binary with a verified route
   ([install/README.md](../install/README.md)); never pipe a download into a shell.
 - **One route per host.** A plugin and `guardtrellis install <host>` never run together:
-  install refuses while a GuardTrellis plugin for the host is active, and
-  `guardtrellis doctor` warns when both run.
-- **Fail closed where the host can.** Claude Code entries carry `onFailure: "block"`,
-  Cursor's `failClosed: true`; Copilot denies a tool call when its hook crashes. Codex has no
-  such setting, and every README says which failures let an action through.
+  install refuses while GuardTrellis's plugin for the host runs, and `guardtrellis doctor`
+  warns when both run. A plugin counts only when it really runs GuardTrellis's hooks, failing
+  closed, and the host's settings let it run (`sdk/src/guardtrellis/cli/_plugins.py`); doctor
+  reports one that does not.
+- **Fail closed where the host can.** Claude Code (2.1.295+) and Codex (0.173+) entries carry
+  `onFailure: "block"`, Cursor's `failClosed: true`; Copilot denies a tool call when its hook
+  crashes. Every README says which failures still let an action through.
 - **Gaps stated plainly.** Each README repeats, for its host, the rows of the decision
   table's "What the table leaves unprotected" ([docs/spec/decision-table.md](../docs/spec/decision-table.md)).
 - **No user paths in what ships.** Templates name the stable path as the shell expands it,

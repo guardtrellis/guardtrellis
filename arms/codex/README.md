@@ -6,6 +6,10 @@ machine, with the GuardTrellis binary. Codex has no public plugin store, so the 
 `requirements.toml` instead. This folder holds no detection code: only the managed snippet
 and these docs. Every hook calls `guardtrellis hook codex --protocol 1 --event <Event>`.
 
+Requires Codex 0.173 or later: from that version a hook that fails (a crash, a timeout, a
+missing binary) blocks the action instead of letting it through (`onFailure: "block"`, which
+install writes on every entry). Older Codex ignores the setting; doctor warns.
+
 ## Install
 
 **1. Install the binary** with a verified route from [install/README.md](../../install/README.md).
@@ -20,12 +24,14 @@ guardtrellis install codex --scope project  # .codex/hooks.json in this reposito
 ```
 
 Install adds three entries (`UserPromptSubmit`, and `PreToolUse` and `PostToolUse` for every
-tool; 30 s timeout), each calling the binary by its absolute path, and changes nothing else
-in the file; `--dry-run` shows the change first. `--policy NAME` picks the policy
+tool; 30 s timeout; `onFailure: "block"`), each calling the binary by its absolute path, and
+changes nothing else in the file; `--dry-run` shows the change first. `--policy NAME` picks the policy
 (`agent-default`, `secrets`, `privacy`, or `audit`, which never blocks). Use one scope: install
 refuses a second one, and doctor warns about duplicates. Codex loads project hooks only from
 trusted project layers. Install writes `~/.codex` whatever `CODEX_HOME` says: if you set
-`CODEX_HOME`, Codex reads its user hooks from there instead, so use `--scope project`.
+`CODEX_HOME`, Codex reads its user hooks from there instead, so use `--scope project`
+(doctor warns). `--scope project` writes your binary's absolute path, under your home folder,
+into the repository's `.codex/hooks.json`, a file teams usually commit: do not commit it.
 
 **3. Trust the hooks.** Codex skips a hook until you have reviewed and trusted it, so until
 then nothing is checked. In the Codex CLI run `/hooks`, review GuardTrellis's three hooks and
@@ -64,9 +70,11 @@ From the decision table's "What the table leaves unprotected", for Codex and all
 
 Also, from the host's capabilities:
 
-- **A hook that fails lets the action through.** When the binary is missing, crashes or
-  times out, Codex proceeds: it has no setting that blocks on a failed hook. Doctor checks
-  that the binary the hooks call exists.
+- **Before Codex 0.173, a hook that fails lets the action through.** When the binary is
+  missing, crashes or times out, older Codex proceeds; 0.173 and later block, as the entries
+  ask (`onFailure: "block"`). Doctor warns below 0.173 and checks that the binary the hooks
+  call exists. Hooks written before GuardTrellis added the setting need `guardtrellis upgrade
+  codex` (and trusting them again).
 - **Untrusted hooks do not run.** Until you trust them (or they are managed), nothing is
   checked, and GuardTrellis cannot read Codex's trust state.
 - **A tool's output is checked after it ran.** Blocking `PostToolUse` replaces what the
@@ -85,7 +93,8 @@ guardtrellis doctor --host codex
 ```
 
 Read-only; one line per check, each `warn` with its fix; exit 1 when any warns. It checks
-the binary, Codex's version, whether the hooks are installed once, whether they were edited
+the binary, Codex's version (0.173 or later), whether the hooks are installed once, whether
+`CODEX_HOME` moves the user hooks away from where install wrote them, whether they were edited
 or call another binary (and that it exists), and the policy they run (a warning for
 `audit`). Its `codex trust` line is a reminder, not a check: Codex keeps trust to itself, so
 look in `/hooks`.
@@ -94,9 +103,10 @@ look in `/hooks`.
 
 - **Binary:** re-run the install script for the new version. The stable path does not
   change, so the hooks, and Codex's trust in them, stay as they are.
-- **After the binary moved** (a new prefix, a different install route): `guardtrellis
-  upgrade codex` rewrites the hooks for the running binary, keeping their policy. The
-  command changed, so trust the hooks again in `/hooks`.
+- **After the binary moved** (a new prefix, a different install route), or to add
+  `onFailure` to hooks an older GuardTrellis wrote: `guardtrellis upgrade codex` rewrites
+  the hooks for the running binary, keeping their policy. The hooks changed, so trust them
+  again in `/hooks`.
 
 ## Uninstall
 
@@ -113,7 +123,8 @@ GuardTrellis tables from it.
 
 | Symptom | Cause and fix |
 | --- | --- |
-| Nothing is blocked | The hooks are not trusted yet (`/hooks`), hooks are off (`[features] hooks = false`), `CODEX_HOME` points away from `~/.codex`, the binary is missing (Codex then proceeds; run doctor), or the policy is `audit` |
+| Nothing is blocked | The hooks are not trusted yet (`/hooks`), hooks are off (`[features] hooks = false`), `CODEX_HOME` points away from `~/.codex` (doctor warns), Codex is older than 0.173 and the binary is missing, or the policy is `audit` |
+| Every prompt and tool call is blocked | The hooks cannot run the binary (Codex 0.173+ then blocks): run `guardtrellis doctor --host codex` and install the binary |
 | Codex asks to trust GuardTrellis's hooks again | The command changed: the binary moved (`guardtrellis upgrade codex`), or someone edited the hook (doctor says which) |
 | `install` says GuardTrellis is installed in another scope | One scope per host: `guardtrellis uninstall codex --scope <scope>` first, or `guardtrellis upgrade codex` |
 | A web search result carried a secret | Hosted tools are not gated (gap table) |
@@ -130,8 +141,9 @@ which Codex trusts by policy:
 
 - **`requirements.toml`.** [`managed/requirements.toml`](managed/requirements.toml) holds
   `[features] hooks = true` (hooks run even where a user turned them off) and GuardTrellis's
-  hooks under `[hooks]`, each command exactly what `guardtrellis install codex --scope
-  managed` writes for `/usr/local/guardtrellis/bin/guardtrellis`. Deliver it as
+  hooks under `[hooks]`, each entry exactly what `guardtrellis install codex --scope
+  managed` writes for `/usr/local/guardtrellis/bin/guardtrellis` (`onFailure = "block"`
+  included: require Codex 0.173 or later on managed machines). Deliver it as
   `/etc/codex/requirements.toml` (macOS, Linux), `%ProgramData%\OpenAI\Codex\requirements.toml`
   (Windows, with the binary's Windows path in each command), or through MDM as
   `com.openai.codex:requirements_toml_base64`, merged into the requirements you already
