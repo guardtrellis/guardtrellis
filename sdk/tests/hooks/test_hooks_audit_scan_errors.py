@@ -27,6 +27,7 @@ import random
 import string
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -406,3 +407,62 @@ def test_unreadable_stdin_still_fails_closed_under_audit(env, tmp_path):
         preexec_fn=lambda: os.close(0),
     )
     assert proc.returncode == 2 and _blocks(json.loads(proc.stdout))
+
+
+_SLOW = (
+    "import sys, time\n"
+    "from guardtrellis import engine\n"
+    "from guardtrellis.cli import hook\n"
+    "hook.DEADLINE_SECONDS = 0.5\n"
+    "def slow(*a, **k):\n"
+    "    time.sleep(60)\n"
+    "engine.decide = slow\n"
+    "engine.resolve_action = slow\n"
+    "from guardtrellis.hooks import _paths\n"
+    "_paths.sensitive = slow\n"
+    "sys.exit(hook.main(sys.argv[1:]))\n"
+)
+
+
+@pytest.mark.parametrize("host,event", ROWS)
+def test_review2_n5_under_audit_the_deadline_warns_and_never_blocks(
+    env, isolate, tmp_path, host, event
+):
+    """The internal deadline under audit: the host's warning (or plain allow), exit 0,
+    deadline_exceeded on stderr and in the audit log. The engine is stuck, and the answer
+    must not need it."""
+    payload = _payload(host, event)
+    argv = [host, "--protocol", "1", "--policy", "audit", "--event", _flag(event)]
+    started = time.monotonic()
+    proc = subprocess.run(
+        [sys.executable, "-c", _SLOW, *argv],
+        input=json.dumps(payload).encode(),
+        capture_output=True,
+        env=env,
+        cwd=tmp_path,
+        timeout=60,
+    )
+    assert time.monotonic() - started < 30
+    out = _answer(proc)
+    assert proc.returncode == 0 and not _blocks(out), (host, event, out)
+    assert EVENTS[host][event][1](out), (host, event, out)
+    assert b"deadline_exceeded" in proc.stderr
+    record = _last_record()
+    assert record["outcome"] == "timeout" and record["codes"] == {"deadline_exceeded": 1}
+    assert record["action"] in ("warn", "log") and record["policy"] == "audit"
+
+
+def test_review2_n5_a_blocking_policy_still_blocks_at_the_deadline(env, isolate, tmp_path):
+    payload = _payload("claude-code", "PreToolUse")
+    proc = subprocess.run(
+        [sys.executable, "-c", _SLOW, "claude-code", "--protocol", "1", "--event", "PreToolUse"],
+        input=json.dumps(payload).encode(),
+        capture_output=True,
+        env=env,
+        cwd=tmp_path,
+        timeout=60,
+    )
+    out = _answer(proc)
+    assert proc.returncode == 2 and _blocks(out)
+    record = _last_record()
+    assert record["action"] == "block" and record["codes"] == {"deadline_exceeded": 1}
