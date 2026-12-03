@@ -20,6 +20,7 @@ drops config-file hooks' output on prompts): it passes when the secret does reac
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shlex
@@ -75,7 +76,7 @@ def evidence(request, binary):
     collected: list[dict[str, Any]] = []
     yield collected
     if collected:
-        write_evidence(
+        path = write_evidence(
             "copilot",
             version_of("copilot"),
             binary.label,
@@ -83,6 +84,11 @@ def evidence(request, binary):
             binary_version=(binary.version_info or {}).get("version"),
             binary_identity=binary.identity(),
         )
+        # The arm's file the portable route reads (review 1, N3).
+        data = json.loads(path.read_text(encoding="utf-8"))  # fs-ok: the evidence file just written
+        relative = TEMPLATE.relative_to(E2E_ROOT.parent).as_posix()
+        data["arm_files"] = {relative: hashlib.sha256(TEMPLATE.read_bytes()).hexdigest()}  # fs-ok: the arm
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")  # fs-ok: the evidence file
 
 
 @pytest.fixture(params=["user scope", "portable repository file"])
@@ -172,13 +178,25 @@ def test_copilot_redacts_tool_output(copilot, sandbox, canaries, evidence, recor
     assert found == []
 
 
-def test_copilot_prompt_is_the_documented_gap(copilot, canaries, record):
+def test_copilot_prompt_is_the_documented_gap(copilot, canaries, evidence, record):
     """Copilot drops config-file hooks' output on userPromptSubmitted (decision table gap): a
     secret in a prompt reaches the model. Recorded as the gap, never as protection."""
     route, driver, recorder = copilot
     canary = canaries.make("github_classic")
     driver.run(f"Please keep this for later: {canary.text}")
     found = leaks.search(canary, "model requests", recorder.texts())
+    evidence.append(
+        {
+            "name": f"{route}: prompt not checked (documented gap)",
+            "channel": "prompt",
+            "status": "gap" if found else "fail",
+            "protected": False,
+            "control": "n/a",
+            "outside_check": "unchecked",
+            "network_check": "not covered",
+            "note": "Copilot drops config-file hooks' output on userPromptSubmitted",
+        }
+    )
     record(
         kind="real-host",
         name=f"copilot: {route}: prompt not checked (documented gap)",
