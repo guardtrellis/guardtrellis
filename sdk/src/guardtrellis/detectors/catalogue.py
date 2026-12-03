@@ -69,6 +69,8 @@ SCAN_ERROR_CODES: Final = (
     "event_too_large",
     "event_invalid_json",
     "event_too_deep",
+    # The engine's masking pass past the finding cap hit its bound (guard.MAX_MASKED_FINDINGS).
+    "mask_limit_exceeded",
 )
 
 

@@ -23,11 +23,15 @@ How ``decide`` works:
    ``-----BEGIN`` header to the matching ``-----END`` footer, however many windows it spans;
    with no footer it runs to the end of the text, as in a whole-text scan.
 4. **Cap the report.** Past the finding cap a detector lists its first findings and an
-   ``over_cap`` marker; the engine then scans that window again with every finding listed
-   (``guard.uncapped_findings``), so a redaction masks each finding and keeps the text
-   between them. The engine reports at most ``MAX_FINDINGS`` findings plus one marker
-   (``classes`` counts them all). A detector that still cannot list them all (a custom
-   one) gets its whole window masked.
+   ``over_cap`` marker, and the engine reports at most ``MAX_FINDINGS`` findings (the first
+   of every ``scan_error`` code always among them) plus one marker. When the policy would
+   redact past the cap and the host event can carry a redaction, the engine scans that
+   window again for masking only (``guard.uncapped_findings``: spans merged per code, at
+   most ``guard.MAX_MASKED_FINDINGS``), so each finding is masked and the text between
+   them stays. Past that bound the window is a ``mask_limit_exceeded`` scan error (fails
+   closed). A second answer that does not hold every finding of the first and more (a
+   custom detector that ignores the context or answers differently) is not trusted: the
+   whole window is masked. Under ``audit`` no such pass runs.
 5. **Decide.** Each finding gets its class by code (``guardtrellis.detectors.catalogue``),
    the policy's action for the event kind, fitted to what the host event can do; the most
    severe action wins (``resolve_action``). A detector failure is a ``scan_error``. A
@@ -65,6 +69,7 @@ from ._stripe_keys import StripeKeyLimitError, find_stripe_keys
 from .detectors.limits import MAX_CHUNK_CHARS, MAX_MATCH_CHARS
 from .guard import (
     FINDING_LIMIT_EXCEEDED,
+    MASK_LIMIT_EXCEEDED,
     MAX_FINDINGS,
     OVER_CAP,
     Scanner,
@@ -503,15 +508,20 @@ class Found:
     """Everything the detectors found in one text, before any policy is applied.
 
     ``hits`` are deduplicated across windows and views and carry original-text positions;
-    ``overflow`` holds the original spans of windows whose findings were not all listed;
-    ``stopped`` is where a match cut by the scan budget began (the text's length when
-    none was).
+    ``overflow`` holds the original spans of windows whose findings were not all listed
+    and were not located by a masking pass, so they are masked whole; ``stopped`` is where
+    a match cut by the scan budget began (the text's length when none was); ``masks``
+    holds the spans (original positions) and codes the masking pass located past the cap,
+    used for masking only; ``capped`` says whether any window had more findings than its
+    detector listed.
     """
 
     hits: list[Hit]
     overflow: list[tuple[int, int]]
     # Where a match cut by the scan budget began; the text's length when none was.
     stopped: int = 0
+    masks: list[tuple[int, int, str]] = field(default_factory=list)
+    capped: bool = False
 
 
 _KEY_BLOCK_CODES = frozenset({"secret_private_key"})
@@ -591,19 +601,79 @@ def _over_cap(check: Check) -> bool:
     )
 
 
-def _every_finding(scanner: Scanner, window: str, stage: Stage, capped: Check) -> Check:
-    """A window whose detector listed only its first findings, scanned again so that every
-    finding is listed and can be masked (int fix 3, B). The capped answer stands, and the
-    whole window is masked as overflow, when the detector cannot list them all (a custom
-    scanner that ignores the context) or answers differently the second time."""
+def _spans(check: Check) -> dict[str, list[tuple[int, int]]]:
+    """Each code's findings as sorted, merged spans."""
+    found: dict[str, list[tuple[int, int]]] = {}
+    for item in check.findings:
+        if item.start is not None and item.end is not None and item.start < item.end:
+            found.setdefault(item.code, []).append((item.start, item.end))
+    merged: dict[str, list[tuple[int, int]]] = {}
+    for code, spans in found.items():
+        out: list[tuple[int, int]] = []
+        for start, end in sorted(spans):
+            if out and start <= out[-1][1]:
+                out[-1] = (out[-1][0], max(out[-1][1], end))
+            else:
+                out.append((start, end))
+        merged[code] = out
+    return merged
+
+
+def _covers(full: Check, capped: Check) -> bool:
+    """Whether the masking pass's answer holds every finding the capped answer listed,
+    each inside a span of the same code, and covers more of the window than they do: the
+    capped answer said there were more."""
+    wide, narrow = _spans(full), _spans(capped)
+    for code, spans in narrow.items():
+        cover = wide.get(code, [])
+        starts = [start for start, _ in cover]
+        for start, end in spans:
+            at = bisect.bisect_right(starts, start) - 1
+            if at < 0 or cover[at][1] < end:
+                return False
+
+    def size(spans: dict[str, list[tuple[int, int]]]) -> int:
+        return sum(end - start for items in spans.values() for start, end in items)
+
+    return size(wide) > size(narrow)
+
+
+def _mask_window(
+    scanner: Scanner,
+    detector: str,
+    window: str,
+    stage: Stage,
+    capped: Check,
+    window_start: int,
+    window_end: int,
+    edge: int,
+    to_original: Callable[[int, int], tuple[int, int]],
+    blocks: _KeyBlocks,
+    found: Found,
+) -> bool:
+    """The masking pass for a window whose detector listed only its first findings: scan
+    it again so every finding can be masked (``found.masks``). True when the window is
+    accounted for: located, or failed closed with ``mask_limit_exceeded`` past the pass's
+    bound. False when the second answer cannot be trusted (an error, still capped, or not
+    holding every finding of the first and more): the window is then masked whole."""
     full = _check(scanner, window, stage, every=True)
-    if (
-        full is None
-        or _over_cap(full)
-        or (full.action == Action.ERROR) != (capped.action == Action.ERROR)
-    ):
-        return capped
-    return full
+    if full is None or full.action == Action.ERROR:
+        for item in full.findings if full is not None else ():
+            if item.code == MASK_LIMIT_EXCEEDED:
+                found.hits.append(Hit(Finding(item.code), detector, failed=True))
+                return True
+        return False
+    if _over_cap(full) or not _covers(full, capped):
+        return False
+    for item in full.findings:
+        if item.start is None or item.end is None or item.start == item.end:
+            continue
+        start, end = window_start + item.start, window_start + item.end
+        if item.code in _KEY_BLOCK_CODES:
+            end = blocks.end(start, edge if end == window_end else end)
+        original_start, original_end = to_original(start, end)
+        found.masks.append((original_start, original_end, item.code))
+    return True
 
 
 def _scan_view(
@@ -618,10 +688,12 @@ def _scan_view(
     cut: bool,
     text_end: int,
     defer: frozenset[str] = frozenset(),
+    mask: bool = False,
 ) -> None:
     """Scan one view. ``cut`` says the view stops before the text does (the scan budget),
     so its end is an edge like a window's; ``text_end`` is the original text's length.
-    ``defer`` names detectors whose disguised private keys the view pass measures."""
+    ``defer`` names detectors whose disguised private keys the view pass measures.
+    ``mask``: locate every finding of a window past the cap (``_mask_window``)."""
     blocks = _KeyBlocks(view)
     sizes: dict[int, list[tuple[Detector, Scanner]]] = {}
     for detector, scanner in detectors:
@@ -635,8 +707,23 @@ def _scan_view(
                 if check is None:
                     found.hits.append(Hit(Finding(SCANNER_ERROR), detector.name, failed=True))
                     continue
-                if _over_cap(check):
-                    check = _every_finding(scanner, window, stage, check)
+                located = (
+                    mask
+                    and _over_cap(check)
+                    and _mask_window(
+                        scanner,
+                        detector.name,
+                        window,
+                        stage,
+                        check,
+                        window_start,
+                        window_end,
+                        len(view),
+                        to_original,
+                        blocks,
+                        found,
+                    )
+                )
                 _take(
                     check,
                     detector.name,
@@ -650,6 +737,7 @@ def _scan_view(
                     cut=cut,
                     text_end=text_end,
                     defer=defer,
+                    located=bool(located),
                 )
 
 
@@ -667,10 +755,13 @@ def _take(
     cut: bool,
     text_end: int,
     defer: frozenset[str] = frozenset(),
+    located: bool = False,
 ) -> None:
     """Record one window's findings. A finding counts only where the window shows a
     character on each side of it (or the text's own edge), so a window edge can neither
-    make nor cut one: every match shorter than the overlap lies inside some window so."""
+    make nor cut one: every match shorter than the overlap lies inside some window so.
+    ``located``: a masking pass accounted for the findings past the cap, so the window is
+    not masked whole."""
     failed = check.action == Action.ERROR
     _, classify = _catalogue()
     if failed and not any(
@@ -682,7 +773,8 @@ def _take(
     edge = len(view)
     for item in check.findings:
         if item.start is None and item.code in (OVER_CAP, FINDING_LIMIT_EXCEEDED):
-            if window_end > window_start:
+            found.capped = True
+            if window_end > window_start and not located:
                 found.overflow.append(to_original(window_start, window_end))
             continue
         if not _known_code(item.code):
@@ -776,8 +868,10 @@ def _find(
     chunk_chars: int,
     overlap_chars: int,
     scan_chars: int = MAX_SCAN_CHARS,
+    mask: bool = False,
 ) -> Found:
-    """``find`` with chosen window sizes and scan budget, for tests only."""
+    """``find`` with chosen window sizes and scan budget, for tests only. ``mask``: run
+    the masking pass on windows past the cap (``_mask_window``)."""
     if not isinstance(text, str):
         raise TypeError("text must be a string")
     _check_sizes(chunk_chars, overlap_chars)
@@ -815,6 +909,7 @@ def _find(
         cut=cut,
         text_end=len(text),
         defer=defer,
+        mask=mask,
     )
     if view is not None and view.text:
         _scan_view(
@@ -827,6 +922,7 @@ def _find(
             found=found,
             cut=cut,
             text_end=len(text),
+            mask=mask,
         )
     if cut and built:
         # Never read, so it fails closed (scan_error). It starts one overlap before the
@@ -866,6 +962,23 @@ _known_code = known_code  # the engine's own call sites
 
 
 # --- Decisions --------------------------------------------------------------------------
+
+
+def _first(rows: Sequence[tuple[Finding, str, str]], limit: int) -> list[Finding]:
+    """The first ``limit`` findings of ``rows`` (in report order), with the first finding
+    of every ``scan_error`` code among them however late it comes, so a reason and the
+    audit record always name why a scan could not finish."""
+    keep: set[int] = set()
+    seen: set[str] = set()
+    for index, (finding, cls, _) in enumerate(rows):
+        if cls == "scan_error" and finding.code not in seen:
+            seen.add(finding.code)
+            keep.add(index)
+    for index in range(len(rows)):
+        if len(keep) >= limit:
+            break
+        keep.add(index)
+    return [rows[index][0] for index in sorted(keep)]
 
 
 def _mask(text: str, spans: list[tuple[int, int, str]]) -> str:
@@ -984,6 +1097,11 @@ def _decide(
         for detector in candidates
         if any(rules.wanted(kind, cls) != "allow" for cls in detector.classes)
     ]
+    # The masking pass past the cap runs only where its spans are used: the policy redacts
+    # past the cap and the host event can carry a redaction. Never under audit.
+    redacts_past_cap = rules.wanted(kind, "over_cap") == "redact" and (
+        "redact" in can or (spec is not None and spec.redact_via is not None)
+    )
     found = (
         _find(
             text,
@@ -992,6 +1110,7 @@ def _decide(
             chunk_chars=chunk_chars,
             overlap_chars=overlap_chars,
             scan_chars=scan_chars,
+            mask=redacts_past_cap,
         )
         if selected
         else Found([], [])
@@ -1024,9 +1143,9 @@ def _decide(
     listed = [finding for finding, _, _ in rows]
     classes = [cls for _, cls, _ in rows]
     wanted_actions = [wanted for _, _, wanted in rows]
-    if len(listed) > MAX_FINDINGS or found.overflow:
+    if len(listed) > MAX_FINDINGS or found.overflow or found.capped:
         over_cap = rules.wanted(kind, "over_cap")
-        listed = [*listed[:MAX_FINDINGS], Finding(OVER_CAP)]
+        listed = [*_first(rows, MAX_FINDINGS), Finding(OVER_CAP)]
         if over_cap != "allow":
             classes.append("over_cap")
             wanted_actions.append(over_cap)
@@ -1047,6 +1166,15 @@ def _decide(
         ]
         if rules.wanted(kind, "over_cap") in ("redact", "block"):
             spans.extend((start, end, "over_cap") for start, end in found.overflow)
+            known: dict[str, str] = {}
+            for start, end, code in found.masks:
+                if code not in known:
+                    try:
+                        known[code] = _ENGINE_CLASSES.get(code) or classify(code)
+                    except Exception:
+                        known[code] = "scan_error"
+                if rules.wanted(kind, known[code]) in ("redact", "block"):
+                    spans.append((start, end, known[code]))
         masked = _mask(text, spans)
     if final in (DecisionAction.ALLOW, DecisionAction.LOG, DecisionAction.WARN):
         delivered: str | None = text

@@ -6,7 +6,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterable, Sequence
 from itertools import chain
-from typing import Literal
+from typing import Any, Literal
 
 from ._connection_strings import ConnectionStringLimitError, find_connection_strings
 from ._pii_checksums import aadhaar_ok, card_ok, iban_ok
@@ -37,6 +37,7 @@ from .detectors.secrets import MAX_PEM_CHARS as MAX_PEM_CHARS  # re-exported
 from .guard import (
     FINDING_LIMIT_EXCEEDED,
     MAX_FINDINGS,
+    MAX_MASKED_FINDINGS,
     OVER_CAP,
     capped_findings_enabled,
     uncapped_findings_enabled,
@@ -49,13 +50,59 @@ def _validate_action(action: Action) -> None:
         raise ValueError("Detector action must be WARN, REDACT, or BLOCK")
 
 
+def _every(findings: Iterable[Finding], action: Action, replacement: str) -> Check:
+    """The engine's masking pass (``guard.uncapped_findings``): every finding's span,
+    merged per code as they come, at most MAX_MASKED_FINDINGS spans; past that, ERROR
+    with ``mask_limit_exceeded``, without reading the rest."""
+    spans: list[list[Any]] = []
+    latest: dict[str, list[Any]] = {}
+    notes: list[Finding] = []
+    for finding in findings:
+        start, end, code = finding.start, finding.end, finding.code
+        if start is None or end is None:
+            if finding not in notes:
+                notes.append(finding)
+            continue
+        last = latest.get(code)
+        if last is not None and last[0] <= start <= last[1]:
+            last[1] = max(last[1], end)
+            continue
+        if len(spans) == MAX_MASKED_FINDINGS:
+            return Check(Action.ERROR, (Finding("mask_limit_exceeded"),))
+        latest[code] = [start, end, code]
+        spans.append(latest[code])
+    merged: list[list[Any]] = []
+    for start, end, code in sorted(spans, key=lambda item: (item[2], item[0], item[1])):
+        if merged and merged[-1][2] == code and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end, code])
+    ordered = tuple(
+        Finding(code, start, end) for start, end, code in sorted(merged, key=lambda i: i[:2])
+    )
+    if not ordered and not notes:
+        return Check()
+    if not ordered:
+        return Check(Action.WARN, tuple(notes))
+    edits: list[Edit] = []
+    if action == Action.REDACT:
+        for item in ordered:
+            assert item.start is not None and item.end is not None
+            if edits and item.start < edits[-1].end:
+                previous = edits.pop()
+                edits.append(Edit(previous.start, max(previous.end, item.end), replacement))
+            else:
+                edits.append(Edit(item.start, item.end, replacement))
+    return Check(action, (*ordered, *notes), tuple(edits))
+
+
 def _decision(findings: Iterable[Finding], action: Action, replacement: str) -> Check:
+    if uncapped_findings_enabled():
+        return _every(findings, action, replacement)
     collected: list[Finding] = []
     over_cap = False
-    # The engine's masking pass (guard.uncapped_findings) needs every finding's span.
-    limit = None if uncapped_findings_enabled() else MAX_FINDINGS
     for finding in findings:
-        if len(collected) == limit:
+        if len(collected) == MAX_FINDINGS:
             over_cap = True
             break
         collected.append(finding)
@@ -462,6 +509,12 @@ class InvisibleScanner:
             for char in set(text)
             if char not in "\t\r\n" and unicodedata.category(char) in ("Cc", "Cf")
         }
+        if flagged and uncapped_findings_enabled():
+            # The engine's masking pass: one span per run of flagged characters, found by a
+            # regular expression, so a million of them are a few spans, not a million.
+            run = re.compile("[" + "".join(f"\\U{ord(char):08x}" for char in flagged) + "]+")
+            runs = (Finding("invisible_control", m.start(), m.end()) for m in run.finditer(text))
+            return _decision(runs, self.action, "")
         findings = (
             Finding("invisible_control", index, index + 1)
             for index, char in enumerate(text)
