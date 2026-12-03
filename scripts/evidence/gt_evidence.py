@@ -5,9 +5,22 @@ Evidence is the envelope scripts/readiness_score.py reads from gates/evidence/<d
     {"measured_on": "YYYY-MM-DD", "commit": "<sha>", "metrics": {...}, "details": {...}}
 
 The scripts turn real results (pytest's JUnit XML, the per-test record that
-plugin/gt_evidence_plugin.py writes, tool exit statuses) into evidence. A result that is
-missing, cut short or inconsistent raises IncompleteResult, and then nothing is written
-and a stale file at the output path is removed: a gate must never score a partial run.
+plugin/gt_evidence_plugin.py writes, tool exit statuses) into evidence. Two kinds of
+failure are kept apart:
+
+- A measurement that broke its protocol raises ProtocolViolation: a result missing, cut
+  short or inconsistent (IncompleteResult), a suite short of its baseline, a deselected
+  or skipped test the protocol does not allow, the wrong seed or too few examples, a
+  checkout with uncommitted changes, or a named suite that matched nothing
+  (EvidenceDefinitionError). Then no evidence is written, and the script exits non-zero.
+- A product failure (a failing test, a host that fails open, a type error) is a result:
+  the evidence says so, and the script exits 1.
+
+Before anything runs, the output file is claimed (claim_output): an earlier file there is
+removed when it lies in gates/evidence/, and an existing path anywhere else is refused,
+so a crashed, killed or interrupted run leaves no evidence at all. The new file is written
+atomically, and only at the end of a complete run. `commit` is the checked-out HEAD, and
+the checkout must be clean before and after the run.
 
 Evidence holds counts, exit statuses, test file paths and test function names only. It
 never holds a test's parameters, its output or a failure message, so nothing a test
@@ -24,6 +37,7 @@ import datetime as dt
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -36,28 +50,47 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 THRESHOLDS = ROOT / "gates" / "thresholds.toml"
+TEST_COUNTS = ROOT / "gates" / "test_counts.json"
+# The only directory these scripts ever delete a file in.
+EVIDENCE_DIR = ROOT / "gates" / "evidence"
 PLUGIN_DIR = Path(__file__).resolve().parent / "plugin"
 PLUGIN = "gt_evidence_plugin"
 RECORD_ENV = "GT_EVIDENCE_RECORD"
+# Never inherited by a measured run: each changes what pytest selects or loads, or how
+# Hypothesis draws. The scripts set what they need themselves.
+UNSET_FOR_PYTEST = (
+    "PYTEST_ADDOPTS",
+    "PYTEST_PLUGINS",
+    "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
+    "HYPOTHESIS_PROFILE",
+    "GT_FUZZ_SEED",
+    "GT_FUZZ_EXAMPLES",
+)
 
 # What a name in evidence may look like. Anything else is refused, not cleaned up.
-SAFE_FILE = re.compile(r"tests/[A-Za-z0-9_/]+\.py")
+SAFE_FILE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_/]*\.py")
 SAFE_FUNCTION = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?")
 SAFE_HOST = re.compile(r"[a-z][a-z0-9-]{0,31}")
+VERSION = re.compile(r"\d+\.\d+\.\d+[a-z0-9]*")
+SHA = re.compile(r"[0-9a-f]{40}")
 # pytest's exit statuses: 0 all passed, 1 some failed. 2 interrupted, 3 internal error,
 # 4 usage error and 5 no tests collected are not a complete result.
 PYTEST_COMPLETE = (0, 1)
 
 
-class IncompleteResult(Exception):
-    """A result is missing, cut short or inconsistent: no evidence may be written."""
+class ProtocolViolation(Exception):
+    """The measurement did not follow its protocol: no evidence may be written."""
 
 
-class EvidenceDefinitionError(Exception):
+class IncompleteResult(ProtocolViolation):
+    """A result is missing, cut short or inconsistent."""
+
+
+class EvidenceDefinitionError(ProtocolViolation):
     """A named suite matched no test: the evidence's definition is out of date."""
 
 
-# --- thresholds and identity -------------------------------------------------------------
+# --- thresholds, baselines and identity ---------------------------------------------------
 
 
 def load_thresholds(path: Path = THRESHOLDS) -> dict[str, Any]:
@@ -65,46 +98,84 @@ def load_thresholds(path: Path = THRESHOLDS) -> dict[str, Any]:
         return tomllib.load(handle)
 
 
+def load_test_counts(path: Path = TEST_COUNTS) -> dict[str, Any]:
+    """gates/test_counts.json's suites; ProtocolViolation if it cannot be read."""
+    try:
+        suites = json.loads(path.read_text(encoding="utf-8"))["suites"]
+        if not isinstance(suites, dict):
+            raise TypeError("suites is not an object")
+        return suites
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ProtocolViolation(f"{path.name}: cannot read the baseline counts ({error!r})") from None
+
+
 def today() -> dt.date:
     return dt.datetime.now(dt.UTC).date()
 
 
-def commit(root: Path = ROOT) -> str:
-    """The commit measured: GITHUB_SHA in CI, else the checkout's HEAD ('' if unknown)."""
-    if os.environ.get("GITHUB_SHA"):
-        return os.environ["GITHUB_SHA"]
-    try:
-        out = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return out.stdout.decode().strip() if out.returncode == 0 else ""
-
-
-VERSION = re.compile(r"\d+\.\d+\.\d+[a-z0-9]*")
-
-
-def tests_python(uv: str, sdk: Path) -> str:
-    """The version of the interpreter the suites ran on (the SDK's locked environment, not
-    the one running this script); '' if it cannot be told."""
+def _git(root: Path, *args: str) -> str | None:
     try:
         out = subprocess.run(
-            [uv, "run", "--frozen", "python", "-c", "import platform; print(platform.python_version())"],
-            cwd=sdk,
-            capture_output=True,
-            text=True,
-            timeout=300,
+            ["git", "-C", str(root), *args], capture_output=True, text=True, timeout=60, check=False
         )
     except (OSError, subprocess.SubprocessError):
-        return ""
-    version = out.stdout.strip()
-    return version if out.returncode == 0 and VERSION.fullmatch(version) else ""
+        return None
+    return out.stdout if out.returncode == 0 else None
+
+
+def checkout(root: Path = ROOT) -> str:
+    """The checked-out HEAD, the commit a measurement describes. ProtocolViolation when it
+    cannot be named or the tree differs from it (uncommitted or untracked files; ignored
+    files, gates/evidence/*.json among them, do not count)."""
+    head = (_git(root, "rev-parse", "--verify", "HEAD") or "").strip()
+    if not SHA.fullmatch(head):
+        raise ProtocolViolation("not a git checkout: the commit measured cannot be named")
+    status = _git(root, "status", "--porcelain=v1", "--untracked-files=all")
+    if status is None:
+        raise ProtocolViolation("git status failed: cannot tell whether the tree is the commit")
+    changed = [line for line in status.splitlines() if line.strip()]
+    if changed:
+        raise ProtocolViolation(
+            f"the checkout has {len(changed)} uncommitted or untracked paths: evidence would not "
+            f"describe {head[:12]}; commit or remove them first"
+        )
+    return head
 
 
 def identity(tests_python: str) -> dict[str, str]:
     return {"tests_python": tests_python, "platform": sys.platform}
 
 
-# --- writing -------------------------------------------------------------------------------
+def reset_interrupt() -> None:
+    """Started with SIGINT ignored (a background job), every child would inherit that and
+    a test of Ctrl-C would fail for the way it was started. A handler, unlike an ignore,
+    is reset to the default in the children."""
+    if signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+
+
+# --- output --------------------------------------------------------------------------------
+
+
+def _inside_evidence_dir(path: Path) -> bool:
+    directory = EVIDENCE_DIR
+    if directory.is_symlink() or not directory.is_dir() or path.parent.is_symlink():
+        return False
+    return path.parent.resolve() == directory.resolve()
+
+
+def claim_output(path: Path) -> None:
+    """Make sure no evidence survives at ``path`` from an earlier run, before measuring.
+    In gates/evidence/ an earlier regular file is removed; anywhere else an existing path
+    is refused (nothing outside gates/evidence/ is ever deleted), and so is a link."""
+    if path.is_symlink():
+        raise ProtocolViolation(f"{path} is a symbolic link; refusing to use it")
+    if not path.exists():
+        return
+    if _inside_evidence_dir(path) and path.is_file():
+        path.unlink()
+        return
+    raise ProtocolViolation(f"{path} exists outside gates/evidence/; remove it or name a new path")
 
 
 def write_json(path: Path, data: Mapping[str, Any]) -> None:
@@ -126,11 +197,12 @@ def write_json(path: Path, data: Mapping[str, Any]) -> None:
         raise
 
 
-def remove_stale(path: Path) -> None:
-    """Remove evidence left at ``path`` by an earlier run, so a failed run leaves none.
-    Only a regular file is removed; a link is left alone (it was never ours)."""
-    if path.is_file() and not path.is_symlink():
-        path.unlink()
+def work_dir(parent: Path | None, prefix: str) -> Path:
+    """A new, empty directory for one run's reports, so no report of an earlier run can be
+    read as this one's."""
+    if parent is not None:
+        parent.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
 
 
 def envelope(
@@ -150,13 +222,19 @@ class Step:
     argv: list[str]
     cwd: Path
     env: dict[str, str] = field(default_factory=dict)
-    unset: tuple[str, ...] = ()
+    unset: tuple[str, ...] = UNSET_FOR_PYTEST
 
     def describe(self) -> dict[str, Any]:
         """What ran, for the evidence's details (commands are ours; no paths of the run's
         temporary directory, which differ every time)."""
         argv = [a if not a.startswith("--junitxml=") else "--junitxml=<junit>" for a in self.argv]
         return {"name": self.name, "command": " ".join([Path(argv[0]).name, *argv[1:]])}
+
+
+def ignored_settings(steps: Sequence[Step]) -> list[str]:
+    """Settings in our environment that the measured runs will not see."""
+    unset = {key for step in steps for key in step.unset}
+    return sorted(key for key in unset if os.environ.get(key))
 
 
 def run_step(step: Step) -> int:
@@ -261,22 +339,36 @@ class TestResult:
     host: str | None
     hypothesis: dict[str, Any] | None
 
+    @property
+    def name(self) -> str:
+        return f"{self.file}::{self.function}"
+
 
 OUTCOMES = frozenset({"passed", "failed", "error", "skipped", "xfailed", "xpassed"})
 FAILING = frozenset({"failed", "error"})
+# Not a measurement: a skip, or an xfail mark (a quarantined test), whatever its outcome.
+NOT_MEASURED = frozenset({"skipped", "xfailed", "xpassed"})
 
 
-def read_record(path: Path) -> tuple[list[TestResult], dict[str, Any]]:
+@dataclass
+class Record:
+    results: list[TestResult]
+    exitstatus: int
+    python: str
+
+
+def read_record(path: Path) -> Record:
     """The plugin's record; IncompleteResult unless the session finished, every collected
-    test has an outcome, and every name is safe."""
+    test has an outcome and every name is safe; ProtocolViolation if pytest deselected a
+    test or skipped a whole module at collection."""
     if path.is_symlink() or not path.is_file():
         raise IncompleteResult(f"{path.name}: no per-test record (did the session finish?)")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise IncompleteResult(f"{path.name}: unreadable record ({error})") from None
-    if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("tests"), list):
-        raise IncompleteResult(f"{path.name}: not a version 1 record")
+    if not isinstance(data, dict) or data.get("version") != 2 or not isinstance(data.get("tests"), list):
+        raise IncompleteResult(f"{path.name}: not a version 2 record")
     if data.get("exitstatus") not in PYTEST_COMPLETE:
         raise IncompleteResult(f"{path.name}: pytest ended with status {data.get('exitstatus')!r}")
     tests = data["tests"]
@@ -284,6 +376,10 @@ def read_record(path: Path) -> tuple[list[TestResult], dict[str, Any]]:
         raise IncompleteResult(
             f"{path.name}: {len(tests)} outcomes for {data.get('collected')!r} collected tests"
         )
+    if data.get("deselected") != 0:
+        raise ProtocolViolation(f"{path.name}: {data.get('deselected')!r} tests were deselected")
+    if data.get("collect_skipped") != 0:
+        raise ProtocolViolation(f"{path.name}: {data.get('collect_skipped')!r} modules were skipped whole")
     results = []
     for row in tests:
         if not isinstance(row, dict):
@@ -295,7 +391,7 @@ def read_record(path: Path) -> tuple[list[TestResult], dict[str, Any]]:
             row.get("host"),
         )
         if not (isinstance(file, str) and SAFE_FILE.fullmatch(file)):
-            raise IncompleteResult(f"{path.name}: a test file name is not a plain tests/ path")
+            raise IncompleteResult(f"{path.name}: a test file name is not a plain relative path")
         if not (isinstance(function, str) and SAFE_FUNCTION.fullmatch(function)):
             raise IncompleteResult(f"{path.name}: a test function name is not an identifier")
         if outcome not in OUTCOMES:
@@ -306,7 +402,43 @@ def read_record(path: Path) -> tuple[list[TestResult], dict[str, Any]]:
         if hypothesis is not None and not isinstance(hypothesis, dict):
             raise IncompleteResult(f"{path.name}: malformed Hypothesis statistics")
         results.append(TestResult(file, function, outcome, host, hypothesis))
-    return results, data
+    python = data.get("python")
+    return Record(
+        results, data["exitstatus"], python if isinstance(python, str) and VERSION.fullmatch(python) else ""
+    )
+
+
+def check_run(status: int, record_path: Path, junit_path: Path) -> tuple[Record, JUnitCounts]:
+    """One pytest run's record and JUnit XML, checked against its exit status and each
+    other; IncompleteResult or ProtocolViolation if they are not one complete run."""
+    if status not in PYTEST_COMPLETE:
+        raise IncompleteResult(f"pytest exited {status}, not a complete run")
+    record = read_record(record_path)
+    if record.exitstatus != status:
+        raise IncompleteResult("the record's exit status differs from pytest's")
+    junit = parse_junit(junit_path)
+    failing = sum(1 for r in record.results if r.outcome in FAILING)
+    if junit.cases != len(record.results) or junit.failed_or_errored != failing:
+        raise IncompleteResult("the JUnit XML and the per-test record disagree")
+    if (status == 0) != (failing == 0):
+        raise IncompleteResult(f"pytest exited {status} with {failing} failed or errored tests")
+    return record, junit
+
+
+def check_skips(results: Sequence[TestResult], allowed: Mapping[str, int], spare: int = 0) -> dict[str, int]:
+    """Skipped and xfail-marked tests by test function; ProtocolViolation for any beyond
+    ``allowed`` (test function -> how many may skip) and ``spare`` (any test)."""
+    seen: dict[str, int] = {}
+    for result in results:
+        if result.outcome in NOT_MEASURED:
+            seen[result.name] = seen.get(result.name, 0) + 1
+    over = {
+        name: count - allowed.get(name, 0) for name, count in seen.items() if count > allowed.get(name, 0)
+    }
+    if sum(over.values()) > spare:
+        listed = ", ".join(f"{name} ({count})" for name, count in sorted(over.items()))
+        raise ProtocolViolation(f"skipped or xfail-marked tests the protocol does not allow: {listed}")
+    return dict(sorted(seen.items()))
 
 
 def tally(results: Sequence[TestResult]) -> dict[str, int]:
