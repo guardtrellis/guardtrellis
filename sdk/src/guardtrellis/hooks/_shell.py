@@ -35,6 +35,7 @@ import glob as globbing
 import os
 import re
 import shlex
+import stat
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 
@@ -464,12 +465,27 @@ def repo_root(start: str) -> str | None:
 
 
 def _marked(path: str) -> bool:
-    """Whether a config file holds GuardTrellis's entries (or its .cursorignore block)."""
+    """Whether a config file holds GuardTrellis's entries (or its .cursorignore block).
+    Opened without blocking, and only a regular file is read: a FIFO planted in its place
+    would otherwise hold the hook until its deadline (int-fix 1 review, N6)."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
-        with open(path, "rb") as handle:
-            data = handle.read(1 << 20)
+        descriptor = os.open(path, flags)
     except OSError:
         return False
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            return False
+        data = b""
+        while len(data) < 1 << 20:
+            chunk = os.read(descriptor, (1 << 20) - len(data))
+            if not chunk:
+                break
+            data += chunk
+    except OSError:
+        return False
+    finally:
+        os.close(descriptor)
     return b"guardtrellis" in data.lower()
 
 
