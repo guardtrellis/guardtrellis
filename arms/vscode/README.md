@@ -44,28 +44,30 @@ Uninstalling the extension leaves the hooks and the stable binary in place and w
 
 ## Prepare and review a draft
 
-1. Make one nonempty selection in the active editor. For an example, try `Email mira@example.org or call +12025550123.`
+1. Make one nonempty selection in the active editor. For an example, try `Email the team or call the front desk.`
 2. Run **GuardTrellis: Prepare Checked Draft**. You can cancel while the check runs.
-3. Review the result in the read-only draft. The example becomes `Email [PII] or call [PII].` A selection with no configured matches opens unchanged. A recognized secret or a failed check withholds the draft and shows a status message.
+3. Review the result in the read-only draft. A selection with no findings opens unchanged; one with only warnings (such as invisible control characters) opens unchanged with the warnings. A recognized secret or personal detail, such as `mira@example.org`, or a failed check withholds the draft and shows a status message.
 4. With the draft active, run **GuardTrellis: Copy Checked Draft**, then paste it in your chosen destination. Run **GuardTrellis: Discard Checked Draft** or close the preview to clear it. Editing the source or starting another check also invalidates the previous draft.
 
 ## Run a policy check
 
 1. Select one range and run **GuardTrellis: Check Selection with Policy**, or open a local file, run **GuardTrellis: Check Active File**, and confirm that you want to check its entire editor buffer. Both commands use the current text, including unsaved edits.
-2. Choose the stage that describes the text, such as input for a prompt, output for a response, retrieval for retrieved material, or tool for arguments. Select a policy and any additional checks when prompted.
+2. Choose the stage that describes the text, such as input for a prompt, output for a response, retrieval for retrieved material, or tool for arguments. Select a policy and any additional checks when prompted. The stage is kept for older binaries and no longer changes the result.
 3. Read the result and run **GuardTrellis: Show Findings** for the latest decision, finding codes, counts, and source locations where available. Choose a finding with a location to move the editor caret there. A blocked or failed check withholds the draft. Review an accepted draft and any warnings before copying it.
 
 | Policy | Behavior |
 | --- | --- |
-| Privacy | Blocks supported secrets and masks supported personal details. |
+| Privacy | Blocks supported secrets and personal details, and reports supported invisible Unicode control and format characters as warnings. |
 | Secrets | Blocks supported secrets. Text that passes stays unchanged. |
 | Audit | Checks secrets and reports supported invisible Unicode control and format characters as warnings. Audit leaves the checked text unchanged. |
 | JSON Validation | Checks secrets and validates strict JSON. Set a constrained Draft 2020-12 schema in `guardtrellis.jsonSchema`, or leave it unset for the syntax check. |
 | Tool Validation | Available for the **Tool** stage. Checks the proposed tool name against `guardtrellis.toolName` and validates the selected arguments against `guardtrellis.toolSchema`. Tool execution and authorization take place outside this workflow. |
 
-In **Optional Checks**, **Formatted phone numbers** extends Privacy to supported formatted numbers such as `+1 (202) 555-0123`. **Connection strings** and **Stripe-shaped keys** add those opt-in detectors. **Custom blocked literals** takes a JSON array such as `["INTERNAL ONLY", "DRAFT EXAMPLE"]`. Each entry is a case-sensitive substring. Enter up to 128 nonempty strings of at most 1,024 Unicode code points each. These entries apply to the current check.
+Each policy is the hooks' policy of that name applied to a file's content (Audit is the hooks' default policy, `agent-default`), with your user and managed GuardTrellis configuration (allowlist, inline suppressions, managed minimum policy) applied as for hooks. A repository's `.guardtrellis.toml` is not read for these checks.
 
-The binary checks up to 100,000 Unicode code points at a time; past that it answers that it could not check the text. Select a smaller passage if a selection or file exceeds the limit.
+In **Optional Checks**, **Formatted phone numbers** extends Privacy to supported formatted numbers such as `+1 (202) 555-0123`. Connection strings with credentials and Stripe-shaped keys are always checked, as for hooks; their two options are kept for compatibility and change nothing. **Custom blocked literals** takes a JSON array such as `["INTERNAL ONLY", "DRAFT EXAMPLE"]`. Each entry is a case-sensitive substring. Enter up to 128 nonempty strings of at most 1,024 Unicode code points each. These entries apply to the current check.
+
+The binary checks up to 1,000,000 characters of a selection or file; anything past that is reported as not scanned and blocked, never accepted. A request is at most 3,000,000 UTF-8 bytes; select a smaller passage if a selection or file exceeds either limit.
 
 ### Validate structured text
 

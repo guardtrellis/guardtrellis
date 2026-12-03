@@ -117,26 +117,26 @@ async function run() {
     }
     await vscode.env.clipboard.writeText(clipboardSentinel);
 
-    // The synthetic source contains an unselected prefix that must not enter the review.
-    const prefix = 'Unselected line\n';
-    const selected = 'Mira mira@example.org +12025550123.\nSecond line: café 🧪';
-    const masked = 'Mira [PII] [PII].\nSecond line: café 🧪';
+    // The synthetic source has an unselected prefix that must not be sent: Privacy (the
+    // default) blocks the address in it, so a review shows that only the selection was checked.
+    const prefix = 'Unselected line: mira@example.org\n';
+    const selected = 'Mira wrote this draft.\nSecond line: café 🧪';
     const source = await openSource(prefix + selected);
     select(source, prefix.length);
     await vscode.commands.executeCommand(prepare);
     assert.equal(extension.isActive, true, 'The contributed prepare command activated the extension');
     const review = preview();
-    assert.equal(review.document.getText(), masked);
+    assert.equal(review.document.getText(), selected);
     assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
     assert.equal(source.document.getText(), prefix + selected);
     await vscode.commands.executeCommand('type', { text: 'Unexpected edit' });
-    assert.equal(review.document.getText(), masked);
+    assert.equal(review.document.getText(), selected);
     await vscode.commands.executeCommand(copy);
-    assert.equal(await vscode.env.clipboard.readText(), masked);
+    assert.equal(await vscode.env.clipboard.readText(), selected);
     await vscode.commands.executeCommand(discard);
     assertNoPreviewTabs();
     await assertPreviewEmpty(review.document.uri);
-    process.stdout.write('PASS selected text, read-only masked review, explicit copy and discard\n');
+    process.stdout.write('PASS only the selected text is checked, read-only review, explicit copy and discard\n');
 
     await vscode.env.clipboard.writeText(clipboardSentinel);
     const cleanText = 'A plain draft with no supported patterns.';
@@ -173,6 +173,15 @@ async function run() {
     await vscode.commands.executeCommand(copy);
     assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
     process.stdout.write('PASS supported secret withholds preview and preserves the clipboard\n');
+
+    // Privacy blocks personal details, as the hooks' privacy policy does for a file's content.
+    const personal = await openSource('Email mira@example.org or call +12025550123.');
+    select(personal);
+    await vscode.commands.executeCommand(prepare);
+    assertNoPreviewTabs();
+    await vscode.commands.executeCommand(copy);
+    assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
+    process.stdout.write('PASS personal details withhold the draft under Privacy\n');
 
     const cleanAgain = await vscode.window.showTextDocument(clean.document);
     select(cleanAgain, 0, 0);
@@ -237,7 +246,7 @@ async function run() {
     const filtered = await openSource(`${sourcePrefix}${email}`);
     select(filtered, sourcePrefix.length);
     await chooseInCommand(checkWithPolicy, ['accept', 'accept', 'accept']);
-    assert.equal(preview().document.getText(), '[PII]');
+    assertNoPreviewTabs();
     assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
     await chooseInCommand(showFindings, ['accept']);
     const navigation = vscode.window.activeTextEditor;
@@ -246,7 +255,7 @@ async function run() {
     assert.equal(navigation.selection.start.character, sourcePrefix.length);
     await vscode.commands.executeCommand(discard);
     assertNoPreviewTabs();
-    process.stdout.write('PASS stage and Privacy policy pickers, checked selection, and safe finding navigation\n');
+    process.stdout.write('PASS stage and Privacy policy pickers, a blocked selection, and safe finding navigation\n');
 
     const workspace = vscode.workspace.workspaceFolders?.[0];
     assert.ok(workspace, 'The Extension Host workspace fixture must be available');
@@ -261,8 +270,9 @@ async function run() {
     select(activeFile, 0, savedText.length);
     await chooseInCommand(checkActiveFile, ['cancel']);
     assertNoPreviewTabs();
+    // The saved text alone passes; the unsaved address is in the buffer checked, so Privacy blocks.
     await chooseInCommand(checkActiveFile, ['accept', 'accept', 'accept', 'accept']);
-    assert.equal(preview().document.getText(), `${savedText}${eol}Unsaved: [PII]`);
+    assertNoPreviewTabs();
     assert.equal(activeFile.document.getText(), unsavedText);
     assert.equal(Buffer.from(await vscode.workspace.fs.readFile(activeFileUri)).toString(), savedText);
     assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);

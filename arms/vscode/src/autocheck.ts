@@ -1,9 +1,10 @@
 // Automatic checks: open documents are checked after each change or save (debounced), and the
 // findings go to the Problems panel as diagnostics that name finding codes, never the text.
 // Each check sends the whole document to `guardtrellis check --protocol 1` and shows the
-// SDK's answer, including its errors for a document past its limits: the arm neither splits
-// nor scans text itself. Checks run in the binary, off the UI thread; a newer edit cancels a
-// stale run, and at most MAX_CONCURRENT run at once. Secrets only by default.
+// SDK's answer, including the blocked finding it gives for text past the engine's scan
+// budget: the arm neither splits nor scans text itself. Checks run in the binary, off the UI
+// thread; a newer edit cancels a stale run, and at most MAX_CONCURRENT run at once. Secrets
+// only by default.
 //
 // Nothing here ever looks like a clean file when it was not checked: a file over the size
 // limit, a file that could not be checked, and every file while the binary is missing get an

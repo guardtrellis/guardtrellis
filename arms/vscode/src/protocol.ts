@@ -12,7 +12,9 @@ export type { Action, Finding, Request } from './protocol.generated';
 export { CheckError } from './process';
 
 export const MAX_REQUEST_BYTES = 3_000_000;
-export const MAX_RESPONSE_BYTES = 1_000_000;
+// The binary returns the text whole with allow and warn, so its answer may be as large as the
+// request, plus the header and up to 256 findings (the SDK's protocol.MAX_RESPONSE_BYTES).
+export const MAX_RESPONSE_BYTES = MAX_REQUEST_BYTES + 100_000;
 export const MAX_STDERR_BYTES = 128 * 1024;
 export const CHECK_TIMEOUT_MS = 10_000;
 export const CHECK_ARGS = ['check', '--protocol', String(PROTOCOL_VERSION)] as const;

@@ -48,32 +48,30 @@ test('a credential is blocked at UTF-16 offsets, after astral characters', { ski
   assert.equal(key.action, 'block');
 });
 
-test('privacy masks personal details; secrets alone leaves them', { skip }, async () => {
+test('privacy blocks personal details, as the hooks do for a file\'s content; secrets alone leaves them', { skip }, async () => {
   const email = 'mira@example.org';
   const text = `😀 Email ${email} today`;
-  const masked = await client().check(request(text, { profile: 'privacy' }), signal());
-  assert.equal(masked.action, 'redact');
-  assert.equal(masked.text.includes(email), false);
-  assert.ok(masked.findings.some(finding => text.slice(finding.start, finding.end) === email));
+  const blocked = await client().check(request(text, { profile: 'privacy' }), signal());
+  assert.equal(blocked.action, 'block');
+  assert.equal(blocked.text, undefined);
+  assert.ok(blocked.findings.some(finding => text.slice(finding.start, finding.end) === email));
   const secretsOnly = await client().check(request(text), signal());
   assert.equal(secretsOnly.action, 'allow');
 });
 
-test('a document past the protocol limit gets the SDK\'s error answer, never a silent failure', { skip }, async () => {
-  const text = 'fictional line\n'.repeat(10_000); // 150,000 characters
+test('a large document is checked whole; past the scan budget the rest is blocked, never allowed', { skip }, async () => {
+  const large = 'fictional line\n'.repeat(10_000); // 150,000 characters: past the 0.2.1 limit
+  assert.deepEqual(await client().check(request(large), signal()), {
+    action: 'allow', findings: [], text: large, sdkVersion: (await client().binary(signal())).version,
+  });
+  const text = 'fictional line\n'.repeat(70_000); // 1,050,000 characters: past the engine's budget
   const result = await client().check(request(text), signal());
-  assert.equal(result.action, 'error');
-  assert.equal(result.findings.length, 1);
-  assert.deepEqual([result.findings[0].start, result.findings[0].end], [0, 0]);
+  assert.equal(result.action, 'block');
+  assert.equal(result.text, undefined);
+  // The binary names the unscanned rest, from before the budget's end to the end of the text.
+  assert.ok(result.findings.some(finding => finding.start > 0 && finding.end === text.length));
 });
 
-// `install --policy` arrives with WS1.3's int-fix3; until the binary has it, the hooks tests
-// that pass the extension's explicit policy cannot run against it.
-function installTakesPolicy() {
-  const proc = spawnSync(BINARY, ['install', '--help'], { encoding: 'utf8', env: { HOME: os.tmpdir() } });
-  return proc.stdout.includes('--policy');
-}
-const hooksSkip = skip || (installTakesPolicy() ? false : 'this binary\'s install has no --policy yet (int-fix3)');
 
 function sandbox(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-vscode-hooks-')));
@@ -106,7 +104,7 @@ function sandbox(t) {
   return { root, project, home, run };
 }
 
-test('user-scope Copilot hooks: dry run, install with the explicit policy, remove', { skip: hooksSkip }, async t => {
+test('user-scope Copilot hooks: dry run, install with the explicit policy, remove', { skip }, async t => {
   const { project, home, run } = sandbox(t);
   const action = { kind: 'install', scope: 'user', policy: 'agent-default' };
   const file = path.join(home, '.copilot', 'hooks', 'guardtrellis.json');
@@ -130,7 +128,7 @@ test('user-scope Copilot hooks: dry run, install with the explicit policy, remov
   assert.equal((await hooks.apply(run, removal, project, removing.preview, signal())).ok, true);
 });
 
-test('shared project hooks are portable: no user, home or machine path in the file', { skip: hooksSkip }, async t => {
+test('shared project hooks are portable: no user, home or machine path in the file', { skip }, async t => {
   const { project, home, run } = sandbox(t);
   const action = { kind: 'install', scope: 'project', policy: 'agent-default' };
   const planned = await hooks.plan(run, action, project, signal());
@@ -160,7 +158,7 @@ function frozen() {
     return false;
   }
 }
-const frozenSkip = skip || (frozen() ? hooksSkip : 'needs a standalone (frozen) binary');
+const frozenSkip = skip || (frozen() ? false : 'needs a standalone (frozen) binary');
 
 test('a frozen binary places itself at the stable path, and hooks name that path', { skip: frozenSkip }, async t => {
   const { root, project, home, run } = sandbox(t);
