@@ -26,6 +26,10 @@ MAX_PATTERNS: Final = 256
 # square of the key's parts (a 100 KB key of 50,000 parts needs about 10 GB). Longer keys
 # are refused before tomllib sees the file; the deepest real key has four parts.
 MAX_KEY_PARTS: Final = 64
+# Many keys just under that cap still cost tomllib seconds and hundreds of megabytes (1 MiB
+# of 64-part table headers: 4.5-6.7 s, 514 MB), so the dots outside strings in a whole
+# file have a budget too. A real config has a few dozen.
+MAX_KEY_DOTS: Final = 4096
 
 # Classes a config may set actions for. over_cap and scan_error follow the named policy
 # only, so no config can make GuardTrellis fail open on an error it cannot see past.
@@ -240,14 +244,16 @@ class _Reader:
         return tuple(dict.fromkeys(out))
 
 
-def _key_over(text: str, limit: int) -> bool:
-    """Whether a dotted key in ``text`` has more than ``limit`` parts, found without
-    parsing: dots outside strings and comments, in a stretch that no ``=``, ``,``,
-    bracket, brace or line end divides. A value has at most one such dot (a float or a
-    time), and a key has one fewer than its parts."""
-    if text.count(".") < limit:
-        return False
+def _key_problem(text: str) -> str | None:
+    """Why tomllib must not read ``text``, found without parsing: a dotted key of more than
+    MAX_KEY_PARTS parts, or more than MAX_KEY_DOTS dots in the file's keys. Dots are counted
+    outside strings and comments; a key's run of them ends at ``=``, ``,``, a bracket, a
+    brace or a line end. A value has at most one such dot (a float or a time), and a key
+    one fewer than its parts."""
+    if text.count(".") < MAX_KEY_PARTS:
+        return None
     dots = 0
+    total = 0
     index = 0
     length = len(text)
     while index < length:
@@ -275,12 +281,15 @@ def _key_over(text: str, limit: int) -> bool:
         else:
             if char == ".":
                 dots += 1
-                if dots >= limit:
-                    return True
+                total += 1
+                if dots >= MAX_KEY_PARTS:
+                    return f"has a dotted key of more than {MAX_KEY_PARTS} parts"
+                if total > MAX_KEY_DOTS:
+                    return f"has more than {MAX_KEY_DOTS} dots in its keys"
             elif char in "=,[]{}\n":
                 dots = 0
             index += 1
-    return False
+    return None
 
 
 def parse(layer: str, path: Path, raw: bytes) -> Layer:
@@ -294,8 +303,9 @@ def parse(layer: str, path: Path, raw: bytes) -> Layer:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         raise reader.fail("", "is not UTF-8 text") from None
-    if _key_over(text, MAX_KEY_PARTS):
-        raise reader.fail("", f"has a dotted key of more than {MAX_KEY_PARTS} parts")
+    problem = _key_problem(text)
+    if problem is not None:
+        raise reader.fail("", problem)
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:
