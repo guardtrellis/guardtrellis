@@ -4,9 +4,11 @@ one line each with its fix (docs/spec/hook-cli.md).
 Checks: the binary's path, SHA-256, version and attestation (WS1.5's ``delivery``); the
 hook protocol; config (WS1.6) and the audit log (WS1.7) where present; and per host, the
 host's version against the minimum GuardTrellis needs (Claude Code 2.1.295 and Codex 0.173 for
-``onFailure``), whether its hooks are installed and not duplicated (a GuardTrellis plugin for
-the host counts as installed, and a plugin beside installed hooks is a duplicate: one
-install route per host), whether they were edited
+``onFailure``), whether its hooks are installed and not duplicated (GuardTrellis's plugin
+for the host counts as installed only when it runs GuardTrellis's hooks, failing closed, and
+Claude Code's settings let it run: ``cli/_plugins.py``; one that does not is a warning, and
+one beside installed hooks is a duplicate: one install route per host), whether they were
+edited
 after install or point at another binary, whether that binary exists, and the host
 settings that would switch them off (Claude Code's ``disableAllHooks``), and whether
 GuardTrellis's entries changed or vanished since install (compared with the digest the
@@ -157,7 +159,6 @@ def _host_checks(
         entries_digest,
         entry_policies,
         managed_problems,
-        plugin_active,
         policy_name,
         read_receipt,
         recorded_policy,
@@ -293,21 +294,39 @@ def _host_checks(
             )
         )
     name = f"{host} hooks"
-    # One install route per host (WS2): a GuardTrellis plugin for the host runs its own hooks.
-    plugin = plugin_active(host, loc)
-    if plugin is not None and not installed:
-        checks.append(Check(name, True, f"provided by the GuardTrellis plugin ({plugin})"))
-        return checks
-    if not installed:
-        checks.append(
-            Check(
-                name,
-                not explicit,
-                "not installed",
-                f"guardtrellis install {host}" if explicit else None,
-                info=not explicit,
+    # One install route per host (WS2): GuardTrellis's plugin for the host is a route only
+    # when it really runs GuardTrellis's hooks, failing closed (cli/_plugins.py); a plugin
+    # that does not is reported, never counted.
+    from . import _plugins
+
+    plugins = _plugins.find(host, loc)
+    plugin = next((item.path for item in plugins if item.protects), None)
+    for item in plugins:
+        if not item.protects:
+            checks.append(
+                Check(
+                    f"{host} plugin",
+                    False,
+                    f"the GuardTrellis plugin in {item.path} protects nothing: {item.summary()}",
+                    item.problems[0][1],
+                )
             )
-        )
+        for why, fix in item.warnings:
+            checks.append(Check(f"{host} plugin", False, f"{item.path}: {why}", fix))
+    if not installed:
+        if plugin is not None:
+            checks.append(Check(name, True, f"provided by the GuardTrellis plugin ({plugin})"))
+            checks.extend(_host_settings(host, loc, installed))
+        else:
+            checks.append(
+                Check(
+                    name,
+                    not explicit,
+                    "not installed",
+                    f"guardtrellis install {host}" if explicit else None,
+                    info=not explicit,
+                )
+            )
         return checks
     where = ", ".join(
         f"{scope} ({path}; policy: {running.get(scope, 'unknown')})"

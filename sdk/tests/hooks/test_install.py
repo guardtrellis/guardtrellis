@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 from conftest import _snapshot
+from pluginutil import claude_plugin, cursor_plugin
 
 from guardtrellis.cli import _hostconfig as hc
 from guardtrellis.cli import doctor
@@ -281,34 +282,16 @@ def test_managed_copilot_is_refused(loc, state):
         run("install", "copilot", "managed", loc, state)
 
 
-@pytest.mark.parametrize("folder", ["local", "cache"])
-def test_a_cursor_plugin_one_folder_down_is_a_route_too(loc, state, folder):
-    """Cursor keeps local plugins in ~/.cursor/plugins/local/<name> (WS2): a GuardTrellis
-    plugin one folder down counts; an unrelated one does not, and a link is never followed
-    into (its own name still counts)."""
-    plugins = loc.home / ".cursor" / "plugins"
-    (plugins / folder / "other-plugin").mkdir(parents=True)
-    outside = loc.home / "elsewhere"
-    (outside / "guardtrellis-cursor").mkdir(parents=True)
-    (plugins / folder / "other-link").symlink_to(outside)
-    run("install", "cursor", "user", loc, state)  # nothing of ours: no refusal
-    run("uninstall", "cursor", "user", loc, state)
-    (plugins / folder / "guardtrellis-cursor").mkdir()
-    with pytest.raises(Refused, match="plugin for cursor"):
-        run("install", "cursor", "user", loc, state)
-
-
 def test_one_route_per_host(loc, state):
     run("install", "claude-code", "user", loc, state)
     with pytest.raises(Refused, match="already installed for claude-code in the user scope"):
         run("install", "claude-code", "project", loc, state)
-    settings = loc.project / ".claude" / "settings.json"
-    settings.parent.mkdir(parents=True)
-    settings.write_text('{"enabledPlugins": {"guardtrellis@guardtrellis": true}}')
+    # GuardTrellis's plugin, installed as the host installs it, is the other route (WS2;
+    # tests/hooks/test_plugin_routes.py has the cases where a plugin is no route).
+    claude_plugin(loc.home, scope="project", project=loc.project)
     with pytest.raises(Refused, match="plugin for claude-code is already active"):
         run("install", "claude-code", "user", loc, state)
-    plugin = loc.home / ".cursor" / "plugins" / "guardtrellis-cursor"
-    plugin.mkdir(parents=True)
+    cursor_plugin(loc.home)
     with pytest.raises(Refused, match="plugin for cursor"):
         run("install", "cursor", "user", loc, state)
     hooks = loc.home / ".codex" / "hooks.json"

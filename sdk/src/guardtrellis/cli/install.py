@@ -819,47 +819,6 @@ def _json_file(path: Path) -> Any:
         return None
 
 
-def plugin_active(host: str, loc: Locations) -> str | None:
-    """Where a GuardTrellis plugin for ``host`` is enabled, if one is."""
-    if host == "claude-code":
-        for path in (
-            loc.home / ".claude" / "settings.json",
-            loc.project / ".claude" / "settings.json",
-            loc.project / ".claude" / "settings.local.json",
-        ):
-            data = _json_file(path)
-            plugins = data.get("enabledPlugins") if isinstance(data, dict) else None
-            if isinstance(plugins, dict) and any(
-                str(name).casefold().startswith("guardtrellis") and enabled is True
-                for name, enabled in plugins.items()
-            ):
-                return str(path)
-    if host in ("cursor", "codex"):
-        folder = loc.home / (".cursor" if host == "cursor" else ".codex") / "plugins"
-        return _plugin_folder(folder, depth=2)
-    return None
-
-
-def _plugin_folder(folder: Path, depth: int) -> str | None:
-    """An entry named for GuardTrellis in ``folder`` or, up to ``depth`` levels, in the real
-    directories below it (Cursor keeps local plugins in ``plugins/local/<name>``). Links
-    count by their own name and are never followed."""
-    try:
-        items = sorted(folder.iterdir())
-    except OSError:
-        return None
-    for item in items:
-        if "guardtrellis" in item.name.casefold():
-            return str(item)
-    if depth > 1:
-        for item in items:
-            if not item.is_symlink() and item.is_dir():
-                found = _plugin_folder(item, depth - 1)
-                if found is not None:
-                    return found
-    return None
-
-
 def _scope_files(host: str, loc: Locations) -> list[Target]:
     found: list[Target] = []
     for scope in hc.SCOPES:
@@ -884,13 +843,24 @@ def installed_scopes(host: str, loc: Locations) -> dict[str, int]:
     return counts
 
 
-def preflight(host: str, scope: str, loc: Locations) -> None:
-    where = plugin_active(host, loc)
-    if where is not None:
+def preflight(host: str, scope: str, loc: Locations) -> list[str]:
+    """Refused when another route runs GuardTrellis for ``host``; otherwise the notes install
+    prints first (a GuardTrellis plugin that is installed but protects nothing)."""
+    from . import _plugins
+
+    plugins = _plugins.find(host, loc)
+    working = next((plugin for plugin in plugins if plugin.protects), None)
+    if working is not None:
         raise Refused(
-            f"a GuardTrellis plugin for {host} is already active ({where}); it runs these "
-            "checks already. Disable the plugin first if you want the hooks instead"
+            f"a GuardTrellis plugin for {host} is already active ({working.path}); it runs "
+            "these checks already. Disable the plugin first if you want the hooks instead"
         )
+    notes = [
+        f"note: the GuardTrellis plugin for {host} in {plugin.path} protects nothing "
+        f"({plugin.summary()}); installing the hooks. Remove the plugin, so that one route "
+        "runs GuardTrellis"
+        for plugin in plugins
+    ]
     for target in _scope_files(host, loc):
         try:
             text = target.path.read_text(encoding="utf-8")
@@ -908,6 +878,7 @@ def preflight(host: str, scope: str, loc: Locations) -> None:
             f"`guardtrellis uninstall {host} --scope {others[0]}` first, or "
             f"`guardtrellis upgrade {host}`"
         )
+    return notes
 
 
 # --- Commands ------------------------------------------------------------------------------
@@ -937,7 +908,8 @@ def install(
         raise Refused("--portable is for copilot --scope project, a file collaborators share")
     selected = hc.targets(host, scope, loc)
     if check_other_routes:
-        preflight(host, scope, loc)
+        for note in preflight(host, scope, loc):
+            out(note)
     for target in selected:
         check_owner(target, loc)
         check_managed(target, loc)

@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+from pluginutil import claude_plugin, cursor_plugin, settings, stable_binary
 
 from guardtrellis.cli import _hostconfig as hc
 from guardtrellis.cli import doctor
@@ -122,26 +123,14 @@ def test_duplicates_edits_moved_and_missing_binaries_warn(loc):
     assert not found["codex binary"].ok and "/nowhere/guardtrellis" in found["codex binary"].message
 
 
-def _enable_claude_code_plugin(loc: Locations) -> Path:
-    settings = loc.home / ".claude" / "settings.json"
-    settings.parent.mkdir(parents=True, exist_ok=True)
-    data = json.loads(settings.read_text()) if settings.exists() else {}
-    data["enabledPlugins"] = {"guardtrellis@guardtrellis": True}
-    settings.write_text(json.dumps(data))
-    return settings
-
-
 @pytest.mark.parametrize("host", ["claude-code", "cursor"])
-def test_a_plugin_and_installed_hooks_are_two_routes_and_warn(loc, host):
-    """One install route per host (WS2): hooks installed with `guardtrellis install` and a
-    GuardTrellis plugin for the same host both run, so doctor warns and names both."""
+def test_a_plugin_and_installed_hooks_are_two_routes_and_warn(loc, isolate, host):
+    """One install route per host (WS2): hooks installed with `guardtrellis install` and
+    GuardTrellis's working plugin for the same host both run, so doctor warns and names
+    both."""
     put(loc, host, "user")
-    if host == "claude-code":
-        where = str(_enable_claude_code_plugin(loc))
-    else:
-        plugin = loc.home / ".cursor" / "plugins" / "guardtrellis-cursor"
-        plugin.mkdir(parents=True)
-        where = str(plugin)
+    stable_binary(isolate)
+    where = str(claude_plugin(loc.home) if host == "claude-code" else cursor_plugin(loc.home))
     check = checks(loc, [host])[f"{host} hooks"]
     assert not check.ok and not check.info
     assert "plugin" in check.message and where in check.message
@@ -150,25 +139,30 @@ def test_a_plugin_and_installed_hooks_are_two_routes_and_warn(loc, host):
     assert "plugin" in check.fix
 
 
-def test_a_plugin_alone_is_the_route_not_a_missing_install(loc):
-    """With the plugin enabled and no installed hooks, the hooks come from the plugin:
+def test_a_plugin_alone_is_the_route_not_a_missing_install(loc, isolate):
+    """With the working plugin and no installed hooks, the hooks come from the plugin:
     doctor says so instead of `not installed`, even when asked about the host."""
-    where = str(_enable_claude_code_plugin(loc))
+    stable_binary(isolate)
+    where = str(claude_plugin(loc.home))
     check = checks(loc, ["claude-code"], explicit=True)["claude-code hooks"]
     assert check.ok and not check.info
     assert "plugin" in check.message and where in check.message
-    assert check.message != "not installed"
 
 
-def test_a_disabled_plugin_is_not_a_route(loc):
+def test_a_disabled_plugin_is_not_a_route_and_warns(loc, isolate):
+    """`claude plugin disable` writes enabledPlugins false: the plugin is no route, doctor
+    fails, and installed hooks are the only route (review 1, S2)."""
     put(loc, "claude-code", "user")
-    settings = loc.home / ".claude" / "settings.json"
-    data = json.loads(settings.read_text())
-    data["enabledPlugins"] = {"guardtrellis@guardtrellis": False}
-    settings.write_text(json.dumps(data))
-    check = checks(loc, ["claude-code"])["claude-code hooks"]
-    assert check.ok and check.message.startswith("installed: user (")
-    assert "GuardTrellis plugin" not in check.message
+    stable_binary(isolate)
+    claude_plugin(loc.home)
+    settings(
+        loc.home / ".claude" / "settings.json", enabledPlugins={"guardtrellis@guardtrellis": False}
+    )
+    found = checks(loc, ["claude-code"])
+    assert found["claude-code hooks"].ok and found["claude-code hooks"].message.startswith(
+        "installed: user ("
+    )
+    assert not found["claude-code plugin"].ok and "disabled" in found["claude-code plugin"].message
 
 
 def test_claude_code_settings_that_switch_hooks_off_warn(loc):
