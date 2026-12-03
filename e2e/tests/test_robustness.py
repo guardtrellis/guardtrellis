@@ -87,3 +87,45 @@ def test_a_large_answer_survives_a_nonblocking_stdout(variant_id, template, sand
         note="; ".join(judged.problems[:3]),
     )
     assert judged.problems == [], judged.problems
+
+
+@pytest.mark.parametrize("count", [40, 4000], ids=["few", "many"])
+def test_invisible_characters_alone_are_removed_exactly(
+    binary, sandbox, need, canaries, record, request, count: int
+) -> None:
+    """hook-cli.md: when the only findings in a window are invisible characters, they are
+    removed exactly; mask_limit_exceeded never applies to them. MCP output whose only
+    findings are thousands of tag characters is redacted (the decision table's action for
+    invisible text in tool output) to exactly the visible text."""
+    from harness import spec
+
+    variant_id = "claude-code/PostToolUse/mcp"
+    need("install:claude-code", "hook:claude-code")
+    cache = request.config.stash.setdefault(_TEMPLATES, {})
+    if "claude-code" not in cache:
+        cache["claude-code"] = scenario.install_template(binary, "claude-code", sandbox.root.parent / "tpl")
+    scenario.apply_template(cache["claude-code"], sandbox)
+    variant = next(v for v in payloads.VARIANTS if v.id == variant_id)
+    words = [f"word{i}" for i in range(count)]
+    hidden = "".join(f"{w} {chr(0xE0041 + i % 26)}" for i, w in enumerate(words))  # a tag character after each
+    visible = "".join(f"{w} " for w in words)
+    event = payloads.build(variant, sandbox, hidden)
+    egress = emulator("claude-code", sandbox).fire(event)
+    expected = spec.expect("claude-code", variant.event_key, "agent-default", ["invisible"])
+    shown = json.dumps(egress.output, ensure_ascii=False)
+    exact = egress.replaced and visible in shown and not any(0xE0000 <= ord(c) <= 0xE007F for c in shown)
+    records, _ = scenario.audit_records(sandbox)
+    capped = any(isinstance(r, dict) and "mask_limit_exceeded" in (r.get("codes") or {}) for r in records)
+    ok = expected.action == "redact" and exact and not capped
+    record(
+        kind="robustness",
+        host="claude-code",
+        event=variant.event_key,
+        channel=variant.channel,
+        name=f"{variant_id}: {count} invisible characters alone, removed exactly",
+        status="pass" if ok else "fail",
+        note="" if ok else f"replaced {egress.replaced}, exact {exact}, mask_limit_exceeded {capped}",
+    )
+    assert expected.action == "redact"
+    assert not capped, "mask_limit_exceeded applied to invisible characters"
+    assert exact, "the output was not the visible text with the invisible characters removed exactly"

@@ -709,6 +709,16 @@ def test_a_second_audit_record_for_one_call_is_caught(leaky, sandbox, canaries) 
     assert _has(problems, "2 audit records, expected exactly one"), problems
 
 
+def test_keys_kept_in_a_replacement_are_caught(leaky, sandbox, canaries) -> None:
+    """decision-table.md: a key is masked as a value is; a withheld answer keeps only
+    GuardTrellis's own keys. A replacement carrying the original's keys fails both ways."""
+    problems = _matrix(leaky, "keep-keys", "claude-code/PostToolUse/mcp", sandbox, canaries, form="hostile:key")
+    assert _has(problems, "leak", "egress"), problems
+    problems = _matrix(leaky, "keep-keys", "claude-code/PostToolUse/mcp", sandbox, canaries, form="hostile:deep201")
+    assert _has(problems, "the withheld output keeps 1 key(s) of the original output"), problems
+    assert _matrix(leaky, "pass", "claude-code/PostToolUse/mcp", sandbox, canaries, form="hostile:key") == []
+
+
 CATEGORIES = {
     "test_binary": "test_version_json",
     "test_matrix": "test_scenario and not form and ((PreToolUse and Bash and agent-default and github_classic) "

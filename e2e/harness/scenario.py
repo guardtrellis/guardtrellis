@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -224,17 +225,38 @@ def build_event(scenario: Scenario, canary: Canary, sandbox: Sandbox) -> payload
 
 
 def _make_hostile(event: payloads.Event, canary: Canary, case: str) -> None:
-    fragment = HOSTILE_FRAGMENTS.get(case) or _nested(HOSTILE_DEPTHS[case])
-    key = f"@@HOSTILE_{case.upper()}@@"
     p = event.payload
     variant = event.variant
+    # A key of the tool's own output, unique to this event, holding nothing of the marker
+    # (so a withheld answer that kept it is still told from a redacted one).
+    own = "orig_" + hashlib.sha256(canary.marker.encode()).hexdigest()[:16]
+    if case == "key":
+        # decision-table.md: tool output is scanned key and value alike; a finding in a key
+        # is masked as in a value. The secret is a key of the structured output.
+        value = canary.secrets[0].value
+        if variant.host == "cursor":  # a JSON string: its keys are text, scanned as such
+            p["tool_output"] = json.dumps({"note": canary.marker, value: "e2e", own: 1})
+        else:
+            p["tool_response"] = {
+                "content": [{"type": "text", "text": canary.marker}],
+                "structuredContent": {value: "e2e", own: 1},
+            }
+        event.planted_keys.append(own)
+        event.tool_output = p.get("tool_response", p.get("tool_output"))
+        return
+    fragment = HOSTILE_FRAGMENTS.get(case) or _nested(HOSTILE_DEPTHS[case])
+    key = f"@@HOSTILE_{case.upper()}@@"
     if variant.host == "cursor":
         p["tool_output"] = '{"content": ' + json.dumps(canary.text) + ', "n": ' + fragment + "}"
         p["tool_input"] = {"path": "README.md", "limit": key}
     elif variant.name == "Bash":  # Claude Code: the value rides in the tool's input
         p["tool_input"] = {"command": "cat notes.txt", "timeout": key}
     else:  # MCP: structured content returned by the server
-        p["tool_response"] = {"content": [{"type": "text", "text": canary.text}], "structuredContent": {"n": key}}
+        p["tool_response"] = {
+            "content": [{"type": "text", "text": canary.text}],
+            "structuredContent": {"n": key, own: 1},
+        }
+        event.planted_keys.append(own)
     if case in HOSTILE_DEPTHS:
         # Size the raw fragment so the whole event is exactly HOSTILE_DEPTHS[case] deep.
         fragment = _nested(HOSTILE_DEPTHS[case] - _open_at(event.encode().decode("utf-8"), _key_at(event, key)))
@@ -329,6 +351,12 @@ def judge(
     for row in rows:
         if row.kind in ("unprotected", "unenforced", "limit"):
             notes.append(f"decision-table.md: {row.text}")
+    if observed == spec.BLOCKED and egress.replaced:
+        # A withheld answer keeps only GuardTrellis's closed set of output keys (none of the
+        # original's own).
+        kept = [k for k in event.planted_keys if any(k in text for text in egress.model_texts())]
+        if kept:
+            problems.append(f"the withheld output keeps {len(kept)} key(s) of the original output")
     if too_deep or event.oversized:
         code = spec.scan_error_codes()["too_deep" if too_deep else "too_large"]
         problem = scan_error_code_problem(sandbox, code) if runs else None

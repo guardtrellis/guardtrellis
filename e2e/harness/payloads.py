@@ -109,6 +109,9 @@ class Event:
     planted: Path | None = None  # file the event reads, when it reads one
     tool_output: Any = field(default=None, repr=False)  # what the tool returned (post events)
     malformed: bool = False  # deliberately not the host's schema
+    # Keys of the tool's own output, unique to the event: a withheld answer keeps none of
+    # them (decision-table.md: only GuardTrellis's closed set of output keys).
+    planted_keys: list[str] = field(default_factory=list, repr=False)
     oversized: bool = False  # padded past hook-cli.md's 16 MiB input limit
 
     def encode(self) -> bytes:
