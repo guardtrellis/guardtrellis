@@ -4,7 +4,9 @@ one line each with its fix (docs/spec/hook-cli.md).
 Checks: the binary's path, SHA-256, version and attestation (WS1.5's ``delivery``); the
 hook protocol; config (WS1.6) and the audit log (WS1.7) where present; and per host, the
 host's version against the minimum GuardTrellis needs (Claude Code 2.1.295 for
-``onFailure``), whether its hooks are installed and not duplicated, whether they were edited
+``onFailure``), whether its hooks are installed and not duplicated (a GuardTrellis plugin for
+the host counts as installed, and a plugin beside installed hooks is a duplicate: one
+install route per host), whether they were edited
 after install or point at another binary, whether that binary exists, and the host
 settings that would switch them off (Claude Code's ``disableAllHooks``), and whether
 GuardTrellis's entries changed or vanished since install (compared with the digest the
@@ -155,6 +157,7 @@ def _host_checks(
         entries_digest,
         entry_policies,
         managed_problems,
+        plugin_active,
         policy_name,
         read_receipt,
         recorded_policy,
@@ -290,6 +293,11 @@ def _host_checks(
             )
         )
     name = f"{host} hooks"
+    # One install route per host (WS2): a GuardTrellis plugin for the host runs its own hooks.
+    plugin = plugin_active(host, loc)
+    if plugin is not None and not installed:
+        checks.append(Check(name, True, f"provided by the GuardTrellis plugin ({plugin})"))
+        return checks
     if not installed:
         checks.append(
             Check(
@@ -305,7 +313,18 @@ def _host_checks(
         f"{scope} ({path}; policy: {running.get(scope, 'unknown')})"
         for scope, path in installed.items()
     )
-    if len(installed) > 1 or duplicated:
+    if plugin is not None:
+        checks.append(
+            Check(
+                name,
+                False,
+                f"two routes run GuardTrellis's hooks: the GuardTrellis plugin ({plugin}) and "
+                f"guardtrellis install: {where}",
+                f"keep one: disable the plugin, or guardtrellis uninstall {host} --scope "
+                f"{next(iter(installed))}",
+            )
+        )
+    elif len(installed) > 1 or duplicated:
         checks.append(
             Check(
                 name,

@@ -109,6 +109,55 @@ def test_duplicates_edits_moved_and_missing_binaries_warn(loc):
     assert not found["codex binary"].ok and "/nowhere/guardtrellis" in found["codex binary"].message
 
 
+def _enable_claude_code_plugin(loc: Locations) -> Path:
+    settings = loc.home / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    data = json.loads(settings.read_text()) if settings.exists() else {}
+    data["enabledPlugins"] = {"guardtrellis@guardtrellis": True}
+    settings.write_text(json.dumps(data))
+    return settings
+
+
+@pytest.mark.parametrize("host", ["claude-code", "cursor"])
+def test_a_plugin_and_installed_hooks_are_two_routes_and_warn(loc, host):
+    """One install route per host (WS2): hooks installed with `guardtrellis install` and a
+    GuardTrellis plugin for the same host both run, so doctor warns and names both."""
+    put(loc, host, "user")
+    if host == "claude-code":
+        where = str(_enable_claude_code_plugin(loc))
+    else:
+        plugin = loc.home / ".cursor" / "plugins" / "guardtrellis-cursor"
+        plugin.mkdir(parents=True)
+        where = str(plugin)
+    check = checks(loc, [host])[f"{host} hooks"]
+    assert not check.ok and not check.info
+    assert "plugin" in check.message and where in check.message
+    assert str(loc.home) in check.message  # the installed scope's file is named too
+    assert check.fix is not None and f"guardtrellis uninstall {host} --scope user" in check.fix
+    assert "plugin" in check.fix
+
+
+def test_a_plugin_alone_is_the_route_not_a_missing_install(loc):
+    """With the plugin enabled and no installed hooks, the hooks come from the plugin:
+    doctor says so instead of `not installed`, even when asked about the host."""
+    where = str(_enable_claude_code_plugin(loc))
+    check = checks(loc, ["claude-code"], explicit=True)["claude-code hooks"]
+    assert check.ok and not check.info
+    assert "plugin" in check.message and where in check.message
+    assert check.message != "not installed"
+
+
+def test_a_disabled_plugin_is_not_a_route(loc):
+    put(loc, "claude-code", "user")
+    settings = loc.home / ".claude" / "settings.json"
+    data = json.loads(settings.read_text())
+    data["enabledPlugins"] = {"guardtrellis@guardtrellis": False}
+    settings.write_text(json.dumps(data))
+    check = checks(loc, ["claude-code"])["claude-code hooks"]
+    assert check.ok and check.message.startswith("installed: user (")
+    assert "GuardTrellis plugin" not in check.message
+
+
 def test_claude_code_settings_that_switch_hooks_off_warn(loc):
     put(loc, "claude-code", "user")
     local = loc.project / ".claude" / "settings.local.json"
