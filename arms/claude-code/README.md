@@ -1,0 +1,211 @@
+# GuardTrellis for Claude Code
+
+GuardTrellis checks what Claude Code sends to the model and what tools return, on this
+machine, with the GuardTrellis binary. This folder holds no detection code: only a plugin
+(hook config and three commands), a marketplace manifest, a managed-settings snippet and
+these docs. Every hook calls `guardtrellis hook claude-code --protocol 1 --event <Event>`.
+
+Requires Claude Code 2.1.295 or later: from that version a hook that fails (a crash, a
+timeout, a missing binary) blocks the action instead of letting it through (`onFailure`).
+
+## Install
+
+**1. Install the binary** with a verified route from [install/README.md](../../install/README.md).
+On macOS and Linux, the install script puts it at
+`${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis/bin/guardtrellis`, a path that stays the
+same across upgrades. Never pipe a download into a shell.
+
+**2. Choose one route.** Both run the same hooks; never both (see "One route" below).
+
+| Route | How | Use it when |
+| --- | --- | --- |
+| Plugin | The `guardtrellis` plugin from the GuardTrellis marketplace | macOS or Linux, binary installed with the install script's default location |
+| Installed hooks | `guardtrellis install claude-code` | Windows, Homebrew, a custom prefix, a per-scope `--policy`, or a project-only install |
+
+**Plugin.** Add the marketplace in this folder (its manifest is
+[`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json); the plugin is
+[`plugin/`](plugin/)), then install the plugin:
+
+```text
+/plugin marketplace add /path/to/guardtrellis/arms/claude-code
+/plugin install guardtrellis@guardtrellis
+```
+
+From GitHub, declare the marketplace in `~/.claude/settings.json` (or a repository's
+`.claude/settings.json`, so everyone who trusts the repository is offered it), pinned to a
+release tag, then run `/plugin install guardtrellis@guardtrellis`:
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "guardtrellis": {
+      "source": {
+        "source": "github",
+        "repo": "guardtrellis/guardtrellis",
+        "ref": "v0.2.1",
+        "path": "arms/claude-code/.claude-plugin/marketplace.json"
+      }
+    }
+  }
+}
+```
+
+The plugin's hooks call the binary at the stable path above, as the shell expands it for
+you; the plugin names no user or machine path. Until the binary is there, they fail closed:
+every prompt and tool call is blocked. On Windows they cannot find the binary (Claude Code
+runs them through Git Bash or PowerShell, and the Windows install lives under
+`%LOCALAPPDATA%`), so on Windows use installed hooks instead.
+
+**Installed hooks.** `guardtrellis install claude-code` writes GuardTrellis's entries into
+`~/.claude/settings.json` (`--scope project`: the repository's `.claude/settings.json`;
+`--scope managed`: see "Organisation rollout"), each calling the binary by its absolute path.
+It changes nothing else in the file, and `--dry-run` shows the change first. `--policy NAME`
+picks the policy (`agent-default`, `secrets`, `privacy`, or `audit`, which never blocks).
+
+### One route
+
+The plugin and `guardtrellis install claude-code` must not both be active: every event would
+be checked twice. `guardtrellis install claude-code` refuses while the plugin is enabled, and
+`guardtrellis doctor` warns when both run, naming both, with the command that keeps one. The
+plugin's `/guardtrellis:setup` says the same, and `/guardtrellis:doctor` runs the check.
+
+## What is protected
+
+| Event | What GuardTrellis does (`agent-default`) |
+| --- | --- |
+| A prompt you submit (`UserPromptSubmit`) | Blocks a prompt carrying a secret; warns on weaker evidence and personal data |
+| A file read (`PreToolUse` on `Read`) | Denies reading a secret store by its path (`.env`, private keys, cloud credential files) |
+| A tool call (`PreToolUse`: Bash, WebFetch, MCP and other tools) | Denies a call whose arguments carry a secret |
+| A tool's output (`PostToolUse`, file reads included) | Masks secrets before the model sees the output; replaces the whole output when it cannot mask |
+| A failed tool's error text (`PostToolUseFailure`) | Warns only (see below) |
+
+The policy decides each action ([docs/spec/decision-table.md](../../docs/spec/decision-table.md));
+`privacy` also blocks and masks personal data, `secrets` ignores it, `audit` only warns. A
+block names finding codes and counts, never the matched text. When GuardTrellis cannot
+check (a bad event, an internal error, its time budget), it blocks under every policy but
+`audit`.
+
+## What is not protected
+
+From the decision table's "What the table leaves unprotected", for Claude Code and all hosts:
+
+| Gap | Because |
+| --- | --- |
+| A secret in a failed tool's error text reaches the model, with a warning | `PostToolUseFailure` can only add context |
+| File content is judged after it is read, not before | `PreToolUse` on Read carries only the path |
+| A replacement that does not match a built-in tool's output shape is ignored | Claude Code validates `updatedToolOutput` against the tool's schema |
+| Text inside images is not scanned | Image pixel data is passed through unread (no OCR) |
+
+Also:
+
+- Before Claude Code 2.1.295, a hook that fails lets the action through (`onFailure` needs
+  2.1.295; doctor warns).
+- `disableAllHooks: true` in any settings file turns every hook off, GuardTrellis's
+  included (doctor warns). `claude --bare` skips hooks defined in settings and by installed
+  plugins; the hooks of plugins your organisation's managed settings enable are unaffected.
+- When a prompt is blocked, Claude Code's block message shows the original prompt to you
+  (not to the model), so it can appear in your terminal or a CI log.
+- Self-protection is best effort: commands that would change GuardTrellis's hook entries
+  are denied, but a path built at run time can get through. `guardtrellis doctor` detects
+  entries changed or removed since install.
+
+## Doctor
+
+```sh
+guardtrellis doctor --host claude-code
+```
+
+Read-only; one line per check, each `warn` with its fix; exit 1 when any warns. It checks the
+binary and its attestation, Claude Code's version, which route runs the hooks (plugin or
+installed, never both), whether installed entries were edited or call another binary, the
+policy they run (a warning for `audit`), and settings that switch hooks off. With the plugin,
+`/guardtrellis:doctor` runs it for you.
+
+## Upgrade
+
+- **Binary:** re-run the install script for the new version. The stable path does not
+  change, so neither route needs anything else.
+- **Installed hooks after the binary moved** (a new prefix, Homebrew to the script):
+  `guardtrellis upgrade claude-code` rewrites them for the running binary and keeps the
+  policy they run; doctor says when it is needed.
+- **Plugin:** `claude plugin update guardtrellis@guardtrellis` when a new plugin version
+  is published (the plugin's version is GuardTrellis's `VERSION`).
+
+## Uninstall
+
+- **Plugin:** `claude plugin uninstall guardtrellis@guardtrellis` (or `/plugin`). Nothing
+  else in your settings changes.
+- **Installed hooks:** `guardtrellis uninstall claude-code [--scope user|project|managed]`
+  removes exactly what install wrote and leaves the file byte-identical to before.
+- **Binary:** last, as [install/README.md](../../install/README.md) describes. While hooks
+  still call a missing binary, they block every action.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| Every prompt and tool call is blocked | The hooks cannot run the binary (not installed at the stable path, or Windows with the plugin). Run `guardtrellis doctor --host claude-code`; install the binary, or switch to installed hooks |
+| `install` says a GuardTrellis plugin is already active | One route per host: disable the plugin first, or keep the plugin and skip `install` |
+| doctor: "two routes run GuardTrellis's hooks" | Keep one: disable the plugin, or `guardtrellis uninstall claude-code --scope <scope>` |
+| doctor: "hooks call another binary" | The binary moved: `guardtrellis upgrade claude-code` |
+| doctor: "no install receipt" for managed settings | Managed settings deployed by device management have no receipt; doctor and `upgrade` cannot tell which policy was meant. Re-deploy the snippet for upgrades instead of running `upgrade` |
+| A tool's output still shows a secret | Check the gap table: failed tools' error text and images are not covered |
+| Nothing is blocked | The policy is `audit` (doctor warns), hooks are off (`disableAllHooks`, `--bare`), or Claude Code is older than 2.1.295 |
+
+Support requests: include doctor's output (codes and counts, never matched text), never
+prompts, file contents or tool output.
+
+## Organisation rollout
+
+Install the binary on each machine at a system path, for example with the macOS package
+(`/usr/local/guardtrellis/bin/guardtrellis`) or on Linux
+`sudo sh install.sh --prefix /usr/local/guardtrellis`, then pick one:
+
+- **Managed hooks.** Deploy [`managed/managed-settings.json`](managed/managed-settings.json)
+  as Claude Code's managed settings: `/Library/Application Support/ClaudeCode/managed-settings.json`
+  (macOS) or `/etc/claude-code/managed-settings.json` (Linux), owned by root and writable by
+  no one else, or merge its `hooks` into the managed settings you already deploy. Its
+  commands are exactly what `sudo guardtrellis install claude-code --scope managed` writes for
+  the binary at `/usr/local/guardtrellis/bin/guardtrellis`; running that command on each
+  machine instead also records an install receipt. On Windows run `guardtrellis install
+  claude-code --scope managed` as an administrator, which writes the binary's Windows path.
+  Add `"allowManagedHooksOnly": true` if users' own hooks should not run at all.
+- **Managed plugin.** Each user needs the binary at the per-user stable path, so this suits
+  machines where users install it themselves. In managed settings:
+
+  ```json
+  {
+    "extraKnownMarketplaces": {
+      "guardtrellis": {
+        "source": {
+          "source": "github",
+          "repo": "guardtrellis/guardtrellis",
+          "ref": "v0.2.1",
+          "path": "arms/claude-code/.claude-plugin/marketplace.json"
+        }
+      }
+    },
+    "enabledPlugins": { "guardtrellis@guardtrellis": true }
+  }
+  ```
+
+  Hooks of a plugin enabled in managed settings keep running under `allowManagedHooksOnly`,
+  and `claude --bare` leaves them on, which it does not promise for hooks defined in settings.
+
+Do not combine the two, and do not also run `guardtrellis install claude-code` for users on
+machines that get either. The policy can be fixed for everyone in GuardTrellis's managed
+config (`/Library/Application Support/GuardTrellis/config.toml` or
+`/etc/guardtrellis/config.toml`).
+
+## Files
+
+| Path | What | Made by |
+| --- | --- | --- |
+| `.claude-plugin/marketplace.json` | The GuardTrellis marketplace (plugin `guardtrellis`, source `./plugin`) | Hand-written; version is `VERSION` |
+| `plugin/.claude-plugin/plugin.json` | Plugin manifest (Claude Code 2.1.295 or later, reaches no network host) | Hand-written; version is `VERSION` |
+| `plugin/hooks/hooks.json` | The hooks: install's entries, calling the binary's stable path | Generated by `tests/arms/gt_arms.py` |
+| `plugin/commands/*.md` | `/guardtrellis:setup`, `/guardtrellis:doctor`, `/guardtrellis:remove` | Hand-written |
+| `managed/managed-settings.json` | Managed hooks for `/usr/local/guardtrellis/bin/guardtrellis` | Generated by `tests/arms/gt_arms.py` |
+
+`tests/arms/` checks that the generated files are byte for byte what the SDK writes, that
+the manifests pass the published schemas, and that nothing here names a user's path.

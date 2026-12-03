@@ -1,0 +1,220 @@
+"""Every hook entry an arm ships is what `guardtrellis install` writes (generated from the
+SDK by gt_arms), and no template names a user's path."""
+
+from __future__ import annotations
+
+import json
+import re
+import shlex
+import shutil
+import tomllib
+from pathlib import Path
+
+import gt_arms
+import pytest
+from guardtrellis.cli import _hostconfig as hc
+from guardtrellis.cli import install as ins
+
+ROOT = gt_arms.ROOT
+ARMS = gt_arms.ARMS
+HOSTS = hc.HOSTS
+
+
+@pytest.mark.parametrize("relative", sorted(gt_arms.templates()))
+def test_every_template_is_byte_for_byte_what_the_sdk_generates(relative, templates):
+    assert (ROOT / relative).read_bytes() == templates[relative].encode("utf-8"), (
+        f"{relative} is stale: run `uv run --frozen --project sdk python tests/arms/gt_arms.py "
+        "--write` and review the diff"
+    )
+
+
+def test_a_planted_edit_to_a_template_is_caught(tmp_path):
+    copy = tmp_path / "repo"
+    for relative in gt_arms.templates():
+        target = copy / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / relative, target)
+    assert gt_arms.stale(copy) == []
+    hooks = copy / "arms/claude-code/plugin/hooks/hooks.json"
+    hooks.write_text(hooks.read_text().replace('"timeout": 30', '"timeout": 3', 1))
+    (copy / "arms/cursor/templates/cursorignore").unlink()
+    assert gt_arms.stale(copy) == [
+        "arms/claude-code/plugin/hooks/hooks.json",
+        "arms/cursor/templates/cursorignore",
+    ]
+
+
+def _install_commands(host: str, binary: str) -> set[str]:
+    found = set()
+    for entry in hc.entries(host, [binary], "linux").values():
+        handlers = entry.get("hooks", [entry])
+        for handler in handlers:
+            found.update(str(handler[key]) for key in ("command", "bash") if key in handler)
+    return found
+
+
+def _hook_strings(value: object) -> list[str]:
+    if isinstance(value, dict):
+        return [s for key, item in value.items() for s in _hook_strings(item)] + [
+            item
+            for key, item in value.items()
+            if key in ("command", "bash", "powershell") and isinstance(item, str)
+        ]
+    if isinstance(value, list):
+        return [s for item in value for s in _hook_strings(item)]
+    return []
+
+
+def _config_files() -> list[Path]:
+    files = []
+    for path in sorted(ARMS.rglob("*")):
+        if "node_modules" in path.parts or not path.is_file():
+            continue
+        if path.suffix in (".json", ".toml"):
+            files.append(path)
+    return files
+
+
+def test_every_hook_command_in_any_arm_config_is_one_install_writes():
+    """Not only the generated templates: any JSON or TOML file in an arm that runs
+    GuardTrellis's hook must run exactly what install writes, for the stable path (as the
+    shell expands it) or the managed system path, and be one of the generated templates."""
+    allowed: set[str] = set()
+    for host in HOSTS:
+        allowed |= _install_commands(host, gt_arms.SYSTEM_BINARY)
+        allowed |= {gt_arms.portable_command(c) for c in _install_commands(host, gt_arms.SENTINEL)}
+    for event in gt_arms.copilot_portable()["hooks"].values():
+        allowed |= {event[0]["bash"], event[0]["powershell"]}
+    seen = 0
+    for path in _config_files():
+        text = path.read_text(encoding="utf-8")
+        data = tomllib.loads(text) if path.suffix == ".toml" else json.loads(text)
+        commands = [c for c in _hook_strings(data) if hc.runs_guardtrellis(c.replace("& ", ""))]
+        if not commands:
+            continue
+        relative = path.relative_to(ROOT).as_posix()
+        assert relative in gt_arms.templates(), f"{relative} holds hooks but is not generated"
+        for command in commands:
+            seen += 1
+            assert command in allowed, f"{relative}: a hook command install would not write"
+            words = [word.strip("'") for word in command.split()]
+            assert "--protocol" in words and words[words.index("--protocol") + 1] == "1"
+            assert "--event" in words
+    assert seen >= 30  # every template was looked at
+
+
+def test_every_host_event_has_exactly_one_entry_in_each_template(templates):
+    for relative, host in [
+        ("arms/claude-code/plugin/hooks/hooks.json", "claude-code"),
+        ("arms/claude-code/managed/managed-settings.json", "claude-code"),
+        ("arms/copilot/templates/.github/hooks/guardtrellis.json", "copilot"),
+        ("arms/cursor/plugin/hooks/hooks.json", "cursor"),
+        ("arms/cursor/managed/hooks.json", "cursor"),
+    ]:
+        hooks = json.loads(templates[relative])["hooks"]
+        assert list(hooks) == list(hc.EVENTS[host]), relative
+        assert all(len(items) == 1 for items in hooks.values()), relative
+    codex = tomllib.loads(templates["arms/codex/managed/requirements.toml"])
+    assert list(codex["hooks"]) == list(hc.EVENTS["codex"])
+    assert codex["features"] == {"hooks": True}
+
+
+def test_plugin_hooks_fail_closed_where_the_host_lets_them(templates):
+    claude = json.loads(templates["arms/claude-code/plugin/hooks/hooks.json"])["hooks"]
+    for event, groups in claude.items():
+        handler = groups[0]["hooks"][0]
+        expected = "block" if event != "PostToolUseFailure" else None
+        assert handler.get("onFailure") == expected, event
+    cursor = json.loads(templates["arms/cursor/plugin/hooks/hooks.json"])["hooks"]
+    assert all(items[0]["failClosed"] is True for items in cursor.values())
+
+
+def test_the_cursorignore_template_is_the_block_install_writes(tmp_path):
+    project = tmp_path / "project"
+    (project / ".git").mkdir(parents=True)
+    loc = hc.Locations(tmp_path / "home", project, "linux")
+    state = tmp_path / "state"
+    ins.install("cursor", "project", loc=loc, state=state, binary=["/x/guardtrellis"],
+                out=lambda _: None, check_other_routes=False)  # fmt: skip
+    written = (project / ".cursorignore").read_text(encoding="utf-8")
+    assert written == (ARMS / "cursor/templates/cursorignore").read_text(encoding="utf-8")
+
+
+@pytest.mark.xfail(
+    not gt_arms.sdk_has_portable(),
+    reason="needs WS2.5's portable form (feat/ws2.5-vscode: install --portable)",
+    strict=True,
+)
+def test_portable_form_is_the_sdks():
+    """The stable path the plugins call, as the shell expands it, is the SDK's own portable
+    form (WS2.5), for every Copilot event: same constants, same command."""
+    assert gt_arms.PORTABLE_BASH_BINARY == hc.PORTABLE_BASH_BINARY  # type: ignore[attr-defined]
+    assert gt_arms.PORTABLE_POWERSHELL_BINARY == hc.PORTABLE_POWERSHELL_BINARY  # type: ignore[attr-defined]
+    sdk = hc.copilot_document([gt_arms.SENTINEL], "linux", None, portable=True)  # type: ignore[call-arg]
+    assert sdk == gt_arms.copilot_portable_mirror()
+    for event in hc.EVENTS["copilot"]:
+        plain = hc.command("copilot", [gt_arms.SENTINEL], event, False)
+        assert gt_arms.portable_command(plain) == sdk["hooks"][event][0]["bash"]
+
+
+# --- No user paths -------------------------------------------------------------------------
+
+USER_PATH = re.compile(
+    r"(/home/|/Users/|[A-Za-z]:\\\\?Users|%USERPROFILE%|\$USERPROFILE"
+    r"|(?<![\w$])~/|/tmp/|/var/folders/)"
+)
+# Absolute paths a template may name, each for a stated reason.
+ALLOWED_ABSOLUTE = {
+    gt_arms.SYSTEM_BINARY: "managed config: the macOS package's path (or install.sh --prefix)",
+    "/root/.local/share/guardtrellis/bin/guardtrellis": (
+        "copilot-setup-steps.yml: the cloud agent's documented HOME is /root"
+    ),
+}
+TEMPLATE_SUFFIXES = {".json", ".toml", ".yml", ".yaml"}
+
+
+def _templates_and_configs() -> list[Path]:
+    paths = [p for p in ARMS.rglob("*") if p.is_file() and p.suffix in TEMPLATE_SUFFIXES]
+    return sorted([*paths, ARMS / "cursor/templates/cursorignore"])
+
+
+def user_paths(text: str) -> list[str]:
+    """User- or machine-specific paths in a template's text (allowed ones removed)."""
+    for allowed in ALLOWED_ABSOLUTE:
+        text = text.replace(allowed, "")
+    return USER_PATH.findall(text)
+
+
+@pytest.mark.parametrize(
+    "path", _templates_and_configs(), ids=lambda p: p.relative_to(ARMS).as_posix()
+)
+def test_no_template_names_a_user_path(path):
+    assert user_paths(path.read_text(encoding="utf-8")) == []
+
+
+@pytest.mark.parametrize(
+    "planted",
+    [
+        '"command": "/home/alice/.local/share/guardtrellis/bin/guardtrellis hook cursor"',
+        'bash = "/Users/bob/bin/guardtrellis hook codex"',
+        r'"powershell": "& C:\\Users\\eve\\guardtrellis.exe"',
+        'command = "~/bin/guardtrellis hook codex"',
+        "run: /tmp/x/guardtrellis version",
+    ],
+)
+def test_a_planted_user_path_is_caught(planted):
+    assert user_paths(planted)
+
+
+def test_templates_call_the_binary_only_by_the_stable_or_system_path(templates):
+    for relative, text in templates.items():
+        if relative.endswith("cursorignore"):
+            continue
+        data = tomllib.loads(text) if relative.endswith(".toml") else json.loads(text)
+        for command in _hook_strings(data):
+            if command.startswith("& "):
+                binary = command[2:].split('" ', 1)[0].strip('"')
+                assert binary == gt_arms.PORTABLE_POWERSHELL_BINARY, relative
+                continue
+            first = shlex.split(command)[0]
+            assert first in (gt_arms.SYSTEM_BINARY, gt_arms.PORTABLE_BASH_BINARY), relative

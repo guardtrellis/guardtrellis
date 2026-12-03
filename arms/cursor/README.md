@@ -1,0 +1,172 @@
+# GuardTrellis for Cursor
+
+GuardTrellis checks what Cursor's agent sends to the model, reads and runs, on this machine,
+with the GuardTrellis binary. This folder holds no detection code: only a Cursor plugin (hook
+config, three commands and its logo), a marketplace manifest, a managed hooks file, the
+`.cursorignore` list and these docs. Every hook calls
+`guardtrellis hook cursor --protocol 1 --event <event>`, with `failClosed: true`, so a hook
+that cannot run blocks the action.
+
+## Install
+
+**1. Install the binary** with a verified route from [install/README.md](../../install/README.md).
+On macOS and Linux, the install script puts it at
+`${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis/bin/guardtrellis`, a path that stays the
+same across upgrades. Never pipe a download into a shell.
+
+**2. Choose one route.** Both run the same hooks; never both (see "One route" below).
+
+| Route | How | Use it when |
+| --- | --- | --- |
+| Plugin | The `guardtrellis-cursor` plugin from the GuardTrellis marketplace | macOS or Linux, binary installed with the install script's default location |
+| Installed hooks | `guardtrellis install cursor` | Windows, Homebrew, a custom prefix, a per-scope `--policy`, or a repository that should also get the `.cursorignore` list |
+
+**Plugin.** Its marketplace manifest is [`.cursor-plugin/marketplace.json`](.cursor-plugin/marketplace.json)
+and the plugin is [`plugin/`](plugin/). Install it from Cursor's marketplace once it is
+listed there, or for local development copy `plugin/` to
+`~/.cursor/plugins/local/guardtrellis-cursor/`. Its
+hooks call the binary at the stable path above as the shell expands it for you, so the
+plugin names no user or machine path; until the binary is there they block every action.
+Cursor runs hook commands through PowerShell on Windows, where that path does not expand, so
+on Windows use installed hooks. Restart Cursor after installing or removing the plugin.
+
+**Installed hooks.** `guardtrellis install cursor` writes GuardTrellis's entries into
+`~/.cursor/hooks.json`; `--scope project` writes the repository's `.cursor/hooks.json` and
+adds GuardTrellis's list of sensitive files to `.cursorignore`, between marker lines, so
+Cursor does not read those files at all (its file-read deny is not reliably enforced). Each
+entry calls the binary by its absolute path. Install changes nothing else in either file,
+and `--dry-run` shows the change first. `--policy NAME` picks the policy (`agent-default`,
+`secrets`, `privacy`, or `audit`, which never blocks).
+
+With the plugin, you can still add the `.cursorignore` list to a repository by hand: it is
+[`templates/cursorignore`](templates/cursorignore), byte for byte the block install writes, so
+a later `guardtrellis install cursor --scope project` replaces it in place.
+
+### One route
+
+The plugin and `guardtrellis install cursor` must not both be active: every event would be
+checked twice. `guardtrellis install cursor` refuses while the plugin is installed
+(`~/.cursor/plugins/`), and `guardtrellis doctor` warns when both run, naming both, with the
+command that keeps one. The plugin's `/guardtrellis-setup` says the same, and
+`/guardtrellis-health` runs the check.
+
+## What is protected
+
+| Event | What GuardTrellis does (`agent-default`) |
+| --- | --- |
+| A prompt you submit (`beforeSubmitPrompt`) | Blocks a prompt carrying a secret |
+| A file read (`beforeReadFile`, `beforeTabFileRead`), with its content | Denies a read whose content carries a secret (see the gaps: not reliably enforced) |
+| A shell command (`beforeShellExecution`) or MCP call (`beforeMCPExecution`) | Denies one whose arguments carry a secret; warns on weaker evidence |
+| MCP output (`postToolUse` for MCP tools) | Masks secrets before the model sees the output; replaces the whole output when it cannot mask |
+| Other tools' output (`postToolUse`) | Cannot mask: tells the model the finding codes |
+| Shell output (`afterShellExecution`) | Logged only |
+
+The policy decides each action ([docs/spec/decision-table.md](../../docs/spec/decision-table.md));
+`privacy` also blocks and masks personal data, `secrets` ignores it, `audit` only warns.
+Warnings go to Cursor's message to you. A block names finding codes and counts, never the
+matched text. When GuardTrellis cannot check, it blocks under every policy but `audit`.
+
+## What is not protected
+
+From the decision table's "What the table leaves unprotected", for Cursor and all hosts:
+
+| Gap | Because |
+| --- | --- |
+| Shell and other non-MCP tool output is not redacted; the model is told the finding codes (`additional_context`) | Only MCP output can be replaced |
+| A secret in a failed tool's error text reaches the model | `postToolUseFailure` cannot change the error |
+| A denied file read may still happen | Open bug in Cursor's `beforeReadFile` deny |
+| An agent can edit hook config with Cursor's own edit tool | No protocol-1 hook runs before it; `guardtrellis doctor` detects the change |
+| Text inside images is not scanned | Image pixel data is passed through unread (no OCR) |
+
+Also:
+
+- The plugin route has no `.cursorignore` list unless you add it (above).
+- Self-protection covers shell and MCP calls only, and is best effort there: a path built at
+  run time can get through. `guardtrellis doctor` detects installed entries changed or
+  removed since install.
+
+## Doctor
+
+```sh
+guardtrellis doctor --host cursor
+```
+
+Read-only; one line per check, each `warn` with its fix; exit 1 when any warns. It checks the
+binary, which route runs the hooks (plugin or installed, never both), whether installed
+entries were edited or call another binary, the policy they run (a warning for `audit`), and,
+for a project install, that the `.cursorignore` list is still there. With the plugin,
+`/guardtrellis-health` runs it for you.
+
+## Upgrade
+
+- **Binary:** re-run the install script for the new version. The stable path does not
+  change, so neither route needs anything else.
+- **Installed hooks after the binary moved:** `guardtrellis upgrade cursor` rewrites them
+  for the running binary and keeps their policy; doctor says when it is needed.
+- **Plugin:** update it from Cursor's plugin settings when a new version is published (its
+  version is GuardTrellis's `VERSION`).
+
+## Uninstall
+
+- **Plugin:** remove it in Cursor's plugin settings and restart Cursor.
+- **Installed hooks:** `guardtrellis uninstall cursor [--scope user|project|managed]`
+  removes exactly what install wrote, the `.cursorignore` block included, and leaves each
+  file byte-identical to before.
+- **Binary:** last, as [install/README.md](../../install/README.md) describes. While hooks
+  still call a missing binary, they block every action.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| Every prompt and tool call is blocked | The hooks cannot run the binary (not installed at the stable path, or Windows with the plugin). Run `guardtrellis doctor --host cursor`; install the binary, or switch to installed hooks |
+| `install` says a GuardTrellis plugin is already active | One route per host: remove the plugin first, or keep it and skip `install` |
+| doctor: "two routes run GuardTrellis's hooks" | Keep one: remove the plugin, or `guardtrellis uninstall cursor --scope <scope>` |
+| doctor: "edited after install" | Something changed GuardTrellis's entries, possibly the agent with Cursor's edit tool: `guardtrellis install cursor --scope <scope>` restores them; find out who changed the file |
+| A secret in a shell command's output reached the model | Only MCP output can be replaced (gap table); the model was told the finding codes |
+| A denied file was read anyway | Cursor's `beforeReadFile` deny bug: add the `.cursorignore` list |
+
+Support requests: include doctor's output (codes and counts, never matched text), never
+prompts, file contents or tool output.
+
+## Organisation rollout
+
+Install the binary on each machine at a system path, for example with the macOS package
+(`/usr/local/guardtrellis/bin/guardtrellis`) or on Linux
+`sudo sh install.sh --prefix /usr/local/guardtrellis`, then deploy
+[`managed/hooks.json`](managed/hooks.json) as Cursor's enterprise hooks:
+`/Library/Application Support/Cursor/hooks.json` (macOS) or `/etc/cursor/hooks.json` (Linux),
+owned by root and writable by no one else. Its commands are exactly what
+`sudo guardtrellis install cursor --scope managed` writes for
+`/usr/local/guardtrellis/bin/guardtrellis`; running that command on each machine instead also
+records an install receipt. On Windows run `guardtrellis install cursor --scope managed` as an
+administrator (`C:\ProgramData\Cursor\hooks.json`). Enterprise hooks run before team, project
+and user hooks, and a deny from any of them wins.
+
+Do not also install the plugin or run `guardtrellis install cursor` for users on machines
+that get the managed file. The policy can be fixed for everyone in GuardTrellis's managed
+config (`/Library/Application Support/GuardTrellis/config.toml` or
+`/etc/guardtrellis/config.toml`).
+
+## Privacy
+
+The plugin and the hooks send nothing anywhere: every check runs in the GuardTrellis binary
+on your machine. GuardTrellis's local audit log records finding codes and counts, never
+matched text. Cursor and your model provider receive what Cursor sends them under their own
+terms.
+
+## Files and provenance
+
+| Path | What | Made by |
+| --- | --- | --- |
+| `.cursor-plugin/marketplace.json` | The marketplace (plugin `guardtrellis-cursor`, source `./plugin`) | Adapted from guardtrellis-cursor; version is `VERSION` |
+| `plugin/.cursor-plugin/plugin.json` | Plugin manifest | Adapted from guardtrellis-cursor; version is `VERSION` |
+| `plugin/hooks/hooks.json` | The hooks: install's entries, calling the binary's stable path | Generated by `tests/arms/gt_arms.py` |
+| `plugin/commands/*.md` | `/guardtrellis-setup`, `/guardtrellis-health`, `/guardtrellis-remove` | Rewritten from guardtrellis-cursor's commands of the same names |
+| `plugin/assets/logo.svg`, `assets/publisher-logo.svg`, `plugin/LICENSE`, `plugin/NOTICE` | Logo, publisher logo, licence and notice | guardtrellis-cursor, byte-identical |
+| `managed/hooks.json` | Enterprise hooks for `/usr/local/guardtrellis/bin/guardtrellis` | Generated by `tests/arms/gt_arms.py` |
+| `templates/cursorignore` | The sensitive-file block `install cursor --scope project` writes | Generated by `tests/arms/gt_arms.py` |
+
+This arm starts from guardtrellis-cursor (Apache-2.0, by Sahil Mathur) at commit
+`bed25dbaaf2296ed2ca71884d1c50257168e333c`; [docs/provenance.md](../../docs/provenance.md)
+lists what was kept, adapted and left out.

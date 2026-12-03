@@ -1,0 +1,19 @@
+---
+description: Explain how to remove the GuardTrellis plugin, or switch to installed hooks
+---
+
+Explain these steps to the user. Do not uninstall anything yourself.
+
+- **Remove the plugin:** `/plugin`, then uninstall `guardtrellis@guardtrellis`, or in a
+  terminal `claude plugin uninstall guardtrellis@guardtrellis`. Its hooks stop with it, and
+  nothing else in the user's settings changes. Restart running Claude Code sessions.
+- **Switch to installed hooks** (for example on Windows, or to pin a policy per scope):
+  remove or disable the plugin first, then run `guardtrellis install claude-code` (add
+  `--scope project` for this repository only). Install refuses while the plugin is enabled,
+  so the two routes never run together.
+- **Remove the binary** too, if nothing else uses it: delete
+  `${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis` (see the install README). Do this
+  last: while the plugin is enabled and the binary is missing, its hooks block every action.
+
+GuardTrellis's audit log (`~/.local/state/guardtrellis/`) holds finding codes and counts,
+never matched text; delete it if it is no longer wanted.
