@@ -1,0 +1,10 @@
+# Equivalent mutants: mutants of the [mutation] targets that no test can kill because they
+# do not change what the code does. Read by scripts/mutation/run.py (the protocol is in
+# scripts/evidence/gt_mutation.py).
+#
+# One [[equivalent]] per mutant, never a pattern:
+#   mutant  mutmut's exact name for it
+#   change  the - and + lines of its diff (`mutmut show <name>`); when the code moves and
+#           the name makes a different change, the run stops until the entry is reviewed
+#   reason  why the change cannot alter behaviour, specific to this mutant
+# A listed mutant that a test kills stops the run too: the entry was wrong.
