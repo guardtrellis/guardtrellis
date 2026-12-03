@@ -75,3 +75,54 @@ def test_too_many_glued_candidates_fail_closed_and_audit_only_warns():
     assert decision.action == DecisionAction.BLOCK and "scan_budget_exceeded" in decision.counts()
     decision = engine.decide(text, policy="audit", host="claude-code", event="PostToolUse")
     assert decision.action == DecisionAction.WARN
+
+
+@pytest.mark.parametrize("inside", ["\x0b", "\x0c", "\x85", ZWSP])
+@pytest.mark.parametrize(
+    "case", [c for c in CASES if c.id in ("postgres_uri", "mongodb_srv")], ids=lambda c: c.id
+)
+def test_review3_n1a_a_connection_string_glued_before_with_a_break_inside(case, inside):
+    secret = case.secret
+    middle = len(secret) // 2
+    text = case.text.replace(secret, "more" + ZWSP + secret[:middle] + inside + secret[middle:])
+    decision = engine.decide(text, policy="agent-default", kind="tool_output")
+    out = (decision.text or "").replace(inside, "").replace(ZWSP, "")
+    assert secret not in out and secret[middle:] not in out
+
+
+@pytest.mark.parametrize("length", [600, 1200, 4000])
+def test_review3_n1b_a_long_token_glued_before(length):
+    import base64
+    import json
+
+    rng = random.SystemRandom()
+    head = base64.urlsafe_b64encode(b'{"alg":"HS256","typ":"JWT"}').decode().rstrip("=")
+    body = base64.urlsafe_b64encode(json.dumps({"sub": "x" * length}).encode()).decode().rstrip("=")
+    jwt = f"{head}.{body}." + "".join(rng.choice(string.ascii_letters) for _ in range(43))
+    for text in (
+        f"x more{ZWSP}{jwt[:20]}{ZWSP}{jwt[20:]} y",
+        f"x {jwt[:-5]}{ZWSP}{jwt[-5:]}{ZWSP}more y",
+    ):
+        decision = engine.decide(text, policy="agent-default", kind="tool_output")
+        assert jwt[-30:] not in (decision.text or "").replace(ZWSP, "")
+
+
+def test_review3_n2_ordinary_right_to_left_data_is_redacted_not_withheld():
+    # A Hebrew product list with direction-isolated codes: "SKU" is not a Twilio "SK" key,
+    # and the list never reaches the candidates' budget.
+    rng = random.Random(2)
+
+    def sku() -> str:
+        return "SKU-" + "-".join(
+            "".join(rng.choice("0123456789") for _ in range(4)) for _ in range(3)
+        )
+
+    rows = [
+        f"\u05de\u05d5\u05e6\u05e8 {i}: \u200e{sku()}\u200e \u200e{rng.randint(10, 999)}.00\u200e"
+        for i in range(12_000)
+    ]
+    text = "\n".join(rows)
+    decision = engine.decide(text, policy="agent-default", kind="tool_output")
+    assert decision.action == DecisionAction.REDACT
+    assert set(decision.counts()) <= {"invisible_control", "over_cap"}
+    assert decision.text == text.replace("\u200e", "")

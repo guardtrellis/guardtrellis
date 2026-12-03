@@ -805,16 +805,42 @@ def test_a_window_full_of_invisible_characters_is_masked_quickly_and_in_little_m
 
 
 def test_past_the_masking_bound_a_window_fails_closed_with_its_own_code():
-    # Separate findings (not one run) past guard.MAX_MASKED_FINDINGS in one window.
+    # Separate findings (not one run) past guard.MAX_MASKED_FINDINGS in one window, from a
+    # scanner whose findings need spans to mask (a literal of three characters).
+    from guardtrellis import LiteralScanner
     from guardtrellis.guard import MAX_MASKED_FINDINGS
 
-    text = "x​" * (MAX_MASKED_FINDINGS + 10)
-    decision = decide(text, policy="agent-default", host="claude-code", event="PostToolUse")
+    detectors = [
+        Detector(
+            "literal", frozenset({"secret"}), lambda: LiteralScanner(["k9z"]), normalized=False
+        )
+    ]
+    text = "k9z " * (MAX_MASKED_FINDINGS + 10)
+    decision = decide(text, kind="tool_output", detectors=detectors)
     assert decision.action == DecisionAction.BLOCK and decision.text is None
     assert "mask_limit_exceeded" in decision.counts()
-    under = "x​" * (MAX_MASKED_FINDINGS - 10)
-    decision = decide(under, policy="agent-default", host="claude-code", event="PostToolUse")
-    assert decision.action == DecisionAction.REDACT and decision.text == "x" * len(under[::2])
+    under = "k9z " * (MAX_MASKED_FINDINGS - 10)
+    decision = decide(under, kind="tool_output", detectors=detectors)
+    assert decision.action == DecisionAction.REDACT
+    assert decision.text == "[SECRET] " * (MAX_MASKED_FINDINGS - 10)
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["x\u200b", "Do\u00adnau\u00addam\u00adpf\u00adschiff ", "a\u200b\u200cb\u2060", "\u200b"],
+    ids=["every-other", "soft-hyphens", "mixed", "only"],
+)
+def test_invisible_characters_however_dense_are_removed_exactly(unit):
+    # Review 3 (N5): past the masking pass's bound, invisible characters are still removed
+    # one by one (removal needs no spans), never the whole output withheld.
+    from guardtrellis.guard import MAX_MASKED_FINDINGS
+
+    text = (unit * (4 * MAX_MASKED_FINDINGS))[: engine.MAX_SCAN_CHARS - 1000]
+    decision = decide(text, policy="agent-default", host="claude-code", event="PostToolUse")
+    assert decision.action == DecisionAction.REDACT
+    assert "mask_limit_exceeded" not in decision.counts()
+    visible = "".join(char for char in text if unicodedata.category(char) not in ("Cf", "Cc"))
+    assert decision.text == visible
 
 
 def test_every_scan_error_code_is_listed_past_the_cap():

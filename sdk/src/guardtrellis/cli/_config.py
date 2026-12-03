@@ -72,6 +72,12 @@ def _project_root(module: Any, cwd: str | None) -> str | None:
     return None if root is None else str(root)
 
 
+def project_root(cwd: str | None) -> str | None:
+    """The project the config for ``cwd`` would come from (None without one or WS1.6)."""
+    module = _module()
+    return None if module is None else _project_root(module, cwd)
+
+
 def load(cwd: str | None, policy: str | None) -> Settings:
     """The settings for one hook event. ValueError for an unknown ``--policy``; any other
     problem reading config fails closed inside WS1.6 (``failed_closed``), never here."""
