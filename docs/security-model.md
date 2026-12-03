@@ -19,7 +19,7 @@ keyword-anchored assignments) and on personal data in prompts. `privacy` also bl
 personal data going out and masks it coming back.
 
 What each host lets a hook see and do is in [host capabilities](spec/host-capabilities.md).
-For each channel, it follows:
+What that means for each channel:
 
 | Channel | Claude Code | Codex | Copilot | Cursor |
 | --- | --- | --- | --- | --- |
