@@ -248,8 +248,11 @@ def _host_checks(
                 edited.append(str(target.path))
             if portable:
                 portable_paths.add(str(target.path))
+                refused = hc.portable_problem(os.environ, loc.home, loc.platform)
                 stable = str(hc.portable_binary(os.environ, loc.home, loc.platform))
-                if not os.access(stable, os.X_OK):
+                if refused is not None:
+                    missing.append(f"(the portable command: {refused})")
+                elif not os.access(stable, os.X_OK):
                     missing.append(stable)
                 continue
             if binary and binary != current:

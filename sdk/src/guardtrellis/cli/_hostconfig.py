@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -274,8 +275,19 @@ def _powershell(argv: Sequence[str]) -> str:
 # it for whoever runs the hook. ``install copilot --scope project --portable`` writes these,
 # so a committed project file names no user, home folder or machine-specific path; every
 # collaborator, and the cloud agent, needs GuardTrellis installed at the default location.
-PORTABLE_BASH_BINARY = "${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis/bin/guardtrellis"
+# Each command first refuses (exit 2, which Copilot treats as a failed hook) when that
+# location would not be absolute: a relative XDG_DATA_HOME or HOME, or an unset or relative
+# LOCALAPPDATA, would otherwise run a binary inside the repository or at a drive root.
+PORTABLE_BASH_BINARY = "$d/guardtrellis/bin/guardtrellis"
+PORTABLE_BASH_PREFIX = (
+    'case "${XDG_DATA_HOME-}" in /*) d=$XDG_DATA_HOME ;; "") case "${HOME-}" in '
+    "/*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac; "
+    f'exec "{PORTABLE_BASH_BINARY}" '
+)
 PORTABLE_POWERSHELL_BINARY = "$env:LOCALAPPDATA\\Programs\\GuardTrellis\\current\\guardtrellis.exe"
+PORTABLE_POWERSHELL_GUARD = (
+    "if ($env:LOCALAPPDATA -notmatch '^([A-Za-z]:\\\\|\\\\\\\\[^\\\\])') { exit 2 }; "
+)
 
 
 def delivery_prefix(environ: Any, home: Path, windows: bool) -> Path:
@@ -288,9 +300,26 @@ def delivery_prefix(environ: Any, home: Path, windows: bool) -> Path:
     return base / "guardtrellis"
 
 
+def portable_problem(environ: Any, home: Path, platform: str) -> str | None:
+    """Why the portable command refuses to run for this user (exit 2), or None."""
+    if platform.startswith(("win", "cygwin")):
+        local = environ.get("LOCALAPPDATA") or ""
+        if not re.match(r"^([A-Za-z]:\\|\\\\[^\\])", local):
+            return (
+                "LOCALAPPDATA is not set to an absolute path, so the portable hooks refuse to run"
+            )
+        return None
+    data = environ.get("XDG_DATA_HOME", "")
+    if data and not data.startswith("/"):
+        return "XDG_DATA_HOME is not an absolute path, so the portable hooks refuse to run"
+    if not data and not str(home).startswith("/"):
+        return "HOME is not an absolute path, so the portable hooks refuse to run"
+    return None
+
+
 def portable_binary(environ: Any, home: Path, platform: str) -> Path:
     """What the portable command runs for this user: the stable path under the default
-    install prefix."""
+    install prefix (see portable_problem for when it runs nothing)."""
     windows = platform.startswith(("win", "cygwin"))
     prefix = delivery_prefix(environ, home, windows)
     return prefix / "current" / "guardtrellis.exe" if windows else prefix / "bin" / "guardtrellis"
@@ -299,7 +328,7 @@ def portable_binary(environ: Any, home: Path, platform: str) -> Path:
 def is_portable(handler: object) -> bool:
     """Whether a Copilot hook entry runs the portable command."""
     text = handler.get("bash") if isinstance(handler, dict) else None
-    return isinstance(text, str) and text.startswith(f'"{PORTABLE_BASH_BINARY}" ')
+    return isinstance(text, str) and text.startswith(PORTABLE_BASH_PREFIX)
 
 
 def hook_argv(
@@ -349,8 +378,12 @@ def entries(
             bash, powershell = shlex.join(argv), _powershell(argv)
             if portable:
                 rest = hook_argv(host, [], event, policy)
-                bash = f'"{PORTABLE_BASH_BINARY}" {shlex.join(rest)}'
-                powershell = f'& "{PORTABLE_POWERSHELL_BINARY}" ' + _powershell(rest)[2:]
+                bash = PORTABLE_BASH_PREFIX + shlex.join(rest)
+                powershell = (
+                    PORTABLE_POWERSHELL_GUARD
+                    + f'& "{PORTABLE_POWERSHELL_BINARY}" '
+                    + _powershell(rest)[2:]
+                )
             out[event] = {
                 "type": "command",
                 "bash": bash,
