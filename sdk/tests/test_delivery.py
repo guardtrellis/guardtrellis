@@ -146,6 +146,28 @@ def test_receipt_from_a_skipped_check_is_unverified(binary: Path) -> None:
     assert checks["attestation"].fix
 
 
+def test_receipt_from_an_editor_package_is_unknown_not_a_warning(binary: Path) -> None:
+    # guardtrellis self-install: the VS Code extension placed the binary it carries, after
+    # checking its SHA-256; no release attestation was checked, and none was skipped.
+    write_receipt(
+        binary,
+        tool="guardtrellis self-install",
+        attestation={"state": "editor-package", "method": "sha256"},
+    )
+    info = delivery.binary_info(executable=binary, frozen=True, which=which_of(), run=FakeRun())
+    assert info.attestation.state == "unknown"
+    assert "from the editor extension that carries it" in info.attestation.reason
+    assert delivery.VERIFY_FLAG in info.attestation.reason
+    assert {c.name: c for c in delivery.doctor_checks(info)}["attestation"].ok
+
+
+def test_an_editor_package_binary_changed_since_is_still_unverified(binary: Path) -> None:
+    write_receipt(binary, attestation={"state": "editor-package", "method": "sha256"})
+    binary.write_bytes(b"\x7fELF swapped binary")
+    info = delivery.binary_info(executable=binary, frozen=True, which=which_of(), run=FakeRun())
+    assert info.attestation.state == "unverified"
+
+
 def test_binary_changed_since_install_is_unverified(binary: Path) -> None:
     write_receipt(binary)
     binary.write_bytes(b"\x7fELF swapped binary")

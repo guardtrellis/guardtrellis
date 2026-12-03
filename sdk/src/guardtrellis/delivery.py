@@ -419,6 +419,15 @@ def _attestation(
             "unverified",
             f"the binary changed since install: its SHA-256 differs from {RECEIPT_NAME}",
         )
+    if receipt is not None and receipt.attestation_state == "editor-package":
+        # guardtrellis self-install: an editor extension placed the binary it carries, after
+        # checking it against the SHA-256 it was built with. No attestation was skipped.
+        return Attestation(
+            "unknown",
+            f"placed by {receipt.tool} from the editor extension that carries it, which "
+            f"checked its SHA-256 ({receipt.installed_at}); not checked against the release "
+            f"attestation; run doctor {VERIFY_FLAG} to check it now",
+        )
     if receipt is not None and receipt.attestation_state != "verified":
         return Attestation(
             "unverified",
