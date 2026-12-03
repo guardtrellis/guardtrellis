@@ -10,8 +10,10 @@ Exit status: 0 when every expectation holds; 1 when a listed format or disguise 
 a known miss is now caught (update known_misses.md), the benign corpus produced a finding,
 a real-file blocking finding is untriaged, or a non-blocking count is over its ceiling in
 ceilings_v2.json; 2 when the pinned real-file corpus does not match its manifest; 3 with
---no-real-files. Evidence (--out) is written only on exit 0, and a stale file there is
-removed otherwise; --report always gets the diagnostics, in a shape a gate cannot score.
+--no-real-files; 4 when --out is given and the work tree has uncommitted changes (evidence
+names the checked-out HEAD, never GITHUB_SHA). Evidence (--out) is written only on exit 0,
+and a stale file there is removed otherwise; --report always gets the diagnostics, in a
+shape a gate cannot score.
 
     uv run --frozen python evaluation/readiness_v2/run.py --out detection.json
     uv run --frozen python evaluation/readiness_v2/run.py --pin   # re-pin after a lock change
@@ -651,16 +653,23 @@ def pin() -> None:
 # --- Evidence ----------------------------------------------------------------------------
 
 
-def _commit() -> str:
-    if os.environ.get("GITHUB_SHA"):
-        return os.environ["GITHUB_SHA"]
+def _commit() -> tuple[str, bool]:
+    """The checked-out HEAD (not GITHUB_SHA, which can name another branch) and whether the
+    work tree has uncommitted changes. ("", True) when git cannot say."""
     try:
-        completed = subprocess.run(
+        head = subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True
-        )
+        ).stdout.strip()
+        dirty = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=no"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
-        return ""
-    return completed.stdout.strip()
+        return "", True
+    return head, bool(dirty)
 
 
 def known_miss_ids() -> set[str]:
@@ -811,6 +820,11 @@ def main(argv: list[str] | None = None) -> int:
         status = 3
     else:
         status = 1 if problems else 0
+    commit, dirty = _commit() if args.out is not None else ("", False)
+    if args.out is not None and status == 0 and dirty:
+        # Evidence names a commit: from a tree that differs from it, none is written.
+        problems.append("the work tree has uncommitted changes (or git cannot say); no evidence")
+        status = 4
     if args.report is not None:
         # Not shaped like evidence (no measured_on, no metrics): a gate fed this fails loudly.
         report = {"exit_status": status, "problems": problems, "partial_metrics": body["metrics"]}
@@ -820,7 +834,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.out is not None:
         if status == 0:
             measured_on = args.measured_on or dt.datetime.now(dt.UTC).date()
-            evidence = {"measured_on": measured_on.isoformat(), "commit": _commit(), **body}
+            evidence = {"measured_on": measured_on.isoformat(), "commit": commit, **body}
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n", "utf-8")
         else:

@@ -37,3 +37,24 @@
 /sdk/tests/scan_differential_v1.json @sahilmathur254 @GhagSagar23 @omkartralsawala
 /sdk/tests/_scan_differential.py @sahilmathur254 @GhagSagar23 @omkartralsawala
 /install/                    @sahilmathur254 @GhagSagar23 @omkartralsawala
+
+# The tests the Wave 1 robustness evidence reads (scripts/evidence/robustness.py): weakening
+# them would weaken the gate.
+/sdk/tests/hooks/test_hook_output_writes.py   @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/hooks/test_hooks_audit_scan_errors.py @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/hooks/test_hooks_depth.py          @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/hooks/test_hooks_fail_closed.py    @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/hooks/test_hooks_hostile_content.py @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/hooks/test_hooks_over_cap.py       @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/hooks/test_host_failure_modes.py   @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/hooks/test_unsupported_protocol.py @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/test_cli.py                        @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/test_engine.py                     @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/test_engine_properties.py          @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/test_finding_cap.py                @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/test_fuzz_parsers.py               @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/test_guard.py                      @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/test_json_tools.py                 @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/test_protocol.py                   @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/hooks/conftest.py                  @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/hooks/hookutil.py                  @sahilmathur254 @GhagSagar23 @omkartralsawala

@@ -99,12 +99,33 @@ def test_a_clean_run_writes_scorable_evidence_to_a_path_with_spaces(tmp_path, mo
     monkeypatch.setattr(
         run, "build", lambda **_: ({"metrics": metrics, "details": {"drift": False}}, [])
     )
+    monkeypatch.setattr(run, "_commit", lambda: ("0" * 40, False))
     out = tmp_path / "gate evidence" / "detection.json"
     assert run.main(["--out", str(out), "--measured-on", "2026-11-29"]) == 0
     evidence = json.loads(out.read_text(encoding="utf-8"))
     assert evidence["measured_on"] == "2026-11-29"
-    assert isinstance(evidence["commit"], str)
+    assert evidence["commit"] == "0" * 40
     assert evidence["metrics"] == metrics
+
+
+def test_a_dirty_work_tree_writes_no_evidence(tmp_path, monkeypatch):
+    # Evidence names the checked-out HEAD; from a tree that differs from it, nothing is written.
+    metrics = {key: 1 for key in REQUIRED_METRICS} | {"real_file_blocking_per_100k_lines": 0.0}
+    monkeypatch.setattr(
+        run, "build", lambda **_: ({"metrics": metrics, "details": {"drift": False}}, [])
+    )
+    monkeypatch.setattr(run, "_commit", lambda: ("0" * 40, True))
+    monkeypatch.setenv("GITHUB_SHA", "f" * 40)
+    out = tmp_path / "detection.json"
+    out.write_text("{}", encoding="utf-8")
+    assert run.main(["--out", str(out)]) == 4
+    assert not out.exists()
+
+
+def test_the_commit_is_the_checked_out_head_not_github_sha(monkeypatch):
+    monkeypatch.setenv("GITHUB_SHA", "f" * 40)
+    head, _dirty = run._commit()
+    assert head != "f" * 40
 
 
 def test_a_failed_run_removes_stale_evidence(tmp_path, monkeypatch):
