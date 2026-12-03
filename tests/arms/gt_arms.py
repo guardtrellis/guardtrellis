@@ -9,9 +9,10 @@ tests. Each template under arms/ is the SDK's own output, formatted with
   install would write; nothing is typed by hand;
 - managed templates name ``SYSTEM_BINARY``, the macOS package's path (and install.sh's with
   ``--prefix /usr/local/guardtrellis``), never a user's home;
-- plugin hooks and the shared Copilot file name delivery's stable path as each shell expands
-  it (``install copilot --scope project --portable``, WS2.5), so they name no user or machine
-  path either.
+- plugin hooks (``cli/_plugins.plugin_hooks``, which doctor checks a plugin against) and the
+  shared Copilot file name delivery's stable path as each shell expands it, refusing to run
+  where it would not be absolute (``install copilot --scope project --portable``, WS2.5), so
+  they name no user or machine path either.
 
 The planner only reads (a config path that does not exist, a receipt directory that does not
 exist), so generating writes nothing. ``python tests/arms/gt_arms.py --check`` lists stale
@@ -20,26 +21,28 @@ templates; ``--write`` rewrites them (regular files inside arms/ only, never thr
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import shlex
 import sys
 import tempfile
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from guardtrellis.cli import _hostconfig as hc
+from guardtrellis.cli import _plugins
 from guardtrellis.cli import install as ins
 
 ROOT = Path(__file__).resolve().parents[2]
 ARMS = ROOT / "arms"
 
-# Delivery's stable path as each shell expands it: docs/spec/hook-cli.md, `install --portable`
-# (WS2.5, feat/ws2.5-vscode, _hostconfig.PORTABLE_*). test_portable_form_is_the_sdks checks
-# these against the SDK once WS2.5 is merged.
-PORTABLE_BASH_BINARY = "${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis/bin/guardtrellis"
-PORTABLE_POWERSHELL_BINARY = "$env:LOCALAPPDATA\\Programs\\GuardTrellis\\current\\guardtrellis.exe"
+# Delivery's stable path as each shell expands it, refusing to run where it would not be
+# absolute: WS2.5's guarded portable form (feat/ws2.5-vscode, `install --portable`), which
+# the SDK's _hostconfig carries; cli/_plugins.py builds the plugins' hooks with it.
+PORTABLE_BASH_PREFIX = hc.PORTABLE_BASH_PREFIX
+PORTABLE_POWERSHELL_BINARY = hc.PORTABLE_POWERSHELL_BINARY
+PORTABLE_POWERSHELL_GUARD = hc.PORTABLE_POWERSHELL_GUARD
 
 # Where managed templates expect the binary: the macOS package's stable path
 # (packaging/targets.toml), and install.sh's with --prefix /usr/local/guardtrellis on Linux.
@@ -67,23 +70,7 @@ def portable_command(command: str) -> str:
     prefix = SENTINEL + " "
     if not command.startswith(prefix):
         raise ValueError("not a command generated for the sentinel binary")
-    return f'"{PORTABLE_BASH_BINARY}" {command[len(prefix) :]}'
-
-
-def _map_commands(value: Any, change: Callable[[str], str]) -> Any:
-    if isinstance(value, dict):
-        return {
-            key: change(item) if key == "command" and isinstance(item, str) else
-            _map_commands(item, change)
-            for key, item in value.items()
-        }  # fmt: skip
-    if isinstance(value, list):
-        return [_map_commands(item, change) for item in value]
-    return value
-
-
-def portable(value: Any) -> Any:
-    return _map_commands(value, portable_command)
+    return PORTABLE_BASH_PREFIX + command[len(prefix) :]
 
 
 def copilot_portable_mirror(policy: str | None = None) -> dict[str, Any]:
@@ -95,8 +82,10 @@ def copilot_portable_mirror(policy: str | None = None) -> dict[str, Any]:
         hooks[event] = [
             {
                 "type": "command",
-                "bash": f'"{PORTABLE_BASH_BINARY}" {shlex.join(rest)}',
-                "powershell": f'& "{PORTABLE_POWERSHELL_BINARY}" ' + hc._powershell(rest)[2:],
+                "bash": PORTABLE_BASH_PREFIX + shlex.join(rest),
+                "powershell": PORTABLE_POWERSHELL_GUARD
+                + f'& "{PORTABLE_POWERSHELL_BINARY}" '
+                + hc._powershell(rest)[2:],
                 "timeoutSec": hc.TIMEOUT_SECONDS,
             }
         ]
@@ -104,8 +93,8 @@ def copilot_portable_mirror(policy: str | None = None) -> dict[str, Any]:
 
 
 def sdk_has_portable() -> bool:
-    """Whether this SDK has WS2.5's portable form (``install --portable``)."""
-    return hasattr(hc, "PORTABLE_BASH_BINARY")
+    """Whether this SDK writes WS2.5's portable Copilot file (``install --portable``)."""
+    return "portable" in inspect.signature(hc.entries).parameters
 
 
 def copilot_portable(policy: str | None = None) -> dict[str, Any]:
@@ -171,13 +160,13 @@ def codex_requirements(binary: str = SYSTEM_BINARY) -> str:
 def templates() -> dict[str, str]:
     """Relative path under the repo -> the text the arm must hold."""
     return {
-        "arms/claude-code/plugin/hooks/hooks.json": pretty(portable(fresh_install("claude-code"))),
+        "arms/claude-code/plugin/hooks/hooks.json": pretty(_plugins.plugin_hooks("claude-code")),
         "arms/claude-code/managed/managed-settings.json": pretty(
             fresh_install("claude-code", SYSTEM_BINARY)
         ),
         "arms/codex/managed/requirements.toml": codex_requirements(),
         "arms/copilot/templates/.github/hooks/guardtrellis.json": pretty(copilot_portable()),
-        "arms/cursor/plugin/hooks/hooks.json": pretty(portable(fresh_install("cursor"))),
+        "arms/cursor/plugin/hooks/hooks.json": pretty(_plugins.plugin_hooks("cursor")),
         "arms/cursor/managed/hooks.json": pretty(fresh_install("cursor", SYSTEM_BINARY)),
         "arms/cursor/templates/cursorignore": ins._ignore_block(),
     }

@@ -148,18 +148,33 @@ def test_a_plugin_and_install_are_never_both_active(host, isolate, tmp_path):
     home = Path(isolate["HOME"])
     project = tmp_path / "project"
     (project / ".git").mkdir(parents=True)
+    binary = Path(isolate["XDG_DATA_HOME"]) / "guardtrellis" / "bin" / "guardtrellis"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o755)
     if host == "claude-code":
         settings = home / ".claude" / "settings.json"
-        settings.parent.mkdir(parents=True)
+        cache = home / ".claude" / "plugins" / "cache" / "guardtrellis" / "guardtrellis" / "0.2.1"
+        record = {"scope": "user", "installPath": str(cache), "version": "0.2.1"}
+        installed = {"version": 2, "plugins": {"guardtrellis@guardtrellis": [record]}}
 
         def enable() -> None:
+            # As `claude plugin install guardtrellis@guardtrellis` leaves it.
+            shutil.copytree(ARMS / "claude-code" / "plugin", cache)
+            (cache.parents[3] / "installed_plugins.json").write_text(json.dumps(installed))
             data = json.loads(settings.read_text()) if settings.exists() else {}
             data["enabledPlugins"] = {"guardtrellis@guardtrellis": True}
             settings.write_text(json.dumps(data))
 
         def disable() -> None:
+            # As `claude plugin disable guardtrellis@guardtrellis` leaves it.
             data = json.loads(settings.read_text())
             data["enabledPlugins"] = {"guardtrellis@guardtrellis": False}
+            settings.write_text(json.dumps(data))
+
+        def reenable() -> None:
+            data = json.loads(settings.read_text())
+            data["enabledPlugins"] = {"guardtrellis@guardtrellis": True}
             settings.write_text(json.dumps(data))
     else:
         local = home / ".cursor" / "plugins" / "local" / "guardtrellis-cursor"
@@ -170,6 +185,8 @@ def test_a_plugin_and_install_are_never_both_active(host, isolate, tmp_path):
         def disable() -> None:
             shutil.rmtree(local)
 
+        reenable = enable
+
     enable()
     refused = gt(["install", host], isolate, project)
     assert refused.returncode == 1 and "plugin" in refused.stderr
@@ -177,8 +194,10 @@ def test_a_plugin_and_install_are_never_both_active(host, isolate, tmp_path):
     assert f"ok    {host} hooks: provided by the GuardTrellis plugin" in doctor.stdout
 
     disable()
+    doctor = gt(["doctor", "--host", host], isolate, project)
+    assert doctor.returncode == 1  # a disabled or removed plugin is no route
     assert gt(["install", host], isolate, project).returncode == 0
-    enable()
+    reenable()
     doctor = gt(["doctor", "--host", host], isolate, project)
     assert doctor.returncode == 1
     assert f"warn  {host} hooks: two routes run GuardTrellis's hooks" in doctor.stdout
