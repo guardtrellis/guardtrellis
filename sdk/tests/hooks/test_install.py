@@ -278,6 +278,23 @@ def test_managed_copilot_is_refused(loc, state):
         run("install", "copilot", "managed", loc, state)
 
 
+@pytest.mark.parametrize("folder", ["local", "cache"])
+def test_a_cursor_plugin_one_folder_down_is_a_route_too(loc, state, folder):
+    """Cursor keeps local plugins in ~/.cursor/plugins/local/<name> (WS2): a GuardTrellis
+    plugin one folder down counts; an unrelated one does not, and a link is never followed
+    into (its own name still counts)."""
+    plugins = loc.home / ".cursor" / "plugins"
+    (plugins / folder / "other-plugin").mkdir(parents=True)
+    outside = loc.home / "elsewhere"
+    (outside / "guardtrellis-cursor").mkdir(parents=True)
+    (plugins / folder / "other-link").symlink_to(outside)
+    run("install", "cursor", "user", loc, state)  # nothing of ours: no refusal
+    run("uninstall", "cursor", "user", loc, state)
+    (plugins / folder / "guardtrellis-cursor").mkdir()
+    with pytest.raises(Refused, match="plugin for cursor"):
+        run("install", "cursor", "user", loc, state)
+
+
 def test_one_route_per_host(loc, state):
     run("install", "claude-code", "user", loc, state)
     with pytest.raises(Refused, match="already installed for claude-code in the user scope"):
