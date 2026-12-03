@@ -63,9 +63,11 @@ plugin's `/guardtrellis:setup` says the same, and `/guardtrellis:doctor` runs th
 Doctor and install count the plugin as the route only when it really runs: it is
 GuardTrellis's (its manifest), its hooks are exactly the ones this arm ships (failing closed),
 it is installed for you or this project, the `enabledPlugins` setting that wins (managed,
-then the project's `settings.local.json`, then its `settings.json`, then yours) does not
-disable it, no settings file sets `disableAllHooks`, and managed settings do not set
-`allowManagedHooksOnly`. Otherwise doctor says why and fails (a plugin that was disabled
+`managed-settings.json` then `managed-settings.d/*.json`; then the project's
+`settings.local.json`, then its `settings.json`, then your `~/.claude/settings.json`) is
+`true` (with no entry in any of them, Claude Code runs none of its hooks), no settings file
+sets `disableAllHooks`, and managed settings do not set `allowManagedHooksOnly`. Otherwise
+doctor says why and fails (a plugin that was disabled, or that no settings file enables,
 included), and install goes ahead with a note.
 
 ## What is protected
@@ -106,9 +108,11 @@ Also:
 - When a prompt is blocked, Claude Code's block message shows the original prompt to you
   (not to the model), so it can appear in your terminal or a CI log.
 - Self-protection is best effort: commands and file edits that would change GuardTrellis's
-  hook entries or settings, or disable, uninstall, edit or delete its plugin
-  (`claude plugin disable|uninstall guardtrellis@guardtrellis` included), are denied, but a
-  path built at run time can get through. `guardtrellis doctor` detects entries changed or
+  hook entries or settings, or disable, uninstall, edit or delete its plugin or a folder
+  holding it, or its marketplace's manifest when you added the marketplace from a folder
+  (`claude plugin disable|uninstall guardtrellis@guardtrellis` included, also behind
+  wrappers, inside `sh -c` or through `xargs`), are denied, but a command built at run time
+  can get through. `guardtrellis doctor` detects entries changed or
   removed since install, and a plugin that no longer runs.
 
 ## Doctor
@@ -148,7 +152,7 @@ policy they run (a warning for `audit`), and settings that switch hooks off. Wit
 | --- | --- |
 | Every prompt and tool call is blocked | The hooks cannot run the binary (not installed at the stable path, or Windows with the plugin). Run `guardtrellis doctor --host claude-code`; install the binary, or switch to installed hooks |
 | `install` says a GuardTrellis plugin is already active | One route per host: disable the plugin first, or keep the plugin and skip `install` |
-| doctor: "claude-code plugin: the GuardTrellis plugin in ... protects nothing" | It names why: disabled (`claude plugin enable guardtrellis@guardtrellis`), `disableAllHooks` (remove it), `allowManagedHooksOnly` (use managed hooks), or hooks that are not this arm's (reinstall the plugin) |
+| doctor: "claude-code plugin: the GuardTrellis plugin in ... is not a working route" | It names why: disabled, or not enabled in any settings file (`claude plugin enable guardtrellis@guardtrellis`), `disableAllHooks` (remove it), `allowManagedHooksOnly` (use managed hooks), or hooks that are not this arm's (reinstall the plugin) |
 | doctor: "claude-code plugin: its hooks call ..., which is missing" | The plugin runs but the binary is not at its stable path, so everything is blocked: install the binary with the install script's default location |
 | doctor: "two routes run GuardTrellis's hooks" | Keep one: disable the plugin, or `guardtrellis uninstall claude-code --scope <scope>` |
 | doctor: "hooks call another binary" | The binary moved: `guardtrellis upgrade claude-code` |

@@ -51,8 +51,8 @@ checked twice. `guardtrellis install cursor` refuses while the plugin is install
 (`~/.cursor/plugins/`), and `guardtrellis doctor` warns when both run, naming both, with the
 command that keeps one. Doctor and install recognise the plugin by its manifest, and count it
 only when its hooks are exactly the ones this arm ships, failing closed. The earlier
-guardtrellis-cursor preview, whose one hook only advised, is not a route: doctor says it
-protects nothing and fails, and install goes ahead with a note; remove the preview. The plugin's `/guardtrellis-setup` says the same, and
+guardtrellis-cursor preview, whose one prompt hook only warns and blocks nothing, is not a
+route: doctor says so and fails, and install goes ahead with a note; remove the preview. The plugin's `/guardtrellis-setup` says the same, and
 `/guardtrellis-health` runs the check.
 
 ## What is protected
@@ -88,9 +88,10 @@ Also:
 
 - The plugin route has no `.cursorignore` list unless you add it (above).
 - Self-protection covers shell and MCP calls only, and is best effort there: commands that
-  would change GuardTrellis's hook files or delete or edit its plugin's folder are denied, but
-  a path built at run time can get through, and Cursor's own edit tool is not checked (gap
-  table). `guardtrellis doctor` detects installed entries changed or removed since install.
+  would change GuardTrellis's hook files, or delete or edit its plugin's folder or a folder
+  holding it (`rm -rf ~/.cursor/plugins`), are denied, but a path built at run time can get
+  through, and Cursor's own edit tool is not checked (gap table). `guardtrellis doctor`
+  detects installed entries changed or removed since install.
 
 ## Doctor
 
@@ -129,7 +130,7 @@ for a project install, that the `.cursorignore` list is still there. With the pl
 | Every prompt and tool call is blocked | The hooks cannot run the binary (not installed at the stable path, or Windows with the plugin). Run `guardtrellis doctor --host cursor`; install the binary, or switch to installed hooks |
 | `install` says a GuardTrellis plugin is already active | One route per host: remove the plugin first, or keep it and skip `install` |
 | doctor: "two routes run GuardTrellis's hooks" | Keep one: remove the plugin, or `guardtrellis uninstall cursor --scope <scope>` |
-| doctor: "cursor plugin: the GuardTrellis plugin in ... protects nothing" | A guardtrellis-cursor plugin whose hooks are not this arm's (the earlier advisory preview, or an edited copy): remove it, then install the current plugin or run `guardtrellis install cursor` |
+| doctor: "cursor plugin: the GuardTrellis plugin in ... is not a working route" | A guardtrellis-cursor plugin whose hooks are not this arm's (the earlier advisory preview, which warns and blocks nothing, or an edited copy): remove it, then install the current plugin or run `guardtrellis install cursor` |
 | doctor: "edited after install" | Something changed GuardTrellis's entries, possibly the agent with Cursor's edit tool: `guardtrellis install cursor --scope <scope>` restores them; find out who changed the file |
 | A secret in a shell command's output reached the model | Only MCP output can be replaced (gap table); the model was told the finding codes |
 | A denied file was read anyway | Cursor's `beforeReadFile` deny bug: add the `.cursorignore` list |
