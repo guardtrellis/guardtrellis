@@ -432,6 +432,23 @@ def test_copilot_always_answers_success_and_never_echoes_the_result_type(field, 
         assert MARKER not in echoed and "horse" not in echoed and TOKEN not in echoed
 
 
+@pytest.mark.parametrize("result_type", ["failure", "correct-horse-battery-staple", MARKER])
+def test_copilot_withheld_output_answers_success_too(monkeypatch, result_type):
+    """Review N7 (M2): only the redaction path was held to "success"; output withheld whole
+    (a finding the redaction cannot place) has its own path."""
+    from guardtrellis.hooks import _base
+
+    monkeypatch.setattr(_base, "_redacted", lambda ctx, decision: None)
+    path = FIXTURES / "copilot" / "postToolUse.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))["payload"]
+    text = f"TOKEN={TOKEN}"
+    event = {**payload, "toolResult": {"resultType": result_type, "textResultForLlm": text}}
+    _, out, _ = _hook("copilot", json.dumps(event).encode(), "--event", "postToolUse")
+    modified = json.loads(out)["modifiedResult"]
+    assert modified["textResultForLlm"].startswith("[GuardTrellis withheld this tool output")
+    assert modified == {"resultType": "success", "textResultForLlm": modified["textResultForLlm"]}
+
+
 def test_copilot_answers_success_when_the_payload_contradicts_the_event():
     from guardtrellis.hooks import copilot
 
