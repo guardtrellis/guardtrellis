@@ -89,7 +89,7 @@ DISGUISE_BASES = ("openai_project", "gitlab_token", "slack_bot")
 @cache
 def corpus_disguises() -> tuple[str, ...]:
     """Case ids of ``evasion_cases()`` in the readiness corpus, read with ``ast``."""
-    tree = ast.parse(CORPUS.read_text(encoding="utf-8"))
+    tree = ast.parse(CORPUS.read_text(encoding="utf-8"))  # fs-ok: the readiness corpus in the checkout
     function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "evasion_cases")
     names: list[str] = []
     for node in ast.walk(function):

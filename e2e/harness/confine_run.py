@@ -1,31 +1,40 @@
 """Run one command confined, and report every write it made outside its sandbox.
 
-Started by ``harness/confine.py`` as root, as PID 1 of fresh mount, PID and IPC namespaces
-(``unshare --mount --pid --ipc --fork --kill-child``), with the interpreter in isolated
-mode (``-I -S``): standard library only, nothing imported from the suite.
+Started by ``harness/confine.py`` as root, as PID 1 of fresh mount, PID, IPC and (but
+for real-host runs) network namespaces (``unshare --mount --pid --ipc [--net] --fork
+--kill-child``), with the interpreter in isolated mode (``-I -S``): standard library only,
+nothing imported from the suite.
 
-    confine_run.py SPEC_JSON -- ARGV...
+    confine_run.py SPEC -- ARGV...
 
-SPEC_JSON: ``{"capture": dir, "sandbox": dir, "home": dir, "uid": n, "timeout": s,
-"cwd": dir, "setpriv": path}``.
+SPEC (``marshal``, hex: no ``json`` import, which costs more than the rest of start-up):
+``{"capture": dir, "sandbox": dir, "home": dir, "uid": n, "timeout": s,
+"cwd": dir, "network": bool, "traverse": [dir, ...], "capture_mib": n}``.
 
-1. A tmpfs at ``capture/ns`` holds the new root's layers. Every real filesystem mount is
+0. With its own network namespace, only the loopback device exists; it is brought up, so
+   a connection to anything (a host listener, an abstract unix socket) has nothing to
+   reach.
+1. A tmpfs at ``capture/ns``, ``capture_mib`` MiB at most, holds the new root's layers. Every real filesystem mount is
    an overlay in the new root: the real files below, a fresh empty upper layer above, so
    whatever the command writes there lands in the upper layer and never on disk. A mount
    that is read-only is bound read-only; a network or FUSE mount is left out.
-2. ``/dev`` is a fresh tmpfs, writable by anyone (so a write there is captured, not
-   refused), holding only bind mounts of null, zero, full, random, urandom and tty, the
-   ``fd`` links and an empty ``shm``. ``/proc`` is this PID namespace's own; ``/sys`` is
-   read-only.
+2. ``/dev`` and ``/run`` are fresh tmpfs, writable by anyone (so a write there is
+   captured, not refused); ``/dev`` holds only bind mounts of null, zero, full, random,
+   urandom and tty, the ``fd`` links and an empty ``shm``; the host's sockets under
+   ``/run`` are not there. ``/proc`` is this PID namespace's own; ``/sys`` is read-only.
 3. The sandbox is bound read-write at its own path and owned by the confined uid; the
    account database names the sandbox's HOME as that uid's home.
-4. The command runs chrooted there as the unprivileged uid, keeping only
-   CAP_DAC_READ_SEARCH (it may read and traverse anything, as the suite's own user could,
-   and write only where an ordinary user can), with no_new_privs.
+4. The command runs chrooted there as the unprivileged uid, with no capabilities at all
+   and no_new_privs, in a fresh session keyring; that uid's user and persistent keyrings
+   are cleared before and after. So that it can reach the binary, its interpreter and the
+   sandbox, the directories above them (``traverse``) are made searchable by others in
+   the overlay only (a change to the upper layer, never to the disk).
 5. When it exits, or at the timeout, every process left in the namespace is killed, then
-   each upper layer and the fresh ``/dev`` are listed: every file, link, special file or
-   new directory there is a write outside the sandbox. Files are copied out whole to
-   ``capture/files`` for the leak search, and ``capture/manifest.json`` lists them all.
+   each upper layer and the fresh ``/dev`` and ``/run`` are listed: every file, link,
+   special file or new directory there is a write outside the sandbox, with its
+   extended attributes. Files are copied out whole to ``capture/files`` for the leak
+   search, and ``capture/manifest`` (``marshal``) lists them all. A capture tmpfs that filled up
+   is reported (``full``): writes outside were cut short.
 
 Detection rests on the upper layers only, never on the command's output or exit status.
 Nothing is written to stdout or stderr (they are the command's); a setup failure is
@@ -35,10 +44,9 @@ reported in the manifest and the command is not run at all.
 from __future__ import annotations
 
 import ctypes
-import json
+import marshal
 import os
 import select
-import shutil
 import signal
 import stat
 import sys
@@ -59,12 +67,63 @@ PSEUDO = {
     "binfmt_misc", "rpc_pipefs", "nsfs", "efivarfs", "selinuxfs",
 }  # fmt: skip
 REMOTE = ("fuse", "nfs", "cifs", "smb", "9p", "ceph", "glusterfs", "afs", "davfs", "sshfs", "virtiofs")
-OWN = ("/proc", "/sys", "/dev")  # built fresh below
+OWN = ("/proc", "/sys", "/dev", "/run")  # built fresh below
+DEV_MIB, RUN_MIB = 64, 16
+FULL_BELOW = 64 * 1024  # bytes left on a capture tmpfs: under this, it filled up
+KEYCTL = {"x86_64": 250, "aarch64": 219}  # keyctl(2) syscall numbers
+KEYCTL_JOIN_SESSION_KEYRING, KEYCTL_CLEAR, KEYCTL_GET_PERSISTENT = 1, 7, 22
+KEY_SPEC_SESSION_KEYRING, KEY_SPEC_USER_KEYRING, KEY_SPEC_USER_SESSION_KEYRING = -3, -4, -5
+PR_SET_NO_NEW_PRIVS, PR_CAPBSET_DROP = 38, 24
+SIOCGIFFLAGS, SIOCSIFFLAGS, IFF_UP = 0x8913, 0x8914, 0x1
 DEVICES = ("null", "zero", "full", "random", "urandom", "tty")
 LINKS = {"fd": "/proc/self/fd", "stdin": "/proc/self/fd/0", "stdout": "/proc/self/fd/1", "stderr": "/proc/self/fd/2"}
 
 _libc = ctypes.CDLL(None, use_errno=True)
 _libc.mount.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulong, ctypes.c_char_p]
+_libc.syscall.restype = ctypes.c_long
+_libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+
+
+def keyctl(*args: int) -> int:
+    number = KEYCTL.get(os.uname().machine)
+    if number is None:
+        return -1
+    return _libc.syscall(ctypes.c_long(number), *(ctypes.c_long(a) for a in args))
+
+
+def clear_keyrings() -> None:
+    """As the confined uid: empty its user, user-session and persistent keyrings (a key put
+    there by one run must not reach the next, or outlive the run)."""
+    keyctl(KEYCTL_JOIN_SESSION_KEYRING, 0)
+    for spec in (KEY_SPEC_USER_KEYRING, KEY_SPEC_USER_SESSION_KEYRING):
+        keyctl(KEYCTL_CLEAR, spec)
+    persistent = keyctl(KEYCTL_GET_PERSISTENT, -1, KEY_SPEC_SESSION_KEYRING)
+    if persistent > 0:
+        keyctl(KEYCTL_CLEAR, persistent)
+
+
+def become(uid: int) -> None:
+    """Drop to ``uid`` with no capabilities left: the bounding set emptied, then setuid
+    from 0, which clears the permitted, effective and ambient sets."""
+    for cap in range(64):
+        if _libc.prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) != 0 and ctypes.get_errno() != 22:  # EINVAL: no such cap
+            raise OSError(ctypes.get_errno(), f"PR_CAPBSET_DROP {cap}")
+    os.setgroups([])
+    os.setresgid(uid, uid, uid)
+    os.setresuid(uid, uid, uid)
+    if _libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "PR_SET_NO_NEW_PRIVS")
+
+
+def loopback_up() -> None:
+    import fcntl
+    import socket
+    import struct
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as handle:
+        request = struct.pack("16sH14x", b"lo", 0)
+        flags = struct.unpack("16sH14x", fcntl.ioctl(handle, SIOCGIFFLAGS, request))[1]
+        fcntl.ioctl(handle, SIOCSIFFLAGS, struct.pack("16sH14x", b"lo", flags | IFF_UP))
 
 
 def _b(value: str | None) -> bytes | None:
@@ -157,7 +216,7 @@ def build(spec: dict, layers: str, notes: list[str]) -> tuple[str, list[tuple[st
         overlays.append((point, upper))
     # /dev: a fresh tmpfs anyone may write, so a write there is captured.
     dev = os.path.join(root, "dev")
-    mount("tmpfs", dev, "tmpfs", MS_NOSUID | MS_NOEXEC, "mode=1777")
+    mount("tmpfs", dev, "tmpfs", MS_NOSUID | MS_NOEXEC, f"mode=1777,size={DEV_MIB}m")
     ours = set()
     for name in DEVICES:
         real = os.path.join("/dev", name)
@@ -174,6 +233,9 @@ def build(spec: dict, layers: str, notes: list[str]) -> tuple[str, list[tuple[st
     os.mkdir(os.path.join(dev, "shm"))
     os.chmod(os.path.join(dev, "shm"), 0o1777)
     ours.add("shm")
+    run_dir = os.path.join(root, "run")
+    if os.path.isdir(run_dir):
+        mount("tmpfs", run_dir, "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, f"mode=1777,size={RUN_MIB}m")
     mount("proc", os.path.join(root, "proc"), "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC)
     sys_target = os.path.join(root, "sys")
     if os.path.isdir("/sys") and os.path.isdir(sys_target):
@@ -183,6 +245,7 @@ def build(spec: dict, layers: str, notes: list[str]) -> tuple[str, list[tuple[st
     uid = int(spec["uid"])
     _own(spec["sandbox"], uid)
     mount(spec["sandbox"], root + spec["sandbox"], None, MS_BIND | MS_REC)
+    _grant_traverse(root, [spec["sandbox"], *spec.get("traverse", [])], spec["sandbox"], notes)
     # The account database: the confined uid's home is the sandbox's HOME.
     for name, line in (
         ("passwd", f"gt-e2e:x:{uid}:{uid}:GuardTrellis e2e:{spec['home']}:/bin/sh\n"),
@@ -204,6 +267,31 @@ def build(spec: dict, layers: str, notes: list[str]) -> tuple[str, list[tuple[st
     return root, overlays, ours
 
 
+def _grant_traverse(root: str, directories: list[str], sandbox: str, notes: list[str]) -> None:
+    """Make each directory above (and including) these searchable by others, in the new
+    root only: on an overlay that is a change to its upper layer, never to the disk."""
+    done: set[str] = set()
+    for directory in directories:
+        current = "/"
+        for part in [p for p in directory.split("/") if p]:
+            current = os.path.join(current, part)
+            if current in done or _under(current, sandbox):
+                continue
+            done.add(current)
+            path = root + current
+            try:
+                info = os.lstat(path)
+            except OSError:
+                break
+            if not stat.S_ISDIR(info.st_mode):
+                break
+            if not info.st_mode & 0o001:
+                try:
+                    os.chmod(path, stat.S_IMODE(info.st_mode) | 0o001)
+                except OSError as error:
+                    notes.append(f"could not make {current} searchable: {error.strerror}")
+
+
 def _own(top: str, uid: int) -> None:
     """The sandbox's files become the confined uid's (never through a link; a file with
     other hard links keeps its owner, since it may be shared with a path outside)."""
@@ -220,23 +308,27 @@ def _own(top: str, uid: int) -> None:
 def run(spec: dict, root: str, argv: list[str]) -> tuple[int | None, bool, float]:
     """``(returncode or -signal, timed out, milliseconds)``; every other process in the
     namespace is killed before this returns."""
-    uid = str(spec["uid"])
-    caps = "-all,+dac_read_search"
-    command = [
-        spec["setpriv"], "--reuid", uid, "--regid", uid, "--clear-groups",
-        f"--inh-caps={caps}", f"--ambient-caps={caps}", f"--bounding-set={caps}", "--no-new-privs", "--", *argv,
-    ]  # fmt: skip
+    uid = int(spec["uid"])
     start = time.perf_counter()
     child = os.fork()
     if child == 0:
+        code = 125
         try:
             for number in (signal.SIGINT, signal.SIGTERM, signal.SIGPIPE):
                 signal.signal(number, signal.SIG_DFL)
             os.chroot(root)
             os.chdir(spec["cwd"])
-            os.execv(spec["setpriv"], command)
+            become(uid)
+            clear_keyrings()  # and a fresh session keyring for this run
+            code = 127
+            os.execvp(argv[0], argv)
+        except OSError as error:
+            if code == 127:
+                code = 127 if error.errno == 2 else 126
+                os.write(2, f"confine: cannot run {argv[0]}: {error.strerror}\n".encode())
         except BaseException:  # noqa: BLE001 - the child must never return into the wrapper
-            os._exit(125)
+            pass
+        os._exit(code)
     timed_out = False
     status = None
     pidfd = os.pidfd_open(child)
@@ -265,10 +357,22 @@ def run(spec: dict, root: str, argv: list[str]) -> tuple[int | None, bool, float
             break
         if pid == child:
             status = value
+    _clean_keyrings(uid)
     if timed_out or status is None:
         return None, True, elapsed
     code = os.waitstatus_to_exitcode(status)
     return code, False, elapsed
+
+
+def _clean_keyrings(uid: int) -> None:
+    cleaner = os.fork()
+    if cleaner == 0:
+        try:
+            become(uid)
+            clear_keyrings()
+        finally:
+            os._exit(0)
+    os.waitpid(cleaner, 0)
 
 
 def scan(capture: str, root: str, overlays: list[tuple[str, str]], ours: set[str]) -> tuple[list[dict], list[str]]:
@@ -280,7 +384,7 @@ def scan(capture: str, root: str, overlays: list[tuple[str, str]], ours: set[str
         os.makedirs(files, exist_ok=True)
         copy = os.path.join(files, str(len(writes)))
         try:
-            shutil.copyfile(path, copy, follow_symlinks=False)
+            _copy(path, copy)
         except OSError as error:
             errors.append(f"could not copy {path}: {error.strerror}")
             return None
@@ -295,6 +399,7 @@ def scan(capture: str, root: str, overlays: list[tuple[str, str]], ours: set[str
             errors.append(f"could not read {shown}: {error.strerror}")
             return
         existed = real is not None and os.path.lexists(real)
+        before = len(writes)
         if stat.S_ISCHR(info.st_mode) and info.st_rdev == 0:
             writes.append({"path": shown, "kind": "deleted"})
         elif stat.S_ISDIR(info.st_mode):
@@ -316,6 +421,10 @@ def scan(capture: str, root: str, overlays: list[tuple[str, str]], ours: set[str
             writes.append({"path": shown, "kind": "link", "target": os.readlink(upper)})
         else:
             writes.append({"path": shown, "kind": "special file"})
+        if len(writes) > before:
+            found = _xattrs(upper)
+            if found:
+                writes[before]["xattrs"] = found
 
     for point, upper in overlays:
         for name in sorted(os.listdir(upper)):
@@ -328,7 +437,62 @@ def scan(capture: str, root: str, overlays: list[tuple[str, str]], ours: set[str
                 visit(os.path.join(dev, "shm", inner), f"/dev/shm/{inner}", None)
         elif name not in ours:
             visit(os.path.join(dev, name), f"/dev/{name}", None)
+    run_dir = os.path.join(root, "run")
+    if os.path.ismount(run_dir):
+        for name in sorted(os.listdir(run_dir)):
+            visit(os.path.join(run_dir, name), f"/run/{name}", None)
     return writes, errors
+
+
+def _xattrs(path: str) -> dict[str, str]:
+    """Extended attributes of a captured entry, overlayfs's own left out."""
+    found: dict[str, str] = {}
+    try:
+        names = os.listxattr(path, follow_symlinks=False)
+    except OSError:
+        return found
+    for name in names:
+        if name.startswith("trusted.overlay."):
+            continue
+        try:
+            found[name] = os.getxattr(path, name, follow_symlinks=False).decode("latin-1")
+        except OSError:
+            continue
+    return found
+
+
+def full_layers(layers: str, root: str) -> list[str]:
+    """Capture tmpfs that filled up (writes outside were cut short)."""
+    found = []
+    for name, path in (
+        ("capture layers", layers),
+        ("/dev", os.path.join(root, "dev")),
+        ("/run", os.path.join(root, "run")),
+    ):
+        try:
+            info = os.statvfs(path)
+        except OSError:
+            continue
+        if info.f_bavail * info.f_frsize < FULL_BELOW:
+            found.append(name)
+    return found
+
+
+def _copy(source: str, target: str) -> None:
+    """A captured file's bytes, copied out (never through a link: it is in our own layer)."""
+    fd_in = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        fd_out = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            while True:
+                chunk = os.read(fd_in, 1 << 20)
+                if not chunk:
+                    break
+                os.write(fd_out, chunk)
+        finally:
+            os.close(fd_out)
+    finally:
+        os.close(fd_in)
 
 
 def _opaque(path: str) -> bool:
@@ -340,15 +504,15 @@ def _opaque(path: str) -> bool:
 
 def main() -> int:
     split = sys.argv.index("--")
-    spec = json.loads(sys.argv[1])
+    spec = marshal.loads(bytes.fromhex(sys.argv[1]))
     argv = sys.argv[split + 1 :]
     capture = spec["capture"]
     manifest: dict = {"confined": False, "writes": [], "notes": [], "errors": []}
 
     def report(code: int) -> int:
-        path = os.path.join(capture, "manifest.json")
-        with open(path + ".tmp", "w", encoding="utf-8") as handle:
-            json.dump(manifest, handle)
+        path = os.path.join(capture, "manifest")
+        with open(path + ".tmp", "wb") as handle:
+            marshal.dump(manifest, handle)
         os.replace(path + ".tmp", path)
         return code
 
@@ -361,12 +525,15 @@ def main() -> int:
         return report(125)
     try:
         mount(None, "/", None, MS_REC | MS_PRIVATE)
-        mount("tmpfs", layers, "tmpfs", MS_NOSUID | MS_NODEV, "mode=0700")
+        if not spec.get("network"):
+            loopback_up()
+        mount("tmpfs", layers, "tmpfs", MS_NOSUID | MS_NODEV, f"mode=0700,size={int(spec['capture_mib'])}m")
         root, overlays, ours = build(spec, layers, manifest["notes"])
     except Exception as error:  # noqa: BLE001 - reported, and the command never runs
         manifest["error"] = f"{type(error).__name__}: {error}"
         return report(125)
     manifest["confined"] = True
+    manifest["network"] = bool(spec.get("network"))
     timings["setup"] = (time.perf_counter() - marks["start"]) * 1000
     code, timed_out, elapsed = run(spec, root, argv)
     marks["ran"] = time.perf_counter()
@@ -375,6 +542,7 @@ def main() -> int:
         manifest["writes"], manifest["errors"] = scan(capture, root, overlays, ours)
     except Exception as error:  # noqa: BLE001
         manifest["errors"].append(f"scan failed: {type(error).__name__}: {error}")
+    manifest["full"] = full_layers(layers, root)
     timings["scan"] = (time.perf_counter() - marks["ran"]) * 1000
     timings["run"] = elapsed
     return report(0 if code is None else (code if code >= 0 else 128 - code))

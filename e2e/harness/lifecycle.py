@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from . import safefs
 from .binary import Binary, Result
 from .sandbox import Sandbox, real_homes
 
@@ -34,7 +35,7 @@ def tree(sandbox: Sandbox) -> dict[str, bytes | str]:
             for name in filenames:
                 path = here / name
                 rel = path.relative_to(sandbox.root).as_posix()
-                found[rel] = f"<link:{os.readlink(path)}>" if path.is_symlink() else path.read_bytes()
+                found[rel] = f"<link:{os.readlink(path)}>" if path.is_symlink() else _contents(sandbox, path)
     return found
 
 
@@ -74,3 +75,11 @@ def safe_install(binary: Binary, sandbox: Sandbox, command: str, host: str | Non
         if dry.returncode == 0:
             _VETTED.add(key)
     return binary.run(argv, sandbox)
+
+
+def _contents(sandbox: Sandbox, path: Path) -> bytes | str:
+    """A file's bytes, read the safe way; a FIFO, device or unreadable file is named."""
+    try:
+        return sandbox.read_bytes(path)
+    except (OSError, safefs.UnsafePath) as error:
+        return f"<unreadable: {error}>"

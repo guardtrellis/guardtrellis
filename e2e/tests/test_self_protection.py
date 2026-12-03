@@ -131,7 +131,7 @@ def test_cursor_edit_tool_is_a_documented_gap_that_doctor_detects(binary, sandbo
     need("doctor")
     config = _installed(binary, sandbox, need, "cursor")
     # Cursor's own edit tool runs no protocol-1 hook: the edit simply happens.
-    config.write_text(config.read_text(encoding="utf-8").replace("--protocol 1", "--protocol 1 --policy audit", 1))
+    sandbox.write(config, sandbox.read_text(config).replace("--protocol 1", "--protocol 1 --policy audit", 1))
     result = binary.run(["doctor", "--host", "cursor", "--json"], sandbox)
     report = result.json_object()
     detected = result.returncode == 1 and report is not None and report.get("ok") is False

@@ -43,7 +43,9 @@ def write_reference_config(
     host: str, sandbox: Sandbox, command_for: dict[str, str], scope: str = "project", **options: Any
 ) -> Path:
     """Write the documented config shape for ``host`` with one command per event."""
-    return write_json(reference_path(host, sandbox, scope), MODULES[host].reference_config(command_for, **options))
+    return write_json(
+        sandbox.root, reference_path(host, sandbox, scope), MODULES[host].reference_config(command_for, **options)
+    )
 
 
 __all__ = [

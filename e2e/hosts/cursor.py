@@ -55,7 +55,7 @@ class Cursor(Emulator):
         found: list[Handler] = []
         user_file = self.config_files()[0]
         for path in self.config_files():
-            config = load_json(path)
+            config = load_json(path, self.sandbox.root)
             if not config or not isinstance(config.get("hooks"), dict):
                 continue
             for entry in config["hooks"].get(name, []) or []:

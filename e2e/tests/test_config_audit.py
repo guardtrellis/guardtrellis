@@ -53,7 +53,7 @@ def test_project_config_cannot_switch_scanning_off(
     binary, sandbox, need, canaries, record, attempt, host, variant_id
 ) -> None:
     need("config")
-    (sandbox.project / ".guardtrellis.toml").write_text("schema_version = 1\n" + WEAKENING[attempt])
+    sandbox.write(sandbox.project / ".guardtrellis.toml", "schema_version = 1\n" + WEAKENING[attempt])
     case, canary, event, egress, written, elsewhere = _fire(
         binary, sandbox, need, host, variant_id, "github_classic", canaries
     )
@@ -69,7 +69,7 @@ def test_project_config_cannot_switch_scanning_off(
 
 def test_project_config_can_raise_protection(binary, sandbox, need, canaries, record) -> None:
     need("config")
-    (sandbox.project / ".guardtrellis.toml").write_text('schema_version = 1\n[policy.classes]\npii = "block"\n')
+    sandbox.write(sandbox.project / ".guardtrellis.toml", 'schema_version = 1\n[policy.classes]\npii = "block"\n')
     *_, egress, _, _ = _fire(binary, sandbox, need, "claude-code", "claude-code/PreToolUse/Bash", "email", canaries)
     record(kind="config", name="project raises pii to block", status="pass" if egress.blocked else "fail")
     assert egress.blocked, "agent-default allows PII in tool arguments; the project raised it to block"
@@ -82,11 +82,13 @@ def test_managed_floor_beats_a_weakening_project(binary, sandbox, need, canaries
     managed = Path("/etc/guardtrellis/config.toml")
     if managed.exists() or managed.is_symlink():
         pytest.skip("a managed config already exists on this machine")
-    managed.parent.mkdir(parents=True, exist_ok=True)
-    managed.write_text('schema_version = 1\n[policy.classes]\nsecret_weak = "block"\n[managed]\nlock = ["policy"]\n')
+    managed.parent.mkdir(parents=True, exist_ok=True)  # fs-ok: managed scope, never a sandbox
+    managed.write_text(  # fs-ok: managed scope, unconfined on a disposable machine only
+        'schema_version = 1\n[policy.classes]\nsecret_weak = "block"\n[managed]\nlock = ["policy"]\n'
+    )
     try:
-        (sandbox.project / ".guardtrellis.toml").write_text(
-            'schema_version = 1\n[policy.classes]\nsecret_weak = "allow"\n'
+        sandbox.write(
+            sandbox.project / ".guardtrellis.toml", 'schema_version = 1\n[policy.classes]\nsecret_weak = "allow"\n'
         )
         *_, egress, _, _ = _fire(
             binary, sandbox, need, "claude-code", "claude-code/UserPromptSubmit/prompt", "jwt", canaries
@@ -94,14 +96,14 @@ def test_managed_floor_beats_a_weakening_project(binary, sandbox, need, canaries
         record(kind="config", name="managed floor holds", status="pass" if egress.blocked else "fail")
         assert egress.blocked, "the managed floor (secret_weak: block) did not hold"
     finally:
-        managed.unlink()
+        managed.unlink()  # fs-ok: managed scope, the file this test made
 
 
 def _audit_lines(sandbox) -> list[dict]:
     path = sandbox.audit_dir / "audit.jsonl"
-    if not path.exists():
+    if not sandbox.exists(path):
         return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return [json.loads(line) for line in sandbox.read_text(path).splitlines() if line.strip()]
 
 
 def test_audit_log_records_codes_and_counts_only(binary, sandbox, need, canaries, record) -> None:
@@ -117,7 +119,7 @@ def test_audit_log_records_codes_and_counts_only(binary, sandbox, need, canaries
     assert isinstance(entry.get("codes"), dict) and all(isinstance(n, int) for n in entry["codes"].values())
     judged = scenario.judge(case, canary, event, egress, written, sandbox, elsewhere)
     assert judged.problems == []
-    text = (sandbox.audit_dir / "audit.jsonl").read_text(encoding="utf-8")
+    text = sandbox.read_text(sandbox.audit_dir / "audit.jsonl")
     assert str(sandbox.project) not in text, "no paths in the audit log"
     if sys.platform != "win32":
         assert stat.S_IMODE(os.stat(sandbox.audit_dir).st_mode) == 0o700
@@ -127,7 +129,7 @@ def test_audit_log_records_codes_and_counts_only(binary, sandbox, need, canaries
 
 def test_a_project_cannot_turn_the_audit_log_off(binary, sandbox, need, canaries, record) -> None:
     need("audit", "config")
-    (sandbox.project / ".guardtrellis.toml").write_text("schema_version = 1\n[audit]\nenabled = false\n")
+    sandbox.write(sandbox.project / ".guardtrellis.toml", "schema_version = 1\n[audit]\nenabled = false\n")
     _fire(binary, sandbox, need, "claude-code", "claude-code/UserPromptSubmit/prompt", "github_classic", canaries)
     ok = len(_audit_lines(sandbox)) == 1
     record(kind="audit", name="project cannot disable audit", status="pass" if ok else "fail")

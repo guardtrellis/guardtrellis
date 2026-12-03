@@ -87,7 +87,9 @@ def test_verified_only_from_fresh_controlled_evidence_for_this_build(tmp_path: P
             {"channel": "tool_args", "status": "pass", "protected": True, "control": "fail"},
         ],
     }
-    (tmp_path / "claude-code.json").write_text(json.dumps(evidence))
+    (tmp_path / "claude-code.json").write_text(
+        json.dumps(evidence)
+    )  # fs-ok: evidence planted under tmp_path, not a sandbox
     day = dt.date(2026, 12, 2)
     this_build = evidence["binary_identity"]
     matrix = reports.enforcement_matrix(rows, day, tmp_path, this_build)
@@ -114,7 +116,9 @@ def test_evidence_without_a_build_identity_verifies_nothing(tmp_path: Path) -> N
         "binary_version": "0.3.0",
         "results": [{"channel": "prompt", "status": "pass", "protected": True, "control": "pass"}],
     }
-    (tmp_path / "claude-code.json").write_text(json.dumps(evidence))
+    (tmp_path / "claude-code.json").write_text(
+        json.dumps(evidence)
+    )  # fs-ok: evidence planted under tmp_path, not a sandbox
     for identity in ("0.3.0", "git:1111111111111111111111111111111111111111", None):
         tier = reports.enforcement_matrix(rows, dt.date(2026, 12, 2), tmp_path, identity)["claude-code"]["prompt"]
         assert tier == "contract-tested", identity

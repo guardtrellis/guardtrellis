@@ -84,6 +84,7 @@ def spawn(
     nonblocking_stdout: bool = False,
     read_delay: float = 0.0,
     confine_to: Path | None = None,
+    network: bool = False,
 ) -> Result:
     """Run one process the way a host does: stdin written then closed, both streams
     captured, a hard timeout that kills it. A host that stops reading early (the event
@@ -97,13 +98,19 @@ def spawn(
     ``confine_to`` (a scenario's root) runs the process confined where that is available
     (``harness.confine``): as an unprivileged uid in a namespace whose every filesystem is
     an overlay, so whatever it writes outside ``confine_to`` is captured, reported in
-    ``Result.capture`` and never reaches the disk."""
+    ``Result.capture`` and never reaches the disk. It also gets its own network namespace
+    with only loopback, unless ``network`` (real-host CLIs, which need the recorder). Either
+    way ``confine_to`` is marked tainted: the harness edits it only confined from then on."""
     capture_dir = None
     outer_timeout = timeout
+    if confine_to is not None:
+        from . import confine
+
+        confine.taint(confine_to)
     if confine_to is not None and not isinstance(argv, str) and confinement_available():
         from . import confine
 
-        argv, capture_dir = confine.wrap(list(argv), confine_to, dict(env), cwd, timeout)
+        argv, capture_dir = confine.wrap(list(argv), confine_to, dict(env), cwd, timeout, network=network)
         outer_timeout = timeout + 60  # the wrapper enforces ``timeout`` itself
     result = _spawn(argv, env, cwd, stdin, outer_timeout, shell, nonblocking_stdout, read_delay)
     if capture_dir is not None:
@@ -115,7 +122,7 @@ def _confined_result(result: Result, capture_dir: Path) -> Result:
     from . import confine
 
     capture = confine.collect(capture_dir)
-    manifest = getattr(capture, "manifest", {})
+    manifest = capture.manifest
     result.capture = capture
     if capture.error:
         result.returncode = None
@@ -368,7 +375,7 @@ class Binary:
 
 def _digest_file(path: Path) -> str:
     digest = hashlib.sha256()
-    with path.open("rb") as handle:
+    with path.open("rb") as handle:  # fs-ok: the binary under test itself, hashed for its identity
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
@@ -402,7 +409,7 @@ def _build_identity(argv: Sequence[str]) -> str | None:
     if len(argv) != 1 or not Path(argv[0]).is_file():
         return None
     executable = Path(argv[0])
-    with executable.open("rb") as handle:
+    with executable.open("rb") as handle:  # fs-ok: the binary under test itself, hashed for its identity
         head = handle.read(512)
     if not head.startswith(b"#!"):
         return f"sha256:{_digest_file(executable)}"

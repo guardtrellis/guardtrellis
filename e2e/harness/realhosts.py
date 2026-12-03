@@ -83,7 +83,7 @@ def _host_run(argv: list[str], sandbox: Sandbox, env: dict[str, str], timeout: f
     "unchecked"."""
     from .binary import spawn
 
-    result = spawn(argv, env=env, cwd=sandbox.project, timeout=timeout, confine_to=sandbox.root)
+    result = spawn(argv, env=env, cwd=sandbox.project, timeout=timeout, confine_to=sandbox.root, network=True)
     outside: list[str] = []
     if result.capture is not None:
         result.capture.consumed = True
@@ -162,7 +162,7 @@ def write_evidence(
     (``Binary.identity()``), never on the version string alone."""
     today = dt.date.today().isoformat()
     system = f"{platform.system().lower()}-{platform.machine().lower()}"
-    EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
+    EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)  # fs-ok: the e2e/evidence directory in the checkout
     path = EVIDENCE_DIR / f"{host}-{today}-{system}.json"
     payload = {
         "host": host,
@@ -175,7 +175,9 @@ def write_evidence(
         "binary_identity": binary_identity,
         "results": results,
     }
-    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    path.write_text(
+        json.dumps(payload, indent=2) + "\n", encoding="utf-8"
+    )  # fs-ok: the e2e/evidence directory in the checkout
     return path
 
 

@@ -46,7 +46,7 @@ class Codex(Emulator):
         name = event.variant.host_event
         found: list[Handler] = []
         for path in self.config_files():
-            config = load_json(path)
+            config = load_json(path, self.sandbox.root)
             if not config or not isinstance(config.get("hooks"), dict):
                 continue
             for group in config["hooks"].get(name, []) or []:

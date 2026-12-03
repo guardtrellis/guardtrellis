@@ -12,7 +12,7 @@ from harness.recorder import Recorder, Turn
 def _post(url: str, body: dict) -> tuple[str, bytes]:
     request = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(request, timeout=10) as response:
+    with opener.open(request, timeout=10) as response:  # fs-ok: an HTTP request, not a file
         return response.headers.get("Content-Type", ""), response.read()
 
 
@@ -57,6 +57,6 @@ def test_credentials_are_not_recorded() -> None:
     with Recorder() as rec:
         request = urllib.request.Request(rec.url + "/v1/models", headers={"x-api-key": "e2e-loopback-key"})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(request, timeout=10) as response:
+        with opener.open(request, timeout=10) as response:  # fs-ok: an HTTP request, not a file
             assert json.loads(response.read())["data"]
         assert rec.requests[0].headers.get("X-Api-Key", rec.requests[0].headers.get("x-api-key")) == "<hidden>"

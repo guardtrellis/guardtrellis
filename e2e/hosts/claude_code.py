@@ -26,10 +26,10 @@ Semantics applied:
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Any
 
+from harness import safefs
 from harness.payloads import Event
 
 from .base import Egress, Emulator, Handler, load_json, matches, same_shape
@@ -55,7 +55,7 @@ class ClaudeCode(Emulator):
         tool = event.tool_name
         found: list[Handler] = []
         for path in self.config_files():
-            config = load_json(path)
+            config = load_json(path, self.sandbox.root)
             if not config or not isinstance(config.get("hooks"), dict):
                 continue
             if config.get("disableAllHooks") is True:
@@ -168,7 +168,7 @@ class ClaudeCode(Emulator):
         if name in PRE_EVENTS and not egress.blocked:
             egress.executed = tool_input
             if payload.get("tool_name") == "Read" and isinstance(tool_input, dict):
-                egress.ran_output = _read(tool_input.get("file_path"))
+                egress.ran_output = _read(tool_input.get("file_path"), self.sandbox.root)
         if name in POST_EVENTS:
             egress.replaced = replaced
             egress.output = replacement if replaced else original
@@ -180,14 +180,13 @@ class ClaudeCode(Emulator):
         return egress
 
 
-def _read(path: Any) -> str | None:
+def _read(path: Any, root: Path) -> str | None:
+    """The simulated Read tool: a file inside the sandbox, read the safe way (``safefs``)."""
     if not isinstance(path, str):
         return None
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        with os.fdopen(fd, "rb") as handle:
-            return handle.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
-    except OSError:
+        return safefs.read_bytes(root, Path(path), cap=4 * 1024 * 1024).decode("utf-8", errors="replace")
+    except (OSError, safefs.UnsafePath):
         return None
 
 

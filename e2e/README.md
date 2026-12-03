@@ -70,22 +70,33 @@ Environment:
    block or redact, no planted value may reach the model in any normalised form, whole or
    in part (any 8 consecutive characters of a random part); nothing planted may ever appear
    on the hook's stdout or stderr, in a file the binary wrote or created under the
-   scenario's root (the audit log included), or in a file written outside it.
+   scenario's root (the audit log included; in its contents, its path below the root, a
+   link's target or its extended attributes), or in a file written outside it.
    **Outside the root, confined** (`harness/confine.py`, `harness/confine_run.py`; Linux as
-   root, CI's mode and required there): every hook, install, delivery and real-host run
-   happens in fresh mount, PID and IPC namespaces whose whole filesystem view is overlays:
-   every real filesystem is the lower layer of an overlay with a fresh upper layer, `/dev`
-   and `/dev/shm` are fresh tmpfs (anyone may write them, so a write there is captured, not
-   refused), `/proc` is the namespace's own and `/sys` read-only. Only the scenario's root
-   is bound writable. The command runs chrooted there as an unprivileged uid (keeping only
-   `CAP_DAC_READ_SEARCH`, to read the checkout), and the account database names the
-   sandbox's HOME as that uid's home, so a home found through `pwd` is the sandbox's too.
-   When it exits, every process left is killed and the upper layers and `/dev` are listed:
-   every file, link, deletion or new directory there is a write outside the sandbox, which
-   fails the scenario whether or not it holds a canary, and each file is searched for the
-   canaries. Detection never depends on what the command prints or returns, and nothing
-   it writes outside reaches the disk. A run of the binary outside any scenario (an
-   install, a delivery run) that writes outside fails its test.
+   root, CI's mode and required there): every hook, install, delivery, performance and
+   real-host run happens in fresh mount, PID and IPC namespaces whose whole filesystem view
+   is overlays: every real filesystem is the lower layer of an overlay with a fresh upper
+   layer; `/dev`, `/dev/shm` and `/run` are fresh tmpfs (anyone may write them, so a write
+   there is captured, not refused; the host's sockets under `/run` are not there); `/proc`
+   is the namespace's own and `/sys` read-only. Only the scenario's root is bound writable.
+   The command runs chrooted there as an unprivileged uid with no capabilities at all (the
+   bounding set emptied, `no_new_privs`), so `open_by_handle_at` and the like are refused;
+   the directories above what the run needs (the binary, its interpreter and import path,
+   the sandbox) are made searchable by others in the overlay only, never on disk. The
+   account database names the sandbox's HOME as that uid's home, so a home found through
+   `pwd` is the sandbox's too. Each run gets a fresh session keyring, and the uid's user and
+   persistent keyrings are emptied before and after it. Hook, install, delivery and
+   performance runs also get their own network namespace with only loopback up, so neither
+   a host listener nor an abstract unix socket can be reached. Real-host CLIs keep the
+   network (they need the recorder): their network-leak check is reported "not covered".
+   When the command exits, every process left is killed and the upper layers, `/dev` and
+   `/run` are listed: every file, link, deletion or new directory there is a write outside
+   the sandbox, which fails the scenario whether or not it holds a canary, and each is
+   searched for the canaries, in its bytes, its path, a link's target and its xattrs. The
+   capture tmpfs is limited (256 MiB; `/dev` 64, `/run` 16): filling one fails the
+   scenario, saying so. Detection never depends on what the command prints or returns, and
+   nothing it writes outside reaches the disk. A run of the binary outside any scenario
+   (an install, a delivery run) that writes outside fails its test.
    **Unconfined** (non-root Linux, macOS; best effort, never CI): the real home (its
    top-level files and the `.config`, `.local/state`, `.local/share`, `.cache` and macOS
    `Library` trees, two levels down), new files under the temp dir, `/dev/shm` and
@@ -167,6 +178,7 @@ outside-write check is reported as `unchecked`; what reached the model is what i
 | `harness/recorder.py`, `harness/realhosts.py` | Loopback model recorder and real-host drivers |
 | `harness/confine.py`, `harness/confine_run.py` | Confined runs and their write capture |
 | `harness/outside.py` | What a scenario's runs wrote outside its root (confined or best effort) |
+| `harness/safefs.py` | The only way the harness touches sandbox files (no links followed) |
 | `hosts/` | One emulator per host |
 | `tests/` | The suite; `test_emulators.py` and `test_judge.py` test the harness itself |
 | `evidence/` | Real-host evidence files |
@@ -181,6 +193,16 @@ outside-write check is reported as `unchecked`; what reached the model is what i
   through `--binary`.
 
 ## Safety
+
+The binary may plant anything in its sandbox (a link to a system file, a FIFO), and the
+suite runs as root in CI. So the harness touches sandbox files only through
+`harness/safefs.py` and the `Sandbox` helpers built on it: reads go through real
+directories only, `O_NOFOLLOW | O_NONBLOCK`, regular files only, with a size cap; writes,
+removals and links made after a run in that sandbox are made confined, as the sandbox's
+uid, so a planted link is refused (and could only reach a capture layer). Before any run
+they are made directly, links refused. `tests/test_structure.py` fails on any other file
+access in the suite's code that is not marked `# fs-ok: <reason>` (why that path is not a
+sandbox's).
 
 Tests write only inside their sandboxes. The leaky self-test binary's outside writes land
 in confined runs' capture layers, never on disk (its home and `/dev` modes act only when

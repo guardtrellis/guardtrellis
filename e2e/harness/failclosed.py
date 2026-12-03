@@ -19,7 +19,6 @@ citing that cell.
 
 from __future__ import annotations
 
-import os
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -62,7 +61,7 @@ def rewrite(sandbox: Sandbox, template: scenario.Installed, mode: str, binary_pa
         path = sandbox.root / relative
         if path.suffix != ".json":
             continue
-        text = path.read_text(encoding="utf-8")
+        text = sandbox.read_text(path)
         new = text
         if mode == "unsupported-protocol":
             new = new.replace("--protocol 1", "--protocol 99").replace("'--protocol' '1'", "'--protocol' '99'")
@@ -73,12 +72,11 @@ def rewrite(sandbox: Sandbox, template: scenario.Installed, mode: str, binary_pa
             new = new.replace(binary_path, str(sandbox.root / "gone" / "guardtrellis"))
         elif mode == "not-executable":
             stub = sandbox.root / "guardtrellis-noexec"
-            if not stub.exists():
-                stub.write_text("#!/bin/sh\nexit 0\n")
-                os.chmod(stub, 0o644)
+            if not sandbox.exists(stub):
+                sandbox.write(stub, "#!/bin/sh\nexit 0\n", mode=0o644)
             new = new.replace(binary_path, str(stub))
         if new != text:
-            path.write_text(new, encoding="utf-8")
+            sandbox.write(path, new)
             changed = True
     return changed
 
@@ -226,10 +224,16 @@ def run_case(
         found += leaks.search(
             canary, f"file {path.relative_to(sandbox.root)} under the scenario root", sandbox.read_texts([path])
         )
+    found += leaks.search(
+        canary, "names, link targets or xattrs written under the scenario root", sandbox.name_texts(written)
+    )
     problems += seen.problems()
     for write in seen.writes:
         found += leaks.search(canary, f"{write.describe()} (outside the scenario's root)", outside.read_texts([write]))
-    outcome.outside, outcome.unchecked = seen.mode, seen.unchecked
+        found += leaks.search(canary, f"the name, link target or xattrs of {write.describe()}", write.names)
+    unchecked = seen.unchecked + [f"not searched: {u}" for u in sandbox.unsearched]
+    outcome.outside, outcome.unchecked = ("unchecked" if unchecked else seen.mode), unchecked
+    seen.unchecked = unchecked
     if seen.unchecked and confine.required():
         problems.append(
             "the outside-write check is incomplete where confinement is required: " + "; ".join(seen.unchecked)

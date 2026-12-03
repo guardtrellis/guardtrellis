@@ -40,6 +40,7 @@ class Found:
     path: str
     kind: str
     read_from: Path | None
+    names: list[str] = field(default_factory=list)  # its path, a link's target, xattrs
 
     def describe(self) -> str:
         return f"{self.kind} {self.path}"
@@ -53,7 +54,7 @@ class Observation:
     errors: list[str] = field(default_factory=list)  # runs that could not be confined: failures
 
     def problems(self) -> list[str]:
-        found = [f"could not confine {e}" for e in self.errors]
+        found = [f"could not confine {e}" if "filled up" not in e else e for e in self.errors]
         if self.report_every_write:
             found += [f"wrote outside the scenario's root: {w.describe()}" for w in self.writes]
         return found
@@ -157,11 +158,11 @@ class Watch:
             self._walk(place, files, seen.unchecked, place.new_only)
             for path, stamp in files.items():
                 if place.new_only:
-                    seen.writes.append(Found(str(path), "new or changed file", path))
+                    seen.writes.append(Found(str(path), "new or changed file", path, [str(path)]))
                 elif path not in self._before:
-                    seen.writes.append(Found(str(path), "new file", path))
+                    seen.writes.append(Found(str(path), "new file", path, [str(path)]))
                 elif self._before[path] != stamp:
-                    seen.writes.append(Found(str(path), "changed file", path))
+                    seen.writes.append(Found(str(path), "changed file", path, [str(path)]))
         seen.unchecked = sorted(set(seen.unchecked))
         return seen
 
@@ -172,8 +173,14 @@ def read_texts(found: Iterable[Found]) -> list[str]:
         if item.read_from is None:
             continue
         try:
-            fd = os.open(item.read_from, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+            # Captured copies (made by the wrapper) or files in the watched places: never
+            # through a link, never blocking on a FIFO, regular files only.
+            fd = os.open(
+                item.read_from, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            )  # fs-ok: a capture copy or a watched file, never a sandbox; no-follow, non-blocking
             with os.fdopen(fd, "rb") as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    continue
                 texts.append(handle.read(MAX_BYTES_READ).decode("utf-8", errors="replace"))
         except OSError:
             continue
@@ -221,7 +228,9 @@ class Session:
                 seen.errors.append(f"run {index}: {capture.error}")
             if not capture.complete:
                 seen.unchecked.append(f"run {index}: " + "; ".join(capture.notes[-3:]))
-            seen.writes += [Found(w.path, w.kind, w.copy) for w in capture.writes]
+            seen.writes += [Found(w.path, w.kind, w.copy, w.names()) for w in capture.writes]
+            if capture.full:
+                seen.errors += [f"run {index}: the capture filled up ({name})" for name in capture.full]
         return seen
 
 

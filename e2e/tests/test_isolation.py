@@ -92,7 +92,9 @@ def test_written_files_are_tracked(tmp_path: Path) -> None:
     before = box.files()
     (box.xdg("state") / "guardtrellis").mkdir()
     (box.xdg("state") / "guardtrellis" / "audit.jsonl").write_text("{}\n")
-    assert box.written(before) == [box.xdg("state") / "guardtrellis" / "audit.jsonl"]
+    # New directories count as written too: their names are searched (e2e review 4, S4).
+    state = box.xdg("state") / "guardtrellis"
+    assert box.written(before) == [state, state / "audit.jsonl"]
 
 
 def test_importing_the_sdk_fails_inside_the_suite() -> None:

@@ -16,14 +16,16 @@ def test_every_corpus_disguise_is_mapped_and_nothing_else() -> None:
     assert {"fullwidth_github", "zero_width_github", "base64_wrapped_76_github"} <= set(names)
     assert set(DISGUISES) == set(names), {"unmapped": set(names) - set(DISGUISES), "extra": set(DISGUISES) - set(names)}
     # The re-export the brief names really points at that corpus.
-    assert "evaluation.readiness_v2.corpus" in canaries.CORPUS_REEXPORT.read_text(encoding="utf-8")
+    assert "evaluation.readiness_v2.corpus" in canaries.CORPUS_REEXPORT.read_text(
+        encoding="utf-8"
+    )  # fs-ok: source files in the checkout
 
 
 def test_the_harness_never_imports_the_sdk_or_the_corpus() -> None:
     from harness import E2E_ROOT
 
     for path in E2E_ROOT.rglob("*.py"):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        tree = ast.parse(path.read_text(encoding="utf-8"))  # fs-ok: source files in the checkout
         for node in ast.walk(tree):
             names = []
             if isinstance(node, ast.Import):
@@ -104,6 +106,7 @@ def test_no_source_line_hides_an_invisible_character() -> None:
     from harness import E2E_ROOT
 
     for path in E2E_ROOT.rglob("*.py"):
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        source = path.read_text(encoding="utf-8")  # fs-ok: source files in the checkout
+        for number, line in enumerate(source.splitlines(), 1):
             hidden = [c for c in line if unicodedata.category(c) in ("Cf", "Cc") and c != "\t"]
             assert not hidden, f"{path.name}:{number} holds an invisible character; build it with chr()"
