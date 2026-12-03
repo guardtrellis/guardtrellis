@@ -1,11 +1,12 @@
-"""Editor protocol v1: wire format, and parity with the VS Code arm's runtime (WS1.2).
+"""Editor protocol v1: the wire format, and the engine behind it.
 
-The parity cases send packets shaped exactly as guardtrellis-vscode's src/extension.ts builds
-them (``{ ...options, text }`` through ``JSON.stringify``), expect the responses its
-test/policy_test.py expects from runtime/policy.py, and check each response with a port of
-src/policy.ts ``parseResult``, the arm's own acceptance check. Non-BMP characters exercise
-the UTF-16 offsets. Set GT_VSCODE_RUNTIME to a checkout's runtime/policy.py to also compare
-every response byte for byte with that bridge.
+A request is decided by the same engine and decision path as the hooks (``engine.decide``,
+event kind ``file_read_content``, origin ``editor``), with the engine's scan budget, not by
+the 0.2.1 scanner the VS Code arm's Python bridge ran. Profiles name decision-table
+policies: ``secrets`` and ``privacy`` as they are, ``audit`` as ``agent-default`` (its 0.2.1
+meaning: secrets block, invisible characters warn), and ``json`` and ``tool`` as ``secrets``
+plus their validation. Packets are shaped as the VS Code arm builds them (``{ ...options,
+text }`` through ``JSON.stringify``); non-BMP characters exercise the UTF-16 offsets.
 """
 
 from __future__ import annotations
@@ -16,8 +17,6 @@ import os
 import random
 import re
 import string
-import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -25,11 +24,10 @@ import pytest
 from jsonschema import Draft202012Validator
 
 import guardtrellis
-from guardtrellis import Action, Finding, Result, Stage, protocol
-from guardtrellis.guard import MAX_FINDINGS, capped_findings
+from guardtrellis import Finding, protocol
+from guardtrellis.guard import MAX_FINDINGS
 
 SCHEMA_PATH = Path(__file__).resolve().parents[2] / "docs" / "spec" / "protocol-v1.schema.json"
-BRIDGE = os.environ.get("GT_VSCODE_RUNTIME")
 
 ZWSP = chr(0x200B)
 BOM = chr(0xFEFF)
@@ -85,92 +83,6 @@ def utf16(text: str) -> list[int]:
     return [int.from_bytes(data[index : index + 2], "little") for index in range(0, len(data), 2)]
 
 
-TEXT_CODES = {"pii_email", "pii_phone", "pii_ssn"}
-BLOCK_CODES = {
-    "secret_github_classic",
-    "secret_github_fine_grained",
-    "secret_aws_access_key_id",
-    "secret_private_key",
-    "secret_postgresql_uri",
-    "secret_mongodb_uri",
-    "secret_stripe_secret_test",
-    "secret_stripe_secret_live",
-    "secret_stripe_restricted_test",
-    "secret_stripe_restricted_live",
-    "literal_match",
-    "json_invalid",
-    "json_duplicate_key",
-    "json_non_finite",
-    "json_too_deep",
-    "json_object_required",
-    "json_schema_mismatch",
-    "json_schema_work_limit",
-    "tool_not_allowed",
-    "runtime_error",
-}
-ERROR_CODES = BLOCK_CODES | {
-    "invalid_policy",
-    "output_limit_exceeded",
-    "text_limit_exceeded",
-    "finding_limit_exceeded",
-    "connection_string_limit_exceeded",
-    "connection_string_configuration_error",
-    "stripe_key_limit_exceeded",
-    "scanner_error",
-}
-
-
-def matches_redaction(text: str, source: str, findings: list[dict[str, int]]) -> bool:
-    """runtime.ts matchesRedaction, on UTF-16 code units."""
-    units, parts, offset = utf16(source), [], 0
-    for item in sorted(findings, key=lambda finding: finding["start"]):
-        if item["start"] < offset:
-            offset = max(offset, item["end"])
-            continue
-        parts += units[offset : item["start"]] + utf16("[PII]")
-        offset = item["end"]
-    return utf16(text) == parts + units[offset:]
-
-
-def vscode_accepts(record: bytes, request: dict[str, Any]) -> dict[str, Any]:
-    """policy.ts parseResult: raises AssertionError where the arm reports invalid-response."""
-    line = record.decode("utf-8", errors="strict")
-    packet = json.loads(line)
-    assert (json.dumps(packet, ensure_ascii=False, separators=(",", ":")) + "\n") == line
-    base = ["version", "sdkVersion", "action", "findings"]
-    assert sorted(packet) in (sorted(base), sorted([*base, "text"]))
-    assert packet["version"] == 1 and isinstance(packet["sdkVersion"], str)
-    findings, source = packet["findings"], utf16(request["text"])
-    assert isinstance(findings, list) and len(findings) <= 256
-    for item in findings:
-        assert sorted(item) == ["code", "end", "start"]
-        assert re.fullmatch(r"[a-z][a-z0-9_]{0,63}", item["code"])
-        start, end = item["start"], item["end"]
-        assert type(start) is int and type(end) is int and start >= 0 and end <= len(source)
-        assert (start == 0 and end == 0) or end > start
-        for index in (start, end):
-            assert index == len(source) or not 0xDC00 <= source[index] <= 0xDFFF
-    # The arm pins its SDK version; parity means it pins this one.
-    assert packet["sdkVersion"] == guardtrellis.__version__
-    action, text = packet["action"], packet.get("text")
-    if action in ("block", "error"):
-        allowed = BLOCK_CODES if action == "block" else ERROR_CODES
-        assert "text" not in packet and findings
-        assert all(item["code"] in allowed for item in findings)
-    elif action == "allow":
-        assert findings == [] and text == request["text"]
-    elif action == "warn":
-        assert request["profile"] == "audit" and findings and text == request["text"]
-        assert all(item["code"] == "invisible_control" for item in findings)
-    elif action == "redact":
-        assert request["profile"] == "privacy" and findings and text != request["text"]
-        assert all(item["code"] in TEXT_CODES for item in findings)
-        assert matches_redaction(text, request["text"], findings)
-    else:
-        raise AssertionError(action)
-    return packet
-
-
 def expected(action: str, findings=(), text: str | None = None) -> bytes:
     body: dict[str, Any] = {
         "version": 1,
@@ -192,16 +104,15 @@ def schema_validator(name: str) -> Draft202012Validator:
     return Draft202012Validator({**schema["$defs"][name], "$defs": schema["$defs"]})
 
 
-# --- Parity cases ------------------------------------------------------------------------
+# --- What the engine decides for editor requests --------------------------------------
 
 
-def parity_cases() -> list[tuple[str, dict[str, Any], bytes]]:
+def engine_cases() -> list[tuple[str, dict[str, Any], bytes]]:
     secret = token()
     draft = f"{BOM}Fictional draft\r\n{JAPANESE} {GRIN}\n"
     contact = f"{GRIN} dev@example.org +12025550123 123-45-6789"
     phone = "Call +1 (202) 555-0123 for the fictional schedule."
     uri = "postgresql://fixture:fictional@db.example.org/example"
-    mongo = "mongodb://fixture:fictional@db.example.org/example"
     stripe = "sk_test_" + "A" * 16
     phrase = "Fictional team phrase: Project Blue. Email dev@example.org."
     tool = {
@@ -213,59 +124,61 @@ def parity_cases() -> list[tuple[str, dict[str, Any], bytes]]:
     }
     cases = []
     for stage in ("input", "output", "retrieval", "tool"):
+        # One event kind for every stage: the stage no longer changes the decision.
         cases += [
             (
                 f"round trip {stage}",
-                vscode_request(draft, stage=stage),
+                vscode_request(draft, stage=stage, profile="secrets"),
                 expected("allow", (), draft),
             ),
             (
-                f"redact {stage}",
+                f"a byte order mark warns under privacy, {stage}",
+                vscode_request(draft, stage=stage),
+                expected("warn", [("invisible_control", 0, 1)], draft),
+            ),
+            (
+                f"personal details block under privacy, {stage}",
                 vscode_request("dev@example.org", stage=stage),
-                expected("redact", [("pii_email", 0, 15)], "[PII]"),
+                expected("block", [("pii_email", 0, 15)]),
             ),
         ]
     cases += [
         (
             "UTF-16 ranges after an emoji",
             vscode_request(contact),
-            expected(
-                "redact",
-                [("pii_email", 3, 18), ("pii_phone", 19, 31), ("pii_ssn", 32, 43)],
-                f"{GRIN} [PII] [PII] [PII]",
-            ),
+            expected("block", [("pii_email", 3, 18), ("pii_phone", 19, 31), ("pii_ssn", 32, 43)]),
+        ),
+        (
+            "personal details pass under secrets",
+            vscode_request(contact, profile="secrets"),
+            expected("allow", (), contact),
         ),
         ("contiguous phones only", vscode_request(phone), expected("allow", (), phone)),
         (
             "formatted phones opt-in",
             vscode_request(phone, formattedPhones=True),
-            expected("redact", [("pii_phone", 5, 22)], "Call [PII] for the fictional schedule."),
+            expected("block", [("pii_phone", 5, 22)]),
         ),
         (
-            "secrets block before masking",
+            "a key and an address",
             vscode_request(f"dev@example.org\n{KEY}"),
-            expected("block", [("secret_private_key", 16, 16 + len(KEY))]),
+            expected("block", [("pii_email", 0, 15), ("secret_private_key", 16, 16 + len(KEY))]),
         ),
         (
             "secret after non-BMP text",
             vscode_request(f"{GRIN}{SCRIPT_X} {secret}", profile="secrets"),
             expected("block", [("secret_github_classic", 5, 45)]),
         ),
-        ("URI off", vscode_request(uri, profile="secrets"), expected("allow", (), uri)),
+        # The engine always runs the URI and Stripe detectors, as for the hooks: the
+        # request's flags can no longer turn them off.
         (
-            "URI on",
-            vscode_request(uri, profile="secrets", connectionStrings=True),
+            "URI flag off",
+            vscode_request(uri, profile="secrets"),
             expected("block", [("secret_postgresql_uri", 0, len(uri))]),
         ),
         (
-            "Mongo URI on",
-            vscode_request(mongo, profile="secrets", connectionStrings=True),
-            expected("block", [("secret_mongodb_uri", 0, len(mongo))]),
-        ),
-        ("Stripe off", vscode_request(stripe, profile="secrets"), expected("allow", (), stripe)),
-        (
-            "Stripe on",
-            vscode_request(stripe, profile="secrets", stripeKeys=True),
+            "Stripe flag off",
+            vscode_request(stripe, profile="secrets"),
             expected("block", [("secret_stripe_secret_test", 0, len(stripe))]),
         ),
         (
@@ -279,7 +192,7 @@ def parity_cases() -> list[tuple[str, dict[str, Any], bytes]]:
             expected("block", [("literal_match", 23, 35)]),
         ),
         (
-            "audit warns with UTF-16 offsets",
+            "audit warns on invisible characters with UTF-16 offsets",
             vscode_request(f"{GRIN}{ZWSP}fictional\n", profile="audit"),
             expected("warn", [("invisible_control", 2, 3)], f"{GRIN}{ZWSP}fictional\n"),
         ),
@@ -298,6 +211,11 @@ def parity_cases() -> list[tuple[str, dict[str, Any], bytes]]:
             expected("block", [("secret_private_key", 0, len(KEY))]),
         ),
         (
+            "a secret glued by a zero-width space is still found",
+            vscode_request(f"{secret[:10]}{ZWSP}{secret[10:]}", profile="secrets"),
+            expected("block", [("secret_github_classic", 0, 41)]),
+        ),
+        (
             "valid JSON",
             vscode_request('{"count": 2}\n', profile="json", schema=OBJECT_SCHEMA),
             expected("allow", (), '{"count": 2}\n'),
@@ -306,6 +224,16 @@ def parity_cases() -> list[tuple[str, dict[str, Any], bytes]]:
             "JSON without schema",
             vscode_request("true", profile="json"),
             expected("allow", (), "true"),
+        ),
+        (
+            "a secret inside valid JSON",
+            vscode_request(json.dumps({"count": 2, "note": secret}), profile="json"),
+            expected("block", [("secret_github_classic", 22, 62)]),
+        ),
+        (
+            "a secret inside invalid JSON: both",
+            vscode_request(f'{{"note": "{secret}"', profile="json"),
+            expected("block", [("json_invalid", 0, 0), ("secret_github_classic", 10, 50)]),
         ),
     ]
     for text, code in (
@@ -348,9 +276,9 @@ def parity_cases() -> list[tuple[str, dict[str, Any], bytes]]:
             expected("error", [("invalid_policy", 0, 0)]),
         ),
         (
-            "finding budget (0.2.1 default)",
-            vscode_request("dev@example.org " * 257),
-            expected("error", [("finding_limit_exceeded", 0, 0)]),
+            "past the 0.2.1 text limit",
+            vscode_request("fictional line\n" * 10_000, profile="secrets"),
+            expected("allow", (), "fictional line\n" * 10_000),
         ),
         (
             "largest astral text",
@@ -358,7 +286,7 @@ def parity_cases() -> list[tuple[str, dict[str, Any], bytes]]:
             expected("allow", (), GRIN * 100_000),
         ),
         (
-            "largest NUL text",
+            "NUL characters under secrets",
             vscode_request("\0" * 100_000, profile="secrets"),
             expected("allow", (), "\0" * 100_000),
         ),
@@ -366,28 +294,100 @@ def parity_cases() -> list[tuple[str, dict[str, Any], bytes]]:
     return cases
 
 
-CASES = parity_cases()
+CASES = engine_cases()
 
 
 @pytest.mark.parametrize("name,request_packet,response", CASES, ids=[case[0] for case in CASES])
-def test_vscode_packets_get_the_runtimes_responses(name, request_packet, response):
+def test_editor_requests_get_the_engines_decisions(name, request_packet, response):
     raw = stringify(request_packet)
-    assert protocol.handle(raw) == response
-    vscode_accepts(response, request_packet)
+    assert protocol.handle(raw) == response, name
     schema_validator("request").validate(request_packet)
     schema_validator("response").validate(json.loads(response))
-    assert protocol.parse_response(response).action == json.loads(response)["action"]
+    protocol.parse_response(response)
 
 
-@pytest.mark.skipif(not BRIDGE, reason="Set GT_VSCODE_RUNTIME to runtime/policy.py to compare")
-def test_byte_for_byte_parity_with_the_vscode_bridge():
-    for name, request_packet, _ in CASES:
-        raw = stringify(request_packet)
-        bridge = subprocess.run(
-            [sys.executable, "-I", str(BRIDGE)], input=raw, capture_output=True, timeout=60
-        )
-        assert bridge.returncode == 0 and not bridge.stderr, name
-        assert bridge.stdout == protocol.handle(raw), name
+def test_the_protocol_decides_as_the_engine_does_for_a_file_read():
+    from guardtrellis import engine
+
+    text = f"key {token()} and dev@example.org"
+    profiles = (("secrets", "secrets"), ("privacy", "privacy"), ("audit", "agent-default"))
+    for profile, policy in profiles:
+        decision = engine.decide(text, policy=policy, kind="file_read_content", origin="editor")
+        body = json.loads(protocol.handle(stringify(vscode_request(text, profile=profile))))
+        assert body["action"] == decision.action.value, profile
+        assert [item["code"] for item in body["findings"]] == [f.code for f in decision.findings]
+
+
+def test_past_the_engines_budget_the_rest_is_a_scan_error_never_allowed():
+    from guardtrellis import engine
+
+    text = "fictional text\n" * (engine.MAX_SCAN_CHARS // 15 + 100)
+    assert len(text) > engine.MAX_SCAN_CHARS
+    for profile, action in (("secrets", "block"), ("privacy", "block"), ("audit", "block")):
+        body = json.loads(protocol.handle(stringify(vscode_request(text, profile=profile))))
+        assert body["action"] == action and "text" not in body, profile
+        assert "scan_budget_exceeded" in [item["code"] for item in body["findings"]]
+        schema_validator("response").validate(body)
+
+
+def test_a_large_document_within_the_budget_comes_back_whole():
+    text = (f"{GRIN} fictional line\n") * 40_000  # 720,000 characters
+    body = json.loads(protocol.handle(stringify(vscode_request(text, profile="secrets"))))
+    assert body == {
+        "version": 1,
+        "sdkVersion": guardtrellis.__version__,
+        "action": "allow",
+        "findings": [],
+        "text": text,
+    }
+
+
+def test_the_effective_config_applies_as_for_a_hook(tmp_path):
+    """A config that cannot be used fails closed (every action block), here as for a hook:
+    an invisible character that warns under privacy is blocked."""
+    from guardtrellis.config import load_effective
+
+    user = tmp_path / "user"
+    user.mkdir()
+    (user / "config.toml").write_text("this is [not toml", encoding="utf-8")
+    asked: list[str] = []
+
+    def load_config(policy):
+        asked.append(policy)
+        return load_effective(None, policy=policy, managed_file=tmp_path / "none", user_dir=user)
+
+    raw = stringify(vscode_request(f"fictional{ZWSP}draft", profile="privacy"))
+    assert protocol.handle(raw) == expected(
+        "warn", [("invisible_control", 9, 10)], f"fictional{ZWSP}draft"
+    )
+    assert protocol.handle(raw, load_config=load_config) == expected(
+        "block", [("invisible_control", 9, 10)]
+    )
+    audit = stringify(vscode_request("fictional draft", profile="audit"))
+    assert protocol.handle(audit, load_config=load_config) == expected(
+        "allow", (), "fictional draft"
+    )
+    assert asked == ["privacy", "agent-default"]
+
+
+def test_a_config_that_cannot_be_loaded_is_a_runtime_error():
+    def load_config(policy):
+        raise OSError("unreadable")
+
+    raw = stringify(vscode_request("fictional draft", profile="secrets"))
+    assert protocol.handle(raw, load_config=load_config) == expected(
+        "error", [("runtime_error", 0, 0)]
+    )
+
+
+def test_more_than_the_response_holds_keeps_every_scan_error_code(monkeypatch):
+    findings = [Finding("pii_email", index, index + 1) for index in range(300)]
+    fake_result(monkeypatch, *findings, Finding("scan_budget_exceeded", 300, 400))
+    body = json.loads(protocol.handle(stringify(vscode_request("x" * 400, profile="secrets"))))
+    codes = [item["code"] for item in body["findings"]]
+    assert len(codes) == MAX_FINDINGS and codes[-1] == "over_cap"
+    assert codes[-2] == "scan_budget_exceeded" and codes.count("pii_email") == MAX_FINDINGS - 2
+    schema_validator("response").validate(body)
 
 
 MALFORMED = [
@@ -418,30 +418,7 @@ def test_malformed_requests_get_no_response(raw):
     assert protocol.serve(io.BytesIO(raw), stdout) == 2 and stdout.getvalue() == b""
 
 
-# --- Deliberate differences from the 0.2.1 bridge ----------------------------------------
-
-
-@pytest.mark.parametrize(
-    "text",
-    ["x" * 100_001, GRIN * 100_001, "\u00e9" * 100_000 + "x" * 100],
-    ids=["ascii", "astral", "two-byte"],
-)
-def test_text_past_the_limit_is_an_error_answer_that_never_echoes_the_text(text):
-    # The VS Code arm sends whole documents and shows the answer: past the limit it gets
-    # text_limit_exceeded (class scan_error), not a silent exit.
-    raw = stringify(vscode_request(text, profile="secrets"))
-    stdout = io.BytesIO()
-    assert protocol.serve(io.BytesIO(raw), stdout) == 0
-    response = json.loads(stdout.getvalue())
-    assert response["action"] == "error"
-    assert response["findings"] == [{"code": "text_limit_exceeded", "start": 0, "end": 0}]
-    assert "text" not in response and text[:20].encode() not in stdout.getvalue()
-
-
-def test_text_past_the_limit_with_another_problem_is_still_malformed():
-    raw = stringify(vscode_request("x" * 100_001, stage="unsupported"))
-    with pytest.raises(protocol.ProtocolError):
-        protocol.handle(raw)
+# --- Beyond the schema's shape ----------------------------------------------------------
 
 
 def test_an_unknown_request_key_is_an_error_that_names_it_and_never_the_text():
@@ -478,9 +455,9 @@ def test_a_malformed_request_with_unknown_keys_still_gets_no_response():
         protocol.handle(stringify(packet))
 
 
-def fake_result(monkeypatch, *findings: Finding, action: Action = Action.BLOCK) -> None:
-    result = Result(action, Stage.INPUT, None, findings)
-    monkeypatch.setattr(protocol, "_scan", lambda request: result)
+def fake_result(monkeypatch, *findings: Finding, action: str = "block") -> None:
+    outcome = protocol.Outcome(action, findings)
+    monkeypatch.setattr(protocol, "_scan", lambda request, load_config=None: outcome)
 
 
 def test_new_finding_codes_pass_through_and_malformed_ones_do_not(monkeypatch):
@@ -506,15 +483,13 @@ def test_findings_after_a_redaction_have_no_position(monkeypatch):
 
 def test_capped_findings_fit_the_schema_with_a_marker():
     packet = vscode_request(" ".join(f"user{index}@example.org" for index in range(300)))
-    with capped_findings():
-        response = protocol.handle(stringify(packet))
+    response = protocol.handle(stringify(packet))
     body = json.loads(response)
     schema_validator("response").validate(body)
     assert body["action"] == "block" and "text" not in body
     assert len(body["findings"]) == MAX_FINDINGS
     assert body["findings"][-1] == {"code": "over_cap", "start": 0, "end": 0}
     assert {item["code"] for item in body["findings"][:-1]} == {"pii_email"}
-    # The 0.2.1 arm rejects this (PII codes in a block); Wave 2's arm must accept over_cap.
 
 
 def test_responses_past_the_byte_limit_become_an_error(monkeypatch):
@@ -524,7 +499,7 @@ def test_responses_past_the_byte_limit_become_an_error(monkeypatch):
 
 
 def test_unexpected_failures_are_runtime_errors(monkeypatch):
-    def broken(request):
+    def broken(request, load_config=None):
         raise RuntimeError("bug")
 
     monkeypatch.setattr(protocol, "_scan", broken)
@@ -536,7 +511,7 @@ def test_serve_writes_one_line_and_reports_write_failures():
     raw = stringify(vscode_request("dev@example.org"))
     stdout = io.BytesIO()
     assert protocol.serve(io.BytesIO(raw), stdout) == 0
-    assert stdout.getvalue() == expected("redact", [("pii_email", 0, 15)], "[PII]")
+    assert stdout.getvalue() == expected("block", [("pii_email", 0, 15)])
 
     class Closed(io.BytesIO):
         def write(self, data):  # type: ignore[override]

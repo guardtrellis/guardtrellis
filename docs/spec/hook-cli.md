@@ -61,6 +61,14 @@ The editor protocol. Without `--protocol`, the 0.2.1 behaviour (one file or stdi
 a policy, text or JSON output) is unchanged. With `--protocol 1`, it reads one request and
 writes one response as defined in `protocol-v1.schema.json`.
 
+Each request is decided as the hooks decide: the engine, event kind `file_read_content`,
+origin `editor`, with the effective config for the working directory (managed floors,
+allowlist, inline suppressions) and the engine's scan budget. The request's profile names
+the policy: `privacy` and `secrets` as named, `audit` is `agent-default`, and `json` and
+`tool` are `secrets` plus their validation, whose codes block. The text is checked whole up
+to 1,000,000 characters (a request is at most 3,000,000 bytes); past that, the rest is a
+`scan_budget_exceeded` finding and the answer is `block`, never `allow`.
+
 ## `guardtrellis install <host> [--scope user|project|managed] [--policy NAME] [--dry-run] [--portable]`
 
 Writes the host's hook config so it calls this binary by its absolute path (desktop apps do
