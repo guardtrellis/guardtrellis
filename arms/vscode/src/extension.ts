@@ -71,8 +71,8 @@ const stages = [
 ] as const;
 
 const profiles = [
-  { label: 'Privacy', detail: 'Block supported secrets. Personal details are warnings in a draft (Input) and blocked in other text.', value: 'privacy' },
-  { label: 'Secrets', detail: 'Block supported secret patterns.', value: 'secrets' },
+  { label: 'Privacy', detail: 'Mask supported secrets and personal details in a draft (Input); block them in other text.', value: 'privacy' },
+  { label: 'Secrets', detail: 'Mask supported secrets in a draft (Input); block them in other text.', value: 'secrets' },
   { label: 'Audit', detail: 'Report every finding as a warning and keep the text unchanged.', value: 'audit' },
   { label: 'JSON Validation', detail: 'Check JSON syntax and the User schema when configured.', value: 'json' },
   { label: 'Tool Validation', detail: 'Validate JSON arguments against the configured tool schema.', value: 'tool' },
@@ -478,7 +478,7 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
         return;
       }
       const notice = result.action === 'redact'
-        ? 'GuardTrellis masked supported personal information. Review the checked draft before copying.'
+        ? 'GuardTrellis masked supported secrets or personal information. Review the checked draft before copying.'
         : 'GuardTrellis accepted the selected text. Review the checked draft before copying.';
       void vscode.window.showInformationMessage(notice);
     } catch (error) {

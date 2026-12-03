@@ -10,9 +10,11 @@ the rest of the text is a ``scan_budget_exceeded`` finding (class scan_error), s
 is blocked (under ``audit``, reported), never allowed; the protocol has no text limit of its
 own beyond the request's 3,000,000 bytes.
 
-- The event kind: a draft a person is about to send (stage ``input``) is a ``prompt``; any
-  other stage is a ``file_read_content``. An automatic check (``automatic: true``, the
-  editor checking an open file unasked) is always a ``file_read_content``.
+- The event kind: a draft a person is about to send (stage ``input``) is judged like
+  ``tool_output``: the text is masked before it leaves the editor (secrets under every
+  blocking policy, personal details under ``privacy``; ``audit`` only warns). Any other stage
+  is a ``file_read_content``. An automatic check (``automatic: true``, the editor checking an
+  open file unasked) is always a ``file_read_content``.
 - The origin: ``editor`` for a check a person asked for. An automatic check is decided
   like an agent's event (origin ``hook``, no file path), so inline suppression markers in
   the text never hide its findings; the allowlist still applies.
@@ -99,11 +101,12 @@ POLICY_BY_PROFILE = {
     "json": "secrets",
     "tool": "secrets",
 }
-# What an editor check is to the engine: a draft about to be sent is a prompt; other text
-# a person checks, and every automatic check, is a file's content.
+# What an editor check is to the engine: a draft about to be sent is judged like tool output
+# (masked before it leaves the editor); other text a person checks, and every automatic
+# check, is a file's content.
 EVENT_KIND = "file_read_content"
 KIND_BY_STAGE = {
-    "input": "prompt",
+    "input": "tool_output",
     "output": EVENT_KIND,
     "retrieval": EVENT_KIND,
     "tool": EVENT_KIND,

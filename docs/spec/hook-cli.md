@@ -63,7 +63,9 @@ writes one response as defined in `protocol-v1.schema.json`.
 
 Each request is decided as the hooks decide: the engine, with the effective config for the
 working directory (managed floors, allowlist, inline suppressions) and the engine's scan
-budget. A draft (stage `input`) is a `prompt`; any other stage is a `file_read_content`. An
+budget. A draft (stage `input`) is judged like tool output (`tool_output`): the text is
+masked before it leaves the editor (secrets under every blocking policy, personal details
+under `privacy`; `audit` only warns). Any other stage is a `file_read_content`. An
 automatic check (`automatic: true`, the editor checking an open file unasked) is always a
 `file_read_content`, decided like an agent's event, so inline suppression markers never
 hide its findings. The request's profile names the policy: `privacy`, `secrets` and `audit`

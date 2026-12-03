@@ -39,16 +39,16 @@ test('the binary speaks protocol 1 and allows clean text unchanged', { skip }, a
 test('a credential is blocked at UTF-16 offsets, after astral characters', { skip }, async () => {
   const token = githubToken();
   const text = `😀😀 key ${token} end`;
-  const result = await client().check(request(text), signal());
+  const result = await client().check(request(text, { stage: 'retrieval' }), signal());
   assert.equal(result.action, 'block');
   assert.equal(result.text, undefined);
   const located = result.findings.filter(finding => text.slice(finding.start, finding.end) === token);
   assert.equal(located.length, 1, 'one finding covers exactly the token');
-  const key = await client().check(request(`notes\n${privateKey()}\n`), signal());
+  const key = await client().check(request(`notes\n${privateKey()}\n`, { stage: 'retrieval' }), signal());
   assert.equal(key.action, 'block');
 });
 
-test('privacy: personal details warn in a draft (a prompt) and block in a file\'s content', { skip }, async () => {
+test('privacy: personal details are masked in a draft and blocked in a file\'s content', { skip }, async () => {
   const email = 'mira@example.org';
   const text = `😀 Email ${email} today`;
   const blocked = await client().check(request(text, { profile: 'privacy', stage: 'retrieval' }), signal());
@@ -58,10 +58,17 @@ test('privacy: personal details warn in a draft (a prompt) and block in a file\'
   const automatic = await client().check(request(text, { profile: 'privacy', automatic: true }), signal());
   assert.equal(automatic.action, 'block', 'an automatic check is a file\'s content whatever the stage');
   const draft = await client().check(request(text, { profile: 'privacy' }), signal());
-  assert.equal(draft.action, 'warn');
-  assert.equal(draft.text, text);
+  assert.equal(draft.action, 'redact');
+  assert.equal(draft.text, '😀 Email [PII] today');
   const secretsOnly = await client().check(request(text), signal());
   assert.equal(secretsOnly.action, 'allow');
+  // A secret in a draft is masked under every blocking policy; audit only reports it.
+  const token = githubToken();
+  for (const [profile, action] of [['secrets', 'redact'], ['privacy', 'redact'], ['audit', 'warn']]) {
+    const result = await client().check(request(`key ${token} mail ${email}`, { profile }), signal());
+    assert.equal(result.action, action, profile);
+    assert.equal(result.text.includes(token), action === 'warn', profile);
+  }
 });
 
 test('a large document is checked whole; past the scan budget the rest is blocked, never allowed', { skip }, async () => {
