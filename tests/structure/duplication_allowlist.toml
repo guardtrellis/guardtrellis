@@ -26,3 +26,9 @@ path = "arms/vscode/test/fixtures/secrets.cjs"
 checks = ["signature"]
 reason = "WS2.5: the VS Code arm's tests send a GitHub-token shape (prefix plus random characters made at run time) and a fictional PEM key through the real binary to see them blocked"
 max = 2
+
+[[allow]]
+path = "examples/demo/client_demo/fixtures/samples.json"
+checks = ["signature"]
+reason = "WS2.6: the demo's synthetic inputs, sent through the SDK to show its decisions: two fabricated GitHub-token shapes (an input and a retrieved document), the same shape split by a zero-width space, and a fictional PostgreSQL connection string with a password"
+max = 4

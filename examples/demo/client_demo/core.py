@@ -3,30 +3,30 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import platform
 import statistics
 from importlib.metadata import version
+from pathlib import Path
 from time import perf_counter_ns
 
 from guardtrellis import Action, Guard, InvisibleScanner, PIIScanner, SecretScanner, Stage
 
 MAX_BYTES = 8_000
-EXAMPLES = {
-    "clean": "Summarize this synthetic project: launch a public garden in May.",
-    "redact": "Summarize this synthetic contact: demo@example.org, +14155552671.",
-    "block": "Explain this fabricated token: " + "ghp_" + "A" * 36,
-    "warn": "Summarize this synthetic note: garden\u200b opening in May.",
-}
-RETRIEVAL = {
-    "clean": "Synthetic public guide: the garden opens in May.",
-    "redact": "Synthetic guide contact: guide@example.org.",
-    "block": "Synthetic leaked token: " + "ghp_" + "B" * 36,
-}
+# Synthetic sample inputs (fabricated tokens and addresses), kept as data in fixtures/.
+_SAMPLES = json.loads(
+    (Path(__file__).with_name("fixtures") / "samples.json").read_text(encoding="utf-8")
+)
+EXAMPLES: dict[str, str] = _SAMPLES["examples"]
+RETRIEVAL: dict[str, str] = _SAMPLES["retrieval"]
 
 
 def guard(policy):
-    scanners = [SecretScanner(), PIIScanner(action=Action(policy)), InvisibleScanner()]
+    # The SDK's default detector pack (disguised and encoded keys included), plus its opt-in
+    # connection-string families. Every decision is the SDK's; the demo only configures it.
+    secrets = SecretScanner(connection_strings=True, extended_uris=True, stripe_keys=True)
+    scanners = [secrets, PIIScanner(action=Action(policy)), InvisibleScanner()]
     return Guard(
         input_scanners=scanners,
         retrieval_scanners=scanners,
@@ -177,7 +177,12 @@ def benchmark(text, policy, retrieval, runs):
         "os": platform.system(),
         "machine": platform.machine(),
         "processor": platform.processor(),
-        "policy": {"secrets": "block", "pii": policy, "invisible": "warn"},
+        "policy": {
+            "secrets": "block",
+            "connection_strings": "block",
+            "pii": policy,
+            "invisible": "warn",
+        },
         "retrieval": retrieval,
         "input_bytes": len(text.encode()),
         "input_chars": len(text),

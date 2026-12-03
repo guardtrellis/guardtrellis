@@ -124,10 +124,10 @@ def test_benchmark():
 def live_mock(monkeypatch):
     import json
 
-    import httpx
+    import httpx2
 
-    from client_demo import gemini
     from client_demo import app as demo_app
+    from client_demo import gemini
 
     sent = []
     original = gemini.make_client
@@ -141,7 +141,7 @@ def live_mock(monkeypatch):
         "make_client",
         lambda **kwargs: original(
             api_key="mock-not-a-credential",
-            transport=kwargs.get("transport", httpx.MockTransport(capture)),
+            transport=kwargs.get("transport", httpx2.MockTransport(capture)),
         ),
     )
     monkeypatch.setattr(demo_app, "live_used", 0)
@@ -236,23 +236,23 @@ def test_expiry_budget_and_new_preview(live_mock, monkeypatch):
 
 
 def test_provider_error_consumes_approval(live_mock, monkeypatch):
-    import httpx
+    import httpx2
 
-    from client_demo import gemini
     from client_demo import app as demo_app
+    from client_demo import gemini
 
     original = gemini.make_client
     attempts = []
 
     def fail(request):
         attempts.append(request)
-        return httpx.Response(503, json={"error": {"message": "sensitive detail"}})
+        return httpx2.Response(503, json={"error": {"message": "sensitive detail"}})
 
     monkeypatch.setattr(
         gemini,
         "make_client",
         lambda **kwargs: original(
-            api_key="mock-not-a-credential", transport=httpx.MockTransport(fail)
+            api_key="mock-not-a-credential", transport=httpx2.MockTransport(fail)
         ),
     )
     body = {"text": "synthetic", "mode": "gemini", "retrieval": "clean"}
@@ -307,8 +307,8 @@ def test_live_boundary_decisions(live_mock, text, retrieval, protected_calls):
 
 
 def test_composed_payload_limit(live_mock, monkeypatch):
-    from client_demo import gemini
     from client_demo import app as demo_app
+    from client_demo import gemini
 
     monkeypatch.setattr(gemini.GeminiModel, "__call__", lambda self, text: "x" * 32000)
     body = {"text": "synthetic", "retrieval": "clean", "mode": "gemini"}

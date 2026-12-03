@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import secrets
 import threading
+from importlib.metadata import version
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -74,6 +75,8 @@ def index():
 def config():
     return {
         "examples": EXAMPLES,
+        # The workspace SDK this server runs on (a path dependency on ../../sdk).
+        "sdk_version": version("guardtrellis"),
         "live_configured": live_ready(),
         "live_remaining_calls": max(0, 20 - live_used),
         "provider": "Google Gemini Developer API",
