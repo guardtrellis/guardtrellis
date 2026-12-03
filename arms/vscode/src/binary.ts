@@ -8,8 +8,12 @@
 // binary there. A configured path inside an open workspace folder is refused for that reason
 // (a workspace folder that holds the home folder itself, such as ~ or /, does not count).
 //
-// The bundled binary is checked against the SHA-256 it was built with, which the platform
-// build writes to <extension>/guardtrellis-binary.json; without that file it is not used.
+// The bundled binary is checked against its build: the platform build records the SHA-256 of
+// the build manifest (guardtrellis-manifest.json next to the executable, which lists every
+// file of the one-folder build with its SHA-256) in <extension>/guardtrellis-binary.json;
+// without that file the bundled binary is not used. The extension checks the manifest and
+// the executable itself, and the binary's own `self-install --check` checks every other file
+// against the manifest (the SDK's one implementation), before the binary is used.
 import { createHash } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
 import { access, lstat, readFile, realpath, stat } from 'node:fs/promises';
@@ -20,6 +24,8 @@ import { CheckError, childEnvironment, decodeUtf8, runProcess } from './process'
 
 export const BUNDLED_BINARY_DIR = ['bin', 'guardtrellis'] as const;
 export const BUNDLED_MANIFEST = 'guardtrellis-binary.json';
+export const BUILD_MANIFEST = 'guardtrellis-manifest.json';
+const MAX_BUILD_MANIFEST_BYTES = 16 * 1024 * 1024;
 export const VERSION_TIMEOUT_MS = 10_000;
 
 export type BinarySource = 'bundled' | 'configured';
@@ -27,8 +33,8 @@ export type BinarySource = 'bundled' | 'configured';
 export interface ResolvedBinary {
   path: string;
   source: BinarySource;
-  /** The SHA-256 the bundled binary was built with; the client checks it before any use. */
-  sha256?: string;
+  /** The SHA-256 of the bundled build's manifest; the client checks the build against it. */
+  manifestSha256?: string;
 }
 
 export interface BinaryInfo extends ResolvedBinary {
@@ -99,22 +105,50 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-/** The SHA-256 the bundled binary was built with, from the extension's manifest. */
+/** The SHA-256 of the bundled build's manifest, from <extension>/guardtrellis-binary.json. */
 export async function bundledDigest(extensionPath: string, platform: NodeJS.Platform = process.platform): Promise<string> {
   try {
     const file = pathApi(platform).join(extensionPath, BUNDLED_MANIFEST);
     const info = await lstat(file);
     if (!info.isFile() || info.size > 4096) {
-      throw new Error('not a manifest');
+      throw new Error('not a record');
     }
-    const manifest = JSON.parse(await readFile(file, 'utf8')) as { sha256?: unknown };
-    if (typeof manifest.sha256 === 'string' && /^[0-9a-f]{64}$/.test(manifest.sha256)) {
-      return manifest.sha256;
+    const record = JSON.parse(await readFile(file, 'utf8')) as { manifest_sha256?: unknown };
+    if (typeof record.manifest_sha256 === 'string' && /^[0-9a-f]{64}$/.test(record.manifest_sha256)) {
+      return record.manifest_sha256;
     }
   } catch {
     // Missing or malformed: the bundled binary cannot be verified.
   }
   throw new CheckError('binary-unverified');
+}
+
+/**
+ * The bundled build's manifest has the recorded SHA-256 and lists the executable with its
+ * SHA-256. The rest of the build is checked by the binary (`self-install --check`).
+ */
+export async function verifyBuildManifest(executable: string, manifestSha256: string): Promise<void> {
+  const manifest = nodePath.join(nodePath.dirname(executable), BUILD_MANIFEST);
+  try {
+    const info = await lstat(manifest);
+    if (!info.isFile() || info.size > MAX_BUILD_MANIFEST_BYTES) {
+      throw new Error('not a manifest');
+    }
+    const raw = await readFile(manifest);
+    if (createHash('sha256').update(raw).digest('hex') !== manifestSha256) {
+      throw new Error('another manifest');
+    }
+    const data = JSON.parse(raw.toString('utf8')) as { files?: unknown };
+    const name = nodePath.basename(executable);
+    const entry = Array.isArray(data.files)
+      ? (data.files as { path?: unknown; sha256?: unknown }[]).find(item => item?.path === name)
+      : undefined;
+    if (typeof entry?.sha256 !== 'string' || await sha256File(executable) !== entry.sha256) {
+      throw new Error('another executable');
+    }
+  } catch {
+    throw new CheckError('binary-unverified');
+  }
 }
 
 export function sha256File(path: string): Promise<string> {
@@ -136,7 +170,7 @@ export async function resolveBinary(input: LookupInput): Promise<ResolvedBinary>
     if (!(await executableFile(bundled, platform))) {
       throw new CheckError('binary-unavailable');
     }
-    return { path: bundled, source: 'bundled', sha256: await bundledDigest(input.extensionPath, platform) };
+    return { path: bundled, source: 'bundled', manifestSha256: await bundledDigest(input.extensionPath, platform) };
   }
 
   const configured = input.configuredPath;

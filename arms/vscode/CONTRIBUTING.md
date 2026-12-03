@@ -54,19 +54,22 @@ Node by the VS Code executable, which also works on Windows (`scripts/vscode-cli
 
 ## Build the platform VSIX
 
-Each platform VSIX carries the one-folder `guardtrellis` binary at `bin/guardtrellis/`, the
-SHA-256 it was built with (`guardtrellis-binary.json`, which the extension checks before using
-the binary) and `ThirdPartyNotices.txt`. `.github/workflows/vscode.yml` builds one for every
+Each platform VSIX carries the one-folder `guardtrellis` binary at `bin/guardtrellis/` (with its
+build manifest, `guardtrellis-manifest.json`), the manifest's SHA-256 (`guardtrellis-binary.json`,
+which the extension checks, with every file of the build, before using the binary) and
+`ThirdPartyNotices.txt`. `.github/workflows/vscode.yml` builds one for every
 target; by hand, on the target's OS:
 
 ```sh
-# 1. The binary (packaging/binary/build.py) and its SBOM (packaging/sbom/gt_sbom.py binary).
+# 1. The binary (packaging/binary/build.py, which writes the manifest and prints its SHA-256)
+#    and its SBOM (packaging/sbom/gt_sbom.py binary ... --build dist/guardtrellis).
 # 2. Third-party notices from the SBOM and the build environment's licence files:
 node scripts/third-party-notices.cjs --sbom dist/guardtrellis-<v>-<target>.tar.gz.cdx.json \
-  --site-packages <build env site-packages> --python-license <CPython LICENSE.txt> --out notices.txt
+  --site-packages <build env site-packages> --python-license <CPython LICENSE.txt> \
+  --native-licenses ../../packaging/sbom/licenses --out notices.txt
 # 3. Stage exactly what ships, without development fields:
 npm ci --ignore-scripts && npm run build
-npm run stage -- --out /tmp/extension --binary-sha256 <sha256 of dist/guardtrellis/guardtrellis> \
+npm run stage -- --out /tmp/extension --manifest-sha256 <sha256 of dist/guardtrellis/guardtrellis-manifest.json> \
   --binary-version "$(cat ../../VERSION)" --notices notices.txt
 npm run check:inventory -- --staged /tmp/extension
 # 4. Package with the repository's builder, which pins vsce, and check the result:

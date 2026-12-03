@@ -8,7 +8,7 @@ const Module = require('node:module');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { OUT, binaryAnswers, fakeSpawn, load } = require('./helpers/load.cjs');
+const { OUT, binaryAnswers, bundle, fakeSpawn, load } = require('./helpers/load.cjs');
 const { createDocument, Uri } = require('./helpers/vscode-mock.cjs');
 
 const NETWORK = ['http', 'https', 'http2', 'net', 'tls', 'dns', 'dgram', 'undici', 'ws'];
@@ -50,17 +50,14 @@ test('activation, self-install, doctor and an automatic check succeed with the n
   const { spawn } = fakeSpawn(t, binaryAnswers(request => ({
     action: 'block', findings: [{ code: 'fictional_code', start: 0, end: request.text.length }],
   }), undefined, (_command, args, child) => {
-    if (args[0] !== 'self-install') {
+    if (args[0] !== 'self-install' || args.includes('--check')) {
       return false;
     }
     child.finish(0, { status: 'unchanged', stable_path: binary, version: '0.2.1', previous_version: '0.2.1' });
     return true;
   }));
   const { module: extension, mock } = load(t, 'extension');
-  fs.mkdirSync(path.dirname(binary), { recursive: true });
-  fs.writeFileSync(binary, 'fictional\n', { mode: 0o755 });
-  const sha256 = require('node:crypto').createHash('sha256').update('fictional\n').digest('hex');
-  fs.writeFileSync(path.join(root, 'guardtrellis-binary.json'), JSON.stringify({ sha256, version: '0.2.1' }));
+  bundle(root);
   const document = createDocument({ uri: Uri.file('/work/offline.txt'), text: 'fictional text' });
   mock.api.workspace.textDocuments = [document];
   const context = mock.context(root);

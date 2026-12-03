@@ -1,14 +1,16 @@
 // The extension's one door to GuardTrellis: find the binary, check the bundled one against
-// the SHA-256 it was built with, make sure it speaks protocol 1, and run `check --protocol 1`
-// or another `guardtrellis` command. No detection here.
+// its build manifest, make sure it speaks protocol 1, and run `check --protocol 1` or another
+// `guardtrellis` command. No detection here.
 import { stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { probeVersion, sha256File, type BinaryInfo, type ResolvedBinary } from './binary';
+import { probeVersion, verifyBuildManifest, type BinaryInfo, type ResolvedBinary } from './binary';
 import {
   CHECK_ARGS, CHECK_TIMEOUT_MS, encodeRequest, MAX_RESPONSE_BYTES, MAX_STDERR_BYTES, readExchange,
   type CheckResult, type Request,
 } from './protocol';
-import { CheckError, childEnvironment, runProcess, type ProcessResult } from './process';
+import { CheckError, childEnvironment, decodeUtf8, runProcess, type ProcessResult } from './process';
+
+export const BUNDLE_CHECK_TIMEOUT_MS = 60_000;
 
 export interface CommandOptions {
   cwd: string;
@@ -18,6 +20,8 @@ export interface CommandOptions {
   input?: string;
   /** Pass PATH: only for `doctor`, which looks host CLIs up on it. */
   path?: boolean;
+  /** Folders PATH must not reach into (the workspace folders), when path is set. */
+  excludeFromPath?: readonly string[];
 }
 
 export class GuardTrellisClient {
@@ -32,7 +36,7 @@ export class GuardTrellisClient {
     let identity: string;
     try {
       const info = await stat(resolved.path);
-      identity = `${resolved.path}\0${info.size}\0${info.mtimeMs}\0${info.ctimeMs}\0${resolved.sha256 ?? ''}`;
+      identity = `${resolved.path}\0${info.size}\0${info.mtimeMs}\0${info.ctimeMs}\0${resolved.manifestSha256 ?? ''}`;
     } catch {
       throw new CheckError('binary-unavailable');
     }
@@ -52,23 +56,36 @@ export class GuardTrellisClient {
   }
 
   private async verifyAndProbe(resolved: ResolvedBinary): Promise<string> {
-    if (resolved.sha256 !== undefined) {
-      const actual = await sha256File(resolved.path).catch(() => undefined);
-      if (actual !== resolved.sha256) {
+    if (resolved.manifestSha256 !== undefined) {
+      // The manifest and the executable here; then the binary checks every other file of
+      // its build against the manifest (never started before the executable checks out).
+      await verifyBuildManifest(resolved.path, resolved.manifestSha256);
+      const checked = await runProcess(resolved.path, ['self-install', '--check', '--manifest-sha256', resolved.manifestSha256, '--json'], {
+        input: '', cwd: tmpdir(), env: childEnvironment(), timeoutMs: BUNDLE_CHECK_TIMEOUT_MS,
+        limits: { stdout: 64 * 1024, stderr: 64 * 1024 }, signal: new AbortController().signal,
+      }).catch(() => undefined);
+      let answer: { status?: unknown; manifest_sha256?: unknown } | undefined;
+      try {
+        answer = checked?.exitCode === 0 ? JSON.parse(decodeUtf8(checked.stdout)) : undefined;
+      } catch {
+        answer = undefined;
+      }
+      if (answer?.status !== 'intact' || answer.manifest_sha256 !== resolved.manifestSha256) {
         throw new CheckError('binary-unverified');
       }
     }
     return probeVersion(resolved.path, tmpdir(), new AbortController().signal);
   }
 
-  async check(request: Request, signal: AbortSignal): Promise<CheckResult> {
+  /** `check --protocol 1`, run in `cwd` (a trusted workspace folder, so its project config applies). */
+  async check(request: Request, signal: AbortSignal, cwd: string = tmpdir()): Promise<CheckResult> {
     if (signal.aborted) {
       throw new CheckError('cancelled');
     }
     const line = encodeRequest(request);
     const { path } = await this.binary(signal);
     const result = await runProcess(path, CHECK_ARGS, {
-      input: line, cwd: tmpdir(), env: childEnvironment(), timeoutMs: CHECK_TIMEOUT_MS,
+      input: line, cwd, env: childEnvironment(), timeoutMs: CHECK_TIMEOUT_MS,
       limits: { stdout: MAX_RESPONSE_BYTES, stderr: MAX_STDERR_BYTES }, signal,
     });
     return readExchange(result, request.text);
@@ -78,7 +95,8 @@ export class GuardTrellisClient {
   async run(args: readonly string[], options: CommandOptions): Promise<ProcessResult> {
     const { path } = await this.binary(options.signal);
     return runProcess(path, args, {
-      input: options.input ?? '', cwd: options.cwd, env: childEnvironment(process.env, { path: options.path }),
+      input: options.input ?? '', cwd: options.cwd,
+      env: childEnvironment(process.env, { path: options.path, exclude: options.excludeFromPath }),
       timeoutMs: options.timeoutMs, limits: options.limits, signal: options.signal,
     });
   }

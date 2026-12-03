@@ -143,19 +143,19 @@ jobs:
           py() { uv run --frozen --no-default-groups --group binary python "$@"; }
           python_version="$(py -c 'import platform; print(platform.python_version())')"
           py ../packaging/sbom/gt_sbom.py binary --lock uv.lock --target "$TARGET" \
-            --python "$python_version" --version "$version" --artifact "$archive"
+            --python "$python_version" --version "$version" --artifact "$archive" \
+            --build ../dist/guardtrellis
           site="$(py -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
           license="$(py -c 'import os, sys; v = "python%d.%d" % sys.version_info[:2]; c = [os.path.join(sys.base_prefix, "lib", v, "LICENSE.txt"), os.path.join(sys.base_prefix, "LICENSE.txt")]; print(next(p for p in c if os.path.isfile(p)))')"
           node ../arms/vscode/scripts/third-party-notices.cjs --sbom "$archive.cdx.json" \
-            --site-packages "$site" --python-license "$license" --out ../dist/ThirdPartyNotices.txt
-      - name: Stage the extension (no development files; the binary's SHA-256; notices)
+            --site-packages "$site" --python-license "$license" \
+            --native-licenses ../packaging/sbom/licenses --out ../dist/ThirdPartyNotices.txt
+      - name: Stage the extension (no development files; the build manifest's SHA-256; notices)
         working-directory: arms/vscode
-        env:
-          EXECUTABLE: ${{ matrix.executable }}
         run: |
-          binary="$GITHUB_WORKSPACE/dist/guardtrellis/$EXECUTABLE"
-          digest="$(node -e 'const c = require("crypto"), f = require("fs"); process.stdout.write(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex"))' "$binary")"
-          npm run stage -- --out "$RUNNER_TEMP/extension" --binary-sha256 "$digest" \
+          manifest="$GITHUB_WORKSPACE/dist/guardtrellis/guardtrellis-manifest.json"
+          digest="$(node -e 'const c = require("crypto"), f = require("fs"); process.stdout.write(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex"))' "$manifest")"
+          npm run stage -- --out "$RUNNER_TEMP/extension" --manifest-sha256 "$digest" \
             --binary-version "$(cat "$GITHUB_WORKSPACE/VERSION")" --notices "$GITHUB_WORKSPACE/dist/ThirdPartyNotices.txt"
           npm run check:inventory -- --staged "$RUNNER_TEMP/extension"
       - name: Build the platform VSIX (WS1.5 builder, pinned vsce) and check what it ships

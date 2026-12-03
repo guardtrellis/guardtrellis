@@ -129,3 +129,43 @@ export async function apply(run: Runner, action: HookAction, cwd: string, review
   }
   return { ok: true, message: shortMessage(result.stdout) };
 }
+
+// Keys of a Copilot hook file GuardTrellis writes; any other value is the user's own.
+const SHOWN_KEYS: ReadonlySet<string> = new Set([
+  'version', 'hooks', 'type', 'bash', 'powershell', 'command', 'timeoutSec', 'timeout', 'matcher', 'cwd',
+]);
+const HIDDEN = '<hidden by GuardTrellis>';
+
+/**
+ * The hook file as the diff's "now" pane shows it: values GuardTrellis did not write (an
+ * `env` value, a key of the user's own) are hidden, since other extensions can read that
+ * document. Not JSON: nothing is shown.
+ */
+export function maskHookFile(text: string): string {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return text.trim() === '' ? '' : `${HIDDEN} (not JSON)\n`;
+  }
+  const walk = (value: unknown, parent: string): unknown => {
+    if (Array.isArray(value)) {
+      return value.map(item => walk(item, parent));
+    }
+    if (value === null || typeof value !== 'object') {
+      return value;
+    }
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      if (parent === 'hooks') {
+        out[key] = walk(item, 'event');  // an event name: its entries
+      } else if (key === 'env' && item !== null && typeof item === 'object' && !Array.isArray(item)) {
+        out[key] = Object.fromEntries(Object.keys(item).map(name => [name, HIDDEN]));
+      } else {
+        out[key] = SHOWN_KEYS.has(key) ? walk(item, key) : HIDDEN;
+      }
+    }
+    return out;
+  };
+  return `${JSON.stringify(walk(data, ''), null, 2)}\n`;
+}

@@ -107,3 +107,26 @@ test('the coverage gaps are stated, as the decision table states them', () => {
     assert.ok(hooks.COPILOT_GAPS.includes(gap), gap);
   }
 });
+
+test('the diff\'s "now" pane hides values GuardTrellis did not write (review 2, N13)', () => {
+  const { maskHookFile } = require('../../out/hooks.js');
+  const current = JSON.stringify({
+    version: 1,
+    hooks: {
+      preToolUse: [{
+        type: 'command', bash: '/x/guardtrellis hook copilot', powershell: '& x', timeoutSec: 30,
+        env: { API_TOKEN: 'fictional-value-1' }, note: 'fictional-value-2',
+      }],
+    },
+    extra: { anything: 'fictional-value-3' },
+  });
+  const shown = maskHookFile(current);
+  for (const value of ['fictional-value-1', 'fictional-value-2', 'fictional-value-3']) {
+    assert.equal(shown.includes(value), false, value);
+  }
+  for (const kept of ['/x/guardtrellis hook copilot', 'API_TOKEN', '"timeoutSec": 30', 'preToolUse']) {
+    assert.ok(shown.includes(kept), kept);
+  }
+  assert.equal(maskHookFile('not json, maybe a fictional-value-4'), '<hidden by GuardTrellis> (not JSON)\n');
+  assert.equal(maskHookFile(''), '');
+});

@@ -1,10 +1,12 @@
 // Activation-time setup, all through the binary:
-// - `guardtrellis self-install --sha256 <digest> --json` places the verified bundled binary at
-//   delivery's stable path (~/.local/share/guardtrellis/bin/guardtrellis, or
-//   %LOCALAPPDATA%\Programs\GuardTrellis\current\guardtrellis.exe), which hooks name. It runs
-//   on every activation, so after an extension update the stable path moves to the new
-//   version in one switch; the same version is left as it is. The layout, receipt and switch
-//   are the SDK's, not reimplemented here.
+// - `guardtrellis self-install --manifest-sha256 <digest> --dry-run --json` says, writing
+//   nothing, whether the bundled build would be placed at delivery's stable path
+//   (~/.local/share/guardtrellis/bin/guardtrellis, or
+//   %LOCALAPPDATA%\Programs\GuardTrellis\current\guardtrellis.exe), which hooks name. Only
+//   after the user allowed it does the same command without --dry-run write there, so after
+//   an extension update the stable path moves to the new version in one switch. A CLI the
+//   user installed another way is never replaced (`foreign`). The layout, lock, receipt and
+//   switch are the SDK's, not reimplemented here.
 // - `guardtrellis doctor --json` checks the installation; its problems are surfaced.
 import { isAbsolute } from 'node:path';
 import type { GuardTrellisClient } from './client';
@@ -14,10 +16,14 @@ export const SELF_INSTALL_TIMEOUT_MS = 120_000;
 export const DOCTOR_TIMEOUT_MS = 60_000;
 const LIMITS = { stdout: 256 * 1024, stderr: 64 * 1024 } as const;
 
+export type PlaceStatus = 'installed' | 'unchanged' | 'kept' | 'foreign' | 'would-install';
+const STATUSES: readonly string[] = ['installed', 'unchanged', 'kept', 'foreign', 'would-install'];
+
 export interface Placed {
-  status: 'installed' | 'unchanged' | 'kept';
+  status: PlaceStatus;
   stablePath: string;
-  version: string;
+  /** The version at the stable path (for kept and foreign: the one kept; null if unknown). */
+  version: string | null;
 }
 
 export type PlaceResult = { ok: true; placed: Placed } | { ok: false; reason: string };
@@ -40,22 +46,28 @@ function firstLine(bytes: Uint8Array): string {
   return message.replace(/\s+/g, ' ').trim().slice(0, 300);
 }
 
-/** Place the bundled binary (checked against `sha256`) at the stable path. */
-export async function placeStable(client: GuardTrellisClient, sha256: string, cwd: string, signal: AbortSignal): Promise<PlaceResult> {
-  const result = await client.run(['self-install', '--sha256', sha256, '--json'], {
-    cwd, signal, timeoutMs: SELF_INSTALL_TIMEOUT_MS, limits: LIMITS,
-  });
+/**
+ * Place the bundled build (checked against its manifest's SHA-256) at the stable path, or with
+ * `dryRun` only say what would happen.
+ */
+export async function placeStable(
+  client: GuardTrellisClient, manifestSha256: string, cwd: string, signal: AbortSignal, dryRun = false,
+): Promise<PlaceResult> {
+  const args = ['self-install', '--manifest-sha256', manifestSha256, '--json', ...(dryRun ? ['--dry-run'] : [])];
+  const result = await client.run(args, { cwd, signal, timeoutMs: SELF_INSTALL_TIMEOUT_MS, limits: LIMITS });
   const answer = readJson(result.stdout) as Partial<Record<string, unknown>> | undefined;
   if (result.exitCode !== 0 || !answer) {
     return { ok: false, reason: firstLine(result.stderr) || `self-install exited with ${result.exitCode}` };
   }
   const { status, stable_path: stablePath, version } = answer;
-  if ((status !== 'installed' && status !== 'unchanged' && status !== 'kept')
+  // A dry run writes nothing, and only a dry run says what it would do.
+  const inconsistent = dryRun ? status === 'installed' : status === 'would-install';
+  if (typeof status !== 'string' || !STATUSES.includes(status) || inconsistent
     || typeof stablePath !== 'string' || !isAbsolute(stablePath) || stablePath.includes('\0')
-    || typeof version !== 'string') {
+    || !(typeof version === 'string' || (version === null && status === 'foreign'))) {
     return { ok: false, reason: 'self-install gave an answer this extension does not understand' };
   }
-  return { ok: true, placed: { status, stablePath, version } };
+  return { ok: true, placed: { status: status as PlaceStatus, stablePath, version } };
 }
 
 export interface DoctorCheck {
@@ -67,10 +79,13 @@ export interface DoctorCheck {
 export type DoctorResult = { ok: true; problems: DoctorCheck[]; report: string } | { ok: false; reason: string };
 
 /** `doctor --json`: the checks that warn (not information), and a readable report. */
-export async function runDoctor(client: GuardTrellisClient, cwd: string, signal: AbortSignal): Promise<DoctorResult> {
-  // PATH for doctor only: it looks the host CLIs up on it (never `check` or `install`).
+export async function runDoctor(
+  client: GuardTrellisClient, cwd: string, signal: AbortSignal, workspaceFolders: readonly string[] = [],
+): Promise<DoctorResult> {
+  // PATH for doctor only: it looks the host CLIs up on it (never `check` or `install`), and
+  // never inside a workspace folder (an activated .venv/bin, a direnv bin/).
   const result = await client.run(['doctor', '--json'], {
-    cwd, signal, timeoutMs: DOCTOR_TIMEOUT_MS, limits: LIMITS, path: true,
+    cwd, signal, timeoutMs: DOCTOR_TIMEOUT_MS, limits: LIMITS, path: true, excludeFromPath: workspaceFolders,
   });
   const answer = readJson(result.stdout) as { checks?: unknown } | undefined;
   if ((result.exitCode !== 0 && result.exitCode !== 1) || !answer || !Array.isArray(answer.checks)) {

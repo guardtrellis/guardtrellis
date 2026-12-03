@@ -63,9 +63,10 @@ test('secrets only by default; privacy when the user opts in', async t => {
   const { checker, calls, current } = setup(t);
   checker.schedule(doc('fictional text'));
   t.mock.timers.tick(500);
+  // An automatic check of a file's content: inline markers never hide its findings.
   assert.deepEqual(calls[0].request, {
-    text: 'fictional text', stage: 'input', profile: 'secrets',
-    formattedPhones: false, connectionStrings: false, stripeKeys: false, literals: [],
+    text: 'fictional text', stage: 'retrieval', profile: 'secrets',
+    formattedPhones: false, connectionStrings: false, stripeKeys: false, literals: [], automatic: true,
   });
   current.policy = 'privacy';
   checker.schedule(doc('more text'));

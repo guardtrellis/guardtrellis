@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { delimiter, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { Readable } from 'node:stream';
 
 export type CheckErrorCode =
@@ -39,11 +40,37 @@ const PASSED_ENVIRONMENT = [
   'TMPDIR', 'TEMP', 'TMP', 'SystemRoot', 'SYSTEMROOT', 'windir', 'LANG', 'LC_ALL',
 ];
 
-export function childEnvironment(source: NodeJS.ProcessEnv = process.env, options: { path?: boolean } = {}): NodeJS.ProcessEnv {
+export interface EnvironmentOptions {
+  /** Pass PATH (only for doctor, which looks host CLIs up on it). */
+  path?: boolean;
+  /** Folders whose subtree PATH must not reach: the open workspace folders. */
+  exclude?: readonly string[];
+}
+
+function inside(folder: string, candidate: string): boolean {
+  const fold = (value: string) => (process.platform === 'win32' || process.platform === 'darwin' ? value.toLowerCase() : value);
+  const child = relative(fold(resolve(folder)), fold(resolve(candidate)));
+  return child === '' || (child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child));
+}
+
+/**
+ * PATH without empty or relative entries, and without any entry inside an excluded folder
+ * (an activated .venv/bin or a direnv bin/ in the repository would otherwise be searched).
+ */
+export function cleanPath(value: string, exclude: readonly string[] = []): string {
+  return value.split(delimiter)
+    .filter(entry => entry !== '' && isAbsolute(entry) && !exclude.some(folder => inside(folder, entry)))
+    .join(delimiter);
+}
+
+export function childEnvironment(source: NodeJS.ProcessEnv = process.env, options: EnvironmentOptions = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   const names = options.path ? [...PASSED_ENVIRONMENT, 'PATH', 'Path', 'PATHEXT'] : PASSED_ENVIRONMENT;
   for (const name of names) {
-    const value = source[name];
+    let value = source[name];
+    if (typeof value === 'string' && (name === 'PATH' || name === 'Path')) {
+      value = cleanPath(value, options.exclude);
+    }
     if (typeof value === 'string' && value !== '' && !value.includes('\0')) {
       env[name] = value;
     }

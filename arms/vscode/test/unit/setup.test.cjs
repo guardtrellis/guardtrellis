@@ -32,15 +32,42 @@ function answering(t, answers) {
 
 const signal = () => new AbortController().signal;
 
-test('self-install gets the digest and reports the stable path', async t => {
+test('self-install gets the manifest digest and reports the stable path', async t => {
+  const stable = '/home/u/.local/share/guardtrellis/bin/guardtrellis';
   const { spawn } = answering(t, {
-    'self-install': [0, { status: 'installed', stable_path: '/home/u/.local/share/guardtrellis/bin/guardtrellis', version: '0.2.1' }],
+    'self-install': [0, { status: 'installed', stable_path: stable, version: '0.2.1' }],
   });
   const result = await setup.placeStable(client(t), 'a'.repeat(64), os.tmpdir(), signal());
-  assert.deepEqual(result, { ok: true, placed: { status: 'installed', stablePath: '/home/u/.local/share/guardtrellis/bin/guardtrellis', version: '0.2.1' } });
+  assert.deepEqual(result, { ok: true, placed: { status: 'installed', stablePath: stable, version: '0.2.1' } });
   const call = spawn.mock.calls.find(item => item.arguments[1][0] === 'self-install');
-  assert.deepEqual(call.arguments[1], ['self-install', '--sha256', 'a'.repeat(64), '--json']);
+  assert.deepEqual(call.arguments[1], ['self-install', '--manifest-sha256', 'a'.repeat(64), '--json']);
   assert.equal(call.arguments[2].env.PATH, undefined);
+});
+
+test('a dry run says what would happen; a foreign CLI may have no known version', async t => {
+  const stable = '/home/u/.local/share/guardtrellis/bin/guardtrellis';
+  for (const [answer, dryRun, placed] of [
+    [{ status: 'would-install', stable_path: stable, version: '0.2.1' }, true, { status: 'would-install', stablePath: stable, version: '0.2.1' }],
+    [{ status: 'foreign', stable_path: stable, version: null }, true, { status: 'foreign', stablePath: stable, version: null }],
+    [{ status: 'kept', stable_path: stable, version: '9.0.0' }, false, { status: 'kept', stablePath: stable, version: '9.0.0' }],
+  ]) {
+    const { spawn } = answering(t, { 'self-install': [0, answer] });
+    const result = await setup.placeStable(client(t), 'a'.repeat(64), os.tmpdir(), signal(), dryRun);
+    assert.deepEqual(result, { ok: true, placed });
+    const call = spawn.mock.calls.find(item => item.arguments[1][0] === 'self-install');
+    assert.equal(call.arguments[1].includes('--dry-run'), dryRun);
+    t.mock.restoreAll();
+  }
+  for (const [answer, dryRun] of [
+    [{ status: 'installed', stable_path: stable, version: '0.2.1' }, true],  // a dry run that wrote
+    [{ status: 'would-install', stable_path: stable, version: '0.2.1' }, false],
+    [{ status: 'kept', stable_path: stable, version: null }, false],
+  ]) {
+    answering(t, { 'self-install': [0, answer] });
+    const result = await setup.placeStable(client(t), 'a'.repeat(64), os.tmpdir(), signal(), dryRun);
+    assert.equal(result.ok, false);
+    t.mock.restoreAll();
+  }
 });
 
 test('a refused or odd self-install answer is a reason, never a path', async t => {
