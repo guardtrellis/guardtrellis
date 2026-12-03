@@ -59,6 +59,9 @@ def _watched() -> list[Path]:
     for name in (".claude", ".codex", ".cursor", ".github/hooks", ".cursorignore"):
         paths.append(REPO / name)
         paths.append(REPO / "sdk" / name)
+        # git writes a crafted index entry "/.claude/settings.json" at the filesystem root
+        # (int-fix 1 review 2): nothing a test runs may do that.
+        paths.append(Path("/") / name)
     paths.append(REPO / ".guardtrellis.toml")
     return paths
 
