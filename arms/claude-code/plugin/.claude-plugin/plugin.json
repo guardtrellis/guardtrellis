@@ -1,7 +1,7 @@
 {
   "name": "guardtrellis",
   "displayName": "GuardTrellis",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Checks prompts, tool calls and tool output for secrets on this machine, with the GuardTrellis binary, before they reach the model",
   "author": {
     "name": "GuardTrellis",

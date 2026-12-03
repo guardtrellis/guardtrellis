@@ -21,10 +21,8 @@ templates; ``--write`` rewrites them (regular files inside arms/ only, never thr
 
 from __future__ import annotations
 
-import inspect
 import json
 import os
-import shlex
 import sys
 import tempfile
 from pathlib import Path
@@ -36,10 +34,11 @@ from guardtrellis.cli import install as ins
 
 ROOT = Path(__file__).resolve().parents[2]
 ARMS = ROOT / "arms"
+VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
 
 # Delivery's stable path as each shell expands it, refusing to run where it would not be
-# absolute: WS2.5's guarded portable form (feat/ws2.5-vscode, `install --portable`), which
-# the SDK's _hostconfig carries; cli/_plugins.py builds the plugins' hooks with it.
+# absolute: the SDK's guarded portable form (`install copilot --scope project --portable`,
+# from WS2.5); cli/_plugins.py builds the plugins' hooks with it.
 PORTABLE_BASH_PREFIX = hc.PORTABLE_BASH_PREFIX
 PORTABLE_POWERSHELL_BINARY = hc.PORTABLE_POWERSHELL_BINARY
 PORTABLE_POWERSHELL_GUARD = hc.PORTABLE_POWERSHELL_GUARD
@@ -73,36 +72,16 @@ def portable_command(command: str) -> str:
     return PORTABLE_BASH_PREFIX + command[len(prefix) :]
 
 
-def copilot_portable_mirror(policy: str | None = None) -> dict[str, Any]:
-    """``install copilot --scope project --portable``'s document, built the way WS2.5's
-    ``_hostconfig.entries(..., portable=True)`` builds it."""
-    hooks: dict[str, Any] = {}
-    for event in hc.EVENTS["copilot"]:
-        rest = hc.hook_argv("copilot", [], event, policy)
-        hooks[event] = [
-            {
-                "type": "command",
-                "bash": PORTABLE_BASH_PREFIX + shlex.join(rest),
-                "powershell": PORTABLE_POWERSHELL_GUARD
-                + f'& "{PORTABLE_POWERSHELL_BINARY}" '
-                + hc._powershell(rest)[2:],
-                "timeoutSec": hc.TIMEOUT_SECONDS,
-            }
-        ]
-    return {"version": 1, "hooks": hooks}
-
-
-def sdk_has_portable() -> bool:
-    """Whether this SDK writes WS2.5's portable Copilot file (``install --portable``)."""
-    return "portable" in inspect.signature(hc.entries).parameters
-
-
-def copilot_portable(policy: str | None = None) -> dict[str, Any]:
-    """The SDK's portable Copilot document when the SDK has it, else the mirror."""
-    if sdk_has_portable():
-        document: dict[str, Any] = hc.copilot_document([SENTINEL], "linux", policy, portable=True)  # type: ignore[call-arg]
-        return document
-    return copilot_portable_mirror(policy)
+def copilot_portable(policy: str | None = None) -> str:
+    """What ``guardtrellis install copilot --scope project --portable`` writes to a project
+    that has no ``.github/hooks/guardtrellis.json`` yet: the planner's own bytes."""
+    project = _NOWHERE / "project"
+    path = project / ".github" / "hooks" / "guardtrellis.json"
+    target = hc.Target("copilot", "project", path, project, "own")
+    loc = hc.Locations(_NOWHERE, project, "linux")
+    change = ins.plan_install(target, [SENTINEL], loc, _NOWHERE / "state", policy, True)
+    assert change.after is not None and change.before is None
+    return change.after.decode("utf-8")
 
 
 def pretty(value: Any) -> str:
@@ -165,7 +144,7 @@ def templates() -> dict[str, str]:
             fresh_install("claude-code", SYSTEM_BINARY)
         ),
         "arms/codex/managed/requirements.toml": codex_requirements(),
-        "arms/copilot/templates/.github/hooks/guardtrellis.json": pretty(copilot_portable()),
+        "arms/copilot/templates/.github/hooks/guardtrellis.json": copilot_portable(),
         "arms/cursor/plugin/hooks/hooks.json": pretty(_plugins.plugin_hooks("cursor")),
         "arms/cursor/managed/hooks.json": pretty(fresh_install("cursor", SYSTEM_BINARY)),
         "arms/cursor/templates/cursorignore": ins._ignore_block(),

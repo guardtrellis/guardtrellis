@@ -178,9 +178,9 @@ def test_every_path_a_plugin_manifest_names_exists_inside_the_plugin():
 def _claude_install(home: Path, marketplace: str, plugin: str) -> Path:
     """The arm's plugin laid out as `claude plugin install <plugin>@<marketplace>` leaves it
     (a copy in the plugin cache, installed_plugins.json, enabledPlugins)."""
-    cache = home / ".claude" / "plugins" / "cache" / marketplace / plugin / "0.2.1"
+    cache = home / ".claude" / "plugins" / "cache" / marketplace / plugin / gt_arms.VERSION
     shutil.copytree(ARMS / "claude-code" / "plugin", cache)
-    record = {"scope": "user", "installPath": str(cache), "version": "0.2.1"}
+    record = {"scope": "user", "installPath": str(cache), "version": gt_arms.VERSION}
     installed = {"version": 2, "plugins": {f"{plugin}@{marketplace}": [record]}}
     (home / ".claude" / "plugins" / "installed_plugins.json").write_text(json.dumps(installed))
     settings = {"enabledPlugins": {f"{plugin}@{marketplace}": True}}

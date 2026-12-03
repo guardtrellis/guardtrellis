@@ -85,7 +85,7 @@ def test_every_hook_command_in_any_arm_config_is_one_install_writes():
     for host in HOSTS:
         allowed |= _install_commands(host, gt_arms.SYSTEM_BINARY)
         allowed |= {gt_arms.portable_command(c) for c in _install_commands(host, gt_arms.SENTINEL)}
-    for event in gt_arms.copilot_portable()["hooks"].values():
+    for event in json.loads(gt_arms.copilot_portable())["hooks"].values():
         allowed |= {event[0]["bash"], event[0]["powershell"]}
     seen = 0
     for path in _config_files():
@@ -149,19 +149,27 @@ def test_plugin_templates_are_the_sdks_plugin_hooks(templates):
         assert shipped == _plugins.plugin_hooks(host)
 
 
-@pytest.mark.xfail(
-    not gt_arms.sdk_has_portable(),
-    reason="needs WS2.5's install --portable (feat/ws2.5-vscode) in the SDK",
-    strict=True,
-)
-def test_portable_form_is_the_sdks():
-    """The shared Copilot file is what `install copilot --scope project --portable` writes,
-    and the plugins' commands use the same guarded prefix, for every event."""
-    sdk = hc.copilot_document([gt_arms.SENTINEL], "linux", None, portable=True)  # type: ignore[call-arg]
-    assert sdk == gt_arms.copilot_portable_mirror()
+def test_the_shared_copilot_file_is_what_install_portable_writes(tmp_path):
+    """`guardtrellis install copilot --scope project --portable` run for real writes the
+    shipped template byte for byte, and the plugins' commands use the same guarded prefix."""
+    project = tmp_path / "project"
+    (project / ".git").mkdir(parents=True)
+    loc = hc.Locations(tmp_path / "home", project, "linux")
+    ins.install("copilot", "project", loc=loc, state=tmp_path / "state",
+                binary=["/x/guardtrellis"], out=lambda _: None, check_other_routes=False,
+                portable=True)  # fmt: skip
+    written = (project / ".github/hooks/guardtrellis.json").read_bytes()
+    template = ARMS / "copilot/templates/.github/hooks/guardtrellis.json"
+    assert written == template.read_bytes()
+    assert "/x/guardtrellis" not in written.decode("utf-8")
+    shipped = json.loads(written)["hooks"]
     for event in hc.EVENTS["copilot"]:
         plain = hc.command("copilot", [gt_arms.SENTINEL], event, False)
-        assert gt_arms.portable_command(plain) == sdk["hooks"][event][0]["bash"]
+        assert gt_arms.portable_command(plain) == shipped[event][0]["bash"]
+        assert hc.is_portable(shipped[event][0])
+    for host in ("claude-code", "cursor"):
+        for handler in _hook_strings(_plugins.plugin_hooks(host)):
+            assert handler.startswith(hc.PORTABLE_BASH_PREFIX), host
 
 
 # --- No user paths -------------------------------------------------------------------------

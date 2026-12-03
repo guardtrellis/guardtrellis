@@ -93,6 +93,7 @@ From the decision table's "What the table leaves unprotected", for Claude Code a
 | A secret in a failed tool's error text reaches the model, with a warning | `PostToolUseFailure` can only add context |
 | File content is judged after it is read, not before | `PreToolUse` on Read carries only the path |
 | A replacement that does not match a built-in tool's output shape is ignored | Claude Code validates `updatedToolOutput` against the tool's schema |
+| In a git repository, a GuardTrellis host config can be reverted by a branch or commit switch, `merge`, `pull`, `rebase`, `cherry-pick`, `revert`, `sparse-checkout`, `stash apply`/`pop`/`branch`, a discarding command after the change was staged, or by aliases, hooks, filters and programs set in a git config file, through `GIT_CONFIG_*` or with `-c` settings beyond the aliases and program settings it reads, or by an `ext::`/`fd::` transport; an untracked one can be removed by `git clean` or `git stash -u` when its ignore rules cannot be read. git run under another name, through an interpreter, or by a shell reading stdin is not followed. | Self-protection is best effort and precision first; `guardtrellis doctor` detects the change |
 | Text inside images is not scanned | Image pixel data is passed through unread (no OCR) |
 
 Also:

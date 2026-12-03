@@ -154,8 +154,8 @@ def test_a_plugin_and_install_are_never_both_active(host, isolate, tmp_path):
     binary.chmod(0o755)
     if host == "claude-code":
         settings = home / ".claude" / "settings.json"
-        cache = home / ".claude" / "plugins" / "cache" / "guardtrellis" / "guardtrellis" / "0.2.1"
-        record = {"scope": "user", "installPath": str(cache), "version": "0.2.1"}
+        cache = home / ".claude" / "plugins" / "cache" / "guardtrellis" / "guardtrellis" / gt_arms.VERSION
+        record = {"scope": "user", "installPath": str(cache), "version": gt_arms.VERSION}
         installed = {"version": 2, "plugins": {"guardtrellis@guardtrellis": [record]}}
 
         def enable() -> None:
