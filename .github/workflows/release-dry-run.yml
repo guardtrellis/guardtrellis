@@ -12,9 +12,10 @@ name: release dry run
 # It never publishes: read-only permissions, no secrets, and the script gives the tools it
 # starts no token-like variable. release.yml (Wave 4) calls this workflow (workflow_call)
 # with `release: true` and `prebuilt-artifacts` naming its artifacts that hold the other
-# targets' archives, build manifests, SBOMs, macOS packages and VSIXs, and the release's
-# trusted_root.jsonl (`gh attestation trusted-root`, fetched in release.yml's own job). It
-# then attests, signs and publishes exactly the files this run checked.
+# targets' archives, build manifests, SBOMs and macOS packages, and the release's
+# trusted_root.jsonl (`gh attestation trusted-root`, fetched in release.yml's own job); every
+# target's VSIX is then built here from its archive. release.yml then attests, signs and
+# publishes exactly the files this run checked.
 
 on:
   pull_request:
