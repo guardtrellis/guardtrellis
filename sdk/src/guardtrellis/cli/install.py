@@ -545,7 +545,7 @@ def entry_policies(ours: dict[str, list[Any]]) -> set[str | None]:
         for item in items:
             handlers = item.get("hooks") if isinstance(item, dict) and "hooks" in item else [item]
             for handler in handlers if isinstance(handlers, list) else []:
-                found.add(hc.policy_of(handler))
+                found |= hc.policies_of(handler)
     return found
 
 

@@ -183,7 +183,19 @@ def _host_checks(
             receipt = read_receipt(state, target)
             ours = _ours(_load(target.path), host)
             recorded = recorded_policy(receipt)
-            fixes[str(target.path)] = (scope, recorded)
+            # A fix names the receipt's policy only where the entries run it (review 2,
+            # S1); a policy nothing confirms is the user's to choose (--policy NAME).
+            runs = entry_policies(ours)
+            agreed = (
+                receipt is not None
+                and runs == {recorded}
+                and (receipt.get("policy") is None or recorded is not None)
+            )
+            if agreed or (not ours and recorded is None):
+                fixes[str(target.path)] = (scope, recorded)
+            else:
+                fixes[str(target.path)] = (scope, _CHOOSE)
+            unchanged = False
             if receipt is not None and receipt.get("entries_sha256"):
                 try:
                     text = target.path.read_text(encoding="utf-8")
@@ -193,10 +205,11 @@ def _host_checks(
                     removed.append(str(target.path))
                 elif entries_digest(text, host) != receipt["entries_sha256"]:
                     tampered.append(str(target.path))
+                else:
+                    unchanged = True
             if not ours:
                 continue
             installed[scope] = target.path
-            runs = entry_policies(ours)
             running[scope] = ", ".join(sorted(policy_name(item) for item in runs))
             if receipt is None:
                 unreceipted.append((scope, target.path))
@@ -212,16 +225,18 @@ def _host_checks(
             binary = _binary_of(first) or []
             inner = first.get("hooks") if isinstance(first, dict) else None
             handlers: list[Any] = inner if isinstance(inner, list) else [first]
-            # The canonical entries for install's own --policy (its receipt), never for a
-            # policy read from the entries; without a receipt, the first entry's.
-            policy = (
-                recorded_policy(receipt)
-                if receipt is not None
-                else next((hc.policy_of(h) for h in handlers if hc.policy_of(h)), None)
-            )
+            # Entries whose digest matches the receipt are as installed: a disagreement
+            # with the receipt's policy is the receipt check's. Otherwise they must be the
+            # canonical entries for the policy they run themselves.
+            policy = next((hc.policy_of(h) for h in handlers if hc.policy_of(h)), None)
             expected = hc.entries(host, binary, loc.platform, policy)
-            if set(ours) != set(expected) or any(
-                items[0] != expected[event] for event, items in ours.items() if event in expected
+            if not unchanged and (
+                set(ours) != set(expected)
+                or any(
+                    items[0] != expected[event]
+                    for event, items in ours.items()
+                    if event in expected
+                )
             ):
                 edited.append(str(target.path))
             if binary and binary != current:
@@ -343,14 +358,21 @@ def _host_checks(
     return checks
 
 
+# A fix's --policy when the receipt's is not confirmed by the entries: the user chooses.
+_CHOOSE = "NAME"
+
+
 def _install_fix(host: str, fixes: dict[str, tuple[str, str | None]], paths: list[str]) -> str:
     """The install command that puts back the entries of the first of ``paths``: its
-    scope and the --policy install recorded for it."""
+    scope, and the --policy install recorded when the entries confirm it, else
+    ``--policy NAME`` for the user to choose."""
     scope, policy = next((fixes[path] for path in paths if path in fixes), (None, None))
     command = f"guardtrellis install {host}"
     if scope is not None:
         command += f" --scope {scope}"
-    if policy is not None:
+    if policy == _CHOOSE:
+        command += f" --policy {_CHOOSE} (choose the policy)"
+    elif policy is not None:
         command += f" --policy {policy}"
     return command
 

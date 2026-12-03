@@ -77,8 +77,9 @@ def uncapped_findings() -> Iterator[None]:
     invisible scanner matches runs), at most MAX_MASKED_FINDINGS per scan; past that the
     scan answers ERROR with MASK_LIMIT_EXCEEDED, so the work stays bounded and the engine
     fails closed. They are used only for masking: the engine still reports at most
-    MAX_FINDINGS. Guard never scans in this context, and a custom scanner may ignore it
-    (the engine then masks the whole window).
+    MAX_FINDINGS. Guard never scans in this context. Only a scanner that sets
+    ``lists_every_finding = True`` (the built-ins) gets this pass; any other has each
+    window past the cap masked whole.
     """
     token = _UNCAPPED_FINDINGS.set(True)
     try:

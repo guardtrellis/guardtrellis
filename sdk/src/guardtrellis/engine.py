@@ -422,6 +422,12 @@ class Detector:
     would find nothing in a view that has them removed). ``window_chars`` gives a detector
     with a per-call budget smaller windows than CHUNK_CHARS; it may not be less than twice
     OVERLAP_CHARS, so windows still advance by at least the overlap.
+
+    Past the finding cap, a window is masked finding by finding only when the scanner
+    sets ``lists_every_finding = True``, a promise that inside ``guard.uncapped_findings()``
+    it returns every finding (spans of one code may be merged). The built-in scanners do.
+    Even then a second answer that does not hold every finding of the first and more is
+    not trusted; any other scanner gets each window past the cap masked whole.
     """
 
     name: str
@@ -708,7 +714,10 @@ def _mask_window(
     it again so every finding can be masked (``found.masks``). True when the window is
     accounted for: located, or failed closed with ``mask_limit_exceeded`` past the pass's
     bound. False when the second answer cannot be trusted (an error, still capped, or not
-    holding every finding of the first and more): the window is then masked whole."""
+    holding every finding of the first and more), or the scanner does not declare
+    ``lists_every_finding`` (a custom one): the window is then masked whole."""
+    if getattr(scanner, "lists_every_finding", False) is not True:
+        return False
     full = _check(scanner, window, stage, every=True)
     if full is None or full.action == Action.ERROR:
         for item in full.findings if full is not None else ():

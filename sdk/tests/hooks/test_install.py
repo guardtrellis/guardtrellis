@@ -736,14 +736,83 @@ def test_review_s3_doctor_names_the_policy_and_warns_on_audit(loc, state, host):
     assert not warning.ok and "nothing is blocked" in warning.message and warning.fix
 
 
+def _edit_setting(path: Path) -> None:
+    """Change one entry without touching its policy: a timeout, or the binary path."""
+    text = path.read_text()
+    edited = re.sub(r'("timeout(Sec)?"\s*:\s*)30', r"\g<1>1", text, count=1)
+    if edited == text:
+        edited = text.replace(BINARY[0], "/opt/elsewhere/guardtrellis", 1)
+    assert edited != text
+    path.write_text(edited)
+
+
 @pytest.mark.parametrize("host,scope", REINSTALL_CASES)
 def test_review_s4_doctors_fix_keeps_the_policy_install_was_given(loc, state, host, scope):
     run("install", host, scope, loc, state, policy="privacy")
     path = _config_path(host, scope, loc)
-    _tamper(path, "--policy audit")
+    _edit_setting(path)
     check = _entries_check(host, loc, state)
     assert check is not None and not check.ok
     assert f"guardtrellis install {host} --scope {scope} --policy privacy" in (check.fix or "")
+
+
+def _fixes(found: dict[str, doctor.Check]) -> str:
+    return " | ".join(check.fix or "" for check in found.values())
+
+
+@pytest.mark.parametrize("host", hc.HOSTS)
+def test_review2_s1_a_receipt_alone_edited_is_never_recommended(loc, state, host):
+    """Case 4: only the receipt says audit. Doctor reports the receipt, not an edited hook
+    config, and no fix names audit."""
+    run("install", host, "user", loc, state)
+    _set_receipt_policy(_receipt_file(host, "user", loc, state), "audit")
+    found = _doctor(host, loc, state)
+    assert not found[f"{host} receipt"].ok
+    assert f"{host} entries" not in found, "the hook config was not edited"
+    assert "--policy audit" not in _fixes(found)
+    assert "--policy NAME" in _fixes(found)
+
+
+@pytest.mark.parametrize("host", hc.HOSTS)
+def test_review2_s1_an_edited_entry_with_an_edited_receipt_names_no_policy(loc, state, host):
+    """Case 3: the receipt says audit and one entry was edited too: the entries check's fix
+    asks for a policy instead of naming the receipt's."""
+    run("install", host, "user", loc, state)
+    _set_receipt_policy(_receipt_file(host, "user", loc, state), "audit")
+    _edit_setting(_config_path(host, "user", loc))
+    found = _doctor(host, loc, state)
+    entries = found[f"{host} entries"]
+    assert not entries.ok and "--policy NAME" in (entries.fix or "")
+    assert "--policy audit" not in _fixes(found)
+
+
+@pytest.mark.parametrize("host", hc.HOSTS)
+def test_review2_n3_policy_given_with_equals_is_read(loc, state, host):
+    """--policy=audit on every entry, digest recomputed: doctor still names audit and warns."""
+    run("install", host, "user", loc, state)
+    path = _config_path(host, "user", loc)
+    text = path.read_text().replace("--protocol 1", "--protocol 1 --policy=audit")
+    path.write_text(text.replace("'--protocol' '1'", "'--protocol' '1' '--policy=audit'"))
+    receipt_path = _receipt_file(host, "user", loc, state)
+    receipt = json.loads(receipt_path.read_text())
+    receipt["entries_sha256"] = ins.entries_digest(path.read_text(), host)
+    receipt_path.write_text(json.dumps(receipt))
+    found = _doctor(host, loc, state)
+    assert "policy: audit" in found[f"{host} hooks"].message
+    assert (
+        not found[f"{host} policy"].ok and "nothing is blocked" in found[f"{host} policy"].message
+    )
+
+
+@pytest.mark.parametrize("host", hc.HOSTS)
+def test_review2_n4_upgrade_refuses_an_edited_entry_that_still_runs_the_policy(loc, state, host):
+    run("install", host, "user", loc, state, policy="privacy")
+    path = _config_path(host, "user", loc)
+    _edit_setting(path)
+    edited = path.read_bytes()
+    with pytest.raises(Refused, match="changed since install"):
+        ins.upgrade([host], loc=loc, state=state, binary=MOVED, out=lambda _: None)
+    assert path.read_bytes() == edited
 
 
 def test_cli_install_takes_a_policy_and_refuses_an_unknown_one(env, tmp_path):

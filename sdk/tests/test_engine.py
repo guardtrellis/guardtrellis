@@ -687,11 +687,77 @@ def test_a_second_answer_that_does_not_cover_the_first_masks_the_window_whole(de
     assert decision.text is not None and not [item for item in secrets if item in decision.text]
 
 
+class _PartlyCapped:
+    """Review 2 (N1): lists 257 findings the second time, without the marker."""
+
+    name = "partly"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def scan(self, window: str, *, stage: Stage) -> Check:
+        self.calls += 1
+        found = [
+            Finding("secret_github_classic", m.start(), m.end()) for m in _GITHUB.finditer(window)
+        ]
+        if len(found) > MAX_FINDINGS:
+            if self.calls == 1:
+                return Check(Action.BLOCK, (*found[:MAX_FINDINGS], Finding(OVER_CAP)))
+            return Check(Action.BLOCK, tuple(found[: MAX_FINDINGS + 1]))
+        return Check(Action.BLOCK, tuple(found)) if found else Check()
+
+
+class _OneSpan:
+    """Review 2 (N1): one span from the first to the 256th finding and one character more."""
+
+    name = "onespan"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def scan(self, window: str, *, stage: Stage) -> Check:
+        self.calls += 1
+        found = [
+            Finding("secret_github_classic", m.start(), m.end()) for m in _GITHUB.finditer(window)
+        ]
+        if len(found) > MAX_FINDINGS:
+            if self.calls == 1:
+                return Check(Action.BLOCK, (*found[:MAX_FINDINGS], Finding(OVER_CAP)))
+            last = found[MAX_FINDINGS - 1]
+            assert last.end is not None
+            return Check(
+                Action.BLOCK, (Finding("secret_github_classic", found[0].start, last.end + 1),)
+            )
+        return Check(Action.BLOCK, tuple(found)) if found else Check()
+
+
+@pytest.mark.parametrize("detector", [_PartlyCapped, _OneSpan])
+def test_a_custom_scanner_that_does_not_declare_it_lists_everything_is_masked_whole(detector):
+    # Only scanners that set lists_every_finding get a masking pass; the built-ins do.
+    secrets = [token() for _ in range(MAX_FINDINGS + 44)]
+    text = "\n".join(secrets)
+    detectors = [Detector(detector.name, frozenset({"secret"}), detector, normalized=False)]
+    decision = run(text, kind="tool_output", detectors=detectors)
+    assert decision.text is not None and not [item for item in secrets if item in decision.text]
+    from guardtrellis import scanners
+
+    assert all(
+        getattr(cls, "lists_every_finding", False) is True
+        for cls in (
+            scanners.SecretScanner,
+            scanners.PIIScanner,
+            scanners.InvisibleScanner,
+            scanners.LiteralScanner,
+        )
+    )
+
+
 def test_the_masking_pass_runs_only_where_it_can_redact():
     calls: list[bool] = []
 
     class Spy:
         name = "spy"
+        lists_every_finding = True
 
         def __init__(self) -> None:
             self.inner = InvisibleScanner(action=Action.BLOCK)
