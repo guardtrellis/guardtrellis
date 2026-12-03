@@ -396,7 +396,11 @@ def test_codex_and_copilot_deny_too(run_hook, project):
     [
         "rm .{claude,x}/settings.json",
         "rm .clau{de,}/settings.json",
-        "cp x .cursor/hook{s,}.json",
+        # The destination is the last word once expanded (int-fix 5: cp only reads its
+        # sources, so "cp x .cursor/hook{s,}.json", which names hooks.json as a source,
+        # writes nothing of it).
+        "cp x .cursor/hook{,s}.json",
+        "cp .cursor/hook{.json,s.json}",
     ],
 )
 def test_brace_expansion_and_globs_over_protected_names_are_denied(project, command):

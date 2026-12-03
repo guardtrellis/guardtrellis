@@ -161,6 +161,78 @@ def test_copilot_event_comes_from_the_flag_or_the_snake_case_name(run_hook):
     assert json.loads(camel_without_flag.stdout)["permissionDecision"] == "deny"
 
 
+def _replaced(host: str, out: dict[str, Any]) -> str:
+    """The text that replaces the tool output in ``host``'s answer."""
+    if host == "claude-code":
+        return json.dumps(out["hookSpecificOutput"]["updatedToolOutput"])
+    if host == "codex":
+        assert out["decision"] == "block"
+        return str(out["reason"])
+    if host == "copilot":
+        return json.dumps(out["modifiedResult"])
+    return json.dumps(out["updated_mcp_tool_output"])
+
+
+# A post-tool event (the --event install wrote), its fixture with a credential in the output,
+# and another event of the host that the payload names instead.
+CONTRADICTED_POST = [
+    ("claude-code", "PostToolUse", "UserPromptSubmit"),
+    ("claude-code", "PostToolUse", "PreToolUse"),
+    ("codex", "PostToolUse", "PreToolUse"),
+    ("codex", "PostToolUse", "UserPromptSubmit"),
+    ("copilot", "postToolUse", "preToolUse"),
+    ("cursor", "postToolUse", "beforeSubmitPrompt"),
+    ("cursor", "postToolUse", "beforeShellExecution"),
+]
+
+
+def _with_output(host: str, token: str, named: str) -> dict[str, Any]:
+    if host == "claude-code":
+        event = base("claude-code/PostToolUse.json")
+        event["tool_response"] = {"filePath": f"/p/{token}", "type": "create"}
+    elif host == "codex":
+        event = base("codex/PostToolUse.json", tool_response=f"ls {token}")
+    elif host == "copilot":
+        event = base("copilot/postToolUse.snake_case.json")
+        event["tool_result"] = {"result_type": "success", "text_result_for_llm": token}
+    else:
+        event = base("cursor/postToolUse__mcp.json", tool_output=json.dumps({"content": token}))
+    return {**event, "hook_event_name": named}
+
+
+@pytest.mark.parametrize("host,flag,named", CONTRADICTED_POST)
+def test_a_post_tool_event_its_payload_contradicts_exits_0_with_the_replacement(
+    run_hook, host, flag, named
+):
+    """int-fix 5 (E2E bad-shape): the answer replaces the tool output for --event, so it
+    must exit 0; on exit 2 hosts ignore stdout and the original output reached the model."""
+    token = secret()
+    proc = run_hook(host, _with_output(host, token, named), event=flag)
+    out = clean(proc, token)
+    assert "GuardTrellis withheld this tool output" in _replaced(host, out)
+    assert b"event_bad_shape" in proc.stderr
+
+
+# The other way round: a pre-tool --event that the payload contradicts still exits 2 with
+# the deny (Copilot's either-answer, which also denies, exits 0; tested above).
+CONTRADICTED_PRE = [
+    ("claude-code", "claude-code/PreToolUse.json", "PreToolUse", "PostToolUse"),
+    ("codex", "codex/PreToolUse.json", "PreToolUse", "PostToolUse"),
+    ("cursor", "cursor/beforeShellExecution.json", "beforeShellExecution", "postToolUse"),
+]
+
+
+@pytest.mark.parametrize("host,fixture,flag,named", CONTRADICTED_PRE)
+def test_a_pre_tool_event_its_payload_contradicts_still_exits_2_with_the_deny(
+    run_hook, host, fixture, flag, named
+):
+    proc = run_hook(host, base(fixture, hook_event_name=named), event=flag)
+    out = json.loads(proc.stdout)
+    assert proc.returncode == 2, proc.stderr
+    denied = (out.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny"
+    assert denied or out.get("permission") == "deny", out
+
+
 @pytest.mark.parametrize(
     "fixture,result_key,type_key,text_key",
     [
