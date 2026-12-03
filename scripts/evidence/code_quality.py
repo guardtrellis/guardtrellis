@@ -17,11 +17,13 @@ Metrics (mutation_score arrives in Wave 3 and is left out):
 - lint_ok: both ruff runs exited 0.
 
 Evidence is written only from complete results: pytest must exit 0 or 1 with JUnit XML
-that is whole and agrees with itself and with that exit status, and mypy and ruff must
-exit 0 (clean) or 1 (findings). Anything else (a crash, an interrupt, a usage error, no
-tests collected, a missing or truncated report) writes nothing, removes a stale file at
---out, and exits 2. A complete run that found failures writes evidence that says so and
-exits 1; the gate scores it.
+that is whole, agrees with itself and with that exit status, and holds as many test cases
+as gates/test_counts.json collects for its suites (a run without an extra would skip whole
+modules), and mypy and ruff must exit 0 (clean) or 1 (findings). Anything else (a crash,
+an interrupt, a usage error, no tests collected, a missing or truncated report, a suite
+short of its baseline) writes nothing, removes a stale file at --out, and exits 2. A
+complete run that found failures writes evidence that says so and exits 1; the gate
+scores it.
 
     python scripts/evidence/code_quality.py --out gates/evidence/code_quality.json
 """
@@ -29,6 +31,7 @@ exits 1; the gate scores it.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import sys
@@ -65,6 +68,9 @@ MYPY_RUNS = (
     ("mypy-observability-example", ("mypy", "examples/tool_result_metrics.py"), True),
 )
 RUFF_RUNS = (("ruff-check", ("ruff", "check", ".")), ("ruff-format", ("ruff", "format", "--check", ".")))
+# The suites in gates/test_counts.json each pytest step runs: its JUnit XML must hold that
+# many test cases, or the run left part of a suite out (a missing extra skips a module).
+SUITES_OF = {"pytest-sdk": ("sdk",), "pytest-platform-structure": ("platform", "structure")}
 # Exit statuses that are a result: 0 clean, 1 findings. mypy 2 and ruff 2 are crashes or
 # usage errors, not results.
 TOOL_RESULT = (0, 1)
@@ -130,8 +136,11 @@ def build(
     suites: list[tuple[ev.Step, int, Path]],
     mypy: list[tuple[ev.Step, int]],
     ruff: list[tuple[ev.Step, int]],
+    tests_python: str = "",
+    expected: dict[str, int] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Metrics and details from finished runs; IncompleteResult if any is not a result."""
+    """Metrics and details from finished runs; IncompleteResult if any is not a result.
+    ``expected``: the test cases each pytest step must report (from gates/test_counts.json)."""
     total = ev.JUnitCounts()
     suite_details = []
     for step, status, junit in suites:
@@ -142,6 +151,11 @@ def build(
             raise ev.IncompleteResult(
                 f"{step.name}: pytest exited {status} but the JUnit XML has "
                 f"{counts.failed_or_errored} failed or errored cases"
+            )
+        if expected is not None and counts.cases != expected.get(step.name):
+            raise ev.IncompleteResult(
+                f"{step.name}: {counts.cases} test cases, but gates/test_counts.json collects "
+                f"{expected.get(step.name)}: part of the suite did not run (a missing extra?)"
             )
         total.add(counts)
         suite_details.append({**step.describe(), "exit_status": status, **counts.as_dict()})
@@ -166,12 +180,24 @@ def build(
         "skipped_or_xfailed": total.skipped,
         "typecheck": [{**step.describe(), "exit_status": status} for step, status in mypy],
         "lint": [{**step.describe(), "exit_status": status} for step, status in ruff],
-        **ev.python_identity(),
+        **ev.identity(tests_python),
     }
     return metrics, details
 
 
-def main(argv: list[str] | None = None, runner: Callable[[ev.Step], int] = ev.run_step) -> int:
+def expected_cases(path: Path) -> dict[str, int]:
+    try:
+        suites = json.loads(path.read_text(encoding="utf-8"))["suites"]
+        return {step: sum(int(suites[name]["count"]) for name in names) for step, names in SUITES_OF.items()}
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ev.IncompleteResult(f"{path.name}: cannot read the expected test counts ({error!r})") from None
+
+
+def main(
+    argv: list[str] | None = None,
+    runner: Callable[[ev.Step], int] = ev.run_step,
+    probe: Callable[[str, Path], str] = ev.tests_python,
+) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--out", type=Path, required=True, help="evidence JSON, written only from complete results"
@@ -181,6 +207,7 @@ def main(argv: list[str] | None = None, runner: Callable[[ev.Step], int] = ev.ru
     parser.add_argument(
         "--work", type=Path, help="directory for the JUnit XML (default: a new temporary one)"
     )
+    parser.add_argument("--counts", type=Path, default=ev.ROOT / "gates" / "test_counts.json")
     args = parser.parse_args(argv)
     work = args.work or Path(tempfile.mkdtemp(prefix="gt-code-quality-"))
     work.mkdir(parents=True, exist_ok=True)
@@ -188,10 +215,12 @@ def main(argv: list[str] | None = None, runner: Callable[[ev.Step], int] = ev.ru
     for _, junit in suites:
         ev.remove_stale(junit)
     try:
+        expected = expected_cases(args.counts)
         ran_suites = [(step, runner(step), junit) for step, junit in suites]
         ran_mypy = [(step, runner(step)) for step in mypy]
         ran_ruff = [(step, runner(step)) for step in ruff]
-        metrics, details = build(ran_suites, ran_mypy, ran_ruff)
+        python = probe(args.uv, args.root.resolve() / "sdk")
+        metrics, details = build(ran_suites, ran_mypy, ran_ruff, python, expected)
     except ev.IncompleteResult as error:
         ev.remove_stale(args.out)
         print(f"code_quality: {error}; no evidence written", file=sys.stderr)
