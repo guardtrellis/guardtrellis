@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from release_fakes import fake_prebuilt
 
 ROOT = Path(__file__).resolve().parents[2]
 RELEASE = ROOT / "scripts" / "release"
@@ -473,52 +474,6 @@ def test_the_job_summary_lists_every_artifact(tmp_path):
 # --- other targets' builds, from --prebuilt ------------------------------------------------------
 
 
-def fake_prebuilt(directory: Path, targets=None, *, tamper: str | None = None) -> Path:
-    """Release archives, build manifests and SBOMs for ``targets`` (default: all) in the
-    layout packaging/targets.toml names, as binaries.yml would hand them over."""
-    import hashlib
-    import tarfile
-    import zipfile
-
-    from guardtrellis import delivery
-
-    config = gt_targets.load(ROOT / "packaging" / "targets.toml")
-    directory.mkdir(parents=True, exist_ok=True)
-    for name in targets or list(config.targets):
-        target = config.target(name)
-        root_name = config.archive_root(VERSION, name)
-        folder = directory / ".build" / name / root_name
-        (folder / "_internal").mkdir(parents=True)
-        exe = folder / target.executable
-        exe.write_bytes(b"fake binary " + name.encode())
-        exe.chmod(0o755)
-        (folder / "_internal" / "base_library.zip").write_bytes(b"library")
-        raw = delivery.build_manifest(folder, version=VERSION, target=name)
-        (folder / delivery.MANIFEST_NAME).write_bytes(raw)
-        (directory / config.manifest_asset(VERSION, name)).write_bytes(raw)
-        if tamper == name:
-            (folder / "_internal" / "base_library.zip").write_bytes(b"changed after the build")
-        archive = directory / config.archive_name(VERSION, name)
-        if target.ext == ".zip":
-            with zipfile.ZipFile(archive, "w") as bundle:
-                for path in sorted(folder.rglob("*")):
-                    bundle.write(path, path.relative_to(folder.parent).as_posix())
-        else:
-            with tarfile.open(archive, "w:gz") as bundle:
-                bundle.add(folder, arcname=root_name)
-        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-        sbom = {
-            "bomFormat": "CycloneDX",
-            "specVersion": "1.5",
-            "metadata": {
-                "component": {"version": VERSION, "hashes": [{"alg": "SHA-256", "content": digest}]}
-            },
-        }
-        (directory / config.sbom_name(archive.name)).write_text(json.dumps(sbom))
-    shutil.rmtree(directory / ".build")
-    return directory
-
-
 def test_prebuilt_archives_are_checked_against_their_build_manifests(tmp_path):
     prebuilt = fake_prebuilt(tmp_path / "prebuilt", ["windows-x64", "linux-arm64"])
     code, manifest = run(tmp_path / "out", *ALL_BUT_RENDER, "--prebuilt", str(prebuilt))
@@ -566,4 +521,7 @@ def test_with_every_target_and_the_trusted_root_nothing_pins_a_stand_in(tmp_path
     assert f"GT_SHA256SUMS_SHA256='{sums}' # @rendered sha256sums" in text
     assert f"'{dr.checks.sha256_file(root_file)}' # @rendered trusted-root" in text
     assert not any("stand-in" in blocker for blocker in manifest["blockers"])
+    for target in ("darwin-arm64", "darwin-x64"):
+        pkg = items[f"guardtrellis-{VERSION}-{target}.pkg"]
+        assert pkg["result"] == "passed" and validator(pkg, "pkg")["result"] == "passed", pkg
     assert code == 0

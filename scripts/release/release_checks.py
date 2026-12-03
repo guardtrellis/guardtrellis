@@ -8,15 +8,18 @@ which needs jsonschema (the SDK's own dependency) and says so when it is missing
 
 from __future__ import annotations
 
+import bz2
 import hashlib
 import json
 import os
 import re
 import stat
+import struct
 import tarfile
 import unicodedata
 import xml.etree.ElementTree as ElementTree
 import zipfile
+import zlib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -373,6 +376,80 @@ def openvsx_problems(package: Mapping[str, Any], target_platform: str) -> list[s
     if isinstance(qna, str) and qna and qna not in ("marketplace", "false") and _bad_url(qna):
         problems.append("Open VSX: qna must be marketplace, false or a URL")
     return problems
+
+
+# --- the macOS installer package ---------------------------------------------------------------
+
+_XAR_HEADER = struct.Struct(">4sHHQQI")
+_XAR_LIMIT = 16 * 1024 * 1024
+
+
+def _inflate(data: bytes, style: str) -> bytes:
+    if style in ("", "application/octet-stream"):
+        return data
+    if style == "application/x-gzip":
+        inflater = zlib.decompressobj()
+        out = inflater.decompress(data, _XAR_LIMIT)
+        if inflater.unconsumed_tail:
+            raise ValueError("a xar member is over 16 MiB")
+        return out
+    if style == "application/x-bzip2":
+        out = bz2.BZ2Decompressor().decompress(data, _XAR_LIMIT)
+        return out
+    raise ValueError(f"unknown xar encoding {style!r}")
+
+
+def _xml(raw: bytes) -> ElementTree.Element:
+    if b"<!DOCTYPE" in raw or b"<!ENTITY" in raw:
+        raise ValueError("XML with a DOCTYPE or entities is refused")
+    return ElementTree.fromstring(raw)
+
+
+def xar_member(path: Path, name: str) -> bytes:
+    """A top-level member of a xar archive (a .pkg made by productbuild)."""
+    raw = path.read_bytes()
+    if len(raw) < _XAR_HEADER.size:
+        raise ValueError(f"{path.name} is not a xar archive")
+    magic, header_size, _, toc_size, toc_length, _ = _XAR_HEADER.unpack_from(raw)
+    if magic != b"xar!" or toc_length > _XAR_LIMIT:
+        raise ValueError(f"{path.name} is not a xar archive")
+    toc = _inflate(raw[header_size : header_size + toc_size], "application/x-gzip")
+    if len(toc) != toc_length:
+        raise ValueError(f"{path.name}'s table of contents is damaged")
+    heap = header_size + toc_size
+    for entry in _xml(toc).iterfind("toc/file"):
+        data = entry.find("data")
+        if entry.findtext("name") != name or data is None:
+            continue
+        offset, length = int(data.findtext("offset", "-1")), int(data.findtext("length", "-1"))
+        if offset < 0 or length < 0 or heap + offset + length > len(raw):
+            raise ValueError(f"{path.name}: {name} lies outside the archive")
+        encoding = data.find("encoding")
+        style = encoding.get("style", "") if encoding is not None else ""
+        return _inflate(raw[heap + offset : heap + offset + length], style)
+    raise ValueError(f"{path.name} has no {name}")
+
+
+def pkg_problems(
+    path: Path, *, identifier: str, version: str, host_architecture: str
+) -> tuple[list[str], str | None]:
+    """The product archive's Distribution names this release's component, version and CPU.
+    Its signature and notarization are checked on macOS (pkgutil, spctl), not here."""
+    try:
+        distribution = _xml(xar_member(path, "Distribution"))
+    except (OSError, ValueError, zlib.error, ElementTree.ParseError) as error:
+        return [f"cannot read the package's Distribution: {error}"], None
+    problems = []
+    refs = [
+        r for r in distribution.iter("pkg-ref") if r.get("id") == identifier and r.get("version")
+    ]
+    found = refs[0].get("version") if refs else None
+    if found is None:
+        problems.append(f"the Distribution has no versioned pkg-ref for {identifier}")
+    options = distribution.find("options")
+    if options is None or options.get("hostArchitectures") != host_architecture:
+        problems.append(f"the Distribution does not require the {host_architecture} CPU")
+    return problems, found
 
 
 # --- CycloneDX SBOMs ----------------------------------------------------------------------------
