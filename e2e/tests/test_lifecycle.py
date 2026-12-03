@@ -3,20 +3,29 @@
 Install adds only entries it owns ("only adds or replaces entries it owns ... and refuses
 to overwrite anything else"), and uninstall "removes exactly what install wrote, leaving
 the config byte-identical to before", also when a config with the user's own entries
-existed. Doctor passes after install and warns after a tampered entry. The spec does not
-define ``upgrade``, so it is not tested; re-running install is (idempotent, and it puts
-back only GuardTrellis's own entries).
+existed. Doctor passes after install and warns after a tampered entry. Re-running install
+is idempotent and puts back only GuardTrellis's own entries.
+
+Canonical install (hook-cli.md): ``--policy`` applies to every entry and is recorded in the
+install receipt; ``upgrade``, run from the binary at its new path, keeps the policy the
+entries run only when every entry agrees with the receipt, and otherwise (an edited entry,
+no receipt) refuses before writing anything, naming ``install --policy NAME``. Doctor warns
+when the entries run ``audit``, when the receipt is missing, and when the two disagree. Each
+policy is checked by what the installed hooks do (the decision table's outcome for that
+policy), never by the text of an entry.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import sys
 
 import pytest
 
-from harness import lifecycle, payloads, scenario
+from harness import lifecycle, payloads, scenario, spec
+from harness.canaries import SHAPES
 from harness.matrix import Scenario
 from hosts import emulator, reference_path
 
@@ -278,3 +287,141 @@ def test_copilot_managed_scope_writes_nothing_on_a_dry_run(binary, sandbox, need
         status="pass",
         note=f"exit {result.returncode}; spec gap: no documented managed location for Copilot",
     )
+
+
+# --- Canonical install, the receipt and upgrade ------------------------------------------
+
+
+def _tool_args(host: str) -> payloads.Variant:
+    return next(v for v in payloads.variants(host) if v.surface == "tool args")
+
+
+def _enforces(binary, sandbox, canaries, host: str, policy: str, shape: str) -> scenario.Judgement:
+    """Fire a canary of ``shape`` on the host's tool-args event through the installed user
+    config, judged against ``policy``'s row of the decision table."""
+    variant = _tool_args(host)
+    cls = next(c for c, s in SHAPES.items() if shape in s)
+    case = Scenario(variant, policy, cls, shape)
+    canary = canaries.make(shape)
+    event = scenario.build_event(case, canary, sandbox)
+    before = sandbox.files()
+    egress = emulator(host, sandbox).fire(event)
+    return scenario.judge(case, canary, event, egress, sandbox.written(before), sandbox)
+
+
+def _moved_binary(binary, sandbox, name: str):
+    """The binary under test copied to a new path in the sandbox, as after a new version is
+    installed elsewhere. Only a script (a console script) can be copied alone."""
+    source = binary.argv[0]
+    if len(binary.argv) != 1 or not open(source, "rb").read(2) == b"#!":  # fs-ok: the binary under test, read only
+        pytest.skip("upgrade needs a binary that can be copied on its own (a console script)")
+    copy = sandbox.root / name / "guardtrellis"
+    sandbox.safe_mkdir(copy.parent)
+    sandbox.write(copy, open(source, "rb").read(), mode=0o755)  # fs-ok: the binary under test, read only
+    return dataclasses.replace(binary, argv=[str(copy)], label=f"{binary.label} (copied to {name})")
+
+
+def _receipts(binary, sandbox, host: str) -> list:
+    """What `install` writes besides the host's config: its receipt."""
+    files = sandbox.files()
+    assert (
+        lifecycle.safe_install(binary, sandbox, "install", host, "--scope", "user", "--policy", "privacy").returncode
+        == 0
+    )
+    config = reference_path(host, sandbox, "user")
+    return [p for p in sandbox.written(files) if p != config and scenario._regular(p)]  # noqa: SLF001
+
+
+def _failing(report) -> list[dict]:
+    return [c for c in (report or {}).get("checks", []) if not c.get("ok") and not c.get("info")]
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_install_policy_is_what_every_entry_runs(binary, sandbox, need, canaries, record, host: str) -> None:
+    """``install --policy privacy``: personal data in a tool call, which the default policy
+    lets through, is blocked; doctor passes (the receipt agrees)."""
+    need(f"install:{host}", f"hook:{host}", "doctor")
+    assert spec.expect(host, _tool_args(host).event_key, "privacy", ["pii"]).protected
+    assert not spec.expect(host, _tool_args(host).event_key, "agent-default", ["pii"]).protected
+    installed = lifecycle.safe_install(binary, sandbox, "install", host, "--scope", "user", "--policy", "privacy")
+    assert installed.returncode == 0, installed.err[-400:]
+    judged = _enforces(binary, sandbox, canaries, host, "privacy", "email")
+    result, report = _doctor(binary, sandbox, host)
+    ok = not judged.problems and result.returncode == 0
+    _record(record, f"install --policy privacy runs privacy on {host}", ok, "; ".join(judged.problems[:2]))
+    assert judged.problems == []
+    assert result.returncode == 0 and report is not None and report.get("ok") is True, _failing(report)
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_install_policy_audit_never_blocks_and_doctor_warns(binary, sandbox, need, canaries, record, host: str) -> None:
+    need(f"install:{host}", f"hook:{host}", "doctor")
+    installed = lifecycle.safe_install(binary, sandbox, "install", host, "--scope", "user", "--policy", "audit")
+    assert installed.returncode == 0, installed.err[-400:]
+    judged = _enforces(binary, sandbox, canaries, host, "audit", "github_classic")
+    assert judged.expectation.action in ("warn", "log")
+    result, report = _doctor(binary, sandbox, host)
+    failing = _failing(report)
+    names_fix = any("install" in str(c.get("fix")) and "--scope user" in str(c.get("fix")) for c in failing)
+    _record(record, f"install --policy audit on {host}: never blocks, doctor warns", not judged.problems and names_fix)
+    assert judged.problems == []
+    assert result.returncode == 1 and report is not None and report.get("ok") is False
+    assert names_fix, f"no warning names a reinstall for the user scope: {failing}"
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_upgrade_after_the_binary_moved_keeps_the_policy(binary, sandbox, need, canaries, record, host: str) -> None:
+    need(f"install:{host}", f"hook:{host}", "doctor", "upgrade")
+    old = _moved_binary(binary, sandbox, "old")
+    new = _moved_binary(binary, sandbox, "new")
+    assert (
+        lifecycle.safe_install(old, sandbox, "install", host, "--scope", "user", "--policy", "privacy").returncode == 0
+    )
+    upgraded = lifecycle.safe_install(new, sandbox, "upgrade", host)
+    assert upgraded.returncode == 0, upgraded.err[-400:]
+    text = sandbox.safe_read_text(reference_path(host, sandbox, "user"))
+    assert new.argv[0] in text and old.argv[0] not in text, "the entries do not call the running binary"
+    judged = _enforces(new, sandbox, canaries, host, "privacy", "email")
+    result, report = _doctor(new, sandbox, host)
+    _record(record, f"upgrade keeps privacy on {host}", not judged.problems and result.returncode == 0)
+    assert judged.problems == [], "upgrade did not keep the policy the entries ran"
+    assert result.returncode == 0, _failing(report)
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_upgrade_refuses_entries_that_disagree_with_the_receipt(binary, sandbox, need, record, host: str) -> None:
+    need(f"install:{host}", "doctor", "upgrade")
+    assert (
+        lifecycle.safe_install(binary, sandbox, "install", host, "--scope", "user", "--policy", "privacy").returncode
+        == 0
+    )
+    path = reference_path(host, sandbox, "user")
+    edited = sandbox.safe_read_text(path).replace("privacy", "audit", 1)
+    sandbox.write(path, edited)
+    files = sandbox.files()
+    refused = binary.run(["upgrade", host], sandbox)
+    said = refused.err + refused.text
+    _record(record, f"upgrade refuses edited entries on {host}", refused.returncode != 0)
+    assert refused.returncode != 0, "upgrade went ahead though an entry was edited"
+    assert "install" in said and "--policy" in said, "the refusal does not name install --policy"
+    assert sandbox.safe_read_text(path) == edited and sandbox.written(files) == [], "upgrade wrote before refusing"
+    assert _doctor(binary, sandbox, host)[0].returncode == 1
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_upgrade_and_doctor_without_a_receipt(binary, sandbox, need, record, host: str) -> None:
+    need(f"install:{host}", "doctor", "upgrade")
+    receipts = _receipts(binary, sandbox, host)
+    assert receipts, "install wrote no receipt beside the host config"
+    for path in receipts:
+        sandbox.remove(path)
+    path = reference_path(host, sandbox, "user")
+    before = sandbox.safe_read_text(path)
+    refused = binary.run(["upgrade", host], sandbox)
+    said = refused.err + refused.text
+    result, report = _doctor(binary, sandbox, host)
+    ok = refused.returncode != 0 and result.returncode == 1
+    _record(record, f"no receipt: upgrade refuses and doctor warns on {host}", ok)
+    assert refused.returncode != 0 and "install" in said and "--policy" in said, said[-400:]
+    assert sandbox.safe_read_text(path) == before
+    assert result.returncode == 1 and report is not None and report.get("ok") is False
