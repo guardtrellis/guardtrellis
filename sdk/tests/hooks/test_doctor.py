@@ -164,7 +164,8 @@ def test_entries_of_an_older_form_warn_even_at_the_same_binary_path(loc):
     ins._save_receipt(ins.state_dir(), target, receipt)
     found = checks(loc, ["codex"])
     entries = found["codex entries"]
-    assert not entries.ok and "older form" in entries.message and str(target.path) in entries.message
+    assert not entries.ok and "older form" in entries.message
+    assert str(target.path) in entries.message
     assert entries.fix is not None and entries.fix.startswith("guardtrellis upgrade codex")
     assert "edited" not in entries.message
     ins.upgrade(["codex"], loc=loc, state=ins.state_dir(), binary=CURRENT, out=lambda _: None)
