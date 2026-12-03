@@ -28,7 +28,8 @@ The repository file is shared, so `--portable` makes it name no user or machine 
 command runs the binary's default stable path as the shell expands it for whoever runs the
 hook (`bash` on macOS and Linux, `powershell` on Windows). Everyone who works in the
 repository with Copilot CLI then needs the binary installed at the default location, and
-the cloud agent needs the setup steps below. Commit the file. Without `--portable`, the
+the cloud agent needs the setup steps below. Copilot CLI loads a repository's hooks once you
+trust the folder. Commit the file. Without `--portable`, the
 project file would hold your own home path; do not commit that. Use one scope per machine:
 install refuses a second one.
 
