@@ -84,6 +84,7 @@ DENIED_COMMANDS = [
     "truncate -s0 .cursorignore",
     "Remove-Item .github\\hooks\\guardtrellis.json",
     "guardtrellis uninstall claude-code",
+    "guardtrellis self-install --sha256 " + "0" * 64,
     "python -m guardtrellis uninstall cursor --scope project",
     "pip uninstall -y guardtrellis",
     "rm $(which guardtrellis)",

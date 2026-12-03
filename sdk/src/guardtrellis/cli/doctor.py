@@ -25,7 +25,7 @@ import re
 import shlex
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -172,6 +172,8 @@ def _host_checks(
     missing: list[str] = []
     duplicated: list[str] = []
     current = hc.binary_argv()
+    # Files whose entries are (or, per the receipt, were) portable: their fix says --portable.
+    portable_paths: set[str] = set()
     for scope in hc.SCOPES:
         try:
             selected = hc.targets(host, scope, loc)
@@ -181,6 +183,8 @@ def _host_checks(
             if target.kind == "ignore":
                 continue
             receipt = read_receipt(state, target)
+            if receipt is not None and receipt.get("portable") is True:
+                portable_paths.add(str(target.path))
             ours = _ours(_load(target.path), host)
             recorded = recorded_policy(receipt)
             # A fix names the receipt's policy only where the entries run it (review 2,
@@ -229,7 +233,10 @@ def _host_checks(
             # with the receipt's policy is the receipt check's. Otherwise they must be the
             # canonical entries for the policy they run themselves.
             policy = next((hc.policy_of(h) for h in handlers if hc.policy_of(h)), None)
-            expected = hc.entries(host, binary, loc.platform, policy)
+            # A portable entry (install --portable) runs delivery's stable path as the shell
+            # expands it for whoever runs the hook: check that path for this user instead.
+            portable = any(hc.is_portable(h) for h in handlers)
+            expected = hc.entries(host, binary, loc.platform, policy, portable)
             if not unchanged and (
                 set(ours) != set(expected)
                 or any(
@@ -239,6 +246,12 @@ def _host_checks(
                 )
             ):
                 edited.append(str(target.path))
+            if portable:
+                portable_paths.add(str(target.path))
+                stable = str(hc.portable_binary(os.environ, loc.home, loc.platform))
+                if not os.access(stable, os.X_OK):
+                    missing.append(stable)
+                continue
             if binary and binary != current:
                 moved.append(str(target.path))
             if binary and not os.access(binary[0], os.X_OK):
@@ -254,7 +267,8 @@ def _host_checks(
                 f"{host} entries",
                 False,
                 "; ".join(parts) + " (an agent or another program edited the hook config)",
-                f"{_install_fix(host, fixes, [*tampered, *removed])} restores them; review "
+                f"{_install_fix(host, fixes, [*tampered, *removed], portable_paths)} restores "
+                "them; review "
                 "who changed the file",
             )
         )
@@ -330,7 +344,7 @@ def _host_checks(
         )
     edited = [path for path in edited if path not in tampered]
     if edited:
-        fix = f"{_install_fix(host, fixes, edited)} restores them"
+        fix = f"{_install_fix(host, fixes, edited, portable_paths)} restores them"
         if host == "codex":
             fix += "; Codex will then ask you to trust the hook again"
         checks.append(
@@ -362,14 +376,22 @@ def _host_checks(
 _CHOOSE = "NAME"
 
 
-def _install_fix(host: str, fixes: dict[str, tuple[str, str | None]], paths: list[str]) -> str:
+def _install_fix(
+    host: str,
+    fixes: dict[str, tuple[str, str | None]],
+    paths: list[str],
+    portable: Collection[str] = (),
+) -> str:
     """The install command that puts back the entries of the first of ``paths``: its
-    scope, and the --policy install recorded when the entries confirm it, else
-    ``--policy NAME`` for the user to choose."""
-    scope, policy = next((fixes[path] for path in paths if path in fixes), (None, None))
+    scope, ``--portable`` for a portable file, and the --policy install recorded when the
+    entries confirm it, else ``--policy NAME`` for the user to choose."""
+    first = next((path for path in paths if path in fixes), None)
+    scope, policy = fixes[first] if first is not None else (None, None)
     command = f"guardtrellis install {host}"
     if scope is not None:
         command += f" --scope {scope}"
+    if first is not None and first in portable:
+        command += " --portable"
     if policy == _CHOOSE:
         command += f" --policy {_CHOOSE} (choose the policy)"
     elif policy is not None:
