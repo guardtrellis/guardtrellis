@@ -387,9 +387,12 @@ def tool_env(work: Path, base: dict[str, str] | None = None) -> dict[str, str]:
     env = {name: source[name] for name in _PASSED_THROUGH if name in source}
     env.update({name: _without_userinfo(source[name]) for name in _PROXIES if name in source})
     home = gt_targets.ensure_dir(work, "home")
-    empty = work / "empty.conf"
-    if not empty.is_file():
-        gt_targets.write_file(empty, "")
+    config = gt_targets.ensure_dir(work, "config")
+    empty: dict[str, Path] = {}
+    for name in ("npmrc-user", "npmrc-global", "gitconfig"):  # each tool reads its own
+        empty[name] = config / name
+        if not empty[name].is_file():
+            gt_targets.write_file(empty[name], "")
     places = {
         "HOME": home,
         "USERPROFILE": home,
@@ -401,9 +404,9 @@ def tool_env(work: Path, base: dict[str, str] | None = None) -> dict[str, str]:
         "LOCALAPPDATA": gt_targets.ensure_dir(home, "AppData", "Local"),
         "TMPDIR": gt_targets.ensure_dir(work, "tmp"),
         "npm_config_cache": gt_targets.ensure_dir(work, "npm-cache"),
-        "npm_config_userconfig": empty,
-        "npm_config_globalconfig": empty,
-        "GIT_CONFIG_GLOBAL": empty,
+        "npm_config_userconfig": empty["npmrc-user"],
+        "npm_config_globalconfig": empty["npmrc-global"],
+        "GIT_CONFIG_GLOBAL": empty["gitconfig"],
     }
     env.update({name: str(path) for name, path in places.items()})
     for name in ("TMP", "TEMP"):
