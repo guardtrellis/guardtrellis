@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from release_fakes import fake_prebuilt
+from release_fakes import fake_prebuilt, needs
 
 ROOT = Path(__file__).resolve().parents[2]
 RELEASE = ROOT / "scripts" / "release"
@@ -93,6 +93,7 @@ def _write(path: Path, data) -> None:
 def arms_root(tmp_path: Path, *, cursor_version: str = VERSION) -> Path:
     """A repository holding what the arms stage reads: VERSION, packaging/, the version
     check, a Claude Code and a Cursor arm, and the host schemas they are checked against."""
+    needs("jsonschema")  # the schema checks
     root = tmp_path / "repo"
     shutil.copytree(
         ROOT / "packaging", root / "packaging", ignore=shutil.ignore_patterns("__pycache__")
@@ -218,6 +219,9 @@ def test_a_required_validator_that_never_applied_fails_the_run(tmp_path):
 
 
 def test_a_missing_python_tool_is_not_run(tmp_path, monkeypatch):
+    # The PyPI stage builds with this interpreter's hatchling, which the SDK's environment
+    # has (platform.yml); a bare python3 may not.
+    needs("hatchling", required=False)
     hide(monkeypatch, modules=("twine",))
     code, manifest = run(
         tmp_path / "out", "--skip", "binary", "--skip", "vsix", "--skip", "arms", "--skip", "render"
@@ -442,7 +446,7 @@ def test_the_dry_run_never_asks_a_tool_to_publish(tmp_path, monkeypatch):
 
 
 def test_the_workflow_runs_this_script_and_can_be_called_by_release_yml():
-    yaml = pytest.importorskip("yaml")
+    yaml = needs("yaml")
     path = ROOT / ".github" / "workflows" / "release-dry-run.yml"
     workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
     triggers = workflow[True]  # YAML 1.1 reads the key `on` as true
