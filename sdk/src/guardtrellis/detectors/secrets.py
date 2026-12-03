@@ -210,6 +210,18 @@ ASSIGNMENTS = {
     ),
 }
 
+# Where a self-delimiting token above can start: its literal prefix (and the forms that
+# need more than one). The engine rescans its normalised view from these where invisible
+# characters were removed in or around a token, since a key with one inside and another
+# after it otherwise runs into the next word there and loses its end boundary (int fix 3
+# review 2). A test keeps every format of the readiness corpus covered.
+TOKEN_START = re.compile(
+    r"gh[pousr]_|github_pat_|A[KS]IA|sk-|sk_|rk_|hf_|xox|xapp-|https://hooks\.slack\.com/"
+    r"|glpat-|gldt-|glptt-|npm_|pypi-|SG\.|do[opr]_v1_|shp(?:at|ss|ca|pa)_|AIza|eyJ|SK"
+    r"|(?i:accountkey=)|(?<![0-9])[0-9]{8,10}:AA",
+    re.ASCII,
+)
+
 # Fragments that every match of a pattern contains. A pattern runs only when one occurs,
 # which keeps cost flat on text with no candidates. Case-sensitive patterns are checked
 # against the text as written; the names in CASE_INSENSITIVE against the lower-cased text.

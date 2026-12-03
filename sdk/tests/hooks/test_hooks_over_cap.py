@@ -179,3 +179,34 @@ def test_audit_only_warns_past_the_cap(inprocess):
     assert "updatedToolOutput" not in answer["hookSpecificOutput"]
     assert "over_cap" in answer["systemMessage"]
     assert not [key for key in planted if key in streams.stdout.getvalue().decode()]
+
+
+def test_a_one_string_output_is_decided_once():
+    """Review 2 (N2): an output that is one string, with no keys, is the whole the first
+    decision already covers; deciding it again doubled the time and memory past the cap."""
+    from guardtrellis import engine
+    from guardtrellis.hooks._base import Context, check_output
+
+    calls: list[str] = []
+
+    def decide(text: str, **options: Any) -> Any:
+        calls.append(text)
+        return engine.decide(text, policy="privacy", **options)
+
+    ctx = Context(
+        host="claude-code",
+        event="PostToolUse",
+        policy="privacy",
+        decide_text=decide,
+        resolve_classes=lambda classes, **options: "redact",
+    )
+    planted = keys(300)
+    verdict = check_output(ctx, lines(planted))
+    assert verdict.redacted and len(calls) == 1
+    assert not [key for key in planted if key in verdict.replacement]
+    calls.clear()
+    verdict = check_output(ctx, {"text": lines(planted)})
+    assert verdict.redacted and len(calls) == 1  # one leaf: "text: ..." is the whole too
+    calls.clear()
+    verdict = check_output(ctx, {"text": lines(planted), "note": "done"})
+    assert verdict.redacted and len(calls) >= 3  # the whole, then each leaf
