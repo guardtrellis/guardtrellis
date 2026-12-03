@@ -215,6 +215,23 @@ def test_a_split_index_is_merged_as_git_merges_it(tmp_path, init, version):
     assert answer.ids and all(staged[path] == oid for path, oid in answer.ids.items())
 
 
+@pytest.mark.parametrize("version", ["2", "4"])
+def test_an_offset_table_git_writes_is_read_without_a_problem(tmp_path, version):
+    """Review 4, S1: with index.threads git writes EOIE and IEOT and may read the entries
+    block by block; its own blocks fall where the straight reading puts them."""
+    repo, home = _repo(tmp_path)
+    for n in range(150):
+        (repo / "src" / f"f{n}.py").write_text(f"{n}\n")
+    for key in ("index.threads", "index.recordOffsetTable", "index.recordEndOfIndexEntries"):
+        _git(repo, "config", key, "4" if key == "index.threads" else "true", home=home)
+    _git(repo, "update-index", "--index-version", version, home=home)
+    _git(repo, "add", "-A", home=home)
+    data = (repo / ".git" / "index").read_bytes()
+    assert b"IEOT" in data and b"EOIE" in data
+    assert _gitindex.report(str(repo), PATHS).problem is None
+    _agrees(repo, home, [*PATHS, "src/f7.py"])
+
+
 def _relink(repo: Path, change) -> None:
     """Rewrites the split part's link extension (its last extension) with ``change``."""
     index = repo / ".git" / "index"
