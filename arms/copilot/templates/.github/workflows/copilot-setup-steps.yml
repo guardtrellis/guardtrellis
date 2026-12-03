@@ -1,0 +1,100 @@
+# GuardTrellis for the Copilot cloud agent (arms/copilot/README.md).
+#
+# Commit this as .github/workflows/copilot-setup-steps.yml on the default branch, beside
+# .github/hooks/guardtrellis.json (`guardtrellis install copilot --scope project --portable`).
+# Those hooks run "${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis/bin/guardtrellis"; these
+# steps install that binary, verified, before the agent starts, and check that it answers at
+# that path. If a step fails, the agent starts without the binary, and Copilot then denies
+# every tool call (a hook that cannot run fails closed on preToolUse).
+#
+# The three pins come from one GuardTrellis release. Take this file from that release's
+# assets, where they are filled in, or fill them from the release page; the steps refuse to
+# run while any is empty. Never replace the checks with `curl ... | sh`.
+name: Copilot setup steps
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/copilot-setup-steps.yml
+  pull_request:
+    paths:
+      - .github/workflows/copilot-setup-steps.yml
+
+permissions:
+  contents: read
+
+jobs:
+  # Copilot runs only a job with exactly this name.
+  copilot-setup-steps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      GT_VERSION: "" # @rendered version
+      GT_INSTALL_SH_SHA256: "" # @rendered install-sh
+      GT_SHA256SUMS_SHA256: "" # @rendered sha256sums
+    steps:
+      - name: Refuse to run unpinned
+        run: |
+          for pin in "$GT_INSTALL_SH_SHA256" "$GT_SHA256SUMS_SHA256"; do
+            if ! printf '%s' "$pin" | grep -Eqx '[0-9a-f]{64}'; then
+              echo "::error::pin GT_INSTALL_SH_SHA256 and GT_SHA256SUMS_SHA256 to one GuardTrellis release"
+              exit 1
+            fi
+          done
+          if ! printf '%s' "$GT_VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "::error::pin GT_VERSION to one GuardTrellis release"
+            exit 1
+          fi
+
+      - name: Download the install script and SHA256SUMS
+        run: |
+          mkdir -p "$RUNNER_TEMP/guardtrellis"
+          cd "$RUNNER_TEMP/guardtrellis"
+          base="https://github.com/guardtrellis/guardtrellis/releases/download/v$GT_VERSION"
+          curl -fsSL --proto '=https' --tlsv1.2 -o install.sh "$base/install.sh"
+          curl -fsSL --proto '=https' --tlsv1.2 -o SHA256SUMS "$base/SHA256SUMS"
+
+      - name: Check both against the pinned SHA-256s and the release attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/guardtrellis"
+          printf '%s  install.sh\n%s  SHA256SUMS\n' \
+            "$GT_INSTALL_SH_SHA256" "$GT_SHA256SUMS_SHA256" | sha256sum --check --strict -
+          gh attestation verify install.sh --repo guardtrellis/guardtrellis \
+            --signer-workflow guardtrellis/guardtrellis/.github/workflows/release.yml \
+            --source-ref "refs/tags/v$GT_VERSION"
+
+      # install.sh checks SHA256SUMS against the hash it pins, the archive against
+      # SHA256SUMS and the archive's attestation, then installs at the stable path.
+      - name: Install GuardTrellis at its stable path
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh "$RUNNER_TEMP/guardtrellis/install.sh"
+
+      # The cloud agent's hooks may run with HOME=/root: install there too, so the path
+      # the hooks call exists for either user.
+      - name: Install it for root too
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(id -u)" -ne 0 ]; then
+            sudo env HOME=/root XDG_DATA_HOME= GH_TOKEN="$GH_TOKEN" PATH="$PATH" \
+              sh "$RUNNER_TEMP/guardtrellis/install.sh"
+          fi
+
+      - name: Check the binary answers where the hooks call it
+        run: |
+          event='{"sessionId":"setup-check","timestamp":0,"cwd":"/tmp","toolName":"bash","toolArgs":"{\"command\":\"true\"}"}'
+          check() {
+            "$@" version --json \
+              | jq -e --arg v "$GT_VERSION" '.version == $v and (.protocols | index(1)) != null' > /dev/null
+            printf '%s' "$event" | "$@" hook copilot --protocol 1 --event preToolUse > /dev/null
+          }
+          check "${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis/bin/guardtrellis"
+          if [ "$(id -u)" -ne 0 ]; then
+            check sudo env HOME=/root /root/.local/share/guardtrellis/bin/guardtrellis
+          fi

@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeSubmitPrompt": [
+      {
+        "command": "\"${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis/bin/guardtrellis\" hook cursor --protocol 1 --event beforeSubmitPrompt",
+        "failClosed": true
+      }
+    ],
+    "beforeReadFile": [
+      {
+        "command": "\"${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis/bin/guardtrellis\" hook cursor --protocol 1 --event beforeReadFile",
+        "failClosed": true
+      }
+    ],
+    "beforeTabFileRead": [
+      {
+        "command": "\"${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis/bin/guardtrellis\" hook cursor --protocol 1 --event beforeTabFileRead",
+        "failClosed": true
+      }
+    ],
+    "beforeShellExecution": [
+      {
+        "command": "\"${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis/bin/guardtrellis\" hook cursor --protocol 1 --event beforeShellExecution",
+        "failClosed": true
+      }
+    ],
+    "beforeMCPExecution": [
+      {
+        "command": "\"${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis/bin/guardtrellis\" hook cursor --protocol 1 --event beforeMCPExecution",
+        "failClosed": true
+      }
+    ],
+    "postToolUse": [
+      {
+        "command": "\"${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis/bin/guardtrellis\" hook cursor --protocol 1 --event postToolUse",
+        "failClosed": true
+      }
+    ],
+    "afterShellExecution": [
+      {
+        "command": "\"${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis/bin/guardtrellis\" hook cursor --protocol 1 --event afterShellExecution",
+        "failClosed": true
+      }
+    ]
+  }
+}

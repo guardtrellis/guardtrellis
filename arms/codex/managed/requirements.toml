@@ -1,0 +1,41 @@
+# GuardTrellis managed hooks for Codex (arms/codex/README.md, "Organisation rollout").
+# Generated from the SDK: tests/arms/gt_arms.py. Every command is what
+# `guardtrellis install codex --scope managed` writes for the binary at
+# /usr/local/guardtrellis/bin/guardtrellis (the macOS package; on Linux,
+# `sh install.sh --prefix /usr/local/guardtrellis`). Codex trusts managed hooks by policy.
+#
+# Deliver it as /etc/codex/requirements.toml (macOS, Linux),
+# %ProgramData%\OpenAI\Codex\requirements.toml (Windows, with the binary's Windows path),
+# or through MDM as com.openai.codex:requirements_toml_base64. Merge it into a
+# requirements.toml you already have; do not also run `guardtrellis install codex` on
+# machines that get it.
+#
+# To run only managed hooks (no user, project or plugin hooks), add at the top:
+# allow_managed_hooks_only = true
+
+# Hooks run even where a user turned them off.
+[features]
+hooks = true
+
+[[hooks.UserPromptSubmit]]
+
+[[hooks.UserPromptSubmit.hooks]]
+type = "command"
+command = "/usr/local/guardtrellis/bin/guardtrellis hook codex --protocol 1 --event UserPromptSubmit"
+timeout = 30
+
+[[hooks.PreToolUse]]
+matcher = "*"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "/usr/local/guardtrellis/bin/guardtrellis hook codex --protocol 1 --event PreToolUse"
+timeout = 30
+
+[[hooks.PostToolUse]]
+matcher = "*"
+
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = "/usr/local/guardtrellis/bin/guardtrellis hook codex --protocol 1 --event PostToolUse"
+timeout = 30

@@ -1,0 +1,20 @@
+{
+  "name": "guardtrellis",
+  "displayName": "GuardTrellis",
+  "version": "0.2.1",
+  "description": "Checks prompts, tool calls and tool output for secrets on this machine, with the GuardTrellis binary, before they reach the model",
+  "author": {
+    "name": "GuardTrellis",
+    "url": "https://github.com/guardtrellis"
+  },
+  "homepage": "https://github.com/guardtrellis/guardtrellis/tree/main/arms/claude-code",
+  "repository": "https://github.com/guardtrellis/guardtrellis",
+  "license": "Apache-2.0",
+  "keywords": ["security", "secrets", "privacy", "hooks"],
+  "engines": {
+    "claude-code": ">=2.1.295"
+  },
+  "network": {
+    "hosts": []
+  }
+}
