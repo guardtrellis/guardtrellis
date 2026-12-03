@@ -117,6 +117,11 @@ def env(tmp_path: Path) -> dict[str, str]:
         XDG_CACHE_HOME=str(home / ".cache"),
         APPDATA=str(home / "AppData" / "Roaming"),
         LOCALAPPDATA=str(home / "AppData" / "Local"),
+        # Where Codex and Copilot read user hooks: their defaults under this home, whatever
+        # the environment running the tests sets (int-fix 5: doctor warns when they point
+        # elsewhere).
+        CODEX_HOME=str(home / ".codex"),
+        COPILOT_HOME=str(home / ".copilot"),
     )
     values.pop("PYTHONPATH", None)
     return values
@@ -129,6 +134,8 @@ def isolate(monkeypatch: pytest.MonkeyPatch, env: dict[str, str]) -> dict[str, s
         monkeypatch.setenv(key, env[key])
     monkeypatch.setenv("APPDATA", env["APPDATA"])
     monkeypatch.setenv("LOCALAPPDATA", env["LOCALAPPDATA"])
+    monkeypatch.setenv("CODEX_HOME", env["CODEX_HOME"])
+    monkeypatch.setenv("COPILOT_HOME", env["COPILOT_HOME"])
     return env
 
 
