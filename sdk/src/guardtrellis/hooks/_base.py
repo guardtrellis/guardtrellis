@@ -344,15 +344,43 @@ def added_lines(text: str) -> str | None:
 
 def check_text(ctx: Context, text: str, *, file_path: str | None = None) -> Verdict:
     """One piece of text (a prompt, tool arguments, file content or error text). A patch is
-    also read as the text it adds; the more severe of the two decisions counts, so a
-    finding seen in both is not counted twice."""
+    also read as the text it adds; the more severe of the two decisions counts, and the
+    other one's codes and wanted action are merged into it (``_merged``)."""
     first = ctx.decide(text, file_path=file_path)
     added = added_lines(text)
-    if added is not None:
-        second = ctx.decide(added, file_path=file_path)
-        if _SEVERITY[second.action.value] > _SEVERITY[first.action.value]:
-            return _from_decision(second)
-    return _from_decision(first)
+    if added is None:
+        return _from_decision(first)
+    second = ctx.decide(added, file_path=file_path)
+    if _SEVERITY[second.action.value] > _SEVERITY[first.action.value]:
+        return _from_decision(_merged(second, first))
+    return _from_decision(_merged(first, second))
+
+
+def _merged(worst: Decision, other: Decision) -> Decision:
+    """``worst`` (its action, text and masked text) with what ``other`` found too: the
+    more severe wanted action, and per code and class the larger of the two counts, so a
+    finding both passes saw is counted once and none is lost from the verdict or the audit
+    record (int-fix 1 review, N9). Only codes, counts and classes are merged; nothing reads
+    the extra findings' offsets."""
+    have = worst.counts()
+    seen: dict[str, int] = {}
+    extra = []
+    for item in other.findings:
+        seen[item.code] = seen.get(item.code, 0) + 1
+        if seen[item.code] > have.get(item.code, 0):
+            extra.append(item)
+    classes = dict(worst.classes)
+    for name, count in other.classes:
+        classes[name] = max(classes.get(name, 0), count)
+    wanted = max((worst.wanted, other.wanted), key=lambda action: _SEVERITY[action.value])
+    if not extra and wanted is worst.wanted and classes == dict(worst.classes):
+        return worst
+    return replace(
+        worst,
+        wanted=wanted,
+        findings=(*worst.findings, *extra),
+        classes=tuple(sorted(classes.items())),
+    )
 
 
 def _redacted(ctx: Context, decision: Decision) -> str | None:
