@@ -366,3 +366,27 @@ def test_blocked_shapes_keep_unknown_keys_only_when_scanned_clean():
     verdict = _base.check_output(ctx, value)
     assert verdict.action == "block"
     assert set(verdict.replacement) == {"plain_key", "content"}
+
+
+# --- Int fix 3 review 2: a key glued to its neighbours by invisible characters ----------------
+
+
+@pytest.mark.parametrize("host", ["claude-code", "cursor"])
+def test_a_key_split_and_glued_by_invisible_characters_never_reaches_the_model(run_hook, host):
+    """A U+2060 inside the key splits it in the text; a U+200C after it glues it to the next
+    word once invisible characters are removed. Redaction removes them, so the key must be
+    found as glued, or the model reads it whole."""
+    token = secret()
+    text = f"x {token[:12]}⁠{token[12:]}‌more y"
+    if host == "claude-code":
+        proc = run_hook(
+            "claude-code",
+            claude_post({"content": [{"type": "text", "text": text}]}),
+            event="PostToolUse",
+        )
+    else:
+        proc = run_hook("cursor", cursor_post(json.dumps({"content": text})), event="postToolUse")
+    assert proc.returncode == 0, proc.stderr
+    out = proc.stdout.decode().replace("\\u2060", "").replace("\\u200c", "")
+    assert token not in out and token[12:] not in out
+    assert "[SECRET]more" in out

@@ -6,8 +6,11 @@ How ``decide`` works:
 1. **Normalise first.** Besides the text itself, the detectors read a normalised view
    (invisible and default-ignorable characters removed, and each character whose NFKC
    form is ASCII replaced by it) when it differs from the text, so a token split by a
-   zero-width space or written in fullwidth letters is still found. Spans always point
-   back to the original text.
+   zero-width space or written in fullwidth letters is still found. Removing invisible
+   characters can also glue a token to the word next to it, so where a self-delimiting
+   token can start in a run that held removed characters, each removal is also tried as
+   its end, in candidates scanned apart (``_glued``; past a budget, a scan error). Spans
+   always point back to the original text.
 2. **Scan in chunks.** Each view is read in windows of CHUNK_CHARS (100,000, the private
    budget of the URI and Stripe detectors) that overlap by OVERLAP_CHARS; neither is a
    public argument. A finding counts only where its window shows a character on each side
@@ -53,10 +56,12 @@ budget is redacted rather than blocked. ``audit`` warns, as it does for every cl
 from __future__ import annotations
 
 import bisect
+import heapq
 import os
 import re
 import unicodedata
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from array import array
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from types import MappingProxyType
@@ -67,6 +72,7 @@ from ._connection_strings import ConnectionStringLimitError, find_connection_str
 from ._secret_formats import shared_views
 from ._stripe_keys import StripeKeyLimitError, find_stripe_keys
 from .detectors.limits import MAX_CHUNK_CHARS, MAX_MATCH_CHARS
+from .detectors.secrets import CONTEXT_BEFORE, TOKEN_START
 from .guard import (
     FINDING_LIMIT_EXCEEDED,
     MASK_LIMIT_EXCEEDED,
@@ -503,6 +509,53 @@ class Hit:
     failed: bool = False
 
 
+class _Masks:
+    """Spans the masking pass located past the cap, in original positions with their
+    codes: masks only, never reported. Kept in compact arrays (16 bytes a span rather
+    than a tuple's 150), one run per window, each sorted by start."""
+
+    def __init__(self) -> None:
+        self.starts = array("q")
+        self.ends = array("q")
+        self.codes = array("H")
+        self.names: list[str] = []
+        self.index: dict[str, int] = {}
+        self.runs: list[int] = [0]
+
+    def __len__(self) -> int:
+        return len(self.starts)
+
+    def add_run(self, spans: Iterable[tuple[int, int, str]]) -> None:
+        """Append spans sorted by start as one run."""
+        for start, end, code in spans:
+            number = self.index.get(code)
+            if number is None:
+                number = self.index[code] = len(self.names)
+                self.names.append(code)
+            self.starts.append(start)
+            self.ends.append(end)
+            self.codes.append(number)
+        if len(self.starts) != self.runs[-1]:
+            self.runs.append(len(self.starts))
+
+    def __iter__(self) -> Iterator[tuple[int, int, str]]:
+        names = self.names
+        for start, end, code in zip(self.starts, self.ends, self.codes, strict=True):
+            yield start, end, names[code]
+
+    def ranked(self, rank: Callable[[str], int | None]) -> list[Iterator[tuple[int, int, int]]]:
+        """Each run as (start, end, rank), without the codes ``rank`` gives None."""
+        found = [rank(name) for name in self.names]
+        ranks = [-1 if item is None else item for item in found]
+        out: list[Iterator[tuple[int, int, int]]] = []
+        for low, high in zip(self.runs, self.runs[1:], strict=False):
+            spans = zip(
+                self.starts[low:high], self.ends[low:high], self.codes[low:high], strict=True
+            )
+            out.append((start, end, ranks[code]) for start, end, code in spans if ranks[code] >= 0)
+        return out
+
+
 @dataclass
 class Found:
     """Everything the detectors found in one text, before any policy is applied.
@@ -520,7 +573,7 @@ class Found:
     overflow: list[tuple[int, int]]
     # Where a match cut by the scan budget began; the text's length when none was.
     stopped: int = 0
-    masks: list[tuple[int, int, str]] = field(default_factory=list)
+    masks: _Masks = field(default_factory=_Masks)
     capped: bool = False
 
 
@@ -665,6 +718,7 @@ def _mask_window(
         return False
     if _over_cap(full) or not _covers(full, capped):
         return False
+    spans: list[tuple[int, int, str]] = []
     for item in full.findings:
         if item.start is None or item.end is None or item.start == item.end:
             continue
@@ -672,7 +726,9 @@ def _mask_window(
         if item.code in _KEY_BLOCK_CODES:
             end = blocks.end(start, edge if end == window_end else end)
         original_start, original_end = to_original(start, end)
-        found.masks.append((original_start, original_end, item.code))
+        spans.append((original_start, original_end, item.code))
+    spans.sort(key=lambda span: span[0])
+    found.masks.add_run(spans)
     return True
 
 
@@ -860,6 +916,150 @@ def find(text: str, detectors: Sequence[Detector], *, stage: Stage = Stage.INPUT
         )
 
 
+# A token character as the secret formats' boundaries see one (detectors.secrets._B).
+_TOKEN_CHAR = re.compile(r"[A-Za-z0-9_\-]")
+# Where a token that may hold ".", ":", "+", "/" or "=" ends for sure.
+_TOKEN_END = re.compile(r"[^A-Za-z0-9_\-.:+/=]")
+MIN_GLUED_CHARS = 16  # the shortest token worth a candidate
+MAX_GLUED_CHARS = 512  # the longest token a candidate is cut for
+
+
+def _removals(view: NormalizedText) -> list[int]:
+    """View positions where characters of the text were removed (invisible ones) between
+    the view character before and this one, in order."""
+    points: list[int] = []
+    starts, origins, linear = view._starts, view._origins, view._linear
+    for index in range(1, len(starts)):
+        width = starts[index] - starts[index - 1]
+        end = origins[index - 1] + (width if linear[index - 1] else 1)
+        if origins[index] > end and starts[index] < len(view.text):
+            points.append(starts[index])
+    return points
+
+
+def _glued(view: NormalizedText, budget: int) -> tuple[str, list[tuple[int, int, int]]] | None:
+    """Candidates for tokens the view glued to their neighbours, as one text, and where
+    each candidate's token part is in it and in the view: (offset, view start, view end).
+    None when they would pass ``budget`` characters.
+
+    Removing invisible characters can join a token to the word before or after it (a key
+    with one inside and another after it: in the view the key runs into the next word and
+    has no end boundary; in the text it is split). So wherever a token can start
+    (``detectors.secrets.TOKEN_START``, at a removal or a token boundary) in a run of token
+    characters that holds a removal, each removal inside that run is tried as its end, and
+    so is the run's end when the token starts at a removal: the candidate is the token
+    part between line breaks, after up to CONTEXT_BEFORE characters of the view before it
+    for keyword-anchored formats."""
+    points = _removals(view)
+    if not points:
+        return "", []
+    text = view.text
+    at = set(points)
+    pieces: list[str] = []
+    table: list[tuple[int, int, int]] = []
+    size = 0
+    for match in TOKEN_START.finditer(text):
+        start = match.start()
+        glued_start = start in at
+        if not glued_start and start > 0 and _TOKEN_CHAR.match(text, start - 1):
+            continue  # inside a longer identifier, as in the view
+        natural = _TOKEN_END.search(text, start, start + MAX_GLUED_CHARS)
+        run_end = natural.start() if natural else min(len(text), start + MAX_GLUED_CHARS)
+        first = bisect.bisect_right(points, start + MIN_GLUED_CHARS - 1)
+        last = bisect.bisect_left(points, run_end)
+        ends = points[first:last]
+        if glued_start and run_end - start >= MIN_GLUED_CHARS:
+            ends.append(run_end)
+        for end in ends:
+            context = text[max(0, start - CONTEXT_BEFORE) : start]
+            piece = f"{context}\n{text[start:end]}\n"
+            if size + len(piece) > budget:
+                return None
+            table.append((size + len(context) + 1, start, end))
+            pieces.append(piece)
+            size += len(piece)
+    return "".join(pieces), table
+
+
+def _scan_glued(
+    view: NormalizedText,
+    detectors: Sequence[tuple[Detector, Scanner]],
+    *,
+    stage: Stage,
+    chunk: int,
+    overlap: int,
+    found: Found,
+    text_end: int,
+    budget: int,
+    mask: bool,
+) -> None:
+    """Scan the candidates ``_glued`` builds. A finding counts where it overlaps a
+    candidate's token part, and maps back to the text through the view; one only in the
+    context before it was already found in the view. Past ``budget`` the text cannot be
+    checked this way: a scan error."""
+    built = _glued(view, budget)
+    if built is None:
+        # Not every glued token could be tried: the text is not fully checked.
+        found.hits.append(Hit(Finding(SCAN_BUDGET_EXCEEDED, 0, text_end), "engine", True))
+        return
+    candidates, table = built
+    if not candidates:
+        return
+    local = Found([], [], len(candidates))
+    _scan_view(
+        candidates,
+        lambda start, stop: (start, stop),
+        detectors,
+        stage=stage,
+        chunk=chunk,
+        overlap=overlap,
+        found=local,
+        cut=False,
+        text_end=len(candidates),
+        mask=mask,
+    )
+    offsets = [offset for offset, _, _ in table]
+
+    def mapped(start: int, stop: int) -> tuple[int, int] | None:
+        """The text span of the token parts ``start`` to ``stop`` overlaps, or None."""
+        first = max(0, bisect.bisect_right(offsets, start) - 1)
+        last = max(0, bisect.bisect_right(offsets, max(start, stop - 1)) - 1)
+        low = high = None
+        for row in range(first, last + 1):
+            offset, view_start, view_end = table[row]
+            lo = max(start, offset)
+            hi = min(stop, offset + view_end - view_start)
+            if lo >= hi:
+                continue
+            a, b = view_start + lo - offset, view_start + hi - offset
+            low = a if low is None else min(low, a)
+            high = b if high is None else max(high, b)
+        if low is None or high is None:
+            return None
+        return view.span(low, high)
+
+    found.capped = found.capped or local.capped
+    for hit in local.hits:
+        item = hit.finding
+        if item.start is None or item.end is None:
+            found.hits.append(hit)  # a failed scan or a position-free note
+            continue
+        span = mapped(item.start, item.end)
+        if span is not None:
+            found.hits.append(Hit(Finding(item.code, *span), hit.detector, hit.failed))
+    for start, stop in local.overflow:
+        span = mapped(start, stop)
+        if span is not None:
+            found.overflow.append(span)
+    located: list[tuple[int, int, str]] = []
+    for start, stop, code in local.masks:
+        span = mapped(start, stop)
+        if span is not None:
+            located.append((*span, code))
+    located.sort(key=lambda span: span[0])
+    found.masks.add_run(located)
+
+
 def _find(
     text: str,
     detectors: Sequence[Detector],
@@ -924,6 +1124,17 @@ def _find(
             text_end=len(text),
             mask=mask,
         )
+        _scan_glued(
+            view,
+            folded,
+            stage=stage,
+            chunk=chunk_chars,
+            overlap=overlap_chars,
+            found=found,
+            text_end=len(text),
+            budget=MAX_SCAN_CHARS,
+            mask=mask,
+        )
     if cut and built:
         # Never read, so it fails closed (scan_error). It starts one overlap before the
         # edge, measured in scanned characters of each pass, so a match the edge cuts lies
@@ -981,22 +1192,28 @@ def _first(rows: Sequence[tuple[Finding, str, str]], limit: int) -> list[Finding
     return [rows[index][0] for index in sorted(keep)]
 
 
-def _mask(text: str, spans: list[tuple[int, int, str]]) -> str:
-    """Replace each merged span: removed when only invisible characters asked for it,
-    otherwise one placeholder named for the most sensitive class inside it."""
-    merged: list[tuple[int, int, set[str]]] = []
-    for start, end, cls in sorted(spans):
+# How sensitive a masked class is: the placeholder of a merged span is its most sensitive
+# class's (``_PLACEHOLDERS``), and a span of invisible characters alone is removed.
+_RANK = {"secret": 3, "secret_weak": 3, "pii": 2, "invisible": 0, "over_cap": 1}
+_LABELS = ("", "[REDACTED]", "[PII]", "[SECRET]")
+
+
+def _mask(text: str, spans: Iterable[tuple[int, int, int]]) -> str:
+    """Replace each merged span, given in order of start with its class's ``_RANK``:
+    removed when only invisible characters asked for it, otherwise one placeholder named
+    for the most sensitive class inside it."""
+    merged: list[list[int]] = []
+    for start, end, rank in spans:
         if merged and start < merged[-1][1]:
             previous = merged[-1]
-            merged[-1] = (previous[0], max(previous[1], end), previous[2] | {cls})
+            previous[1] = max(previous[1], end)
+            previous[2] = max(previous[2], rank)
         else:
-            merged.append((start, end, {cls}))
+            merged.append([start, end, rank])
     parts, cursor = [], 0
-    for start, end, classes in merged:
+    for start, end, rank in merged:
         parts.append(text[cursor:start])
-        if classes != {"invisible"}:
-            names = [label for cls, label in _PLACEHOLDERS if cls in classes]
-            parts.append(names[0] if names else "[REDACTED]")
+        parts.append(_LABELS[rank])
         cursor = end
     parts.append(text[cursor:])
     return "".join(parts)
@@ -1158,24 +1375,26 @@ def _decide(
     masked: str | None = None
     if "scan_error" not in classes:
         spans = [
-            (finding.start, finding.end, cls)
+            (finding.start, finding.end, _RANK.get(cls, 1))
             for finding, cls, wanted in rows
             if wanted in ("redact", "block")
             and finding.start is not None
             and finding.end is not None
         ]
+        runs: list[Iterator[tuple[int, int, int]]] = []
         if rules.wanted(kind, "over_cap") in ("redact", "block"):
-            spans.extend((start, end, "over_cap") for start, end in found.overflow)
-            known: dict[str, str] = {}
-            for start, end, code in found.masks:
-                if code not in known:
-                    try:
-                        known[code] = _ENGINE_CLASSES.get(code) or classify(code)
-                    except Exception:
-                        known[code] = "scan_error"
-                if rules.wanted(kind, known[code]) in ("redact", "block"):
-                    spans.append((start, end, known[code]))
-        masked = _mask(text, spans)
+            spans.extend((start, end, _RANK["over_cap"]) for start, end in found.overflow)
+
+            def rank(code: str) -> int | None:
+                try:
+                    cls = _ENGINE_CLASSES.get(code) or classify(code)
+                except Exception:
+                    cls = "scan_error"
+                return _RANK.get(cls, 1) if rules.wanted(kind, cls) in ("redact", "block") else None
+
+            runs = found.masks.ranked(rank)
+        spans.sort(key=lambda span: span[0])
+        masked = _mask(text, heapq.merge(spans, *runs, key=lambda span: span[0]))
     if final in (DecisionAction.ALLOW, DecisionAction.LOG, DecisionAction.WARN):
         delivered: str | None = text
     elif final == DecisionAction.REDACT:

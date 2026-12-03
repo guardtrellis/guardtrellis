@@ -404,7 +404,9 @@ def check_output(
     out = value
     pieces: list[str] = []
     for leaf in leaves:
-        decision = ctx.decide(leaf.scanned, file_path=file_path)
+        # One string and no keys: the leaf is the whole, already decided.
+        alone = len(leaves) == 1 and not keys
+        decision = first if alone else ctx.decide(leaf.scanned, file_path=file_path)
         if decision.action.value in _PASS:
             pieces.append(leaf.scanned)
             continue
