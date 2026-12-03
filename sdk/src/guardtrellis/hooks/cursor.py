@@ -12,8 +12,9 @@
 - **Tool output**: only MCP output can be replaced (``updated_mcp_tool_output``). Which
   ``postToolUse`` is MCP output is not documented, so every one is decided as MCP output;
   Cursor ignores the replacement for its own tools, so every answer that replaces or
-  withholds output also names the findings in ``additional_context``, which reaches the
-  agent whatever the tool. Shell output (``afterShellExecution``) is only recorded.
+  withholds output also carries the warning, with the finding codes, in
+  ``additional_context``, which reaches the agent whatever the tool and is true whether or
+  not the replacement was applied. Shell output (``afterShellExecution``) is only recorded.
 
 Only documented response fields are written: for permission hooks Cursor treats a schema
 mismatch as a block. ``failClosed: true`` in the hook config makes a crash or a timeout
@@ -37,7 +38,6 @@ from ._base import (
     flatten,
     parse_json_text,
     reason,
-    redaction_note,
     require,
     warning,
 )
@@ -125,12 +125,12 @@ def handle(ctx: Context, payload: Mapping[str, Any]) -> tuple[dict[str, Any], Ve
         output = parse_json_text(require(payload, "tool_output", str))
         verdict = check_output(ctx, output, tool_name=tool)
         if verdict.replaced:
-            note = (
-                redaction_note(verdict) if verdict.redacted else reason(verdict, "this tool output")
-            )
+            # Cursor ignores the replacement for its own tools, and which tools those are is
+            # not documented: the note is the warning, true whether or not it was applied
+            # (int-fix 1 review, N4), never "redacted".
             return {
                 "updated_mcp_tool_output": verdict.replacement,
-                "additional_context": note,
+                "additional_context": warning(verdict, "this tool output"),
             }, verdict
         if verdict.action == "warn":
             return {"additional_context": warning(verdict, "this tool output")}, verdict
