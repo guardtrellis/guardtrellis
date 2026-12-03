@@ -26,7 +26,8 @@ either way.
 The event is read and parsed before anything heavy is imported. The internal deadline
 (``DEADLINE_SECONDS``) is shorter than every timeout ``guardtrellis install`` writes, so a
 slow scan fails closed here instead of timing out on a host where a timeout lets the call
-through (Copilot).
+through (Copilot). Under ``audit``, which never blocks, the deadline answers the host's
+warning (or plain allow) with exit 0 instead, and ``deadline_exceeded`` is logged.
 """
 
 from __future__ import annotations
@@ -271,6 +272,7 @@ def _finding(code: str) -> Any:
         "event_too_deep": Finding("event_too_deep"),
         "event_bad_shape": Finding("event_bad_shape"),
         "event_unknown": Finding("event_unknown"),
+        "deadline_exceeded": Finding("deadline_exceeded"),
     }
     return findings[code]
 
@@ -493,13 +495,19 @@ class _Run:
             table = policies.load_table()["host_events"][host]
             known = self.known()
             events: list[str] = [known] if known is not None and known in table else list(table)
-            if any(
-                rules.wanted(table[event]["kind"], "scan_error") in ("block", "redact")
-                for event in events
-            ):
+            wanted = [rules.wanted(table[event]["kind"], "scan_error") for event in events]
+            if any(action in ("block", "redact") for action in wanted):
                 return None
-            actions = [settings.resolve(["scan_error"], host=host, event=e) for e in events]
-            return max(actions, key=lambda action: policies.SEVERITY[action])
+            # Step 4 of decision-table.md (engine._fit), from the table alone: no engine
+            # import, so the deadline timer can ask too.
+            fitted = [
+                next(
+                    (a for a in (want, *policies.DEGRADE[want]) if a in table[event]["can"]),
+                    "log",
+                )
+                for want, event in zip(wanted, events, strict=True)
+            ]
+            return max(fitted, key=lambda action: policies.SEVERITY[action])
         except Exception:
             return None
 
@@ -567,13 +575,19 @@ def _replaces_output(host: str | None, event: str | None, response: Mapping[str,
 
 def _deadline(run: _Run, seconds: float, exit: Callable[[int], Any]) -> threading.Timer:
     def expire() -> None:
+        if _expire_unblocked(run, exit):
+            return
         failure = _Failure("timeout", "GuardTrellis ran out of time checking this event")
         response = run.placeholder(failure.message)
         written, _ = run.answer(response)
         if written is None:
             return
-        _stderr("timeout; failing closed")
-        run.audit(None, "timeout", "block")
+        _stderr("timeout deadline_exceeded; failing closed")
+        try:
+            decision = run.unread_decision("deadline_exceeded", "block")
+        except Exception:
+            decision = None
+        run.audit(decision, "timeout", "block")
         if not written:
             _stderr("output_io_error")
         run.timer_status = run.status(run.last) if written else 2
@@ -584,6 +598,36 @@ def _deadline(run: _Run, seconds: float, exit: Callable[[int], Any]) -> threadin
     timer.daemon = True
     timer.start()
     return timer
+
+
+def _expire_unblocked(run: _Run, exit: Callable[[int], Any]) -> bool:
+    """The deadline under a policy that does not block a scan error (``audit``; review 2,
+    N5): the host's warning, or its plain allow, with exit 0 and ``deadline_exceeded``
+    on stderr and in the audit log. False, to fail closed as usual, under any other
+    policy or when that cannot be told quickly (no engine call is made here)."""
+    try:
+        action = run.unread_action()
+        if action is None or action in ("block", "redact") or run.module is None:
+            return False
+        from ..hooks._base import Verdict
+
+        code = "deadline_exceeded"
+        verdict = Verdict(action, action, ((code, 1),), classes=(("scan_error", 1),))
+        response = run.module.unchecked(run.known(), verdict)
+        decision = run.unread_decision(code, action)
+    except Exception:
+        return False
+    written, _ = run.answer(response)
+    if written is None:
+        return True  # The main thread answered first.
+    _stderr(f"timeout {code}; the {run.policy} policy does not block it")
+    run.audit(decision, "timeout", None)
+    if not written:
+        _stderr("output_io_error")
+    run.timer_status = 0 if written else 2
+    run.timer_done.set()
+    exit(run.timer_status)
+    return True
 
 
 def main(args: Sequence[str]) -> int:
