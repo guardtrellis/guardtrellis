@@ -11,7 +11,21 @@ Called by an agent host's hook config, once per event.
 - **Input:** one JSON event on stdin, exactly as the host sends it (shapes in
   `docs/spec/hosts/<host>.schema.json`). The event name comes from the payload
   (`hook_event_name`), or from `--event NAME` for hosts whose camelCase payloads omit it.
-  Events larger than 16 MiB are not read; that is a `scan_error`.
+- **Events it cannot scan.** An event GuardTrellis cannot scan is a `scan_error` with its own
+  code, decided by the policy like any scan error. An event over 16 MiB is not read
+  (`event_too_large`). One that is not valid JSON (`event_invalid_json`), or nests objects and
+  arrays more than 200 levels deep with the event itself counting as one (`event_too_deep`),
+  is not parsed. JSON that is not an event the host's hooks take (a field missing or of the
+  wrong type, or an event name contradicting `--event`) is `event_bad_shape`, and an event the
+  hooks do not handle is `event_unknown`. Every policy but `audit` fails closed as below.
+  Under `audit` the hook answers the host's warning for the event named by the payload or
+  `--event`, or its plain allow where the event cannot warn or none is known, and exits 0.
+  Nothing of an unread event is parsed to decide it, and the code goes to stderr and the
+  audit log. JSON text inside a string is text, scanned as such. For an event whose payload
+  was not read, the project config is taken from the directory the host started the hook in.
+- **Deadline.** Under `audit` the internal deadline answers the host's warning, or its plain
+  allow, and exits 0; the code `deadline_exceeded` goes to stderr and the audit log. Every
+  other policy fails closed at the deadline.
 - **Output:** one JSON object on stdout in the host's own response format, and nothing
   else on stdout. Diagnostics go to stderr and never contain matched text.
 - **Decision:** from `decision-table.json` for the host event, the policy and the findings.
@@ -24,7 +38,10 @@ Called by an agent host's hook config, once per event.
   apply stdout only on exit 0. `install` always passes `--event`.
 - **Policy:** `--policy` overrides the configured policy for this call; default `agent-default`.
 - **Protocol:** `--protocol 1` is required. A binary that does not speak the requested
-  protocol answers as for a scan error and says which binary version to install.
+  protocol cannot decide (see Exit codes), under every policy including `audit`, and says,
+  on stderr and wherever the answer has room, which protocol it speaks; that a GuardTrellis
+  version speaking the requested protocol must be installed; and that
+  `guardtrellis install <host>` rewrites the hook for the running version.
 - **Reasons:** a deny or block reason names finding codes and counts, never matched text,
   lengths or positions.
 - **Self-protection is best effort.** Commands that would change GuardTrellis's own hook
@@ -40,7 +57,7 @@ The editor protocol. Without `--protocol`, the 0.2.1 behaviour (one file or stdi
 a policy, text or JSON output) is unchanged. With `--protocol 1`, it reads one request and
 writes one response as defined in `protocol-v1.schema.json`.
 
-## `guardtrellis install <host> [--scope user|project|managed] [--dry-run]`
+## `guardtrellis install <host> [--scope user|project|managed] [--policy NAME] [--dry-run]`
 
 Writes the host's hook config so it calls this binary by its absolute path (desktop apps do
 not inherit the shell's PATH). It only adds or replaces entries it owns, marked with a
@@ -49,12 +66,32 @@ change. `uninstall` removes exactly what `install` wrote, leaving the config byt
 to before. One install route per host: when a GuardTrellis plugin for that host is already
 active, `install` says so and stops.
 
+Every GuardTrellis entry is written in its canonical form from `install`'s own arguments
+(binary, host, event, `--policy`). Nothing is copied from existing entries, so an edited entry
+is replaced and never spreads. The same arguments, with the binary at the same path, leave the
+file byte-identical. `--policy` applies to every entry and is recorded in the install
+receipt. `upgrade` keeps the policy the entries run only when every entry is as install wrote
+it and agrees with the receipt. Otherwise, or without a receipt, it refuses and names
+`install --policy NAME`.
+
+## `guardtrellis upgrade [<host>...] [--dry-run]` and `guardtrellis uninstall <host> [--scope ...]`
+
+`upgrade` re-installs every scope where GuardTrellis is installed so its entries call the
+running binary, keeping the policy those entries run (see `install`); it refuses, before
+writing anything, when any scope's entries and receipt disagree. Run it after the binary
+moves (a new version at a new path); `doctor` says when. `uninstall` removes exactly what
+`install` wrote, leaving the config byte-identical to before.
+
 ## `guardtrellis doctor [--host HOST] [--json]`
 
 Read-only checks, one line each with a fix: binary path, version, protocol and attestation;
 each host's version against the minimum it needs (Claude Code 2.1.295 for `onFailure`);
 whether hooks are installed, trusted (Codex) and not duplicated; whether hook config was
-edited after install. Exit 0 when every check passes, 1 when any warns.
+edited after install; and the policy each scope's entries run, warning when it is `audit`
+(nothing is blocked), when the install receipt is missing, or when the entries and the
+receipt disagree. A fix that reinstalls names the scope, and the `--policy` install recorded
+only when the entries run it; otherwise `--policy NAME`. Exit 0 when every check passes, 1
+when any warns.
 
 ## `guardtrellis version --json`
 
