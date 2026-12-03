@@ -7,8 +7,9 @@ its absolute path, and changes nothing else: other hooks stay, a file it cannot 
 key of the wrong type is refused, never overwritten. Every GuardTrellis entry is written in
 its canonical form, from install's own arguments (the binary, the host, the event and
 ``--policy``) and nothing else: an entry someone edited is replaced, and its flags are
-never copied to the others. Re-running it (or ``upgrade``, which re-applies the
-``--policy`` install was given, from its receipt) replaces only GuardTrellis's entries, so
+never copied to the others. Re-running it (or ``upgrade``, which keeps the policy the
+entries run only when every entry is as install wrote it and agrees with install's
+receipt, and otherwise refuses) replaces only GuardTrellis's entries, so
 with the binary at the same path the file is byte-identical, which keeps Codex from asking
 to trust the hook again. Uninstall removes exactly what install added, leaving the file
 byte-identical to before, or removing it and the directories install created when there
@@ -536,6 +537,70 @@ def recorded_policy(receipt: dict[str, Any] | None) -> str | None:
     return found if isinstance(found, str) and found in policies.policy_names() else None
 
 
+def entry_policies(ours: dict[str, list[Any]]) -> set[str | None]:
+    """The ``--policy`` of every GuardTrellis handler in ``ours`` (``our_entries``): None
+    for a handler without one (the configured policy, agent-default by default)."""
+    found: set[str | None] = set()
+    for items in ours.values():
+        for item in items:
+            handlers = item.get("hooks") if isinstance(item, dict) and "hooks" in item else [item]
+            for handler in handlers if isinstance(handlers, list) else []:
+                found.add(hc.policy_of(handler))
+    return found
+
+
+def policy_name(policy: str | None) -> str:
+    return policy if policy is not None else "the default policy"
+
+
+def receipt_problem(text: str, host: str, receipt: dict[str, Any] | None) -> str | None:
+    """Why the GuardTrellis entries in ``text`` and install's receipt disagree, or None
+    when every entry is as install wrote it (the receipt's digest: install writes only
+    canonical entries) and runs the policy the receipt records."""
+    if receipt is None:
+        return "there is no install receipt, so which policy install was given is unknown"
+    raw = receipt.get("policy")
+    recorded = recorded_policy(receipt)
+    if raw is not None and recorded is None:
+        return "the install receipt names a policy GuardTrellis does not know"
+    try:
+        ours = our_entries(json.loads(text), host)
+    except ValueError:
+        return "the hook config is not valid JSON"
+    running = entry_policies(ours)
+    if running != {recorded}:
+        shown = ", ".join(sorted(policy_name(item) for item in running)) or "nothing"
+        return f"the entries run {shown} but install recorded {policy_name(recorded)}"
+    digest = receipt.get("entries_sha256")
+    if not digest or entries_digest(text, host) != digest:
+        return "GuardTrellis's entries changed since install"
+    return None
+
+
+def kept_policy(host: str, scope: str, loc: Locations, state: Path) -> str | None:
+    """The ``--policy`` upgrade writes for one installed scope: the one the entries run,
+    and only when every entry is as install wrote it and agrees with the receipt (int fix
+    3 review, S3). Upgrade never changes or guesses a policy, so anything else is Refused,
+    naming the install command that settles it."""
+    policy: str | None = None
+    for target in hc.targets(host, scope, loc):
+        if target.kind == "ignore":
+            continue
+        text = _decode(_read(target.path), target.path)
+        if text is None or not ours_in(text, host):
+            continue
+        receipt = read_receipt(state, target)
+        problem = receipt_problem(text, host, receipt)
+        if problem is not None:
+            raise Refused(
+                f"{target.path}: {problem}; upgrade keeps a policy only when the entries "
+                f"and the receipt agree. Choose it: guardtrellis install {host} --scope "
+                f"{scope} --policy NAME"
+            )
+        policy = recorded_policy(receipt)
+    return policy
+
+
 def our_entries(data: Any, host: str) -> dict[str, list[Any]]:
     """Event -> GuardTrellis's entries in one parsed config (groups or hook objects)."""
     hooks = data.get("hooks") if isinstance(data, dict) else None
@@ -900,23 +965,33 @@ def upgrade(
     out: Out = print,
 ) -> int:
     """Re-install every scope where GuardTrellis is installed, pointing at ``binary``, with
-    the ``--policy`` each install was given (from its receipt, never from the entries)."""
-    done = 0
+    the policy its entries run (``kept_policy``). Refused, before anything is written,
+    when any scope's entries and receipt disagree."""
+    plans: list[tuple[str, str, str | None]] = []
+    problems: list[str] = []
     for host in hosts:
         for scope in installed_scopes(host, loc):
-            first = next(t for t in hc.targets(host, scope, loc) if t.kind != "ignore")
-            install(
-                host,
-                scope,
-                loc=loc,
-                state=state,
-                binary=binary,
-                dry_run=dry_run,
-                out=out,
-                check_other_routes=False,
-                policy=recorded_policy(read_receipt(state, first)),
-            )
-            done += 1
+            try:
+                plans.append((host, scope, kept_policy(host, scope, loc, state)))
+            except Refused as refused:
+                problems.append(str(refused))
+    if problems:
+        raise Refused("; ".join(problems))
+    done = 0
+    for host, scope, policy in plans:
+        out(f"upgrading {host} ({scope} scope), keeping {policy_name(policy)}")
+        install(
+            host,
+            scope,
+            loc=loc,
+            state=state,
+            binary=binary,
+            dry_run=dry_run,
+            out=out,
+            check_other_routes=False,
+            policy=policy,
+        )
+        done += 1
     if not done:
         out("GuardTrellis is not installed for " + ", ".join(hosts))
     return done

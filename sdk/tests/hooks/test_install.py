@@ -642,26 +642,108 @@ def test_a_policy_given_to_install_applies_to_every_entry(loc, state, host, scop
     assert not _entries_check(host, loc, state).ok
     run("install", host, scope, loc, state, policy="privacy")
     assert _canonical(host, path.read_text(), "privacy")
-    # Upgrade re-applies the policy install was given (from its receipt), never an entry's.
+    # Upgrade never changes the policy: with an entry edited it refuses and says what to run.
     path.write_text(path.read_text().replace("--policy privacy", "--policy audit", 1))
-    ins.upgrade([host], loc=loc, state=state, binary=BINARY, out=lambda _: None)
-    assert _canonical(host, path.read_text(), "privacy")
-    check = _entries_check(host, loc, state)
-    assert check is None or check.ok
+    edited = path.read_bytes()
+    with pytest.raises(Refused, match=f"install {host} --scope {scope} --policy NAME"):
+        ins.upgrade([host], loc=loc, state=state, binary=MOVED, out=lambda _: None)
+    assert path.read_bytes() == edited
+    # Once settled, upgrade keeps the policy and says so.
+    run("install", host, scope, loc, state, policy="privacy")
+    said: list[str] = []
+    ins.upgrade([host], loc=loc, state=state, binary=MOVED, out=said.append)
+    assert any("keeping privacy" in line for line in said)
+    found = ins.our_entries(json.loads(path.read_text()), host)
+    assert found == {e: [x] for e, x in hc.entries(host, MOVED, "linux", "privacy").items()}
     # Without --policy, install writes the default entries.
     run("install", host, scope, loc, state)
     assert "--policy" not in path.read_text() and _canonical(host, path.read_text())
 
 
-def test_upgrade_ignores_a_policy_in_a_receipt_it_does_not_know(loc, state):
+def _receipt_file(host: str, scope: str, loc: Locations, state: Path) -> Path:
+    return ins._receipt_path(state, hc.targets(host, scope, loc)[0])
+
+
+def _set_receipt_policy(path: Path, policy: object) -> None:
+    receipt = json.loads(path.read_text())
+    receipt["policy"] = policy
+    path.write_text(json.dumps(receipt))
+
+
+def _doctor(host: str, loc: Locations, state: Path) -> dict[str, doctor.Check]:
+    return {c.name: c for c in doctor.run([host], loc=loc, state=state, runner=lambda a: None)[0]}
+
+
+@pytest.mark.parametrize("host", hc.HOSTS)
+def test_review_s3_an_edited_receipt_is_reported_and_never_applied(loc, state, host):
+    """Only the receipt says audit: doctor reports the disagreement, and upgrade refuses
+    instead of spreading audit to every entry."""
+    run("install", host, "user", loc, state)
+    path = _config_path(host, "user", loc)
+    before = path.read_bytes()
+    _set_receipt_policy(_receipt_file(host, "user", loc, state), "audit")
+    receipt = _doctor(host, loc, state)[f"{host} receipt"]
+    assert not receipt.ok and "install recorded audit" in receipt.message
+    assert "--policy NAME" in (receipt.fix or "")
+    with pytest.raises(Refused, match="install recorded audit"):
+        ins.upgrade([host], loc=loc, state=state, binary=MOVED, out=lambda _: None)
+    assert path.read_bytes() == before and "--policy" not in path.read_text()
+
+
+def test_upgrade_refuses_a_receipt_policy_it_does_not_know(loc, state):
     run("install", "codex", "user", loc, state, policy="privacy")
-    (target,) = hc.targets("codex", "user", loc)
-    receipt_path = ins._receipt_path(state, target)
-    receipt = json.loads(receipt_path.read_text())
-    receipt["policy"] = "lenient --policy audit"
-    receipt_path.write_text(json.dumps(receipt))
-    ins.upgrade(["codex"], loc=loc, state=state, binary=BINARY, out=lambda _: None)
-    assert "--policy" not in target.path.read_text()
+    _set_receipt_policy(_receipt_file("codex", "user", loc, state), "lenient --policy audit")
+    before = (loc.home / ".codex" / "hooks.json").read_bytes()
+    with pytest.raises(Refused, match="does not know"):
+        ins.upgrade(["codex"], loc=loc, state=state, binary=MOVED, out=lambda _: None)
+    assert (loc.home / ".codex" / "hooks.json").read_bytes() == before
+    assert not _doctor("codex", loc, state)["codex receipt"].ok
+
+
+@pytest.mark.parametrize("host", hc.HOSTS)
+def test_review_n4_without_a_receipt_uniform_entries_are_not_trusted(loc, state, host):
+    """No receipt and --policy audit on every entry: doctor reports both, and upgrade
+    refuses rather than keep or drop the policy."""
+    run("install", host, "project", loc, state)
+    path = _config_path(host, "project", loc)
+    _receipt_file(host, "project", loc, state).unlink()
+    text = path.read_text().replace("--protocol 1", "--protocol 1 --policy audit")
+    # Copilot's PowerShell commands spell the flags as quoted words.
+    path.write_text(text.replace("'--protocol' '1'", "'--protocol' '1' '--policy' 'audit'"))
+    edited = path.read_bytes()
+    found = _doctor(host, loc, state)
+    assert not found[f"{host} receipt"].ok
+    assert "no install receipt" in found[f"{host} receipt"].message
+    assert not found[f"{host} policy"].ok
+    assert "nothing is blocked" in found[f"{host} policy"].message
+    with pytest.raises(Refused, match="no install receipt"):
+        ins.upgrade([host], loc=loc, state=state, binary=MOVED, out=lambda _: None)
+    assert path.read_bytes() == edited
+
+
+@pytest.mark.parametrize("host", hc.HOSTS)
+def test_review_s3_doctor_names_the_policy_and_warns_on_audit(loc, state, host):
+    run("install", host, "user", loc, state, policy="privacy")
+    found = _doctor(host, loc, state)
+    assert "policy: privacy" in found[f"{host} hooks"].message
+    assert f"{host} policy" not in found and f"{host} receipt" not in found
+    run("install", host, "user", loc, state)
+    assert "policy: the default policy" in _doctor(host, loc, state)[f"{host} hooks"].message
+    run("install", host, "user", loc, state, policy="audit")
+    found = _doctor(host, loc, state)
+    assert "policy: audit" in found[f"{host} hooks"].message
+    warning = found[f"{host} policy"]
+    assert not warning.ok and "nothing is blocked" in warning.message and warning.fix
+
+
+@pytest.mark.parametrize("host,scope", REINSTALL_CASES)
+def test_review_s4_doctors_fix_keeps_the_policy_install_was_given(loc, state, host, scope):
+    run("install", host, scope, loc, state, policy="privacy")
+    path = _config_path(host, scope, loc)
+    _tamper(path, "--policy audit")
+    check = _entries_check(host, loc, state)
+    assert check is not None and not check.ok
+    assert f"guardtrellis install {host} --scope {scope} --policy privacy" in (check.fix or "")
 
 
 def test_cli_install_takes_a_policy_and_refuses_an_unknown_one(env, tmp_path):
