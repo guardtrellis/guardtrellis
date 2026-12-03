@@ -28,6 +28,11 @@ The event is read and parsed before anything heavy is imported. The internal dea
 slow scan fails closed here instead of timing out on a host where a timeout lets the call
 through (Copilot). Under ``audit``, which never blocks, the deadline answers the host's
 warning (or plain allow) with exit 0 instead, and ``deadline_exceeded`` is logged.
+
+Each event's audit record is written before its answer, so a host that kills the hook once
+it has read the answer keeps the record. The record waits for the log's lock at most
+``AUDIT_LOCK_WAIT_SECONDS``; past it the answer goes out without the record and stderr says
+``audit record not written (lock_timeout)``.
 """
 
 from __future__ import annotations
@@ -112,6 +117,14 @@ def _parse(args: Sequence[str]) -> _Args:
 # How long past the internal deadline the answer may take to drain into a slow pipe; still
 # well inside every host timeout guardtrellis install writes (30 s).
 WRITE_GRACE_SECONDS = 3.0
+# The audit record is written before the answer, so a host that kills the hook once it has
+# read the answer cannot lose it (WS2 review 2, integrator decision). It may hold the answer
+# back this long at most, waiting for the log's lock; past it the answer goes out without
+# the record, and stderr says so (``audit record not written (lock_timeout)``).
+AUDIT_LOCK_WAIT_SECONDS = 0.05
+# How long the deadline timer leaves the main thread, once it has claimed the answer (its
+# audit record is being written), to send it before the timer answers instead.
+CLAIM_WAIT_SECONDS = 1.0
 
 
 def _wait_writable(fd: int, timeout: float) -> None:
@@ -180,23 +193,55 @@ def _write_answer(data: bytes, deadline: float) -> bool:
 
 class _Responder:
     """Writes exactly one response, from the main thread or the deadline timer, whole or
-    not at all as far as the result says: a short write is a failed write."""
+    not at all as far as the result says: a short write is a failed write.
+
+    The thread that will answer first claims the answer, then writes its audit record, then
+    sends: the record is on disk before the host can read the answer. The deadline timer,
+    finding the main thread's claim, waits CLAIM_WAIT_SECONDS for it to send, then answers
+    itself (an audit that hangs never holds the answer back for good)."""
 
     def __init__(self, deadline: float) -> None:
         self.lock = threading.Lock()
+        self.owner: int | None = None
         self.sent = False
+        self.sending = threading.Event()
         self.deadline = deadline
 
-    def send(self, line: str) -> bool | None:
-        """True when written, False when writing failed, None when already answered."""
+    def claim(self) -> bool:
+        """Take the answer for this thread: False when another thread has it."""
+        me = threading.get_ident()
+        with self.lock:
+            if self.owner is None and not self.sent:
+                self.owner = me
+            return self.owner == me and not self.sent
+
+    def take_over(self, wait: float) -> bool:
+        """For the deadline timer: the answer, unless another thread claimed it and sends
+        within ``wait`` seconds."""
+        if self.claim():
+            return True
+        if self.sending.wait(wait):
+            return False
         with self.lock:
             if self.sent:
+                return False
+            self.owner = threading.get_ident()
+            return True
+
+    def send(self, line: str) -> bool | None:
+        """True when written, False when writing failed, None when already answered (or
+        another thread holds the answer)."""
+        me = threading.get_ident()
+        with self.lock:
+            if self.sent or self.owner not in (None, me):
                 return None
             self.sent = True
-            try:
-                return _write_answer((line + "\n").encode("ascii"), self.deadline)
-            except Exception:
-                return False
+            self.owner = me
+            self.sending.set()
+        try:
+            return _write_answer((line + "\n").encode("ascii"), self.deadline)
+        except Exception:
+            return False
 
 
 def _stderr(message: str) -> None:
@@ -322,6 +367,10 @@ def _protected() -> tuple[str, ...]:
     return tuple(_selfprotect.binary_paths(argv0, frozen, sys.executable, package))
 
 
+# An audit record's (decision, outcome, enforced action).
+_Record = tuple[Any, str, str | None]
+
+
 class _Run:
     """One hook invocation: what is known so far, for answering and auditing."""
 
@@ -404,11 +453,25 @@ class _Run:
                 continue
         return generic
 
-    def answer(self, response: Mapping[str, Any]) -> tuple[bool | None, bool]:
-        """Write ``response``, or the placeholder when it cannot be encoded. Returns
-        (written, whether the placeholder replaced it)."""
+    def answer(
+        self,
+        response: Mapping[str, Any],
+        record: _Record | None = None,
+        on_fallback: _Record | None = None,
+        *,
+        timer: bool = False,
+    ) -> tuple[bool | None, bool]:
+        """Write ``response``, or the placeholder when it cannot be encoded, after its audit
+        record: ``record`` (decision, outcome, enforced action), or for the placeholder
+        ``on_fallback`` (default: no decision, ``error``, ``block``). Returns (written,
+        whether the placeholder replaced it); written is None, with no record written, when
+        another thread answers. ``timer``: the deadline timer, which takes the answer over
+        from a main thread that claimed it but does not send."""
         from ..hooks import _json
 
+        claimed = self.responder.take_over(CLAIM_WAIT_SECONDS) if timer else self.responder.claim()
+        if not claimed:
+            return None, False
         try:
             line = _json.dumps(response)
             fallback = False
@@ -420,6 +483,10 @@ class _Run:
             except Exception:
                 line = '{"decision":"block","reason":"GuardTrellis failed closed"}'
         self.last = response
+        if fallback:
+            record = on_fallback or (None, "error", "block")
+        if record is not None:
+            self.audit(*record)
         return self.responder.send(line), fallback
 
     def status(self, response: Mapping[str, Any]) -> int:
@@ -441,16 +508,15 @@ class _Run:
         if isinstance(failure, _Unread) and self.payload is None:
             self.payload = _sniff(failure.head) or None
         either = getattr(self.module, "fail_closed_either", None)
+        record: _Record = (decision, failure.outcome, "block")
         if either is not None and self.args.event is not None and self.known() is None:
             # The payload contradicts --event: answer so that exit 0 is right either way.
             _stderr(f"{what}; failing closed")
-            written, _ = self.answer(either(failure.message, self.payload))
-            self.audit(decision, failure.outcome, "block")
+            written, _ = self.answer(either(failure.message, self.payload), record, record)
             return 0 if written else self.unwritten(written)
         response = self.placeholder(failure.message)
         _stderr(f"{what}; failing closed")
-        written, _ = self.answer(response)
-        self.audit(decision, failure.outcome, "block")
+        written, _ = self.answer(response, record, record)
         return self.status(self.last) if written else self.unwritten(written)
 
     def scan_error(self, failure: _Failure) -> int:
@@ -475,13 +541,15 @@ class _Run:
             return self.fail(failure)
         outcome = "error" if failure.outcome == "error" else "scan_error"
         _stderr(f"{outcome} {code}; the {self.policy} policy does not block it")
-        written, fallback = self.answer(response)
+        try:
+            decision = self.unread_decision(code, action)
+        except Exception:
+            decision = None  # Never in the way of the answer.
+        written, fallback = self.answer(response, (decision, outcome, None))
         if written is None:
             return self.unwritten(written)  # The deadline answered first.
         if fallback:
-            self.audit(None, "error", "block")
             return self.status(self.last) if written else self.unwritten(written)
-        self.audit(self.unread_decision(code, action), outcome, None)
         if not written:
             _stderr("output_io_error")
             return 2
@@ -588,6 +656,7 @@ class _Run:
                 outcome=outcome,
                 action=action,
                 enabled=self.audit_enabled,
+                lock_wait=AUDIT_LOCK_WAIT_SECONDS,
             )
         except Exception:
             _stderr("audit_error")
@@ -614,15 +683,15 @@ def _deadline(run: _Run, seconds: float, exit: Callable[[int], Any]) -> threadin
             return
         failure = _Failure("timeout", "GuardTrellis ran out of time checking this event")
         response = run.placeholder(failure.message)
-        written, _ = run.answer(response)
-        if written is None:
-            return
-        _stderr("timeout deadline_exceeded; failing closed")
         try:
             decision = run.unread_decision("deadline_exceeded", "block")
         except Exception:
             decision = None
-        run.audit(decision, "timeout", "block")
+        record: _Record = (decision, "timeout", "block")
+        written, _ = run.answer(response, record, record, timer=True)
+        if written is None:
+            return
+        _stderr("timeout deadline_exceeded; failing closed")
         if not written:
             _stderr("output_io_error")
         run.timer_status = run.status(run.last) if written else 2
@@ -653,11 +722,10 @@ def _expire_unblocked(run: _Run, exit: Callable[[int], Any]) -> bool:
         decision = run.unread_decision(code, action)
     except Exception:
         return False
-    written, _ = run.answer(response)
+    written, _ = run.answer(response, (decision, "timeout", None), timer=True)
     if written is None:
         return True  # The main thread answered first.
     _stderr(f"timeout {code}; the {run.policy} policy does not block it")
-    run.audit(decision, "timeout", None)
     if not written:
         _stderr("output_io_error")
     run.timer_status = 0 if written else 2
@@ -777,18 +845,16 @@ def _decide(run: _Run) -> int:
         response, verdict = module.handle(ctx, run.payload)
     except BadEvent as error:
         return run.scan_error(_Failure(error.outcome, code=_SHAPE_CODES.get(error.outcome)))
-    written, fallback = run.answer(response)
-    if written is None:
-        return run.unwritten(written)  # The deadline answered first.
-    if fallback:
-        _stderr("error; failing closed")
-        run.audit(None, "error", "block")
-        return run.status(run.last) if written else run.unwritten(written)
     decision = verdict.decision
     enforced = None
     if decision is None or decision.action.value != verdict.action:
         enforced = verdict.action
-    run.audit(decision, "ok", enforced)
+    written, fallback = run.answer(response, (decision, "ok", enforced))
+    if written is None:
+        return run.unwritten(written)  # The deadline answered first.
+    if fallback:
+        _stderr("error; failing closed")
+        return run.status(run.last) if written else run.unwritten(written)
     if not written:
         _stderr("output_io_error")
         return 2

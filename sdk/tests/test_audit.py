@@ -744,7 +744,7 @@ def test_without_the_lock_a_record_glued_to_a_torn_line_is_still_read(
     with log.open("ab") as handle:
         handle.write(b'{"schema":1,"time":"20')
     # A lock that cannot be had: the record is appended as is, never dropped.
-    monkeypatch.setattr(_store, "_acquire", lambda fd, exclusive: False)
+    monkeypatch.setattr(_store, "_acquire", lambda fd, exclusive, deadline=None: False)
     assert _record(log, duration_ms=77)
     assert log.read_bytes().count(b"\n") == 2
     assert [record.duration_ms for record in audit.last_records(5, path=log)] == [12.3, 77.0]
@@ -761,7 +761,7 @@ def test_where_appends_need_the_lock_a_timeout_skips_the_record(
     assert _record(log)
     before = log.read_bytes()
     monkeypatch.setattr(_store, "_APPEND_NEEDS_LOCK", True)
-    monkeypatch.setattr(_store, "_acquire", lambda fd, exclusive: False)
+    monkeypatch.setattr(_store, "_acquire", lambda fd, exclusive, deadline=None: False)
     assert not _record(log)
     assert log.read_bytes() == before
     assert "lock_timeout" in capsys.readouterr().err

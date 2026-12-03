@@ -313,8 +313,8 @@ else:
         fcntl.flock(fd, fcntl.LOCK_UN)
 
 
-def _acquire(fd: int, exclusive: bool) -> bool:
-    deadline = time.monotonic() + LOCK_WAIT_S
+def _acquire(fd: int, exclusive: bool, deadline: float | None = None) -> bool:
+    deadline = time.monotonic() + LOCK_WAIT_S if deadline is None else deadline
     while True:
         try:
             if _try_lock(fd, exclusive):
@@ -328,16 +328,21 @@ def _acquire(fd: int, exclusive: bool) -> bool:
 
 @contextmanager
 def _locked(
-    directory: _Directory, name: str, *, exclusive: bool, create: bool = True
+    directory: _Directory,
+    name: str,
+    *,
+    exclusive: bool,
+    create: bool = True,
+    deadline: float | None = None,
 ) -> Iterator[bool]:
     """Hold the log's lock: shared to append or read, exclusive to rotate. Yields whether
     it is held; it is not when the lock file cannot be opened (or, for a reader, does not
-    exist) or LOCK_WAIT_S runs out."""
+    exist) or LOCK_WAIT_S (or ``deadline``, time.monotonic()) runs out."""
     try:
         fd: int | None = _open_file(directory, name + LOCK_SUFFIX, write=create)
     except OSError:
         fd = None
-    held = fd is not None and _acquire(fd, exclusive or _APPEND_NEEDS_LOCK)
+    held = fd is not None and _acquire(fd, exclusive or _APPEND_NEEDS_LOCK, deadline)
     try:
         yield held
     finally:
@@ -382,17 +387,30 @@ def _rotate(directory: _Directory, name: str, backups: int) -> None:
 
 
 def append(
-    path: Path, line: bytes, *, max_bytes: int, backups: int, dedicated: bool = False
+    path: Path,
+    line: bytes,
+    *,
+    max_bytes: int,
+    backups: int,
+    dedicated: bool = False,
+    lock_wait: float | None = None,
 ) -> None:
     """Append one line to the log at ``path``, rotating first when it would pass
     ``max_bytes``. ``dedicated``: the folder is GuardTrellis's own default one. Raises
-    OSError (or ValueError) when the line was not written."""
+    OSError (or ValueError) when the line was not written.
+
+    ``lock_wait`` (seconds): the most this call waits for the log's locks in all, and the
+    record needs them: past it, ``lock_timeout`` is raised and nothing is written. A hook
+    writes its record before its answer with a short bound (cli/hook.py). Without it, each
+    lock is waited for up to LOCK_WAIT_S and a POSIX append goes ahead without it."""
     if not path.is_absolute():
         raise _Failure("relative_path")
     name = path.name
+    deadline = None if lock_wait is None else time.monotonic() + max(0.0, lock_wait)
+    required = _APPEND_NEEDS_LOCK or lock_wait is not None
     with _Directory(path.parent, write=True, dedicated=dedicated) as directory:
-        with _locked(directory, name, exclusive=False) as held:
-            if not held and _APPEND_NEEDS_LOCK:
+        with _locked(directory, name, exclusive=False, deadline=deadline) as held:
+            if not held and required:
                 raise _Failure("lock_timeout")
             fd = _open_file(directory, name, write=True)
             try:
@@ -404,8 +422,8 @@ def append(
             finally:
                 os.close(fd)
         # The file needs rotating, or its end needs a look while no one else appends.
-        with _locked(directory, name, exclusive=True) as held:
-            if not held and _APPEND_NEEDS_LOCK:
+        with _locked(directory, name, exclusive=True, deadline=deadline) as held:
+            if not held and required:
                 raise _Failure("lock_timeout")
             # Only the holder of the exclusive lock rotates; without it, append and let a
             # later record rotate. Either way this record is written.
