@@ -210,15 +210,35 @@ ASSIGNMENTS = {
     ),
 }
 
-# Where a self-delimiting token above can start: its literal prefix (and the forms that
-# need more than one). The engine rescans its normalised view from these where invisible
-# characters were removed in or around a token, since a key with one inside and another
-# after it otherwise runs into the next word there and loses its end boundary (int fix 3
-# review 2). A test keeps every format of the readiness corpus covered.
+# Where a self-delimiting token above, or a connection string, can start: its literal
+# prefix and the first characters of its shape, so ordinary words ("SKU-1234") never
+# qualify. The engine rescans its normalised view from these where invisible characters
+# were removed in or around a token, since a key with one inside and another after it
+# otherwise runs into the next word there and loses its end boundary (int fix 3 reviews
+# 2 and 3). Group "context": a keyword-anchored format, scanned with the text before it.
+# Group "uri": a connection string, which may hold "@", "?" and "&" until whitespace or a
+# quote. A test keeps every format of the readiness corpus covered.
 TOKEN_START = re.compile(
-    r"gh[pousr]_|github_pat_|A[KS]IA|sk-|sk_|rk_|hf_|xox|xapp-|https://hooks\.slack\.com/"
-    r"|glpat-|gldt-|glptt-|npm_|pypi-|SG\.|do[opr]_v1_|shp(?:at|ss|ca|pa)_|AIza|eyJ|SK"
-    r"|(?i:accountkey=)|(?<![0-9])[0-9]{8,10}:AA",
+    r"gh[pousr]_(?=[A-Za-z0-9]{8})"
+    r"|github_pat_(?=[A-Za-z0-9_]{8})"
+    r"|A[KS]IA(?=[A-Z0-9]{16})"
+    r"|sk-(?=(?:proj|svcacct|admin|ant)-|[A-Za-z0-9]{20})"
+    r"|[sr]k_(?:live|test)_(?=[A-Za-z0-9]{8})"
+    r"|hf_(?=[A-Za-z0-9]{8})"
+    r"|xox[abeoprs]-(?=[0-9])|xapp-(?=[0-9])"
+    r"|https://hooks\.slack\.com/"
+    r"|gl(?:pat|dt|ptt)-(?=[0-9A-Za-z_\-]{8})"
+    r"|npm_(?=[A-Za-z0-9]{8})"
+    r"|pypi-AgEIcHlwaS5vcmc"
+    r"|SG\.(?=[A-Za-z0-9_\-]{8})"
+    r"|do[opr]_v1_(?=[a-f0-9]{8})"
+    r"|shp(?:at|ss|ca|pa)_(?=[a-fA-F0-9]{8})"
+    r"|AIza(?=[0-9A-Za-z_\-]{8})"
+    r"|eyJ(?=[A-Za-z0-9_\-]{8})"
+    r"|(?i:accountkey=)(?=[A-Za-z0-9+/]{8})"
+    r"|(?<![0-9])[0-9]{8,10}:AA(?=[0-9A-Za-z_\-]{8})"
+    r"|(?P<context>SK(?=[0-9a-fA-F]{32}))"
+    r"|(?P<uri>(?i:postgresql|postgres|mongodb(?:\+srv)?|mysql|mariadb|rediss?|amqps?)://)",
     re.ASCII,
 )
 
