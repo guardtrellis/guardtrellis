@@ -129,6 +129,8 @@ VALIDATORS = {
     "syntax": "the file parses, never run (sh -n, ruby -c, PowerShell's Parser.ParseFile, "
     "JSON, YAML)",
     "pkg": "the macOS package's Distribution names this version, identifier and CPU",
+    "trusted-root": "every line a Sigstore trusted root (its mediaType), no stand-in text",
+    "bundled-binary": "the release archive a VSIX bundles passed its own checks",
 }
 # Each store's own checks, which no offline tool can make.
 STORE_ONLY = {
@@ -205,6 +207,9 @@ _PROXIES = frozenset(
     }
 )
 _TAIL_CHARS = 600
+# PowerShell statements its parser may act on while parsing (they load modules and
+# assemblies); a script holding one is refused before pwsh sees it (review 2, N2).
+_PS_LOADS = re.compile(r"^\s*using\s+(?:module|assembly)\b", re.I | re.M)
 
 
 class DryRunError(Exception):
@@ -1117,9 +1122,26 @@ class DryRun:
             self.not_built(sbom, f"{vsix.artifact} was not built")
             return
         self.check_vsix(target, vsix, path)
+        self.inherit_archive(vsix, self.artifacts[archive.name])
         vsix.check("vsce-package", PASSED, "pinned vsce package --target --pre-release")
         vsix.check("vsce-ls", PASSED if listed.returncode == 0 else FAILED, listed.tail)
         self.vsix_sbom(sbom, path)
+
+    @staticmethod
+    def inherit_archive(vsix: Artifact, archive: Artifact) -> None:
+        """A VSIX carries its archive's binary, so it is no better than the archive's own
+        checks (version aside, which the VSIX checks itself)."""
+        own = [c for c in archive.checks if c.validator != "version"]
+        failed = [c.validator for c in own if c.result == FAILED]
+        not_run = [c.validator for c in own if c.result == NOT_RUN]
+        if failed:
+            detail = f"{archive.artifact} failed {', '.join(failed)}"
+            vsix.check("bundled-binary", FAILED, detail)
+        elif not_run:
+            detail = f"{archive.artifact} was not fully checked ({', '.join(not_run)})"
+            vsix.check("bundled-binary", NOT_RUN, detail)
+        else:
+            vsix.check("bundled-binary", PASSED)
 
     def sbom_path(self, artifact: Path) -> Path:
         return artifact.with_name(self.sbom(artifact.name))
@@ -1388,40 +1410,46 @@ class DryRun:
 
     # rendered release copies ------------------------------------------------------------------
 
-    def trusted_root_input(self, artifact: Artifact) -> Path:
-        """The release's trusted root: --trusted-root, else the one in --prebuilt (copied to
-        assets/, where the release publishes it), else a stand-in in work/."""
+    def trusted_root_input(self, artifact: Artifact) -> tuple[Path, bool]:
+        """The trusted root the install scripts pin, and whether it is a stand-in: the one
+        --trusted-root or --prebuilt gives, when it is a Sigstore trusted root (every line,
+        no stand-in text); only then is it copied to assets/, where the release publishes
+        it. Otherwise, or when none is given, the scripts are rendered against a stand-in in
+        work/, and their pin reads STAND-IN:trusted_root.jsonl, never a hash."""
         given = self.o.trusted_root or self._prebuilt(TRUSTED_ROOT)
-        path: Path
+        stand_in = self.work / f"{TRUSTED_ROOT}.stand-in"
+        gt_targets.write_file(
+            stand_in, '{"guardtrellis_dry_run": "STAND-IN: not a Sigstore trusted root"}\n'
+        )
+        artifact.built = True
         if given is None:
-            path = gt_targets.write_file(
-                self.work / f"{TRUSTED_ROOT}.stand-in",
-                '{"guardtrellis_dry_run": "STAND-IN: not a Sigstore trusted root"}\n',
-            )
             artifact.stand_in = True
             artifact.note = (
                 "stand-in: pass --trusted-root (release.yml: gh attestation trusted-root)"
             )
+            artifact.check("trusted-root", NOT_RUN, "no trusted root was given")
             self.blockers.append(
                 "the install scripts pin a stand-in trusted root: pass --trusted-root "
                 "(gh attestation trusted-root, in release.yml)"
             )
+            path = stand_in
         else:
-            path = gt_targets.write_file(self.assets / TRUSTED_ROOT, given.read_bytes())
             artifact.origin = PREBUILT if self.o.trusted_root is None else BUILT_HERE
-            artifact.note = "pinned by hash in the install scripts; not in SHA256SUMS"
-        artifact.built = True
+            problems = checks.trusted_root_problems(given)
+            if problems:
+                path = gt_targets.write_file(
+                    self.work / f"{TRUSTED_ROOT}.refused", given.read_bytes()
+                )
+                artifact.note = "refused: the install scripts pin a stand-in instead"
+                artifact.problems("trusted-root", problems)
+            else:
+                path = gt_targets.write_file(self.assets / TRUSTED_ROOT, given.read_bytes())
+                artifact.note = "pinned by hash in the install scripts; not in SHA256SUMS"
+                artifact.check("trusted-root", PASSED)
         artifact.path = path.relative_to(self.out).as_posix()
         artifact.sha256 = checks.sha256_file(path)
-        try:
-            lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-            for line in lines:
-                json.loads(line)
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            artifact.check("syntax", FAILED, f"not JSON lines: {error}")
-        else:
-            artifact.check("syntax", PASSED if lines else FAILED, "" if lines else "empty")
-        return path
+        usable = path.parent == self.assets
+        return (path, False) if usable else (stand_in, True)
 
     def stage_render(self) -> None:
         root_artifact = self.add(Artifact(TRUSTED_ROOT, "trusted-root", ("github-release",)))
@@ -1430,7 +1458,7 @@ class DryRun:
             for name, kind, stores in self.render_expected():
                 self.not_built(self.add(Artifact(name, kind, stores)), "skipped (--skip render)")
             return
-        trusted_root = self.trusted_root_input(root_artifact)
+        trusted_root, root_stand_in = self.trusted_root_input(root_artifact)
         sums, stand_ins = self.sums_for_render()
         if stand_ins:
             self.blockers.append(
@@ -1455,7 +1483,9 @@ class DryRun:
             ],
             self.root,
         )
-        expected, hashes = self.mark_stand_ins(render_dir, sums, stand_ins, root_artifact)
+        expected, hashes = self.mark_stand_ins(
+            render_dir, sums, stand_ins, trusted_root, root_stand_in
+        )
         for name, kind, stores in self.render_expected():
             artifact = self.add(Artifact(name, kind, stores))
             path = self.rendered_path(render_dir, name)
@@ -1469,7 +1499,12 @@ class DryRun:
             self.check_rendered(artifact, path, expected, hashes)
 
     def mark_stand_ins(
-        self, render_dir: Path, sums: Path, stand_ins: list[str], trusted_root: Artifact
+        self,
+        render_dir: Path,
+        sums: Path,
+        stand_ins: list[str],
+        trusted_root: Path,
+        root_stand_in: bool,
     ) -> tuple[dict[str, str], dict[str, str]]:
         """Replace every stand-in value render.py wrote (a stand-in archive's hash, the hash of
         a stand-in SHA256SUMS or trusted root, and of an install.sh that pins them) with
@@ -1489,8 +1524,9 @@ class DryRun:
                 hashes[url] = entries[archive]
         if stand_ins:
             marks[sums_hash] = f"{STAND_IN_PREFIX}{self.config.checksums_name}"
-        if trusted_root.stand_in and trusted_root.sha256:
-            marks[trusted_root.sha256] = f"{STAND_IN_PREFIX}{TRUSTED_ROOT}"
+        root_hash = checks.sha256_file(trusted_root)
+        if root_stand_in:
+            marks[root_hash] = f"{STAND_IN_PREFIX}{TRUSTED_ROOT}"
         install_sh = render_dir / "install" / "install.sh"
         before = checks.sha256_file(install_sh) if install_sh.is_file() else None
         files = sorted(p for p in render_dir.rglob("*") if p.is_file() and not p.is_symlink())
@@ -1507,7 +1543,7 @@ class DryRun:
         expected = {
             "version": self.version,
             "sha256sums": marks.get(sums_hash, sums_hash),
-            "trusted-root": marks.get(trusted_root.sha256 or "", trusted_root.sha256 or ""),
+            "trusted-root": marks.get(root_hash, root_hash),
         }
         if install_sh.is_file() and before is not None:
             expected["install-sh"] = marks.get(before, checks.sha256_file(install_sh))
@@ -1637,6 +1673,15 @@ class DryRun:
         """PowerShell's own parser on ``path``, which is never run: pwsh runs the checker
         scripts/release/parse_ps1.ps1 (-File), and the path reaches it only through the
         GT_PS1_PATH variable, so no part of it is ever command text."""
+        loads = _PS_LOADS.findall(path.read_text(encoding="utf-8", errors="replace"))
+        if loads:
+            artifact.check(
+                "syntax",
+                FAILED,
+                "`using module` and `using assembly` lines are refused unparsed: the parser "
+                "may load what they name",
+            )
+            return
         pwsh = self.tools.which("pwsh")
         if pwsh is None:
             artifact.check("syntax", NOT_RUN, "PowerShell (pwsh) is not installed")
@@ -1732,6 +1777,8 @@ class DryRun:
         if self.version_agreement.get("result") == FAILED:
             reasons.append(f"the sources disagree on VERSION: {self.version_agreement['detail']}")
         gaps = [a.artifact for a in artifacts if a.result in (NOT_BUILT, NOT_RUN, STAND_IN)]
+        # "passed" means every binary came from --prebuilt: a local build is a gap (N4).
+        gaps += [a.artifact for a in artifacts if a.built and a.origin == LOCAL_BUILD]
         ran = {c.validator for a in artifacts for c in a.checks if c.result in (PASSED, FAILED)}
         skipped = {c.validator for a in artifacts for c in a.checks if c.result == NOT_RUN}
         required = sorted(v for v in self.o.require if v in skipped or v not in ran)

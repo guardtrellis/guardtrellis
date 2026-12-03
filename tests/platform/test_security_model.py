@@ -208,7 +208,9 @@ def test_every_quotation_is_the_specs_own_words(page):
     spec = _spec_text()
     for quote in quotes:
         assert _normal(quote) in spec, quote[:80]
-    assert quotes[0].startswith("**Self-protection is best effort, precision first.**")
+    starts = [quote.split("**")[1] for quote in quotes if quote.startswith("**")]
+    assert {"Self-protection is best effort, precision first.", "Audit record."} <= set(starts)
+    assert any(quote.startswith("A host plugin counts as a GuardTrellis route") for quote in quotes)
 
 
 def test_a_quotation_that_drifts_from_the_spec_is_caught(page):
@@ -315,8 +317,21 @@ def test_the_limits_match_their_sources(page):
 def test_the_minimum_host_versions_are_installs(page):
     hostconfig = needs("guardtrellis.cli._hostconfig")
     for host, version in hostconfig.MIN_VERSIONS.items():
-        dotted = ".".join(map(str, version))
+        parts = list(version)
+        while len(parts) > 2 and parts[-1] == 0:
+            parts.pop()  # 0.173.0 reads 0.173
+        dotted = ".".join(map(str, parts))
         assert f"Before {dotted}" in page, (host, dotted)
+
+
+def test_what_the_page_says_guardtrellis_keeps_follows_privacy_md(page):
+    privacy = (ROOT / "docs" / "privacy.md").read_text(encoding="utf-8")
+    kept = _section(page, "## Data handling")
+    for item in ("audit log", "install receipts", "installs", "install-receipt.json"):
+        assert item in privacy.lower() or item in privacy, item
+        assert item.lower() in kept.lower(), item
+    for item in (".self-install.lock", "bin/guardtrellis", "`.cursorignore`"):
+        assert item in kept, item
 
 
 def test_the_page_covers_what_the_brief_asks(page):

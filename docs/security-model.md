@@ -3,9 +3,10 @@
 For anyone deciding whether to trust GuardTrellis: what it protects, what it does not, what
 it assumes, and how it fails. The tables and the quoted passages on this page are copied
 from the specs in [spec/](spec/); `tests/platform/test_security_model.py` fails when one
-differs from its source, is missing, or appears twice. The policy actions, scan error codes
-and limits named in the text are checked against the decision table and the code that
-defines them.
+differs from its source, is missing, or appears twice. It also holds the policy actions, the
+scan error codes, the latency budget, the deadline, the event limits, the glibc floor and the
+minimum host versions in the text to the decision table and the code. The rest, such as the
+host settings that switch hooks off (from the host and arm docs), is reviewed, not tested.
 
 **In short.** GuardTrellis checks, on your machine, the text an AI coding agent's host hands
 to its hooks: prompts, file reads, tool arguments and tool output. It blocks, masks or warns
@@ -34,7 +35,11 @@ What that means for each channel:
 | Tool arguments | Deny | Deny (Bash, `apply_patch`, MCP) | Deny | Deny (shell, MCP) |
 | Tool output | Redact, or replace the whole output | Block with a redacted reason | Redact, or replace the whole output | Redact or replace MCP output; other tools' output (shell included) is not protected, and the finding codes go in `additional_context` |
 | Tool error text | Not protected (warn only) | Not hooked | Not protected | Not protected |
-| Hook failure | Blocks with `onFailure` (2.1.295+) | Proceeds | Crash denies, timeout proceeds | Blocks with `failClosed` |
+| Hook failure | Blocks with `onFailure` (2.1.295+) | Blocks with `onFailure` (0.173+) | Crash denies, timeout proceeds | Blocks with `failClosed` |
+
+On Claude Code and Cursor, GuardTrellis can also run as a marketplace plugin instead of
+installed hooks: one route per host, so `guardtrellis install` stops while the plugin runs.
+Both routes run the same hooks; the managed files the arms ship (below) are a third.
 
 The VS Code extension checks open files and lists findings in the Problems panel (it blocks
 nothing there), masks drafts you prepare before you copy them, and sets up Copilot's hooks.
@@ -70,19 +75,24 @@ Each host can also switch hooks off or let them fail open:
 
 - **Claude Code.** `disableAllHooks: true` in any settings file, a repository's
   `.claude/settings.json` included, turns every hook off, GuardTrellis's too, and
-  `claude --bare` skips hooks from settings and plugins. Before 2.1.295 a hook that fails
-  lets the action through (`onFailure` needs 2.1.295). A blocked prompt is shown in Claude
-  Code's block message, and the transcript can still hold it.
+  `claude --bare` skips hooks from settings and plugins. A repository's settings can also
+  switch the plugin route off with `enabledPlugins: {"guardtrellis@guardtrellis": false}`.
+  Before 2.1.295 a hook that fails lets the action through (`onFailure` needs 2.1.295). A
+  blocked prompt is shown in Claude Code's block message, and the transcript can still hold
+  it.
 - **Codex.** Hooks do not run until you trust them, and a changed hook needs trusting again.
-  A hook that fails lets the action through: Codex 0.173 added `onFailure: "block"`, which
-  the table below does not show yet, and earlier versions always proceed.
+  GuardTrellis's Codex entries (`guardtrellis install codex`, and the arm's managed
+  `requirements.toml`) set `onFailure: "block"` on every handler, so from Codex 0.173 a
+  hook that fails blocks. Before 0.173 it lets the action through, and `guardtrellis doctor`
+  warns.
 - **Copilot.** `disableAllHooks` turns hooks off, and every collaborator and the cloud agent
   load the hook files a repository holds under `.github/hooks/`. A post-tool hook that
   cannot run shows the tool's output unchecked.
 - **Cursor.** A hook proceeds when it fails unless it sets `failClosed: true`, which
   GuardTrellis's entries do; a post-tool hook that fails lets the output through.
 
-`guardtrellis doctor` checks each host's version against the minimum GuardTrellis needs.
+`guardtrellis doctor` checks each host's version against the minimum GuardTrellis needs, and
+whether a plugin route really runs (below).
 
 And on every host:
 
@@ -113,10 +123,12 @@ And on every host:
 - **A repository is not trusted, and it is not powerless.** Its `.guardtrellis.toml` can
   only make GuardTrellis's checks stricter: its excludes are ignored, its allowlist entries
   match nothing without this install's salt, and a project file another user owns is
-  ignored. But a repository's settings for the host itself can switch hooks off or add its
-  own (Claude Code's `.claude/settings.json`, Copilot's `.github/hooks/`). The backstops are
-  managed settings, which an administrator deploys and a repository cannot override (for
-  example Claude Code's `allowManagedHooksOnly`), and `guardtrellis doctor`.
+  ignored. But a repository's settings for the host itself can switch hooks off
+  (`disableAllHooks`), switch the plugin route off (`enabledPlugins` set to `false` for
+  GuardTrellis's plugin), or add hooks of its own (Claude Code's `.claude/settings.json`,
+  Copilot's `.github/hooks/`). The backstops are managed settings, which an administrator
+  deploys and a repository cannot override (for example Claude Code's
+  `allowManagedHooksOnly`), and `guardtrellis doctor`.
 - **What an agent with shell access can still do.** GuardTrellis judges the text of a
   command, not what it does when it runs, and the command runs as you. So the agent can:
   - send a file somewhere without its contents ever being text GuardTrellis sees, for
@@ -146,7 +158,12 @@ And on every host:
   on Linux and macOS and 300 ms on Windows (`gates/thresholds.toml`). Every binary build is
   timed against it; the measurements are in [latency](spec/latency.md).
 - **The audit log** never weakens enforcement: a record that cannot be written is skipped
-  and the failure named on stderr; the decision stands.
+  and the failure named on stderr; the decision stands. From the hook command spec:
+
+> **Audit record.** The audit record is written before the answer, so a host that kills the
+> hook after reading the answer does not lose it. The hook waits at most 50 ms for the audit
+> log's lock; past that the answer goes out without the record and `lock_timeout` goes to
+> stderr.
 
 ### When a hook cannot run
 
@@ -160,9 +177,9 @@ event by event, from [host capabilities](spec/host-capabilities.md):
 | Claude Code | `PreToolUse` on `Bash`, `WebFetch`, MCP | As above; a timed-out `PreToolUse` hook does not block unless `onFailure: "block"` |
 | Claude Code | `PostToolUse` | Exit 2 only shows stderr to the model, since the tool already ran |
 | Claude Code | `PostToolUseFailure` | Same |
-| Codex | `UserPromptSubmit` | Proceeds |
-| Codex | `PreToolUse` | Proceeds |
-| Codex | `PostToolUse` | Proceeds |
+| Codex | `UserPromptSubmit` | Proceeds, unless the handler sets `onFailure: "block"` (0.173+) |
+| Codex | `PreToolUse` | Proceeds, unless the handler sets `onFailure: "block"` (0.173+) |
+| Codex | `PostToolUse` | Proceeds, unless the handler sets `onFailure: "block"` (0.173+) |
 | GitHub Copilot | `userPromptSubmitted` | Proceeds |
 | GitHub Copilot | `preToolUse` | A crash or non-zero exit denies the call; a timeout lets it through |
 | GitHub Copilot | `postToolUse` | Proceeds |
@@ -175,8 +192,9 @@ event by event, from [host capabilities](spec/host-capabilities.md):
 | Cursor | `afterShellExecution` | — |
 | Cursor | Agent edits with Cursor's own edit tool | — |
 
-So on every host, a hook that fails after a tool ran lets that tool's output through
-unchecked; before an action, it blocks only where the row says so.
+So after a tool ran, a hook that fails lets the tool's output through unchecked on Claude
+Code, Copilot and Cursor; only Codex, from 0.173 with GuardTrellis's `onFailure: "block"`,
+blocks it. Before an action, a failed hook blocks only where its row says so.
 
 ### Scan error codes
 
@@ -230,33 +248,58 @@ would change or remove it are denied; the spec lists exactly which. These are no
 > than those above, `ext::` and `fd::` transports, and `clean`/`stash -u` when ignore rules
 > cannot be read.
 
+On the plugin route, the hooks also deny `claude plugin disable`, `uninstall` and `remove`
+of GuardTrellis's plugin, `claude plugin marketplace remove guardtrellis`, and edits to, or
+the removal of, the plugin's folders (Claude Code's and Cursor's).
+
 The backstops:
 
 - **`guardtrellis doctor`** checks the binary against its build manifest, each host's hooks
   against what `install` wrote, the policy every scope runs, and each host's version. Run
-  it after an agent session you did not watch, or on a schedule across a fleet.
+  it after an agent session you did not watch, or on a schedule across a fleet. For plugins,
+  from the spec:
+
+> A host plugin counts as a GuardTrellis route only when it runs: identified by its
+> manifest, its hook commands canonical, its winning `enabledPlugins` entry `true` at every
+> scope that applies, hooks not disabled, and failing closed; a plugin that no settings file
+> enables is no route. Entries in an older form are reported with `guardtrellis upgrade` as
+> the fix. Codex older than 0.173 (no `onFailure: "block"`) is warned about.
+
 - **Managed settings.** An administrator can install GuardTrellis's hooks in a host's
-  managed configuration (`guardtrellis install <host> --scope managed`), owned by root,
-  where an agent running as you cannot edit them, and lock the policy in GuardTrellis's
-  managed config. Copilot's managed scope is not written yet.
+  managed configuration, owned by root, where an agent running as you cannot edit them:
+  with `guardtrellis install <host> --scope managed`, or the managed files the arms ship,
+  Claude Code's [managed-settings.json](../arms/claude-code/managed/managed-settings.json)
+  (or the [plugin entry](../arms/claude-code/managed/managed-settings.plugin.json) that
+  enables GuardTrellis's plugin from its marketplace), Codex's
+  [requirements.toml](../arms/codex/managed/requirements.toml) and Cursor's enterprise
+  [hooks.json](../arms/cursor/managed/hooks.json). GuardTrellis's own managed config can
+  lock the policy. Copilot's managed scope is not written yet.
 
 ## Data handling
 
-Nothing leaves your machine. GuardTrellis keeps, on it:
+Nothing leaves your machine. GuardTrellis keeps, on it, what [privacy](privacy.md) lists:
 
 - **The audit log,** one line per checked event, private to you. A record holds finding
   codes and counts, the host, event, policy, action and timing; never the checked text,
-  what matched or where, file paths, prompts, command lines or user names.
-- **The fingerprint salt:** 32 random bytes in your user config directory, readable only by
-  you, created on first use (`guardtrellis fingerprint`).
-- **Allowlist fingerprints** you add to a config file: HMAC-SHA256 of a secret value, keyed
-  by that salt. Without the salt they match nothing; with it, someone can test a guessed
-  value against them, so keep both as private as the values.
-- **Install receipts,** what an install checked and wrote: next to the installed binary,
-  and, for hooks, beside the audit log.
+  what matched or where, file paths, prompts, command lines or user names. It is not a
+  complete record: when the hook cannot take the log's lock within 50 ms, or cannot write,
+  the event has none.
+- **Install receipts.** For each host config file `guardtrellis install` edits, a receipt
+  in an `installs` folder beside the audit log's (whether the file existed, what install
+  created, the policy, a digest of the entries); and in each installed version's folder an
+  `install-receipt.json` (version, source, the build manifest's SHA-256, the stable path).
+- **The program,** one folder per version under `~/.local/share/guardtrellis` (or
+  `$XDG_DATA_HOME/guardtrellis`; on Windows `%LOCALAPPDATA%\Programs\GuardTrellis`), a
+  stable `bin/guardtrellis` that points at the current one, and an empty
+  `.self-install.lock`.
 - **Its hook entries** in a host's own config files, and for a Cursor project the list of
   sensitive files it adds to `.cursorignore`: written by `guardtrellis install`, removed by
   `guardtrellis uninstall`.
+- **The fingerprint salt** (only once you allowlist something): 32 random bytes in your user
+  config directory, readable only by you, created on first use (`guardtrellis fingerprint`).
+- **Allowlist fingerprints** you add to a config file: HMAC-SHA256 of a secret value, keyed
+  by that salt. Without the salt they match nothing; with it, someone can test a guessed
+  value against them, so keep both as private as the values.
 
 Locations, and how to turn the log off or delete it, are in [privacy](privacy.md).
 

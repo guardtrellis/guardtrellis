@@ -549,3 +549,23 @@ def test_sha256sums_may_leave_out_the_files_pinned_elsewhere(release):
     assert any("install.sh is in the release" in p for p in rc.sums_problems(sums, release))
     listed = rc.sums_problems(sums, release, unlisted=["b.vsix"])
     assert any("lists b.vsix, which is pinned by hash elsewhere" in p for p in listed)
+
+
+# --- the trusted root ----------------------------------------------------------------------------
+
+
+def test_a_sigstore_trusted_root_passes_and_anything_else_is_reported(tmp_path):
+    root = tmp_path / "trusted_root.jsonl"
+    media = "application/vnd.dev.sigstore.trustedroot+json;version=0.1"
+    root.write_text(
+        json.dumps({"mediaType": media}) + "\n" + json.dumps({"mediaType": media}) + "\n"
+    )
+    assert rc.trusted_root_problems(root) == []
+    for content, expected in (
+        ("", "empty"),
+        ("not json\n", "line 1 is not JSON"),
+        (json.dumps({"mediaType": media}) + "\n[]\n", "line 2 is not a Sigstore trusted root"),
+        (json.dumps({"mediaType": media, "x": "stand-in"}) + "\n", "stand-in text"),
+    ):
+        root.write_text(content)
+        assert any(expected in p for p in rc.trusted_root_problems(root)), content
