@@ -1997,7 +1997,8 @@ def prepare_out(out: Path) -> Path:
 
 
 def summary(manifest: dict[str, Any]) -> str:
-    lines = [f"release {manifest['mode']} {manifest['version']}: {manifest['result']}"]
+    title = "release dry run" + (" (--release)" if manifest["mode"] == "release" else "")
+    lines = [f"{title} {manifest['version']}: {manifest['result']}"]
     for item in manifest["artifacts"]:
         details = [item["note"]] if item["result"] == NOT_BUILT else []
         bad = [v["validator"] for v in item["validators"] if v["result"] != PASSED]

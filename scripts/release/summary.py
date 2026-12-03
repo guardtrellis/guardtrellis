@@ -18,7 +18,8 @@ def _cell(text: str) -> str:
 
 def markdown(manifest: dict[str, Any]) -> str:
     lines = [
-        f"### Release {manifest['mode']} {manifest['version']}: {manifest['result']}",
+        f"### Release dry run{' (--release)' if manifest['mode'] == 'release' else ''} "
+        f"{manifest['version']}: {manifest['result']}",
         "",
         "Nothing was published. " + ", ".join(f"{n} {k}" for k, n in manifest["counts"].items()),
         "",
