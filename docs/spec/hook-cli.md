@@ -23,9 +23,13 @@ Called by an agent host's hook config, once per event.
   Nothing of an unread event is parsed to decide it, and the code goes to stderr and the
   audit log. JSON text inside a string is text, scanned as such. For an event whose payload
   was not read, the project config is taken from the directory the host started the hook in.
-- **Deadline.** Under `audit` the internal deadline answers the host's warning, or its plain
-  allow, and exits 0; the code `deadline_exceeded` goes to stderr and the audit log. Every
-  other policy fails closed at the deadline.
+- **Deadline and internal errors.** Policy and config are read before the internal deadline is
+  armed, so the deadline's answer needs no I/O. Under `audit` the deadline answers the host's
+  warning, or its plain allow, and exits 0; the code `deadline_exceeded` goes to stderr and the
+  audit log. An internal error is a scan error with the code `internal_error`. Every policy
+  but `audit` fails closed at the deadline or on an internal error; `audit` warns and exits 0.
+- **Invisible characters.** When the only findings in a window are invisible characters, they
+  are removed exactly; `mask_limit_exceeded` never applies to them.
 - **Output:** one JSON object on stdout in the host's own response format, and nothing
   else on stdout. Diagnostics go to stderr and never contain matched text.
 - **Decision:** from `decision-table.json` for the host event, the policy and the findings.
