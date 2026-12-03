@@ -93,6 +93,7 @@ three-OS, four-Python matrix.
 | Push to the trunk (`feat/platform`, and `main`) | Linux, macOS and Windows on Python 3.11 to 3.14 (`sdk`, 12 cells); the guards (`scripts`) |
 | Nightly, only if the trunk's tip is less than 30 hours old | The trunk on the same 12 cells |
 | Run the `sdk` workflow by hand on a branch | The same 12 cells, on demand |
+| Weekly (Sunday), and by hand | Mutation testing of the gate's targets, every mutant, in four shards (`mutation`) |
 
 The `sdk` workflow's steps live in the repo: `scripts/ci_plan.sh` picks the matrix and
 `scripts/ci_full.sh` runs a cell. GitHub starts scheduled runs only from the default branch's
