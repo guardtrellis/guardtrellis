@@ -24,16 +24,24 @@ waited on. Like git when it reads an index, the trailing checksum is not verifie
 from __future__ import annotations
 
 import os
+import re
 import stat
 import struct
+import unicodedata
 from collections.abc import Iterable
 
 __all__ = [
+    "ABSENT",
+    "COVERED",
+    "FILE",
     "MAX_ENTRIES",
     "MAX_INDEX_BYTES",
     "MAX_PATH_BYTES",
     "git_dir",
     "object_format",
+    "readable",
+    "report",
+    "states",
     "tracked",
     "tracked_paths",
 ]
@@ -184,57 +192,181 @@ def _varint(data: bytes, offset: int, end: int) -> tuple[int, int]:
     return value, offset
 
 
+# Code points HFS+ ignores in a name (git's is_hfs_dotgit), so ".g\u200cit" is ".git" there.
+_HFS_IGNORED = dict.fromkeys(
+    [0x200C, 0x200D, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x206A, 0x2070), 0xFEFF]
+)
+_SHORT_NAME = re.compile(r"^([^~]{1,6})~[0-9]+(?:\.[^.]{0,3})?$")  # NTFS 8.3, as CLAUDE~1
+# Any of these in an entry's path sends it the slow way: a component git refuses, or a
+# spelling that may name another file on some file system.
+_SUSPECT = re.compile(rb"\\|[Gg][Ii][Tt]|[\x80-\xff]")
+_MAX_COMPONENT = 255  # NAME_MAX on Linux; NTFS, APFS and HFS+ take no longer names
+_DOT_PART = re.compile(rb"(?:^|/)\.{1,2}(?:/|$)")  # a "." or ".." component
+_QUICK = re.compile(rb"^[/.]|/[/.]|/$|[\\\x80-\xff]|[Gg][Ii][Tt]")  # worth a closer look
+_LONG_PART = re.compile(rb"[^/]{256}")  # a component longer than _MAX_COMPONENT bytes
+
+FILE, COVERED, ABSENT = "file", "covered", "absent"
+State = str | None
+
+
+def _component(name: str) -> str:
+    """A path component as case-insensitive, normalising file systems see it: case folded,
+    NFC, HFS+-ignorable code points dropped, an NTFS stream suffix (``:...``) and trailing
+    dots and spaces removed."""
+    folded = unicodedata.normalize("NFC", name.translate(_HFS_IGNORED).casefold())
+    return folded.split(":", 1)[0].rstrip(" .") or folded
+
+
+def _refused(path: bytes | bytearray, mode: int, start: int = 0) -> bool:
+    """Whether git would refuse this entry's path (its verify_path): a leading ``/``, a
+    backslash, an empty, ``.`` or ``..`` component, a ``.git`` component in any spelling
+    NTFS or HFS+ treats as one, or a component no file system takes (over 255 bytes). Only
+    a sparse directory entry ends with ``/``.
+
+    Only the components from the one holding ``start`` on are read: an index v4 entry
+    changes the previous path from there, and the components before were read with it. So
+    the work per entry is bounded by what the entry itself adds, plus one component."""
+    end = len(path)
+    if mode & 0o170000 == _DIRECTORY:
+        if not path.endswith(b"/"):
+            return True
+        end -= 1
+    if start:
+        start = min(start, end)
+        begin = path.rfind(b"/", max(0, start - _MAX_COMPONENT - 1), start) + 1
+        if begin == 0 and start > _MAX_COMPONENT:
+            return True  # the component the change falls in is longer than any takes
+        region = path[begin:end]
+    else:
+        region = path if end == len(path) else path[:end]
+    if region and len(region) <= _MAX_COMPONENT and not _QUICK.search(region):
+        return False  # nearly every entry: nothing git could refuse
+    if not region or region[:1] == b"/" or region[-1:] == b"/" or b"//" in region:
+        return True  # an empty component
+    if (region[:1] == b"." or b"/." in region) and _DOT_PART.search(region):
+        return True
+    if len(region) > _MAX_COMPONENT and _LONG_PART.search(region):
+        return True
+    if not _SUSPECT.search(region):
+        return False
+    if b"\\" in region:
+        return True
+    return any(
+        _component(part) in (".git", "git~1")
+        for part in bytes(region).decode("utf-8", "surrogateescape").split("/")
+    )
+
+
+def _same_name(entry: str, wanted: str) -> bool:
+    """Whether two components name the same file on a case-insensitive, normalising file
+    system, an 8.3 short name included (``CLAUDE~1`` for ``.claude``)."""
+    if _component(entry) == _component(wanted):
+        return True
+    short = _SHORT_NAME.match(entry)
+    if short is None:
+        return False
+    stem = wanted.lstrip(".").replace(" ", "").upper()
+    return bool(stem) and stem.startswith(short.group(1).upper())
+
+
 class _Answers:
-    """What the entries say about each wanted path, gathered in one pass. Per entry the
-    cost is bounded by the wanted names' lengths, never by the entry's path."""
+    """What the entries say about each wanted path, gathered in one pass:
+    - FILE: an entry for exactly that path, a file, symlink or submodule;
+    - COVERED: no such entry, but one below it (the path is a directory in the index) or a
+      sparse directory entry over it; ``git clean`` still removes the file;
+    - None: an entry names it only in another spelling (case, Unicode, NTFS forms), or
+      both of the above, so the index cannot say;
+    - ABSENT: none of these.
+    Per entry the work is bounded by the wanted paths' lengths, never by the entry's."""
 
     def __init__(self, wanted: Iterable[str]) -> None:
         self.names: dict[bytes, str] = {}
         for relative in wanted:
             name = relative.replace(os.sep, "/").strip("/").encode("utf-8", "surrogateescape")
             self.names.setdefault(name, relative)
-        self.folded = {name: name.lower() for name in self.names}
+        self.parts = {
+            name: name.decode("utf-8", "surrogateescape").split("/") for name in self.names
+        }
+        self.leads = {name[:1] for name in self.names}
+        self.firsts: set[bytes] = set()
+        for parts in self.parts.values():
+            head = parts[0].encode("utf-8", "surrogateescape")
+            self.firsts.update({head[:1].lower(), head.lstrip(b".")[:1].lower()})
+        self.heads = {_component(parts[0]) for parts in self.parts.values()}
+        self.depth = max((len(parts) for parts in self.parts.values()), default=0)
         self.lengths = {len(name) for name in self.names}
-        self.found: set[bytes] = set()
+        self.file: set[bytes] = set()
+        self.covered: set[bytes] = set()
         self.ambiguous: set[bytes] = set()
 
     def done(self) -> bool:
-        return len(self.found) == len(self.names)
+        return len(self.file) == len(self.names)
 
     def see(self, path: bytes | bytearray, mode: int) -> None:
         length = len(path)
-        if length in self.lengths:
+        directory = mode & 0o170000 == _DIRECTORY
+        if length in self.lengths and not directory:
             exact = bytes(path)
             if exact in self.names:
-                self.found.add(exact)
-        for name, folded in self.folded.items():
-            if name in self.found:
-                continue
-            size = len(name)
-            if length > size and path[size] == _SLASH and path.startswith(name):
-                self.found.add(name)  # a directory holding tracked files, as git matches
-            elif mode & 0o170000 == _DIRECTORY and length < size and path.endswith(b"/"):
-                if name.startswith(bytes(path)):
-                    self.found.add(name)  # under a sparse directory entry
-            elif length == size or (length > size and path[size] == _SLASH):
-                if bytes(path[:size]).lower() == folded:
-                    self.ambiguous.add(name)  # matches only when case is ignored
+                self.file.add(exact)
+        lead = bytes(path[:1])
+        if lead in self.leads:
+            for name in self.names:
+                size = len(name)
+                if length > size and path[size] == _SLASH and path.startswith(name):
+                    self.covered.add(name)  # entries below it, or a sparse entry for it
+                elif directory and length < size and path.endswith(b"/"):
+                    if name.startswith(bytes(path)):
+                        self.covered.add(name)  # under a sparse directory entry
+        if lead.lower() in self.firsts or lead >= b"\x80":
+            self._spellings(path)
 
-    def result(self, unknown: bool) -> dict[str, bool | None]:
-        out: dict[str, bool | None] = {}
+    def _spellings(self, path: bytes | bytearray) -> None:
+        """An entry that names a wanted path, or a directory over it, in another spelling.
+        Reads at most as many components as the deepest wanted path, each at most 255
+        bytes (longer ones were refused), and only those whose first component could be
+        the wanted one's."""
+        parts_read: list[str] = []
+        position = 0
+        for _ in range(self.depth):
+            slash = path.find(b"/", position, position + _MAX_COMPONENT + 1)
+            stop = slash if slash >= 0 else min(len(path), position + _MAX_COMPONENT)
+            part = bytes(path[position:stop]).decode("utf-8", "surrogateescape")
+            if not parts_read and _component(part) not in self.heads:
+                if not _SHORT_NAME.match(part):
+                    return
+            parts_read.append(part)
+            if slash < 0:
+                break
+            position = slash + 1
+        entry = [part for part in parts_read if part]
+        for name, parts in self.parts.items():
+            if len(entry) < len(parts):
+                continue
+            pairs = list(zip(entry, parts, strict=False))  # entry is the longer
+            if any(e != w for e, w in pairs) and all(_same_name(e, w) for e, w in pairs):
+                self.ambiguous.add(name)
+
+    def result(self, unknown: bool) -> dict[str, State]:
+        out: dict[str, State] = {}
         for name, relative in self.names.items():
-            if name in self.found:
-                out[relative] = True
-            elif unknown or name in self.ambiguous:
+            if name in self.ambiguous or (name in self.file and name in self.covered):
                 out[relative] = None
+            elif name in self.file:
+                out[relative] = FILE
+            elif unknown:
+                out[relative] = None
+            elif name in self.covered:
+                out[relative] = COVERED
             else:
-                out[relative] = False
+                out[relative] = ABSENT
         return out
 
 
-def _scan(data: bytes, hash_size: int, answers: _Answers) -> bool:
-    """Read the entries into ``answers``, stopping once every wanted path is found; return
-    whether the index is split (entries kept in the shared index are then unknown)."""
+def _scan(data: bytes, hash_size: int, answers: _Answers, *, whole: bool) -> bool:
+    """Read the entries into ``answers``; return whether the index is split (entries kept
+    in the shared index are then unknown). An entry git would refuse is malformed. Unless
+    ``whole``, stops once every wanted path has its own entry."""
     if len(data) < _HEADER.size + hash_size:
         raise _Malformed
     signature, version, count = _HEADER.unpack_from(data, 0)
@@ -257,12 +389,14 @@ def _scan(data: bytes, hash_size: int, answers: _Answers) -> bool:
                 raise _Malformed
             start += _FLAGS.size
         path: bytes | bytearray
+        changed = 0  # where this entry's path starts to differ from the previous one's
         if version == 4:
             strip, start = _varint(data, start, end)
             stop = data.find(b"\0", start, min(end, start + MAX_PATH_BYTES + 1))
             if stop < 0 or strip > len(previous):
                 raise _Malformed
-            del previous[len(previous) - strip :]
+            changed = len(previous) - strip
+            del previous[changed:]
             previous += data[start:stop]
             if len(previous) > MAX_PATH_BYTES:
                 raise _Malformed
@@ -281,11 +415,11 @@ def _scan(data: bytes, hash_size: int, answers: _Answers) -> bool:
             offset += (stop - offset + 8) & ~7
             if offset > end or data[stop:offset].strip(b"\0"):
                 raise _Malformed
-        if not path:
+        if not path or _refused(path, mode, changed):
             raise _Malformed
         answers.see(path, mode)
-        if answers.done():
-            return False  # every wanted path is in this file: tracked, split or not
+        if not whole and answers.done():
+            return False  # every wanted path has its own entry here: tracked, split or not
     split = False
     seen = 0
     while offset + _EXTENSION.size <= end:
@@ -300,30 +434,69 @@ def _scan(data: bytes, hash_size: int, answers: _Answers) -> bool:
     return split
 
 
-def tracked_paths(root: str, relatives: Iterable[str]) -> dict[str, bool | None]:
-    """For each of ``relatives`` (``/``-separated, from the work tree root), whether it is
-    in the index of the repository at ``root``, from one read and one pass. None for a path
-    the index cannot answer for certain, and for every path when anything goes wrong."""
+def report(
+    root: str,
+    relatives: Iterable[str],
+    *,
+    whole: bool = True,
+    gitdir: str | None = None,
+    index: str | None = None,
+) -> tuple[dict[str, State], bool]:
+    """For each of ``relatives`` (``/``-separated, from the work tree root), what the index
+    of the repository at ``root`` says (FILE, COVERED, ABSENT, or None for unknown), and
+    whether the index could be read whole with no entry git would refuse; from one read
+    and one pass. Every path is unknown when anything goes wrong, and when any entry is
+    one git would refuse (outside the work tree, a ``.git`` component...): such an index is
+    not one to read answers from. ``whole=False`` may stop early once every path has its
+    own entry (``git clean`` asks only that). ``gitdir`` and ``index`` stand for
+    ``--git-dir`` and ``GIT_INDEX_FILE``. No index at all reads as an empty one."""
     wanted = list(relatives)
+    unknown: tuple[dict[str, State], bool] = (dict.fromkeys(wanted), False)
     try:
         answers = _Answers(wanted)
-        gitdir = git_dir(root)
+        gitdir = gitdir or git_dir(root)
         if gitdir is None:
-            return dict.fromkeys(wanted)
-        index = os.path.join(gitdir, "index")
+            return unknown
+        index = index or os.path.join(gitdir, "index")
         if not os.path.lexists(index):
-            return answers.result(False)  # a repository where nothing was ever added
+            return answers.result(False), True  # a repository where nothing was ever added
         hash_size = _hash_size(gitdir)
         data = _read(index, MAX_INDEX_BYTES)
         if hash_size is None or data is None:
-            return dict.fromkeys(wanted)
+            return unknown
         try:
-            split = _scan(data, hash_size, answers)
+            split = _scan(data, hash_size, answers, whole=whole)
         except (_Malformed, struct.error):
-            return dict.fromkeys(wanted)
-        return answers.result(split)
+            return unknown
+        return answers.result(split), True
     except Exception:  # MemoryError and RecursionError included: never a crash, never a guess
-        return dict.fromkeys(wanted)
+        return unknown
+
+
+def states(
+    root: str,
+    relatives: Iterable[str],
+    *,
+    whole: bool = True,
+    gitdir: str | None = None,
+    index: str | None = None,
+) -> dict[str, State]:
+    """``report``'s answers alone."""
+    return report(root, relatives, whole=whole, gitdir=gitdir, index=index)[0]
+
+
+def readable(root: str, *, gitdir: str | None = None, index: str | None = None) -> bool:
+    """Whether the whole index can be read and holds no entry git would refuse."""
+    return report(root, [], gitdir=gitdir, index=index)[1]
+
+
+def tracked_paths(root: str, relatives: Iterable[str]) -> dict[str, bool | None]:
+    """Whether each path is in the index as ``git ls-files --error-unmatch`` sees it (its
+    own entry, or entries below it): True, False, or None when the index cannot say."""
+    answer = states(root, relatives)
+    return {
+        relative: None if state is None else state != ABSENT for relative, state in answer.items()
+    }
 
 
 def tracked(root: str, relative: str) -> bool | None:

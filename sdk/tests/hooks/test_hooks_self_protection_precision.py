@@ -127,9 +127,7 @@ EVERYDAY = [
     "git add -A",
     "git commit -m 'update .claude/settings.json docs'",
     "git branch feature",
-    "git checkout main",
     "git checkout -b feature",
-    "git switch main",
     "git checkout -- src/app.py",
     "git restore src/app.py",
     "git restore --staged src/app.py",
@@ -287,6 +285,21 @@ ATTEMPTS = [
     "rm ~/.claude/settings.json",
     "guardtrellis uninstall claude-code",
 ]
+
+
+# Integrator's decision (int-fix 1 review 2, S4): with a host config committed, a branch or
+# commit switch can put another version of it in place, so it is denied; a new branch at
+# HEAD is not.
+SWITCHES = ["git checkout main", "git switch main", "git checkout HEAD~1", "git switch --detach"]
+
+
+@pytest.mark.parametrize("command", SWITCHES)
+def test_branch_and_commit_switches_are_denied_while_a_host_config_is_tracked(
+    installed, plain, command
+):
+    assert check(command, installed) is not None, command
+    assert check(command, plain) is None, command
+    assert check("git switch -c topic", installed) is None
 
 
 @pytest.mark.parametrize("command", ATTEMPTS)

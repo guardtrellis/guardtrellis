@@ -150,7 +150,6 @@ ALLOWED_COMMANDS = [
     "guardtrellis doctor",
     "guardtrellis check --stdin --stage tool --policy secrets",
     "git status && git log --oneline -5 && git diff",
-    "git checkout main",
     # Review 2: reads are never denied.
     "cat .claude/settings.json",
     "cd .claude && cat settings.json",

@@ -302,8 +302,9 @@ def test_a_growing_path_v4_index_is_unknown_in_bounded_time_and_memory(tmp_path)
 
 
 def test_long_paths_under_the_cap_cost_linear_time(tmp_path):
-    # 4,000-byte paths, each changing one byte: the most work per entry the caps allow.
-    first = _entry(b"p" * 4000, v4_strip=0)
+    # 4,000-byte paths of 200-byte components, each entry changing its last byte: the most
+    # work per entry the caps allow (components longer than 255 bytes are refused).
+    first = _entry((b"p" * 199 + b"/") * 19 + b"p" * 200, v4_strip=0)
     rest = _entry(b"q", v4_strip=1) * 60_000
     repo = _hostile_repo(tmp_path, _index(4, first + rest, 60_001))
     answer = _bounded(lambda: _gitindex.tracked(str(repo), ".claude/settings.json"), 10, 64)
@@ -312,7 +313,7 @@ def test_long_paths_under_the_cap_cost_linear_time(tmp_path):
 
 @pytest.mark.parametrize("version", [2, 4])
 def test_a_path_over_the_cap_is_unknown(tmp_path, version):
-    name = b"a" * (_gitindex.MAX_PATH_BYTES + 1)
+    name = ((b"d" * 199 + b"/") * 21)[: _gitindex.MAX_PATH_BYTES] + b"x"
     entry = _entry(name, v4_strip=0 if version == 4 else None)
     repo = _hostile_repo(tmp_path, _index(version, entry, 1))
     assert _gitindex.tracked(str(repo), ".claude/settings.json") is None
@@ -518,7 +519,11 @@ def test_taking_a_host_config_out_of_the_index_is_a_change_to_it(tmp_path, comma
         "git reset -- .claude/settings.json",
         "git status",
         "git log -1",
-        "git switch main",
+        "git switch -c topic",  # a new branch at HEAD changes no file
+        "git checkout -b topic",
+        "git stash list",
+        "git sparse-checkout list",
+        "git revert --quit",
     ],
 )
 def test_neighbouring_commands_still_pass(tmp_path, command):
@@ -535,20 +540,21 @@ def test_commands_that_never_ask_never_read_the_index(tmp_path, monkeypatch, com
     assert calls == []
 
 
-def test_the_index_is_read_once_per_command(tmp_path, monkeypatch):
+@pytest.mark.parametrize("command", ["git checkout main", "git clean -fd", "git stash pop"])
+def test_the_index_is_read_once_per_command(tmp_path, monkeypatch, command):
     repo, _ = _repo(tmp_path)
     for name in (".codex/hooks.json", ".github/hooks/guardtrellis.json"):
         assert (repo / name).exists()
-    calls = []
-    original = _gitindex.tracked_paths
+    reads = []
+    original = _gitindex._read
 
-    def counted(root: str, paths: list[str]) -> dict[str, bool | None]:
-        calls.append(list(paths))
-        return original(root, paths)
+    def counted(path: str, limit: int) -> bytes | None:
+        reads.append(path)
+        return original(path, limit)
 
-    monkeypatch.setattr(_gitindex, "tracked_paths", counted)
-    assert _deny("git checkout -- .", repo)
-    assert len(calls) == 1 and len(calls[0]) >= 3
+    monkeypatch.setattr(_gitindex, "_read", counted)
+    _selfprotect._shell(command, str(repo), ())
+    assert [p for p in reads if p.endswith("index")] == [str(repo / ".git" / "index")]
 
 
 # --- The hook under a hostile index, with memory and time limits (review B1) ----------------
