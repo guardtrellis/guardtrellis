@@ -105,7 +105,9 @@ SPEC_ROWS: tuple[SpecRow, ...] = (
     SpecRow("copilot", "Prompts are not checked", ("prompt",), "the prompt hook's output is dropped"),
     SpecRow("copilot", "failed tool's error text", (), "tool error text, not a weighed channel"),
     SpecRow("copilot", "hook timeout lets the tool call through", (), "a failure mode (fail-closed results)"),
-    SpecRow("cursor", "non-MCP tool output is not redacted", ("tool_output",), "only MCP output can be replaced"),
+    SpecRow(
+        "cursor", "non-MCP tool output is not redacted", ("tool_output",), "only MCP output can be replaced"
+    ),
     SpecRow("cursor", "failed tool's error text", (), "tool error text, not a weighed channel"),
     SpecRow("cursor", "denied file read may still happen", ("file_read",), "the read deny is not enforced"),
     SpecRow("cursor", "edit hook config with Cursor's own edit tool", (), "self-protection, not a channel"),
@@ -132,7 +134,10 @@ REAL_HOST_FILE = re.compile(r"tests/test_real_hosts\w*\.py")
 # --allow-missing, a platform skip) breaks the protocol.
 ALLOWED_SKIPS: dict[str, tuple[str, tuple[str, ...] | None]] = {
     "full tier only": ("the fast tier samples the matrix; the full tier runs the rest", None),
-    "real-host drivers run in --tier real-hosts or with --with-real-hosts": ("real hosts not requested", None),
+    "real-host drivers run in --tier real-hosts or with --with-real-hosts": (
+        "real hosts not requested",
+        None,
+    ),
     "managed scope writes system paths: set GT_E2E_SYSTEM_SCOPE=1 on a disposable machine": (
         "managed scope writes root-owned system paths: never in CI",
         None,
@@ -266,10 +271,16 @@ def check_build(run: Run, sha: str, now: dt.datetime) -> None:
             "(the checked-out commit, without uncommitted changes)"
         )
     commit = str(run.suite.get("commit") or "")
-    if len(commit) < 7 or not sha.startswith(commit) or run.suite.get("binary_identity") != meta.get("identity"):
+    if (
+        len(commit) < 7
+        or not sha.startswith(commit)
+        or run.suite.get("binary_identity") != meta.get("identity")
+    ):
         raise ev.ProtocolViolation("the suite's own checkout or report is not this commit's")
     if not str(meta.get("outside_check", "")).startswith("confined"):
-        raise ev.ProtocolViolation("the E2E run was not confined (CI runs it as root, GT_E2E_REQUIRE_CONFINE=1)")
+        raise ev.ProtocolViolation(
+            "the E2E run was not confined (CI runs it as root, GT_E2E_REQUIRE_CONFINE=1)"
+        )
     features = meta.get("features")
     if not isinstance(features, dict) or not features or not all(v is True for v in features.values()):
         raise ev.ProtocolViolation("the binary under test lacked a command the suite requires")
@@ -500,7 +511,9 @@ def judge(
     return matrix, coverage, product_failure
 
 
-def cross_check(suite: Mapping[str, Any], gaps: Mapping[tuple[str, str], list[str]], hosts: Sequence[str]) -> None:
+def cross_check(
+    suite: Mapping[str, Any], gaps: Mapping[tuple[str, str], list[str]], hosts: Sequence[str]
+) -> None:
     """The suite's own reading of the gap table (its coverage's hard gaps) must agree with
     SPEC_ROWS, except where the suite ran nothing for the channel (it reports no gap there)."""
     coverage = suite.get("coverage")
@@ -565,7 +578,8 @@ def build(
         "real_hosts": sources,
         "coverage": coverage,
         "spec_rows": [
-            {"host": r.host, "phrase": r.phrase, "unprotected": list(r.unprotected), "why": r.why} for r in SPEC_ROWS
+            {"host": r.host, "phrase": r.phrase, "unprotected": list(r.unprotected), "why": r.why}
+            for r in SPEC_ROWS
         ],
         "rules": __doc__.split("Input:", 1)[0].strip() if __doc__ else "",
     }
@@ -610,12 +624,20 @@ def main(argv: list[str] | None = None, now: dt.datetime | None = None) -> int:
         thresholds = ev.load_thresholds(args.thresholds)
         run = read_run(args.e2e_report)
         metrics, details, failure, measured = build(
-            run, sha, thresholds, report_files(args.real_host_evidence), now, root / "docs" / "spec" / "decision-table.md"
+            run,
+            sha,
+            thresholds,
+            report_files(args.real_host_evidence),
+            now,
+            root / "docs" / "spec" / "decision-table.md",
         )
         if ev.checkout(root) != sha:
             raise ev.ProtocolViolation("HEAD moved during the run")
     except ev.EvidenceDefinitionError as error:
-        print(f"enforcement: {error}; update scripts/evidence/enforcement.py. No evidence written", file=sys.stderr)
+        print(
+            f"enforcement: {error}; update scripts/evidence/enforcement.py. No evidence written",
+            file=sys.stderr,
+        )
         return 3
     except ev.ProtocolViolation as error:
         print(f"enforcement: {error}; no evidence written", file=sys.stderr)

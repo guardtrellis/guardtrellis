@@ -75,6 +75,21 @@ jobs:
           GT_OS: ${{ matrix.os }}
           GT_PYTHON: ${{ matrix.python }}
         run: bash scripts/ci_full.sh
+      # Platform evidence: a step after a failed one does not run, so only a green cell
+      # leaves its marker (scripts/evidence/platform_matrix.py).
+      - name: Mark this cell green (platform evidence)
+        shell: bash
+        env:
+          GT_OS: ${{ matrix.os }}
+          GT_PYTHON: ${{ matrix.python }}
+        run: python scripts/evidence/platform_matrix.py --mark "$RUNNER_TEMP/platform-cell" --os "$GT_OS" --python "$GT_PYTHON"
+      - name: Upload the cell's marker
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: platform-cell-${{ matrix.os }}-${{ matrix.python }}
+          path: ${{ runner.temp }}/platform-cell/
+          if-no-files-found: error
+          retention-days: 30
 
   # --- Wave gate evidence (scripts/evidence/, gates/evidence/) -------------------------
   # One Linux, Python 3.12 cell each (where gates/test_counts.json is measured). Each job
@@ -195,6 +210,7 @@ jobs:
   # The Wave 1 gate, scored from this run's evidence artifacts only (never the committed
   # gates/evidence/ files). It runs even when an evidence job failed, so a missing
   # artifact shows as a failed gate ("still on the baseline"), not a skipped one.
+  # scripts/evidence/gate.py scores only evidence that names this checkout's commit.
   readiness-gate:
     name: readiness gate (wave 1)
     needs: [plan, evidence-detection, evidence-code-quality, evidence-robustness]
@@ -219,6 +235,91 @@ jobs:
       - name: Readiness score, Wave 1 gate
         run: |
           status=0
-          python scripts/readiness_score.py --wave 1 --format markdown --evidence-dir "$RUNNER_TEMP/run-evidence" > "$RUNNER_TEMP/gate.md" || status=$?
+          python scripts/evidence/gate.py --wave 1 --format markdown --evidence-dir "$RUNNER_TEMP/run-evidence" > "$RUNNER_TEMP/gate.md" || status=$?
           tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/gate.md"
           exit "$status"
+
+  # --- Wave 2 gate: enforcement (E2E), platform (the matrix above), and Wave 1's three ----
+  # A pull request runs one Linux cell and no full E2E tier, so platform and enforcement
+  # cannot reach the gate there: these jobs run on the trunk, the nightly and by hand.
+
+  # Platform evidence: green cells of the full matrix (scripts/evidence/platform_matrix.py),
+  # from the markers the green cells uploaded. It runs whatever the cells did; a missing
+  # marker is a cell that is not green.
+  evidence-platform:
+    name: evidence (platform)
+    needs: [plan, test]
+    if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.plan.outputs.ref }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Download the green cells' markers
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: platform-cell-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/platform-cells
+      # Exit 1 (a cell is not green) is the evidence; 2 or 3 (a marker from another commit,
+      # runner or Python) writes nothing and fails the job.
+      - name: Platform evidence (cells green of the full matrix)
+        run: |
+          mkdir -p "$RUNNER_TEMP/platform-cells"
+          status=0
+          python scripts/evidence/platform_matrix.py --cells "$RUNNER_TEMP/platform-cells" \
+            --out "$RUNNER_TEMP/evidence/platform.json" || status=$?
+          if [ "$status" -gt 1 ]; then exit "$status"; fi
+      - name: Upload the platform evidence
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: evidence-platform
+          path: ${{ runner.temp }}/evidence/platform.json
+          if-no-files-found: error
+          retention-days: 30
+
+  # The E2E suite inside this run: the full tier with real Claude Code, Codex and Copilot
+  # CLIs, then its enforcement and docs evidence (.github/workflows/e2e.yml).
+  e2e:
+    name: e2e
+    needs: plan
+    if: ${{ needs.plan.outputs.skip != 'true' && github.event_name != 'pull_request' }}
+    uses: ./.github/workflows/e2e.yml
+    with:
+      ref: ${{ needs.plan.outputs.ref }}
+      tier: full
+
+  # The Wave 2 gate, scored from this run's evidence artifacts only, through
+  # scripts/evidence/gate.py (every file must name this checkout's commit).
+  readiness-gate-wave2:
+    name: readiness gate (wave 2)
+    needs: [plan, evidence-detection, evidence-code-quality, evidence-robustness, evidence-platform, e2e]
+    if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.plan.outputs.ref }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Download this run's evidence
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: evidence-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/run-evidence
+      - name: Readiness score, Wave 2 gate
+        run: |
+          status=0
+          python scripts/evidence/gate.py --wave 2 --format markdown --evidence-dir "$RUNNER_TEMP/run-evidence" > "$RUNNER_TEMP/gate.md" || status=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/gate.md"
+          exit "$status"
+
