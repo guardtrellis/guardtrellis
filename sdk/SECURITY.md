@@ -2,10 +2,10 @@
 
 ## Supported versions
 
-Security maintenance targets `main` and the latest
-[published release](https://pypi.org/project/guardtrellis/). For the current `0.1.x` series,
-upgrade to its latest patch for fixes; backports to older patches are not guaranteed.
-See the [compatibility and maintenance policy](docs/compatibility.md#python-dependencies-and-maintenance).
+Supported versions and response targets are in the repository's
+[security policy](https://github.com/guardtrellis/guardtrellis/blob/main/SECURITY.md), which
+covers the SDK, the `guardtrellis` binary and the editor and agent integrations alike. See
+also the [compatibility and maintenance policy](docs/compatibility.md#python-dependencies-and-maintenance).
 Report the exact package version or commit you tested.
 
 ## Report a vulnerability privately
@@ -24,8 +24,8 @@ Include:
 
 Do not include live credentials, personal records, or production payloads. Test only
 systems you own or have permission to assess. Coordinate public disclosure through the
-private report so a fix and advisory can be prepared. No response or remediation deadline
-is guaranteed.
+private report so a fix and advisory can be prepared. Response targets are in the
+repository's security policy; they are targets, not guarantees.
 
 ## Scope and trust boundaries
 

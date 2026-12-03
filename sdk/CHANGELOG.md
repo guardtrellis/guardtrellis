@@ -50,6 +50,12 @@ source of detection and policy; agent hosts and editors reach it through one com
   only when it really runs, and self-protection covers the GuardTrellis plugin and its
   folders. The audit record is written before the hook's answer (at most 50 ms of lock wait).
 
+- **Release checks.** `scripts/release/dry_run.py` builds every artifact from `VERSION` and
+  checks each with the store's own tools offline (a `--release` run uses only CI's prebuilt
+  binaries, checks Linux against glibc 2.17, and refuses stand-ins); `docs/security-model.md`
+  states what is and is not protected, drift-tested against the spec; `SECURITY.md` and
+  `SUPPORT.md`.
+
 Upgrade note: every 0.2.1 name imports and resolves as before, and `guardtrellis check`
 without `--protocol` behaves exactly as in 0.2.1. The default detector pack finds more than
 0.2.1 did; select the `legacy-0.2` detector profile to reproduce 0.2.1's detection. The
