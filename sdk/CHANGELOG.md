@@ -43,6 +43,13 @@ source of detection and policy; agent hosts and editors reach it through one com
 - **Delivery.** Standalone binaries for Linux, macOS and Windows with install scripts
   (`install/`), SHA256SUMS and attestation checks, an install receipt and a stable path.
 
+- **Agent-host arms.** `arms/claude-code` (a plugin and a marketplace), `arms/codex`,
+  `arms/copilot` (hook templates and cloud-agent setup steps) and `arms/cursor` (from the
+  guardtrellis-cursor companion), every hook entry generated from `install`. Codex entries
+  set `onFailure: "block"` (Codex 0.173 or later). `doctor` counts a host plugin as a route
+  only when it really runs, and self-protection covers the GuardTrellis plugin and its
+  folders. The audit record is written before the hook's answer (at most 50 ms of lock wait).
+
 Upgrade note: every 0.2.1 name imports and resolves as before, and `guardtrellis check`
 without `--protocol` behaves exactly as in 0.2.1. The default detector pack finds more than
 0.2.1 did; select the `legacy-0.2` detector profile to reproduce 0.2.1's detection. The

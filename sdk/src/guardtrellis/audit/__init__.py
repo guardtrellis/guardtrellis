@@ -66,6 +66,7 @@ def record(
     path: PathArg | None = None,
     max_bytes: int = DEFAULT_MAX_BYTES,
     backups: int = DEFAULT_BACKUPS,
+    lock_wait: float | None = None,
 ) -> bool:
     """Append one record for one event. True when it was written (or auditing is off).
 
@@ -79,6 +80,9 @@ def record(
 
     ``enabled=False`` writes nothing. ``path`` replaces the per-user log file (absolute);
     ``max_bytes`` and ``backups`` set rotation (clamped to at least 4 KB and one file).
+    ``lock_wait`` bounds the wait for the log's lock (seconds, in all) and makes the lock
+    required: past it the record is not written (``lock_timeout``). A hook passes it, as
+    it writes its record before its answer.
 
     Never raises and never changes ``decision``. On failure returns False, and the first
     failure in a process prints one stderr line that names only the kind of failure.
@@ -102,6 +106,7 @@ def record(
             max_bytes=_store.clamp_max_bytes(max_bytes),
             backups=_store.clamp_backups(backups),
             dedicated=_is_default(target),
+            lock_wait=lock_wait,
         )
     except Exception as error:
         _store.warn_once(error)

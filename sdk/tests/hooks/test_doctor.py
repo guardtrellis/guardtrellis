@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+from pluginutil import claude_plugin, cursor_plugin, settings, stable_binary
 
 from guardtrellis.cli import _hostconfig as hc
 from guardtrellis.cli import doctor
@@ -78,13 +79,48 @@ def test_claude_code_needs_2_1_295_for_on_failure(loc, output, ok):
         assert "2.1.295" in check.fix
 
 
+@pytest.mark.parametrize(
+    "output,ok",
+    [("codex-cli 0.173.0", True), ("codex-cli 0.180.2", True), ("codex-cli 0.172.9", False)],
+)
+def test_codex_needs_0_173_for_on_failure(loc, output, ok):
+    """Codex applies `onFailure: "block"` from 0.173 (WS2 review 1, B1); older Codex lets
+    the action through when the hook fails, so doctor warns."""
+    check = checks(loc, ["codex"], runner=versions(codex=output))["codex version"]
+    assert check.ok is ok
+    if not ok:
+        assert check.fix is not None and "0.173.0" in check.fix
+
+
+@pytest.mark.parametrize("host,variable", [("codex", "CODEX_HOME"), ("copilot", "COPILOT_HOME")])
+def test_a_relocated_host_home_warns_when_the_user_scope_is_installed(
+    loc, monkeypatch, tmp_path, host, variable
+):
+    """Review 1, N9: with CODEX_HOME or COPILOT_HOME set elsewhere, the host reads user hooks
+    from there, not from the ~/.codex or ~/.copilot install wrote: they do not run."""
+    put(loc, host, "user")
+    monkeypatch.setenv(variable, str(tmp_path / "elsewhere"))
+    check = checks(loc, [host])[f"{host} home"]
+    assert not check.ok and variable in check.message and "do not run" in check.message
+    assert check.fix is not None and "--scope project" in check.fix
+    default = loc.home / (".codex" if host == "codex" else ".copilot")
+    monkeypatch.setenv(variable, str(default))
+    assert f"{host} home" not in checks(loc, [host])
+
+
+def test_a_relocated_host_home_is_fine_for_a_project_install(loc, monkeypatch, tmp_path):
+    put(loc, "codex", "project")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "elsewhere"))
+    assert "codex home" not in checks(loc, ["codex"])
+
+
 def test_a_clean_install_passes(loc):
     for host in hc.HOSTS:
         put(loc, host, "project")
-    found = checks(loc, hc.HOSTS, runner=versions(claude="2.1.300", codex="codex-cli 0.9.1"))
+    found = checks(loc, hc.HOSTS, runner=versions(claude="2.1.300", codex="codex-cli 0.173.1"))
     failing = [c for c in found.values() if not (c.ok or c.info)]
     assert not failing, failing
-    assert found["codex version"].message == "0.9.1"
+    assert found["codex version"].message == "0.173.1"
     assert found["codex trust"].info
 
 
@@ -107,6 +143,77 @@ def test_duplicates_edits_moved_and_missing_binaries_warn(loc):
     found = checks(loc, ["codex"])
     assert not found["codex binary path"].ok and "trust" in found["codex binary path"].fix
     assert not found["codex binary"].ok and "/nowhere/guardtrellis" in found["codex binary"].message
+
+
+def test_entries_of_an_older_form_warn_even_at_the_same_binary_path(loc):
+    """Review 2, N2: Codex entries an earlier GuardTrellis wrote (no onFailure), matching
+    their receipt and calling the same binary, are not this release's form: doctor says so
+    and names upgrade, which rewrites them."""
+    put(loc, "codex", "user")
+    [target] = hc.targets("codex", "user", loc)
+    data = json.loads(target.path.read_text())
+    for groups in data["hooks"].values():
+        for group in groups:
+            for handler in group["hooks"]:
+                del handler["onFailure"]
+    text = json.dumps(data, indent=2) + "\n"
+    target.path.write_text(text)
+    receipt = ins.read_receipt(ins.state_dir(), target)
+    assert receipt is not None
+    receipt["entries_sha256"] = ins.entries_digest(text, "codex")  # as that release recorded
+    ins._save_receipt(ins.state_dir(), target, receipt)
+    found = checks(loc, ["codex"])
+    entries = found["codex entries"]
+    assert not entries.ok and "older form" in entries.message
+    assert str(target.path) in entries.message
+    assert entries.fix is not None and entries.fix.startswith("guardtrellis upgrade codex")
+    assert "edited" not in entries.message
+    ins.upgrade(["codex"], loc=loc, state=ins.state_dir(), binary=CURRENT, out=lambda _: None)
+    found = checks(loc, ["codex"])
+    assert "codex entries" not in found
+    assert all(c.ok or c.info for c in found.values() if c.name != "codex version")
+
+
+@pytest.mark.parametrize("host", ["claude-code", "cursor"])
+def test_a_plugin_and_installed_hooks_are_two_routes_and_warn(loc, isolate, host):
+    """One install route per host (WS2): hooks installed with `guardtrellis install` and
+    GuardTrellis's working plugin for the same host both run, so doctor warns and names
+    both."""
+    put(loc, host, "user")
+    stable_binary(isolate)
+    where = str(claude_plugin(loc.home) if host == "claude-code" else cursor_plugin(loc.home))
+    check = checks(loc, [host])[f"{host} hooks"]
+    assert not check.ok and not check.info
+    assert "plugin" in check.message and where in check.message
+    assert str(loc.home) in check.message  # the installed scope's file is named too
+    assert check.fix is not None and f"guardtrellis uninstall {host} --scope user" in check.fix
+    assert "plugin" in check.fix
+
+
+def test_a_plugin_alone_is_the_route_not_a_missing_install(loc, isolate):
+    """With the working plugin and no installed hooks, the hooks come from the plugin:
+    doctor says so instead of `not installed`, even when asked about the host."""
+    stable_binary(isolate)
+    where = str(claude_plugin(loc.home))
+    check = checks(loc, ["claude-code"], explicit=True)["claude-code hooks"]
+    assert check.ok and not check.info
+    assert "plugin" in check.message and where in check.message
+
+
+def test_a_disabled_plugin_is_not_a_route_and_warns(loc, isolate):
+    """`claude plugin disable` writes enabledPlugins false: the plugin is no route, doctor
+    fails, and installed hooks are the only route (review 1, S2)."""
+    put(loc, "claude-code", "user")
+    stable_binary(isolate)
+    claude_plugin(loc.home)
+    settings(
+        loc.home / ".claude" / "settings.json", enabledPlugins={"guardtrellis@guardtrellis": False}
+    )
+    found = checks(loc, ["claude-code"])
+    assert found["claude-code hooks"].ok and found["claude-code hooks"].message.startswith(
+        "installed: user ("
+    )
+    assert not found["claude-code plugin"].ok and "disabled" in found["claude-code plugin"].message
 
 
 def test_claude_code_settings_that_switch_hooks_off_warn(loc):

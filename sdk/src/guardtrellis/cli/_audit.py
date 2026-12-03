@@ -35,8 +35,10 @@ def record(
     outcome: str = "ok",
     action: str | None = None,
     enabled: bool = True,
+    lock_wait: float | None = None,
 ) -> bool:
-    """Append one audit record; False when it was not written. Never raises."""
+    """Append one audit record; False when it was not written. Never raises.
+    ``lock_wait``: the most it waits for the log's lock (``audit.record``)."""
     module = _module()
     if module is None:
         return False
@@ -51,6 +53,7 @@ def record(
                 outcome=outcome,
                 action=action,
                 enabled=enabled,
+                lock_wait=lock_wait,
             )
         )
     except Exception:

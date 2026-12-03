@@ -5,9 +5,9 @@ One route per host:
 - **Claude Code**: ``settings.json`` (``~/.claude``, the project's ``.claude``, or the
   managed-settings file); one matcher group per event, each handler with ``timeout`` 30 and
   ``onFailure: "block"`` (Claude Code 2.1.295+) on the events that can block.
-- **Codex**: ``hooks.json`` (``~/.codex``, the project's ``.codex``, or ``/etc/codex``).
-  The command never changes between upgrades of a binary at the same path, because Codex
-  trusts hooks by their hash.
+- **Codex**: ``hooks.json`` (``~/.codex``, the project's ``.codex``, or ``/etc/codex``),
+  every handler with ``onFailure: "block"`` (Codex 0.173+). The command never changes
+  between upgrades of a binary at the same path, because Codex trusts hooks by their hash.
 - **Copilot**: a file of its own, ``guardtrellis.json``, in ``~/.copilot/hooks`` or the
   project's ``.github/hooks``, with ``bash`` and ``powershell`` commands, ``--event`` and an
   explicit ``timeoutSec``. No managed location is documented, so ``managed`` is refused.
@@ -35,7 +35,9 @@ from typing import Any
 HOSTS = ("claude-code", "codex", "copilot", "cursor")
 SCOPES = ("user", "project", "managed")
 TIMEOUT_SECONDS = 30  # Above the hook's own 20 s deadline (cli/hook.py).
-MIN_VERSIONS = {"claude-code": (2, 1, 295)}  # onFailure: "block"
+# The versions that honour `onFailure: "block"`: before them a failed hook lets the action
+# through (Codex 0.173: WS2 review 1, B1).
+MIN_VERSIONS = {"claude-code": (2, 1, 295), "codex": (0, 173, 0)}
 
 EVENTS = {
     "claude-code": ("UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure"),
@@ -368,7 +370,7 @@ def entries(
                 "command": command(host, binary, event, windows, policy),
                 "timeout": TIMEOUT_SECONDS,
             }
-            if host == "claude-code" and event in _BLOCK_ON_FAILURE:
+            if host == "codex" or event in _BLOCK_ON_FAILURE:
                 handler["onFailure"] = "block"
             group: dict[str, Any] = {} if event in _NO_MATCHER else {"matcher": "*"}
             group["hooks"] = [handler]

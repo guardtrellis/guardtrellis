@@ -23,6 +23,10 @@ Called by an agent host's hook config, once per event.
   Nothing of an unread event is parsed to decide it, and the code goes to stderr and the
   audit log. JSON text inside a string is text, scanned as such. For an event whose payload
   was not read, the project config is taken from the directory the host started the hook in.
+- **Audit record.** The audit record is written before the answer, so a host that kills the
+  hook after reading the answer does not lose it. The hook waits at most 50 ms for the audit
+  log's lock; past that the answer goes out without the record and `lock_timeout` goes to
+  stderr.
 - **Deadline and internal errors.** Policy and config are read before the internal deadline is
   armed, so the deadline's answer needs no I/O. Under `audit` the deadline answers the host's
   warning, or its plain allow, and exits 0; the code `deadline_exceeded` goes to stderr and the
@@ -218,8 +222,12 @@ whether hooks are installed, trusted (Codex) and not duplicated; whether hook co
 edited after install; and the policy each scope's entries run, warning when it is `audit`
 (nothing is blocked), when the install receipt is missing, or when the entries and the
 receipt disagree. A fix that reinstalls names the scope, and the `--policy` install recorded
-only when the entries run it; otherwise `--policy NAME`. Exit 0 when every check passes, 1
-when any warns.
+only when the entries run it; otherwise `--policy NAME`. A host plugin counts as a
+GuardTrellis route only when it runs: identified by its manifest, its hook commands
+canonical, its winning `enabledPlugins` entry `true` at every scope that applies, hooks not
+disabled, and failing closed; a plugin that no settings file enables is no route. Entries in
+an older form are reported with `guardtrellis upgrade` as the fix. Codex older than 0.173
+(no `onFailure: "block"`) is warned about. Exit 0 when every check passes, 1 when any warns.
 
 ## `guardtrellis version --json`
 
