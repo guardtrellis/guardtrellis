@@ -3,8 +3,8 @@ name: e2e
 # The end-to-end suite (e2e/README.md): black-box tests of the `guardtrellis` command, the
 # host configs it writes, and each agent host's documented hook semantics, through one
 # entry point, `python e2e/run.py`. Pull requests run the fast tier; the trunk and the
-# nightly run the full tier; the nightly also drives real Claude Code, Codex and Copilot
-# CLIs against a loopback model. Reports are uploaded as artifacts.
+# nightly run the full tier with real Claude Code, Codex and Copilot CLIs against a
+# loopback model. Reports are uploaded as artifacts.
 # Every job runs on Linux, as root (sudo), with GT_E2E_REQUIRE_CONFINE=1: each run of the
 # binary is confined (an overlay over every filesystem, an unprivileged uid, the sandbox's
 # HOME), so every write outside the sandbox is captured and judged, and the run fails if
@@ -16,19 +16,32 @@ name: e2e
 # scope stays out of CI: it needs root-owned system paths; see GT_E2E_SYSTEM_SCOPE.
 # The suite runs on the SDK environment's locked pytest but never imports the SDK (an
 # import hook in e2e/conftest.py refuses it); uv comes from scripts/ci-requirements.txt.
+#
+# Triggers: pull requests run the fast tier here. The trunk, the nightly and manual runs of
+# sdk.yml call this workflow (workflow_call), so the full tier, the real hosts and the
+# evidence job below run inside sdk.yml's run, whose Wave 2 gate scores only that run's
+# artifacts; `ref` is the commit sdk.yml's plan chose (the trunk's tip for the nightly).
+# The evidence job turns the matrix run's report into enforcement and docs evidence
+# (scripts/evidence/enforcement.py, docs.py).
 
 on:
   pull_request:
-  push:
-    branches: [feat/platform, main]
-  schedule:
-    - cron: "47 20 * * *" # 02:17 IST
   workflow_dispatch:
     inputs:
       tier:
         description: Tier for the matrix job
         type: choice
         options: [full, fast]
+        default: full
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to test (empty for the event's own)
+        type: string
+        default: ""
+      tier:
+        description: Tier for the matrix job
+        type: string
         default: full
 
 permissions:
@@ -51,6 +64,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -87,11 +101,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      TIER: ${{ github.event.inputs.tier || 'full' }}
+      TIER: ${{ inputs.tier || 'full' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -135,6 +150,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -169,3 +185,64 @@ jobs:
             e2e-report/
             e2e/evidence/*.json
           if-no-files-found: ignore
+
+  # Enforcement and docs evidence from the matrix job's report (fast on a pull request, full
+  # otherwise): each producer checks the report is a confined run of this commit and writes
+  # nothing on a protocol breach (exit 2 or 3), which fails this job. A product failure
+  # (exit 1) is honest evidence: it is uploaded, with a warning, and the gate scores it.
+  evidence:
+    name: e2e evidence (enforcement, docs)
+    needs: [fast, full]
+    if: >-
+      ${{ !cancelled() && (contains(fromJSON('["success", "failure"]'), needs.fast.result)
+      || contains(fromJSON('["success", "failure"]'), needs.full.result)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install uv (pinned, with hashes)
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
+      - name: Install locked dependencies (the docs drift test runs in them)
+        working-directory: sdk
+        run: uv sync --frozen --all-extras --group dev --group build --group observability --python 3.12
+      - name: Download the matrix run's report
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: e2e-f*
+          merge-multiple: true
+          path: ${{ runner.temp }}/e2e-report
+      - name: Enforcement evidence (scripts/evidence/enforcement.py)
+        run: |
+          status=0
+          python scripts/evidence/enforcement.py --e2e-report "$RUNNER_TEMP/e2e-report" \
+            --out "$RUNNER_TEMP/evidence/enforcement.json" || status=$?
+          if [ "$status" -gt 1 ]; then exit "$status"; fi
+          if [ "$status" -eq 1 ]; then echo "::warning::the enforcement evidence records product failures"; fi
+      - name: Upload the enforcement evidence
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: evidence-enforcement
+          path: ${{ runner.temp }}/evidence/enforcement.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Docs evidence (scripts/evidence/docs.py)
+        run: |
+          status=0
+          python scripts/evidence/docs.py --e2e-report "$RUNNER_TEMP/e2e-report" \
+            --out "$RUNNER_TEMP/evidence/docs.json" || status=$?
+          if [ "$status" -gt 1 ]; then exit "$status"; fi
+          if [ "$status" -eq 1 ]; then echo "::warning::the docs evidence records a failed quickstart or drift test"; fi
+      - name: Upload the docs evidence
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: evidence-docs
+          path: ${{ runner.temp }}/evidence/docs.json
+          if-no-files-found: error
+          retention-days: 30

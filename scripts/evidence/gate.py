@@ -85,7 +85,10 @@ def main(argv: list[str] | None = None) -> int:
     if problems:
         for problem in problems:
             print(f"gate: {problem}", file=sys.stderr)
-        print("gate: the evidence is not all this commit's; re-measure every dimension on it. Nothing scored", file=sys.stderr)
+        print(
+            "gate: the evidence is not all this commit's; re-measure every dimension on it. Nothing scored",
+            file=sys.stderr,
+        )
         return 2
     return int(
         _scorer().main(
