@@ -3,7 +3,7 @@ one line each with its fix (docs/spec/hook-cli.md).
 
 Checks: the binary's path, SHA-256, version and attestation (WS1.5's ``delivery``); the
 hook protocol; config (WS1.6) and the audit log (WS1.7) where present; and per host, the
-host's version against the minimum GuardTrellis needs (Claude Code 2.1.295 for
+host's version against the minimum GuardTrellis needs (Claude Code 2.1.295 and Codex 0.173 for
 ``onFailure``), whether its hooks are installed and not duplicated (a GuardTrellis plugin for
 the host counts as installed, and a plugin beside installed hooks is a duplicate: one
 install route per host), whether they were edited

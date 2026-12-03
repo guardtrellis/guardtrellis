@@ -78,13 +78,26 @@ def test_claude_code_needs_2_1_295_for_on_failure(loc, output, ok):
         assert "2.1.295" in check.fix
 
 
+@pytest.mark.parametrize(
+    "output,ok",
+    [("codex-cli 0.173.0", True), ("codex-cli 0.180.2", True), ("codex-cli 0.172.9", False)],
+)
+def test_codex_needs_0_173_for_on_failure(loc, output, ok):
+    """Codex applies `onFailure: "block"` from 0.173 (WS2 review 1, B1); older Codex lets
+    the action through when the hook fails, so doctor warns."""
+    check = checks(loc, ["codex"], runner=versions(codex=output))["codex version"]
+    assert check.ok is ok
+    if not ok:
+        assert check.fix is not None and "0.173.0" in check.fix
+
+
 def test_a_clean_install_passes(loc):
     for host in hc.HOSTS:
         put(loc, host, "project")
-    found = checks(loc, hc.HOSTS, runner=versions(claude="2.1.300", codex="codex-cli 0.9.1"))
+    found = checks(loc, hc.HOSTS, runner=versions(claude="2.1.300", codex="codex-cli 0.173.1"))
     failing = [c for c in found.values() if not (c.ok or c.info)]
     assert not failing, failing
-    assert found["codex version"].message == "0.9.1"
+    assert found["codex version"].message == "0.173.1"
     assert found["codex trust"].info
 
 
