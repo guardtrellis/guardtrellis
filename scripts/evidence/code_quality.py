@@ -2,48 +2,56 @@
 """Write gates/evidence/code_quality.json from real results (scripts/readiness_score.py,
 "code_quality" dimension).
 
-Runs, from this checkout, with the locked environment (`uv run --frozen`):
+Runs, on the checked-out commit, with the locked environment (`uv run --frozen`):
 
 - the SDK suite (`sdk/`, as scripts/ci_full.sh runs it) and the platform and structure
   suites (`tests/platform`, `tests/structure`, as platform.yml runs them), each with
-  `--junitxml`, GT_REQUIRE_SPEC=1 so nothing skips for a missing spec;
+  `--junitxml` and the per-test record of plugin/gt_evidence_plugin.py, GT_REQUIRE_SPEC=1
+  so nothing skips for a missing spec, and none of PYTEST_ADDOPTS, PYTEST_PLUGINS and the
+  like (gt_evidence.UNSET_FOR_PYTEST), which could change what runs;
 - mypy on the SDK and on the typed examples, as scripts/ci_full.sh runs it;
 - `ruff check .` and `ruff format --check .` on the SDK.
 
 Metrics (mutation_score arrives in Wave 3 and is left out):
 
-- tests_passed / tests_failed: test cases passed, and failed or errored, from the JUnit XML;
+- tests_passed / tests_failed: test cases passed, and failed or errored;
 - typecheck_ok: every mypy run exited 0;
 - lint_ok: both ruff runs exited 0.
 
-Evidence is written only from complete results: pytest must exit 0 or 1 with JUnit XML
-that is whole, agrees with itself and with that exit status, and holds as many test cases
-as gates/test_counts.json collects for its suites (a run without an extra would skip whole
-modules), and mypy and ruff must exit 0 (clean) or 1 (findings). Anything else (a crash,
-an interrupt, a usage error, no tests collected, a missing or truncated report, a suite
-short of its baseline) writes nothing, removes a stale file at --out, and exits 2. A
-complete run that found failures writes evidence that says so and exits 1; the gate
-scores it.
+The protocol (any breach writes nothing and exits 2):
 
-    python scripts/evidence/code_quality.py --out gates/evidence/code_quality.json
+- the checkout is clean, before and after; `commit` is its HEAD;
+- pytest exits 0 or 1, its JUnit XML is whole and agrees with the record and the exit
+  status, mypy and ruff exit 0 or 1;
+- no test is deselected and no module skipped whole, and each run holds at least as many
+  tests as gates/test_counts.json collects for its suites (a missing extra would skip
+  whole modules);
+- a test may skip (or carry an xfail mark) only if gates/test_counts.json lists it under
+  its suite's `varies`, ALLOWED_SKIPS below names it, or within the suite's `skipped`.
+
+A complete run writes the evidence, product failures included (failing tests, a type
+error, a lint finding), and exits 0 when everything passed and 1 otherwise; the gate
+scores it. Any earlier file at --out is removed (in gates/evidence/) or refused
+(elsewhere) before anything runs, so a crashed or interrupted run leaves no evidence.
+
+    python scripts/evidence/code_quality.py          # gates/evidence/code_quality.json
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import shutil
 import sys
-import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gt_evidence as ev  # noqa: E402
 
-SPEC_ENV = {"GT_REQUIRE_SPEC": "1"}
+DIMENSION = "code_quality"
 # mypy runs exactly as scripts/ci_full.sh's "Check lint, formatting, and types".
 MYPY_RUNS = (
     ("mypy", ("mypy",), False),
@@ -68,60 +76,65 @@ MYPY_RUNS = (
     ("mypy-observability-example", ("mypy", "examples/tool_result_metrics.py"), True),
 )
 RUFF_RUNS = (("ruff-check", ("ruff", "check", ".")), ("ruff-format", ("ruff", "format", "--check", ".")))
-# The suites in gates/test_counts.json each pytest step runs: its JUnit XML must hold that
-# many test cases, or the run left part of a suite out (a missing extra skips a module).
-SUITES_OF = {"pytest-sdk": ("sdk",), "pytest-platform-structure": ("platform", "structure")}
 # Exit statuses that are a result: 0 clean, 1 findings. mypy 2 and ruff 2 are crashes or
 # usage errors, not results.
 TOOL_RESULT = (0, 1)
+# Runtime skips the protocol allows beyond gates/test_counts.json's `varies`, by test
+# function: how many of its cases may skip, and why. Linux, Python 3.11 to 3.14.
+ALLOWED_SKIPS: dict[str, dict[str, tuple[int, str]]] = {
+    "sdk": {
+        "tests/test_documented_examples.py::test_a_real_token_with_example_or_x_appended_is_still_redacted": (
+            3,
+            "Stripe with a '-' or '_' suffix: the frozen 0.2.1 Stripe contract "
+            "(test_stripe_rejects_a_separator_suffix)",
+        ),
+        "tests/hooks/test_hooks_audit_scan_errors.py::test_audit_never_blocks_an_event_of_the_wrong_shape": (
+            1,
+            "Copilot's camelCase payload names no event to contradict --event",
+        ),
+    },
+    "platform": {},
+    "structure": {},
+}
 
 
-def plan(root: Path, uv: str, work: Path) -> tuple[list[tuple[ev.Step, Path]], list[ev.Step], list[ev.Step]]:
+@dataclass
+class Suite:
+    """One pytest run: its step, its reports, and the test_counts.json suites it runs."""
+
+    step: ev.Step
+    junit: Path
+    record: Path
+    suites: tuple[str, ...]
+
+
+def _pytest(
+    name: str, command: list[str], paths: list[str], cwd: Path, work: Path, suites: tuple[str, ...]
+) -> Suite:
+    junit, record = work / f"{name}.xml", work / f"{name}-record.json"
+    argv = [*command, "-q", "-p", "no:cacheprovider", "-p", ev.PLUGIN, f"--junitxml={junit}", *paths]
+    env = {"GT_REQUIRE_SPEC": "1", "PYTHONPATH": str(ev.PLUGIN_DIR), ev.RECORD_ENV: str(record)}
+    return Suite(ev.Step(name, argv, cwd, env), junit, record, suites)
+
+
+def plan(root: Path, uv: str, work: Path) -> tuple[list[Suite], list[ev.Step], list[ev.Step]]:
     sdk = root / "sdk"
     suites = [
-        (
-            ev.Step(
-                "pytest-sdk",
-                [
-                    uv,
-                    "run",
-                    "--frozen",
-                    "--group",
-                    "observability",
-                    "pytest",
-                    "-q",
-                    "-p",
-                    "no:cacheprovider",
-                    f"--junitxml={work / 'sdk.xml'}",
-                ],
-                sdk,
-                SPEC_ENV,
-            ),
-            work / "sdk.xml",
+        _pytest(
+            "pytest-sdk",
+            [uv, "run", "--frozen", "--group", "observability", "pytest"],
+            [],
+            sdk,
+            work,
+            ("sdk",),
         ),
-        (
-            ev.Step(
-                "pytest-platform-structure",
-                [
-                    uv,
-                    "run",
-                    "--frozen",
-                    "--project",
-                    "sdk",
-                    "python",
-                    "-m",
-                    "pytest",
-                    "-q",
-                    "-p",
-                    "no:cacheprovider",
-                    f"--junitxml={work / 'platform.xml'}",
-                    "tests/platform",
-                    "tests/structure",
-                ],
-                root,
-                SPEC_ENV,
-            ),
-            work / "platform.xml",
+        _pytest(
+            "pytest-platform-structure",
+            [uv, "run", "--frozen", "--project", "sdk", "python", "-m", "pytest"],
+            ["tests/platform", "tests/structure"],
+            root,
+            work,
+            ("platform", "structure"),
         ),
     ]
     mypy = [
@@ -132,33 +145,49 @@ def plan(root: Path, uv: str, work: Path) -> tuple[list[tuple[ev.Step, Path]], l
     return suites, mypy, ruff
 
 
+def check_suite(
+    suite: Suite, status: int, counts: Mapping[str, Any]
+) -> tuple[ev.JUnitCounts, dict[str, Any]]:
+    """One pytest run against the protocol; its counts and details."""
+    record, junit = ev.check_run(status, suite.record, suite.junit)
+    baseline = sum(int(counts[name]["count"]) for name in suite.suites)
+    if len(record.results) < baseline:
+        raise ev.ProtocolViolation(
+            f"{suite.step.name}: {len(record.results)} tests, but gates/test_counts.json collects "
+            f"{baseline}: part of the suite did not run (a missing extra?)"
+        )
+    allowed: dict[str, int] = {}
+    for name in suite.suites:
+        for node in counts[name].get("varies", {}):
+            allowed[node] = allowed.get(node, 0) + 1
+        for node, (count, _reason) in ALLOWED_SKIPS.get(name, {}).items():
+            allowed[node] = allowed.get(node, 0) + count
+    spare = sum(int(counts[name].get("skipped", 0)) for name in suite.suites)
+    skipped = ev.check_skips(record.results, allowed, spare)
+    detail = {
+        **suite.step.describe(),
+        "exit_status": status,
+        "baseline_tests": baseline,
+        **junit.as_dict(),
+        "skipped_or_xfail_marked": skipped,
+        "tests_python": record.python,
+    }
+    return junit, detail
+
+
 def build(
-    suites: list[tuple[ev.Step, int, Path]],
+    suites: list[tuple[Suite, int]],
     mypy: list[tuple[ev.Step, int]],
     ruff: list[tuple[ev.Step, int]],
-    tests_python: str = "",
-    expected: dict[str, int] | None = None,
+    counts: Mapping[str, Any],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Metrics and details from finished runs; IncompleteResult if any is not a result.
-    ``expected``: the test cases each pytest step must report (from gates/test_counts.json)."""
+    """Metrics and details from finished runs; ProtocolViolation if any is not a result."""
     total = ev.JUnitCounts()
     suite_details = []
-    for step, status, junit in suites:
-        if status not in ev.PYTEST_COMPLETE:
-            raise ev.IncompleteResult(f"{step.name}: pytest exited {status}, not a complete run")
-        counts = ev.parse_junit(junit)
-        if (status == 0) != (counts.failed_or_errored == 0):
-            raise ev.IncompleteResult(
-                f"{step.name}: pytest exited {status} but the JUnit XML has "
-                f"{counts.failed_or_errored} failed or errored cases"
-            )
-        if expected is not None and counts.cases != expected.get(step.name):
-            raise ev.IncompleteResult(
-                f"{step.name}: {counts.cases} test cases, but gates/test_counts.json collects "
-                f"{expected.get(step.name)}: part of the suite did not run (a missing extra?)"
-            )
-        total.add(counts)
-        suite_details.append({**step.describe(), "exit_status": status, **counts.as_dict()})
+    for suite, status in suites:
+        junit, detail = check_suite(suite, status, counts)
+        total.add(junit)
+        suite_details.append(detail)
     for step, status in [*mypy, *ruff]:
         if status not in TOOL_RESULT:
             raise ev.IncompleteResult(f"{step.name} exited {status}: a crash or usage error, not a result")
@@ -177,56 +206,55 @@ def build(
             "mutation_score": "not measured until Wave 3 (left out; the formula caps the score at 8.0)",
         },
         "suites": suite_details,
-        "skipped_or_xfailed": total.skipped,
+        "allowed_skips": {
+            name: {node: {"count": count, "reason": reason} for node, (count, reason) in nodes.items()}
+            for name, nodes in ALLOWED_SKIPS.items()
+            if nodes
+        },
         "typecheck": [{**step.describe(), "exit_status": status} for step, status in mypy],
         "lint": [{**step.describe(), "exit_status": status} for step, status in ruff],
-        **ev.identity(tests_python),
+        **ev.identity(suite_details[0]["tests_python"] if suite_details else ""),
     }
     return metrics, details
-
-
-def expected_cases(path: Path) -> dict[str, int]:
-    try:
-        suites = json.loads(path.read_text(encoding="utf-8"))["suites"]
-        return {step: sum(int(suites[name]["count"]) for name in names) for step, names in SUITES_OF.items()}
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        raise ev.IncompleteResult(f"{path.name}: cannot read the expected test counts ({error!r})") from None
 
 
 def main(
     argv: list[str] | None = None,
     runner: Callable[[ev.Step], int] = ev.run_step,
-    probe: Callable[[str, Path], str] = ev.tests_python,
 ) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "--out", type=Path, required=True, help="evidence JSON, written only from complete results"
+        "--out",
+        type=Path,
+        default=ev.EVIDENCE_DIR / f"{DIMENSION}.json",
+        help="evidence JSON (default gates/evidence/code_quality.json), written only from a complete run",
     )
     parser.add_argument("--root", type=Path, default=ev.ROOT, help="the checkout (default: this one)")
     parser.add_argument("--uv", default=os.environ.get("UV") or shutil.which("uv") or "uv")
-    parser.add_argument(
-        "--work", type=Path, help="directory for the JUnit XML (default: a new temporary one)"
-    )
-    parser.add_argument("--counts", type=Path, default=ev.ROOT / "gates" / "test_counts.json")
+    parser.add_argument("--work", type=Path, help="where to make the run's report directory (default: temp)")
+    parser.add_argument("--counts", type=Path, default=ev.TEST_COUNTS)
     args = parser.parse_args(argv)
-    work = args.work or Path(tempfile.mkdtemp(prefix="gt-code-quality-"))
-    work.mkdir(parents=True, exist_ok=True)
-    suites, mypy, ruff = plan(args.root.resolve(), args.uv, work)
-    for _, junit in suites:
-        ev.remove_stale(junit)
+    ev.reset_interrupt()
+    root = args.root.resolve()
     try:
-        expected = expected_cases(args.counts)
-        ran_suites = [(step, runner(step), junit) for step, junit in suites]
+        ev.claim_output(args.out)
+        sha = ev.checkout(root)
+        counts = ev.load_test_counts(args.counts)
+        work = ev.work_dir(args.work, "gt-code-quality-")
+        suites, mypy, ruff = plan(root, args.uv, work)
+        ignored = ev.ignored_settings([s.step for s in suites])
+        if ignored:
+            print(f"code_quality: not passed to the measured runs: {', '.join(ignored)}", file=sys.stderr)
+        ran_suites = [(suite, runner(suite.step)) for suite in suites]
         ran_mypy = [(step, runner(step)) for step in mypy]
         ran_ruff = [(step, runner(step)) for step in ruff]
-        python = probe(args.uv, args.root.resolve() / "sdk")
-        metrics, details = build(ran_suites, ran_mypy, ran_ruff, python, expected)
-    except ev.IncompleteResult as error:
-        ev.remove_stale(args.out)
+        metrics, details = build(ran_suites, ran_mypy, ran_ruff, counts)
+        if ev.checkout(root) != sha:
+            raise ev.ProtocolViolation("HEAD moved during the run")
+    except ev.ProtocolViolation as error:
         print(f"code_quality: {error}; no evidence written", file=sys.stderr)
         return 2
-    evidence = ev.envelope(metrics, details, measured_on=ev.today(), sha=ev.commit(args.root))
-    ev.write_json(args.out, evidence)
+    ev.write_json(args.out, ev.envelope(metrics, details, measured_on=ev.today(), sha=sha))
     print(f"code_quality: {metrics}")
     clean = metrics["tests_failed"] == 0 and metrics["typecheck_ok"] and metrics["lint_ok"]
     return 0 if clean else 1

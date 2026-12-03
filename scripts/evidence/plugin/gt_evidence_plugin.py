@@ -3,9 +3,12 @@
 Loaded with ``-p gt_evidence_plugin`` (this directory on PYTHONPATH) and
 GT_EVIDENCE_RECORD naming the output file. At the end of the session it writes:
 
-    {"version": 1, "python": <version>, "exitstatus": <pytest's>, "collected": <n>,
+    {"version": 2, "python": <version>, "exitstatus": <pytest's>, "collected": <n>,
+     "deselected": <n>, "collect_skipped": <n>,
      "tests": [{"file", "function", "outcome", "host", "hypothesis"}, ...]}
 
+- deselected: tests pytest deselected (-k, -m, --deselect, a plugin); collect_skipped:
+  modules or classes skipped whole at collection (their tests never appear as items);
 - file: the test's path relative to the rootdir; function: its function name (with its
   class, if any), without parameters;
 - outcome: passed, failed, error (setup or teardown), skipped, xfailed or xpassed;
@@ -45,8 +48,17 @@ class Recorder:
         self.order: list[str] = []
         self.outcomes: dict[str, str] = {}
         self.stats: dict[str, dict[str, Any]] = {}
+        self.deselected = 0
+        self.collect_skipped = 0
 
     # --- collection ---------------------------------------------------------------------
+
+    def pytest_deselected(self, items: list[pytest.Item]) -> None:
+        self.deselected += len(items)
+
+    def pytest_collectreport(self, report: pytest.CollectReport) -> None:
+        if report.skipped:
+            self.collect_skipped += 1
 
     @pytest.hookimpl(trylast=True)
     def pytest_collection_modifyitems(self, items: list[pytest.Item]) -> None:
@@ -95,10 +107,12 @@ class Recorder:
                 row["hypothesis"] = {**row.get("hypothesis", {}), **self.stats.get(nodeid, {})}
             tests.append(row)
         data = {
-            "version": 1,
+            "version": 2,
             "python": platform.python_version(),
             "exitstatus": int(exitstatus),
             "collected": len(self.order),
+            "deselected": self.deselected,
+            "collect_skipped": self.collect_skipped,
             "tests": tests,
         }
         _write(self.path, data)

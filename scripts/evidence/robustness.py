@@ -2,33 +2,43 @@
 """Write gates/evidence/robustness.json from named suites that exercise each metric
 (scripts/readiness_score.py, "robustness" dimension).
 
-One pytest run over the SDK files below, with --junitxml and the per-test record of
-plugin/gt_evidence_plugin.py, Hypothesis's fuzz targets at the gate's example count
-(GT_FUZZ_EXAMPLES = [property_tests] min_examples, the gate's seed):
+One pytest run, on the checked-out commit, over the SDK files the rules below name, with
+--junitxml and the per-test record of plugin/gt_evidence_plugin.py, none of
+PYTEST_ADDOPTS, PYTEST_PLUGINS and the like (gt_evidence.UNSET_FOR_PYTEST), and the fuzz
+targets at the gate's example count on the gate's seed (GT_FUZZ_EXAMPLES = thresholds.toml
+[property_tests] min_examples).
+
+Metrics, from product results (a test that failed or errored):
 
 - large_input_ok: no test in the four categories (oversized, deep, over_cap, budget)
-  failed, and every rule in them has at least one passing test;
-- hosts_fail_closed / hosts_total: hosts_total is every host in thresholds.toml
-  ([enforcement] hosts). A host counts when each required fail-closed test function
-  passed for it at least once (malformed and oversized events, unreadable stdin, bad
-  arguments, an engine exception, the internal deadline, an unsupported protocol, a
-  crash or error, a too-deep event), no fail-closed test failed for it, and no
+  failed;
+- hosts_fail_closed / hosts_total: hosts_total is every host in HOSTS (thresholds.toml's
+  [enforcement] hosts). A host counts when none of its fail-closed tests failed (malformed
+  and oversized events, unreadable stdin, bad arguments, an engine exception, the internal
+  deadline, an unsupported protocol, a crash or error, a too-deep event) and no
   host-independent fail-closed test failed;
-- fuzz_ok: the fuzz targets (tests/test_fuzz_parsers.py) and the hostile-content tests
-  passed (none failed, each file with a passing test), and every fuzz target ran at least
-  min_examples valid examples on the gate's seed;
-- property_tests_ok: the property suite (tests/test_engine_properties.py) passed, and
-  every property ran derandomized: the gate's seed (@seed), no example database, and at
-  least min_examples valid examples, as Hypothesis's own run statistics count them.
+- fuzz_ok: no fuzz target (tests/test_fuzz_parsers.py) and no hostile-content test failed;
+- property_tests_ok: no test of the property suite (tests/test_engine_properties.py) failed.
 
-details names every rule, which test functions it matched and their outcome counts,
-and each Hypothesis test's seed and example count. A rule that matches no test means
-this definition is out of date: nothing is written, exit 3. A result that is missing or
-partial (pytest interrupted or crashed, no record, outcomes missing, JUnit XML and the
-record disagreeing) writes nothing, removes a stale file at --out, and exits 2. A
-complete run writes the evidence, and exits 0 when every metric holds, 1 otherwise.
+The measurement's protocol; any breach writes nothing and exits 2 (3 when a rule matched
+no test: this definition is out of date):
 
-    python scripts/evidence/robustness.py --out gates/evidence/robustness.json
+- the checkout is clean, before and after; `commit` is its HEAD;
+- the run is complete (pytest exits 0 or 1, a whole record and JUnit XML that agree);
+- no test was deselected and no module skipped whole, and no test skipped or carried an
+  xfail mark unless ALLOWED_SKIPS names it;
+- every rule matched a test, every host has a test of every required fail-closed
+  function, and the Hypothesis tests are exactly FUZZ_TARGETS and PROPERTIES, each on the
+  gate's seed with no example database and max_examples at least min_examples, and each
+  that passed ran at least min_examples valid examples, as Hypothesis counts them.
+
+A complete run writes the evidence, product failures included, and exits 0 when every
+metric holds and 1 otherwise. Any earlier file at --out is removed (in gates/evidence/)
+or refused (elsewhere) before anything runs, so a crashed or interrupted run leaves no
+evidence. details names every rule, the test functions it matched and their outcomes,
+and each Hypothesis test's seed and example count.
+
+    python scripts/evidence/robustness.py            # gates/evidence/robustness.json
 """
 
 from __future__ import annotations
@@ -39,7 +49,6 @@ import os
 import re
 import shutil
 import sys
-import tempfile
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,6 +56,40 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gt_evidence as ev  # noqa: E402
+
+DIMENSION = "robustness"
+
+# --- The measurement's fixed points, in one place. tests/platform/test_evidence.py reads the
+# SDK's test files and fails when the suites gain or lose a host, a fuzz target or a property
+# that this list does not name.
+HOSTS = ("claude-code", "codex", "copilot", "cursor")
+FUZZ_FILE = "tests/test_fuzz_parsers.py"
+PROPERTY_FILE = "tests/test_engine_properties.py"
+# (test function, the hosts it is parametrized over, or None when it takes no host)
+FUZZ_TARGETS: tuple[tuple[str, tuple[str, ...] | None], ...] = (
+    ("test_arbitrary_bytes_never_escape_and_fail_closed", HOSTS),
+    ("test_mutated_host_events_never_escape_leak_or_fail_open", HOSTS),
+    ("test_withheld_output_never_carries_the_event_back", ("claude-code", "codex", "cursor")),
+    ("test_protocol_arbitrary_bytes_answer_or_refuse", None),
+    ("test_protocol_mutated_requests_answer_or_refuse_without_leaking", None),
+    ("test_the_client_parser_reads_or_refuses_any_response", None),
+)
+PROPERTIES: tuple[tuple[str, tuple[str, ...] | None], ...] = (
+    ("test_a_secret_at_any_offset_is_found_once_and_never_leaks", None),
+    ("test_a_word_character_against_a_token_never_lets_a_window_edge_make_one", None),
+    ("test_several_secrets_and_pii_are_all_masked", None),
+    ("test_every_match_is_reported_exactly_or_lies_in_the_unread_part", None),
+)
+# Skipped or xfail-marked tests the protocol allows in this run, by test function: how many,
+# and why. None on Linux today.
+ALLOWED_SKIPS: dict[str, tuple[int, str]] = {}
+
+
+def hypothesis_rows(
+    file: str, targets: Sequence[tuple[str, tuple[str, ...] | None]]
+) -> set[tuple[str, str, str | None]]:
+    """(file, function, host) for each Hypothesis test the run must hold."""
+    return {(file, name, host) for name, hosts in targets for host in (hosts if hosts else (None,))}
 
 
 @dataclass(frozen=True)
@@ -145,10 +188,10 @@ FAIL_CLOSED_SUITE: tuple[Rule, ...] = (
     Rule("tests/test_engine.py", "test_a_token_past_the_budget_fails_closed_on_every_host_event"),
 )
 FUZZ: dict[str, tuple[Rule, ...]] = {
-    "fuzz_targets": (Rule("tests/test_fuzz_parsers.py"),),
+    "fuzz_targets": (Rule(FUZZ_FILE),),
     "hostile_content": (Rule(HOOKS + "test_hooks_hostile_content.py"),),
 }
-PROPERTY: dict[str, tuple[Rule, ...]] = {"properties": (Rule("tests/test_engine_properties.py"),)}
+PROPERTY: dict[str, tuple[Rule, ...]] = {"properties": (Rule(PROPERTY_FILE),)}
 
 
 def all_rules() -> list[Rule]:
@@ -197,23 +240,6 @@ def _matched(rule: Rule, results: Sequence[ev.TestResult]) -> list[ev.TestResult
     return found
 
 
-def _functions(found: Sequence[ev.TestResult]) -> dict[str, dict[str, int]]:
-    out: dict[str, dict[str, int]] = {}
-    for result in found:
-        key = f"{result.file}::{result.function}"
-        row = out.setdefault(key, {})
-        row[result.outcome] = row.get(result.outcome, 0) + 1
-    return dict(sorted(out.items()))
-
-
-def _all_pass(found: Sequence[ev.TestResult]) -> bool:
-    return (
-        bool(found)
-        and all(r.outcome not in ev.FAILING for r in found)
-        and any(r.outcome == "passed" for r in found)
-    )
-
-
 def _union(rules: Iterable[Rule], results: Sequence[ev.TestResult]) -> list[ev.TestResult]:
     """Every test some rule matches, once each; EvidenceDefinitionError if a rule matches none."""
     found: dict[int, ev.TestResult] = {}
@@ -223,26 +249,31 @@ def _union(rules: Iterable[Rule], results: Sequence[ev.TestResult]) -> list[ev.T
     return list(found.values())
 
 
+def _functions(found: Sequence[ev.TestResult]) -> dict[str, dict[str, int]]:
+    out: dict[str, dict[str, int]] = {}
+    for result in found:
+        row = out.setdefault(result.name, {})
+        row[result.outcome] = row.get(result.outcome, 0) + 1
+    return dict(sorted(out.items()))
+
+
+def _failing(found: Sequence[ev.TestResult]) -> int:
+    return sum(1 for r in found if r.outcome in ev.FAILING)
+
+
 def judge_categories(
     categories: dict[str, tuple[Rule, ...]], results: Sequence[ev.TestResult]
 ) -> tuple[bool, dict[str, Any]]:
-    """Each category holds when none of its tests failed and every one of its rules has at
-    least one passing test (a suite that only skipped exercised nothing)."""
+    """Each category holds when none of its tests failed."""
     ok = True
     detail: dict[str, Any] = {}
     for name, rules in categories.items():
         tests = _union(rules, results)
-        idle = [
-            rule.describe()
-            for rule in rules
-            if not any(r.outcome == "passed" for r in _matched(rule, results))
-        ]
-        passed = _all_pass(tests) and not idle
-        ok = ok and passed
+        holds = _failing(tests) == 0
+        ok = ok and holds
         detail[name] = {
-            "ok": passed,
+            "ok": holds,
             "rules": [rule.describe() for rule in rules],
-            "rules_without_a_pass": idle,
             "counts": ev.tally(tests),
             "functions": _functions(tests),
         }
@@ -260,21 +291,20 @@ def _attributed(result: ev.TestResult) -> ev.TestResult:
 def judge_fail_closed(hosts: Sequence[str], results: Sequence[ev.TestResult]) -> tuple[int, dict[str, Any]]:
     tests = [_attributed(r) for r in _union((*FAIL_CLOSED_SUITE, *FAIL_CLOSED_REQUIRED), results)]
     unknown = sorted({r.host for r in tests if r.host is not None and r.host not in hosts})
+    if unknown:
+        raise ev.EvidenceDefinitionError(f"fail-closed tests name hosts HOSTS does not: {unknown}")
     independent = [r for r in tests if r.host is None]
-    independent_ok = all(r.outcome not in ev.FAILING for r in independent)
+    independent_ok = _failing(independent) == 0
     per_host: dict[str, Any] = {}
     counted = 0
     for host in hosts:
         own = [r for r in tests if r.host == host]
-        missing = [
-            rule.describe()
-            for rule in FAIL_CLOSED_REQUIRED
-            if not any(rule.matches(r) and r.outcome == "passed" for r in own)
-        ]
-        failing = sum(1 for r in own if r.outcome in ev.FAILING)
-        ok = independent_ok and not missing and failing == 0
+        missing = [rule.describe() for rule in FAIL_CLOSED_REQUIRED if not any(rule.matches(r) for r in own)]
+        if missing:
+            raise ev.ProtocolViolation(f"{host} has no test of: {', '.join(missing)}")
+        ok = independent_ok and _failing(own) == 0
         counted += ok
-        per_host[host] = {"fail_closed": ok, "counts": ev.tally(own), "required_without_a_pass": missing}
+        per_host[host] = {"fail_closed": ok, "counts": ev.tally(own)}
     detail = {
         "source": "SDK hook fail-closed tests, per host (the E2E suite is not on this branch)",
         "hosts": per_host,
@@ -282,74 +312,88 @@ def judge_fail_closed(hosts: Sequence[str], results: Sequence[ev.TestResult]) ->
         "attributed_to_a_host": {rule.describe(): host for rule, host in HOST_OF.items()},
         "suite": [rule.describe() for rule in FAIL_CLOSED_SUITE],
         "host_independent": {"ok": independent_ok, "counts": ev.tally(independent)},
-        "hosts_not_in_thresholds": unknown,
         "functions": _functions(tests),
     }
     return counted, detail
 
 
-def _hypothesis_rows(
-    found: Sequence[ev.TestResult], seed: int, minimum: int
-) -> tuple[bool, list[dict[str, Any]]]:
-    rows = []
-    ok = True
-    for result in found:
-        if result.hypothesis is None:
-            continue
-        h = result.hypothesis
-        valid = h.get("valid_examples")
-        good = (
-            result.outcome == "passed"
-            and h.get("seed") == seed
-            and h.get("database") is False
-            and isinstance(h.get("max_examples"), int)
-            and h["max_examples"] >= minimum
-            and isinstance(valid, int)
-            and valid >= minimum
+def check_hypothesis(
+    results: Sequence[ev.TestResult], expected: set[tuple[str, str, str | None]], seed: int, minimum: int
+) -> list[dict[str, Any]]:
+    """The Hypothesis tests of ``expected``'s files against the protocol; their rows.
+    ProtocolViolation for a missing or unexpected test, another seed, an example database,
+    max_examples under the minimum, or a passing test that ran fewer valid examples."""
+    files = {file for file, _, _ in expected}
+    found = {(r.file, r.function, r.host): r for r in results if r.file in files and r.hypothesis is not None}
+    missing, extra = sorted(expected - set(found), key=str), sorted(set(found) - expected, key=str)
+    if missing or extra:
+        raise ev.ProtocolViolation(
+            f"Hypothesis tests differ from the expected list: missing {missing}, unexpected {extra}"
         )
-        ok = ok and good
+    rows = []
+    for key in sorted(expected, key=str):
+        result = found[key]
+        h = result.hypothesis or {}
+        valid, most = h.get("valid_examples"), h.get("max_examples")
+        problems = []
+        if h.get("seed") != seed:
+            problems.append(f"seed {h.get('seed')!r}, not {seed}")
+        if h.get("database") is not False:
+            problems.append("an example database")
+        if not (isinstance(most, int) and most >= minimum):
+            problems.append(f"max_examples {most!r} under {minimum}")
+        if result.outcome == "passed" and not (isinstance(valid, int) and valid >= minimum):
+            problems.append(f"{valid!r} valid examples, under {minimum}")
+        if problems:
+            raise ev.ProtocolViolation(f"{result.name} ({result.host or 'no host'}): {'; '.join(problems)}")
         rows.append(
             {
-                "test": f"{result.file}::{result.function}",
+                "test": result.name,
                 "host": result.host,
                 "outcome": result.outcome,
                 "seed": h.get("seed"),
-                "max_examples": h.get("max_examples"),
+                "max_examples": most,
                 "valid_examples": valid,
                 "example_database": h.get("database"),
                 "stopped_because": h.get("stopped_because"),
-                "ok": good,
             }
         )
-    return ok and bool(rows), rows
+    return rows
 
 
 def judge_hypothesis(
-    categories: dict[str, tuple[Rule, ...]], results: Sequence[ev.TestResult], seed: int, minimum: int
+    categories: dict[str, tuple[Rule, ...]],
+    results: Sequence[ev.TestResult],
+    expected: set[tuple[str, str, str | None]],
+    seed: int,
+    minimum: int,
 ) -> tuple[bool, dict[str, Any]]:
+    rows = check_hypothesis(results, expected, seed, minimum)
     ok, detail = judge_categories(categories, results)
-    found = _union([rule for rules in categories.values() for rule in rules], results)
-    stats_ok, rows = _hypothesis_rows(found, seed, minimum)
     detail["hypothesis"] = {
-        "ok": stats_ok,
         "seed": seed,
         "min_examples": minimum,
         "derandomized": "fixed seed (@seed), no example database: the same examples every run",
         "tests": rows,
     }
-    return ok and stats_ok, detail
+    return ok, detail
 
 
-def build(
-    results: Sequence[ev.TestResult], thresholds: dict[str, Any], tests_python: str = ""
-) -> tuple[dict[str, Any], dict[str, Any]]:
+def build(record: ev.Record, thresholds: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Metrics and details from a complete run; ProtocolViolation if it broke the protocol."""
+    results = record.results
     seed = thresholds["property_tests"]["seed"]
     minimum = thresholds["property_tests"]["min_examples"]
     hosts = list(thresholds["enforcement"]["hosts"])
+    if tuple(hosts) != HOSTS:
+        raise ev.EvidenceDefinitionError(f"thresholds.toml's hosts {hosts} are not HOSTS {list(HOSTS)}")
+    skipped = ev.check_skips(results, {name: count for name, (count, _) in ALLOWED_SKIPS.items()})
     large_ok, large = judge_categories(LARGE_INPUT, results)
     fail_closed, closed = judge_fail_closed(hosts, results)
-    fuzz_ok, fuzz = judge_hypothesis(FUZZ, results, seed, minimum)
-    prop_ok, prop = judge_hypothesis(PROPERTY, results, seed, minimum)
+    fuzz_ok, fuzz = judge_hypothesis(FUZZ, results, hypothesis_rows(FUZZ_FILE, FUZZ_TARGETS), seed, minimum)
+    prop_ok, prop = judge_hypothesis(
+        PROPERTY, results, hypothesis_rows(PROPERTY_FILE, PROPERTIES), seed, minimum
+    )
     metrics = {
         "large_input_ok": large_ok,
         "hosts_fail_closed": fail_closed,
@@ -363,14 +407,21 @@ def build(
         "fuzz": fuzz,
         "property_tests": prop,
         "run": ev.tally(results),
-        **ev.identity(tests_python),
+        "skipped_or_xfail_marked": skipped,
+        "allowed_skips": {
+            name: {"count": count, "reason": reason} for name, (count, reason) in ALLOWED_SKIPS.items()
+        },
+        **ev.identity(record.python),
     }
     return metrics, details
 
 
+def measured_files() -> list[str]:
+    """Every SDK test file a metric reads (sdk/-relative)."""
+    return sorted({rule.file for rule in all_rules()})
+
+
 def plan(root: Path, uv: str, work: Path, thresholds: dict[str, Any]) -> ev.Step:
-    sdk = root / "sdk"
-    pythonpath = os.pathsep.join(p for p in (str(ev.PLUGIN_DIR), os.environ.get("PYTHONPATH", "")) if p)
     return ev.Step(
         "pytest-robustness",
         [
@@ -386,67 +437,56 @@ def plan(root: Path, uv: str, work: Path, thresholds: dict[str, Any]) -> ev.Step
             f"--junitxml={work / 'robustness.xml'}",
             *selection(all_rules()),
         ],
-        sdk,
+        root / "sdk",
         {
             ev.RECORD_ENV: str(work / "robustness-record.json"),
-            "PYTHONPATH": pythonpath,
+            "PYTHONPATH": str(ev.PLUGIN_DIR),
             "GT_REQUIRE_SPEC": "1",
             # The fuzz targets at the gate's count, on the gate's seed (thresholds.toml).
             "GT_FUZZ_EXAMPLES": str(thresholds["property_tests"]["min_examples"]),
         },
-        unset=("GT_FUZZ_SEED", "HYPOTHESIS_PROFILE"),
     )
-
-
-def collect(step: ev.Step, status: int, work: Path) -> tuple[list[ev.TestResult], str]:
-    if status not in ev.PYTEST_COMPLETE:
-        raise ev.IncompleteResult(f"pytest exited {status}, not a complete run")
-    results, record = ev.read_record(work / "robustness-record.json")
-    if record["exitstatus"] != status:
-        raise ev.IncompleteResult("the record's exit status differs from pytest's")
-    junit = ev.parse_junit(work / "robustness.xml")
-    failing = sum(1 for r in results if r.outcome in ev.FAILING)
-    if junit.cases != len(results) or junit.failed_or_errored != failing:
-        raise ev.IncompleteResult("the JUnit XML and the per-test record disagree")
-    python = record.get("python")
-    return results, python if isinstance(python, str) and ev.VERSION.fullmatch(python) else ""
 
 
 def main(argv: list[str] | None = None, runner: Callable[[ev.Step], int] = ev.run_step) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "--out", type=Path, required=True, help="evidence JSON, written only from complete results"
+        "--out",
+        type=Path,
+        default=ev.EVIDENCE_DIR / f"{DIMENSION}.json",
+        help="evidence JSON (default gates/evidence/robustness.json), written only from a complete run",
     )
     parser.add_argument("--root", type=Path, default=ev.ROOT, help="the checkout (default: this one)")
     parser.add_argument("--uv", default=os.environ.get("UV") or shutil.which("uv") or "uv")
-    parser.add_argument(
-        "--work", type=Path, help="directory for the run's reports (default: a new temporary one)"
-    )
+    parser.add_argument("--work", type=Path, help="where to make the run's report directory (default: temp)")
     parser.add_argument("--thresholds", type=Path, default=ev.THRESHOLDS)
     args = parser.parse_args(argv)
-    thresholds = ev.load_thresholds(args.thresholds)
-    work = args.work or Path(tempfile.mkdtemp(prefix="gt-robustness-"))
-    work.mkdir(parents=True, exist_ok=True)
-    for name in ("robustness.xml", "robustness-record.json"):
-        ev.remove_stale(work / name)
-    step = plan(args.root.resolve(), args.uv, work, thresholds)
+    ev.reset_interrupt()
+    root = args.root.resolve()
     try:
-        results, python = collect(step, runner(step), work)
-        metrics, details = build(results, thresholds, python)
-    except ev.IncompleteResult as error:
-        ev.remove_stale(args.out)
-        print(f"robustness: {error}; no evidence written", file=sys.stderr)
-        return 2
+        ev.claim_output(args.out)
+        sha = ev.checkout(root)
+        thresholds = ev.load_thresholds(args.thresholds)
+        work = ev.work_dir(args.work, "gt-robustness-")
+        step = plan(root, args.uv, work, thresholds)
+        ignored = ev.ignored_settings([step])
+        if ignored:
+            print(f"robustness: not passed to the measured run: {', '.join(ignored)}", file=sys.stderr)
+        record, _ = ev.check_run(runner(step), work / "robustness-record.json", work / "robustness.xml")
+        metrics, details = build(record, thresholds)
+        if ev.checkout(root) != sha:
+            raise ev.ProtocolViolation("HEAD moved during the run")
     except ev.EvidenceDefinitionError as error:
-        ev.remove_stale(args.out)
         print(
             f"robustness: {error}; update scripts/evidence/robustness.py. No evidence written",
             file=sys.stderr,
         )
         return 3
+    except ev.ProtocolViolation as error:
+        print(f"robustness: {error}; no evidence written", file=sys.stderr)
+        return 2
     details["command"] = step.describe()["command"]
-    evidence = ev.envelope(metrics, details, measured_on=ev.today(), sha=ev.commit(args.root))
-    ev.write_json(args.out, evidence)
+    ev.write_json(args.out, ev.envelope(metrics, details, measured_on=ev.today(), sha=sha))
     print(f"robustness: {metrics}")
     holds = (
         metrics["large_input_ok"]
