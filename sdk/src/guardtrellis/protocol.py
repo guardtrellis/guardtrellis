@@ -11,6 +11,8 @@ reproduces the line. Differences from that bridge, all deliberate:
 - Finding codes are passed through when they fit the schema's pattern, instead of being
   replaced by ``runtime_error`` when the bridge did not list them.
 - Past 256 findings the response lists the first 255 and an ``over_cap`` marker.
+- Text past the limits gets an error response (``text_limit_exceeded``) instead of no
+  output, so an arm sending a whole document can show it was not checked.
 
 ``serve`` is the whole command; WS1.3 wires it to the CLI. ``parse_response`` is the
 tolerant client side, for Python arms and conformance tests.
@@ -41,6 +43,7 @@ __all__ = [
     "PROTOCOL_VERSION",
     "ProtocolError",
     "Request",
+    "TextLimitExceeded",
     "UnknownRequestKeys",
     "Response",
     "ResponseFinding",
@@ -76,6 +79,15 @@ _ASTRAL = re.compile("[\U00010000-\U0010ffff]")
 
 class ProtocolError(ValueError):
     """A request or response that is not protocol v1. Carries no payload text."""
+
+
+class TextLimitExceeded(ProtocolError):
+    """A request valid apart from text past the limits (100,000 characters, 400,000 UTF-8
+    bytes). ``handle`` answers it with ``text_limit_exceeded`` (class scan_error), so an arm
+    that sends a whole document shows that it was not checked; never the text."""
+
+
+TEXT_LIMIT_EXCEEDED = "text_limit_exceeded"
 
 
 class UnknownRequestKeys(ProtocolError):
@@ -163,10 +175,9 @@ def parse_request(raw: bytes | str) -> Request:
     if not isinstance(value, dict) or not set(REQUIRED_KEYS) <= value.keys():
         raise ProtocolError("Request must be an object with every required key")
     text = value["text"]
-    if not isinstance(text, str) or len(text) > MAX_TEXT_CHARS:
+    if not isinstance(text, str):
         raise ProtocolError("Invalid text")
-    if _utf8_size(text) > MAX_TEXT_BYTES:
-        raise ProtocolError("Invalid text")
+    too_long = len(text) > MAX_TEXT_CHARS or _utf8_size(text) > MAX_TEXT_BYTES
     stage = value["stage"]
     if not isinstance(stage, str) or stage not in {item.value for item in Stage}:
         raise ProtocolError("Invalid stage")
@@ -207,6 +218,8 @@ def parse_request(raw: bytes | str) -> Request:
     if unknown:
         codes = sorted({_unknown_key_code(key) for key in unknown})
         raise UnknownRequestKeys(tuple(codes[:MAX_RESPONSE_FINDINGS]))
+    if too_long:
+        raise TextLimitExceeded("Text past the protocol's limit")
     return Request(
         text,
         Stage(stage),
@@ -326,11 +339,14 @@ def encode(response: Mapping[str, Any]) -> bytes:
 
 def handle(raw: bytes | str) -> bytes:
     """Answer one request. Raises ProtocolError for a malformed request (no output); a
-    request with unknown keys gets an error response that names them."""
+    request with unknown keys, or with text past the limits, gets an error response that
+    names them."""
     try:
         request = parse_request(raw)
     except UnknownRequestKeys as unknown:
         return encode(_failure(*unknown.codes))
+    except TextLimitExceeded:
+        return encode(_failure(TEXT_LIMIT_EXCEEDED))
     serialized = encode(check(request))
     if len(serialized) > MAX_RESPONSE_BYTES:
         serialized = encode(_failure("output_limit_exceeded"))

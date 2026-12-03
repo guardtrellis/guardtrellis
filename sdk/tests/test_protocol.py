@@ -395,8 +395,6 @@ MALFORMED = [
     b"[]",
     b'{"text":"x","text":"y"}',
     b" " * 3_000_001,
-    stringify(vscode_request("x" * 100_001)),
-    stringify(vscode_request(GRIN * 100_001, profile="secrets")),
     json.dumps(vscode_request("\ud800")).encode(),
     stringify(vscode_request("x", stage="unsupported")),
     stringify(vscode_request("x", profile="agent-default")),
@@ -421,6 +419,29 @@ def test_malformed_requests_get_no_response(raw):
 
 
 # --- Deliberate differences from the 0.2.1 bridge ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["x" * 100_001, GRIN * 100_001, "\u00e9" * 100_000 + "x" * 100],
+    ids=["ascii", "astral", "two-byte"],
+)
+def test_text_past_the_limit_is_an_error_answer_that_never_echoes_the_text(text):
+    # The VS Code arm sends whole documents and shows the answer: past the limit it gets
+    # text_limit_exceeded (class scan_error), not a silent exit.
+    raw = stringify(vscode_request(text, profile="secrets"))
+    stdout = io.BytesIO()
+    assert protocol.serve(io.BytesIO(raw), stdout) == 0
+    response = json.loads(stdout.getvalue())
+    assert response["action"] == "error"
+    assert response["findings"] == [{"code": "text_limit_exceeded", "start": 0, "end": 0}]
+    assert "text" not in response and text[:20].encode() not in stdout.getvalue()
+
+
+def test_text_past_the_limit_with_another_problem_is_still_malformed():
+    raw = stringify(vscode_request("x" * 100_001, stage="unsupported"))
+    with pytest.raises(protocol.ProtocolError):
+        protocol.handle(raw)
 
 
 def test_an_unknown_request_key_is_an_error_that_names_it_and_never_the_text():

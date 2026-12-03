@@ -20,7 +20,7 @@
         "text": {
           "type": "string",
           "maxLength": 100000,
-          "description": "The draft to check. Limit 100,000 characters and 400,000 UTF-8 bytes; WS1.2 lifts this with chunked scanning."
+          "description": "The draft to check. Limit 100,000 characters and 400,000 UTF-8 bytes; WS1.2 lifts this with chunked scanning. A request valid apart from text past the limit is answered with action error and the finding code text_limit_exceeded, not with silence."
         },
         "stage": {
           "enum": [
