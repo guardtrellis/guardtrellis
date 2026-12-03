@@ -37,7 +37,7 @@ def test_hook_round_trip_p95_for_a_10kb_event(binary, sandbox, need, record) -> 
     argv = [*binary.argv, "hook", "claude-code", "--protocol", "1", "--event", "PreToolUse"]
     timings = []
     for index in range(WARMUPS + runs):
-        result = spawn(argv, env=sandbox.env(), cwd=sandbox.project, stdin=raw, timeout=60)
+        result = spawn(argv, env=sandbox.env(), cwd=sandbox.project, stdin=raw, timeout=60, confine_to=sandbox.root)
         assert result.returncode == 0 and result.json_object() is not None
         if index >= WARMUPS:
             timings.append(result.duration_ms)

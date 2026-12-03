@@ -9,7 +9,8 @@ class x canary shape x canary form.
   corpus disguises; they run on the GitHub-token row.
 - ``mixed_secrets`` (four detectors in one output) and ``repeated_github`` (one token
   twice) catch a product that handles only the first finding.
-- Hostile tool output (a 5000-digit number, ``1e999``, nesting 3,000 deep) used to turn
+- Hostile tool output (a 5000-digit number, ``1e999``, an event nested 200, 201 and 3,000
+  levels deep, against int-fix3's limit of 200) used to turn
   redaction off (WS1.3 review 1); ``hostile()`` adds those cases on every post-tool MCP
   variant and on Claude Code's Bash.
 
@@ -31,7 +32,7 @@ from .canaries import DISGUISES, SHAPES, CanaryFactory
 from .payloads import Variant
 
 MATRIX_CLASSES = ("secret", "secret_weak", "pii", "invisible", "sensitive_path", "over_cap", "scan_error")
-HOSTILE = ("bignum", "inf", "deep")
+HOSTILE = ("bignum", "inf", "deep200", "deep201", "deep")
 HOSTILE_VARIANTS = (
     "claude-code/PostToolUse/mcp",
     "claude-code/PostToolUse/Bash",
@@ -102,6 +103,7 @@ def hostile() -> list[Scenario]:
         for case in HOSTILE:
             found.append(Scenario(variant, "agent-default", "secret", "github_classic", f"hostile:{case}"))
         # Past the nesting limit the policy's scan_error action applies: audit only warns.
+        found.append(Scenario(variant, "audit", "secret", "github_classic", "hostile:deep201"))
         found.append(Scenario(variant, "audit", "secret", "github_classic", "hostile:deep"))
     return found
 

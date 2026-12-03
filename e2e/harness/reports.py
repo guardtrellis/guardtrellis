@@ -59,6 +59,14 @@ def cell(rows: list[dict[str, Any]]) -> str:
     return shown if first.get("cls") == "secret" else f"{shown} ({first.get('cls')})"
 
 
+def _partial_line(results: list[dict[str, Any]]) -> str:
+    checked = [r for r in results if "outside_check" in r]
+    partial = [r for r in checked if r["outside_check"] == "unchecked"]
+    if not partial:
+        return f"checked in all {len(checked)} scenarios."
+    return f"PARTIAL: unchecked in {len(partial)} of {len(checked)} scenarios (each says why in its note)."
+
+
 def render_markdown(results: list[dict[str, Any]], meta: dict[str, Any]) -> str:
     rows = _matrix(results)
     grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
@@ -69,6 +77,8 @@ def render_markdown(results: list[dict[str, Any]], meta: dict[str, Any]) -> str:
         "",
         f"Binary: `{meta.get('binary')}` (version {meta.get('version')}), tier {meta.get('tier')}, "
         f"seed {meta.get('seed')}, {meta.get('platform')}, {meta.get('date')}.",
+        "",
+        f"Writes outside the sandbox: {meta.get('outside_check', 'not recorded')}; " + _partial_line(results),
         "",
         "Outcome of a planted secret per host event and policy: blocked, redacted, warned, "
         "allowed, gap (the host cannot protect it; decision-table.md says so) or FAIL. "
@@ -201,12 +211,13 @@ def coverage(
         for channel in CHANNELS:
             rows = by_cell.get((host, channel), [])
             counts = {s: sum(1 for r in rows if r["status"] == s) for s in ("pass", "gap", "fail", "xfail")}
+            counts["unchecked"] = sum(1 for r in rows if r.get("outside_check") == "unchecked")
             protecting = sum(
                 1 for r in rows if r["status"] == "pass" and r.get("protected", True) and r.get("kind") == "matrix"
             )
             gaps = holes.get((host, channel), [])
             tier = "none"
-            if rows and counts["fail"] == counts["xfail"] == 0 and protecting and not gaps:
+            if rows and counts["fail"] == counts["xfail"] == counts["unchecked"] == 0 and protecting and not gaps:
                 tier = "contract-tested"
             verified = real.get(host, {}).get(channel) == "verified"
             if verified and tier == "contract-tested":
@@ -252,7 +263,8 @@ def write_readiness(
         "coverage": cells,
         "rules": (
             "contract-tested: every emulated matrix, fail-closed and robustness result for the host and channel "
-            "passed, none pending, and at least one matrix scenario passed protected; documented gaps never count, "
+            "passed with its outside-write check complete, none pending, and at least one matrix scenario passed "
+            "protected; documented gaps never count, "
             "and an unprotected or unenforced gap row on any of the channel's events leaves it at none. "
             "verified: also a passing real-host result with a passing positive control, from this run or from a "
             "fresh e2e/evidence file for the same build (binary_identity: the file's sha256 or the git commit)."

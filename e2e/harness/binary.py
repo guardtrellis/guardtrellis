@@ -44,6 +44,7 @@ class Result:
     timed_out: bool = False
     duration_ms: float = 0.0
     spawn_error: str | None = None
+    capture: Any = field(default=None, repr=False)  # confine.Capture of a confined run
 
     @property
     def text(self) -> str:
@@ -65,62 +66,11 @@ class Result:
         return value if isinstance(value, dict) else None
 
 
-# --- Confinement: a read-only system around the scenario's root (root on Linux) ----------
-
-_CONFINE_SCRIPT = r"""
-set -e
-mount --bind "$GT_E2E_ROOT" "$GT_E2E_ROOT"
-mount -o remount,bind,ro /
-awk '{print $5}' /proc/self/mountinfo | sort -r | while read -r m; do
-  case "$m" in
-    /|"$GT_E2E_ROOT"|"$GT_E2E_ROOT"/*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/pts|/dev/mqueue) continue ;;
-  esac
-  mount -o remount,bind,ro "$m" 2>/dev/null || true
-done
-exec "$@"
-"""
-_CONFINE: bool | None = None
-CONFINED_WRITE = "Read-only file system"
-
-
 def confinement_available() -> bool:
-    """Whether hook and install runs get a read-only system with only the scenario's root
-    writable: on Linux, as root (agents run as root here), with ``unshare``. Elsewhere (a CI
-    runner's unprivileged user) writes outside are found by the outside-file search."""
-    global _CONFINE
-    if _CONFINE is None:
-        _CONFINE = False
-        if sys.platform.startswith("linux") and os.geteuid() == 0 and os.environ.get("GT_E2E_NO_CONFINE") != "1":
-            unshare = shutil.which("unshare")
-            if unshare:
-                import tempfile
+    """Whether runs given ``confine_to`` are confined (``harness.confine``)."""
+    from . import confine
 
-                with tempfile.TemporaryDirectory(prefix="gt-e2e-confine-") as probe:
-                    check = subprocess.run(
-                        confine(
-                            [
-                                "/bin/sh",
-                                "-c",
-                                'touch "$0/ok"; ! touch /proc/../gt-e2e-confine-escape 2>/dev/null',
-                                probe,
-                            ],
-                            Path(probe),
-                        ),
-                        capture_output=True,
-                        timeout=30,
-                        check=False,
-                    )
-                    _CONFINE = check.returncode == 0 and (Path(probe) / "ok").exists()
-    return _CONFINE
-
-
-def confine(argv: list[str], root: Path) -> list[str]:
-    """``argv`` run in a private mount namespace where every mount is read-only except
-    ``root`` (and /proc, /sys, /dev). A write outside fails with "Read-only file system"."""
-    return [
-        "unshare", "-m", "--propagation", "private", "--",
-        "/usr/bin/env", f"GT_E2E_ROOT={root}", "/bin/sh", "-c", _CONFINE_SCRIPT, "confine", *argv,
-    ]  # fmt: skip
+    return confine.available()
 
 
 def spawn(
@@ -144,10 +94,50 @@ def spawn(
     has exited or ``read_delay`` seconds have passed, so a large answer meets a full pipe.
     Reading stops at the timeout, which kills the child.
 
-    ``confine_to`` (a scenario's root) runs the process with everything else read-only,
-    where that is available (``confinement_available``)."""
+    ``confine_to`` (a scenario's root) runs the process confined where that is available
+    (``harness.confine``): as an unprivileged uid in a namespace whose every filesystem is
+    an overlay, so whatever it writes outside ``confine_to`` is captured, reported in
+    ``Result.capture`` and never reaches the disk."""
+    capture_dir = None
+    outer_timeout = timeout
     if confine_to is not None and not isinstance(argv, str) and confinement_available():
-        argv = confine(list(argv), confine_to)
+        from . import confine
+
+        argv, capture_dir = confine.wrap(list(argv), confine_to, dict(env), cwd, timeout)
+        outer_timeout = timeout + 60  # the wrapper enforces ``timeout`` itself
+    result = _spawn(argv, env, cwd, stdin, outer_timeout, shell, nonblocking_stdout, read_delay)
+    if capture_dir is not None:
+        result = _confined_result(result, capture_dir)
+    return result
+
+
+def _confined_result(result: Result, capture_dir: Path) -> Result:
+    from . import confine
+
+    capture = confine.collect(capture_dir)
+    manifest = getattr(capture, "manifest", {})
+    result.capture = capture
+    if capture.error:
+        result.returncode = None
+        result.spawn_error = f"confinement: {capture.error}"
+        return result
+    if "timed_out" in manifest:
+        result.timed_out = bool(manifest["timed_out"]) or result.timed_out
+        result.returncode = None if result.timed_out else manifest.get("returncode")
+        result.duration_ms = float(manifest.get("duration_ms", result.duration_ms))
+    return result
+
+
+def _spawn(
+    argv: Sequence[str] | str,
+    env: Mapping[str, str],
+    cwd: Path,
+    stdin: bytes,
+    timeout: float,
+    shell: bool,
+    nonblocking_stdout: bool,
+    read_delay: float,
+) -> Result:
     if nonblocking_stdout:
         return _spawn_nonblocking(argv, env=env, cwd=cwd, stdin=stdin, timeout=timeout, read_delay=read_delay)
     start = time.perf_counter()

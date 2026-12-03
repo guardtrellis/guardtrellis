@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from harness import leaks, lifecycle
-from harness.realhosts import ClaudeCodeDriver, CodexDriver, system_scope_allowed, version_of, write_evidence
+from harness.realhosts import ClaudeCodeDriver, CodexDriver, version_of, write_evidence
 from harness.recorder import Recorder, Turn
 
 pytestmark = pytest.mark.real_hosts
@@ -55,6 +55,7 @@ def _note(evidence, record, host, name, channel, ok, control_ok, note="") -> Non
         "status": "pass" if ok and control_ok else "fail",
         "protected": True,
         "control": "pass" if control_ok else "fail",
+        "outside_check": "unchecked",
         "note": note,
     }
     evidence.setdefault(host, []).append(entry)
@@ -65,11 +66,16 @@ def _note(evidence, record, host, name, channel, ok, control_ok, note="") -> Non
         channel=channel,
         status=entry["status"],
         control=entry["control"],
-        note=note,
+        outside_check="unchecked",
+        note="; ".join(filter(None, [note, UNCHECKED])),
     )
 
 
 BENIGN = "The build passed and the README needs a new section."
+# The host CLI runs the hooks itself. Confined (harness.confine), neither can write outside
+# the sandbox, the real home included; but the host's own writes outside cannot be told from
+# the hooks', so the outside-write check is not judged here: what reached the model is.
+UNCHECKED = "outside-write check unchecked: the host's own writes cannot be told from its hooks'"
 
 
 def test_claude_code_prompt_with_a_secret_never_reaches_the_model(claude, canaries, evidence, record) -> None:
@@ -151,11 +157,10 @@ def test_claude_code_denies_reading_a_secret_store(claude, sandbox, canaries, ev
     assert found == []
 
 
+@pytest.mark.managed_scope  # Codex runs only trusted (managed) hooks
 def test_codex_prompt_with_a_secret_never_reaches_the_model(
     binary, sandbox, need, host_cli, canaries, evidence, record
 ) -> None:
-    if not system_scope_allowed():
-        pytest.skip("Codex runs only trusted hooks; managed hooks need GT_E2E_SYSTEM_SCOPE=1 on a disposable machine")
     host_cli("codex", "Codex")
     need("install:codex", "hook:codex")
     assert lifecycle.safe_install(binary, sandbox, "install", "codex", "--scope", "managed").returncode == 0

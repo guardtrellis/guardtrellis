@@ -60,6 +60,44 @@ def main(argv: list[str] | None = None) -> int:
     if sys.version_info < (3, 11):  # noqa: UP036 (run.py may be started by an older python)
         print("e2e/run.py needs Python 3.11 or newer", file=sys.stderr)
         return 2
+    home = _fresh_home()
+    try:
+        return _run(args, argv, extra)
+    finally:
+        if home is not None:
+            shutil.rmtree(home, ignore_errors=True)
+
+
+FRESH = (
+    ("XDG_CONFIG_HOME", ".config"),
+    ("XDG_STATE_HOME", ".local/state"),
+    ("XDG_DATA_HOME", ".local/share"),
+    (
+        "XDG_CACHE_HOME",
+        ".cache",
+    ),
+)
+
+
+def _fresh_home() -> Path | None:
+    """Every E2E run gets a fresh HOME and XDG_* (common.md), so nothing the suite or a tool it
+    starts writes through them can land in the real home. The real home stays known as
+    GT_E2E_REAL_HOME, for the isolation checks. Removed when the run ends."""
+    if os.environ.get("GT_E2E_FRESH_HOME"):  # already done (a re-exec, or a nested run)
+        return None
+    import tempfile
+
+    home = Path(tempfile.mkdtemp(prefix="gt-e2e-home-"))
+    os.environ.setdefault("GT_E2E_REAL_HOME", os.path.expanduser("~"))
+    os.environ["HOME"] = str(home)
+    os.environ["GT_E2E_FRESH_HOME"] = str(home)
+    for variable, relative in FRESH:
+        (home / relative).mkdir(parents=True, exist_ok=True)
+        os.environ[variable] = str(home / relative)
+    return home
+
+
+def _run(args: argparse.Namespace, argv: list[str] | None, extra: list[str]) -> int:
     try:
         import pytest
     except ImportError:

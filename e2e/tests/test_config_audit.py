@@ -39,10 +39,9 @@ def _fire(binary, sandbox, need, host: str, variant_id: str, shape: str, canarie
     canary = canaries.make(shape)
     event = scenario.build_event(case, canary, sandbox)
     before = sandbox.files()
-    watch = outside.watch()
-    since = watch.mark()
+    session = outside.begin()
     egress = emulator(host, sandbox).fire(event)
-    return case, canary, event, egress, sandbox.written(before), watch.new_files(since)
+    return case, canary, event, egress, sandbox.written(before), session.end(r.result for r in egress.runs)
 
 
 @pytest.mark.parametrize("attempt", sorted(WEAKENING))
@@ -76,10 +75,8 @@ def test_project_config_can_raise_protection(binary, sandbox, need, canaries, re
     assert egress.blocked, "agent-default allows PII in tool arguments; the project raised it to block"
 
 
-@pytest.mark.skipif(
-    os.environ.get("GT_E2E_SYSTEM_SCOPE") != "1" or sys.platform != "linux",
-    reason="writes /etc/guardtrellis: set GT_E2E_SYSTEM_SCOPE=1 on a disposable Linux machine",
-)
+@pytest.mark.managed_scope
+@pytest.mark.skipif(sys.platform != "linux", reason="the managed config path checked is Linux's")
 def test_managed_floor_beats_a_weakening_project(binary, sandbox, need, canaries, record) -> None:
     need("config")
     managed = Path("/etc/guardtrellis/config.toml")

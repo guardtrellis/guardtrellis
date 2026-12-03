@@ -2,11 +2,16 @@ name: e2e
 
 # The end-to-end suite (e2e/README.md): black-box tests of the `guardtrellis` command, the
 # host configs it writes, and each agent host's documented hook semantics, through one
-# entry point, `python e2e/run.py`. Pull requests run the fast tier on Linux; the trunk and
-# the nightly run the full tier on Linux, macOS and Windows; the nightly also drives real
-# Claude Code and Codex CLIs against a loopback model. Reports are uploaded as artifacts.
+# entry point, `python e2e/run.py`. Pull requests run the fast tier; the trunk and the
+# nightly run the full tier; the nightly also drives a real Claude Code CLI against a
+# loopback model. Reports are uploaded as artifacts.
+# Every job runs on Linux, as root (sudo), with GT_E2E_REQUIRE_CONFINE=1: each run of the
+# binary is confined (an overlay over every filesystem, an unprivileged uid, the sandbox's
+# HOME), so every write outside the sandbox is captured and judged, and the run fails if
+# confinement is unavailable. The unconfined best-effort mode (macOS, Windows, non-root
+# machines) is for local use only, so CI has no macOS or Windows e2e job.
 # Each job runs only for its events, so none of them is meant as a required check yet.
-# The binary under test is the default, `uv run --project sdk guardtrellis` from this
+# The binary under test is the default, `uv run --frozen --project sdk guardtrellis` from this
 # checkout, and every command it lacks is a failure (no --allow-missing in CI). Managed
 # scope stays out of CI: it needs root-owned system paths; see GT_E2E_SYSTEM_SCOPE.
 # The suite runs on the SDK environment's locked pytest but never imports the SDK (an
@@ -53,11 +58,17 @@ jobs:
         run: |
           python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
       - name: Install the SDK's locked environment (pytest comes from its dev group)
+        # Bytecode is compiled now: the confined uid that runs the binary cannot write it.
         working-directory: sdk
-        run: uv sync --frozen --python 3.12
-      - name: Fast tier
+        run: |
+          uv sync --frozen --python 3.12 --compile-bytecode
+          uv run --frozen python -m compileall -q src
+      - name: Let root read this checkout with git (the suite checks it is unchanged)
+        run: sudo git config --system --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Fast tier (as root, confined runs required)
         run: >-
-          uv run --frozen --project sdk python e2e/run.py --tier fast
+          sudo --preserve-env=PATH,PYTHONUTF8 env GT_E2E_REQUIRE_CONFINE=1
+          "$(command -v uv)" run --frozen --project sdk python e2e/run.py --tier fast
           --junit e2e-report/junit.xml --report e2e-report/matrix.md
           --readiness e2e-report/enforcement.json
       - name: Matrix to the run summary
@@ -71,17 +82,10 @@ jobs:
           if-no-files-found: ignore
 
   full:
-    name: e2e full (${{ matrix.os }})
+    name: e2e full
     if: ${{ github.event_name != 'pull_request' }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-26, windows-2025]
-    defaults:
-      run:
-        shell: bash
     env:
       TIER: ${{ github.event.inputs.tier || 'full' }}
     steps:
@@ -95,16 +99,21 @@ jobs:
         run: |
           python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
       - name: Install the SDK's locked environment (pytest comes from its dev group)
+        # Bytecode is compiled now: the confined uid that runs the binary cannot write it.
         working-directory: sdk
-        run: uv sync --frozen --python 3.12
-      - name: Real-host drivers in the same run on Linux, so its readiness file can say verified
-        if: ${{ runner.os == 'Linux' }}
+        run: |
+          uv sync --frozen --python 3.12 --compile-bytecode
+          uv run --frozen python -m compileall -q src
+      - name: Real-host drivers in the same run, so its readiness file can say verified
         run: |
           npm install --global @anthropic-ai/claude-code@2.1.334
           echo "GT_E2E_WITH_REAL_HOSTS=1" >> "$GITHUB_ENV"
-      - name: Matrix tier
+      - name: Let root read this checkout with git (the suite checks it is unchanged)
+        run: sudo git config --system --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Matrix tier (as root, confined runs required)
         run: >-
-          uv run --frozen --project sdk python e2e/run.py --tier "$TIER"
+          sudo --preserve-env=PATH,PYTHONUTF8,TIER,GT_E2E_WITH_REAL_HOSTS env GT_E2E_REQUIRE_CONFINE=1
+          "$(command -v uv)" run --frozen --project sdk python e2e/run.py --tier "$TIER"
           --junit e2e-report/junit.xml --report e2e-report/matrix.md
           --readiness e2e-report/enforcement.json
       - name: Matrix to the run summary
@@ -113,7 +122,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: e2e-full-${{ matrix.os }}
+          name: e2e-full
           path: e2e-report/
           if-no-files-found: ignore
 
@@ -133,19 +142,22 @@ jobs:
         run: |
           python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
       - name: Install the SDK's locked environment (pytest comes from its dev group)
+        # Bytecode is compiled now: the confined uid that runs the binary cannot write it.
         working-directory: sdk
-        run: uv sync --frozen --python 3.12
-      - name: Install the agent host CLIs (pinned)
-        # Codex runs only trusted (managed) hooks, which need root-owned system paths the
-        # product accepts; its driver skips without GT_E2E_SYSTEM_SCOPE=1, which CI never sets.
-        # Claude Code's package needs its postinstall (it fetches the native CLI); Codex's
-        # has no install scripts.
         run: |
-          npm install --global @anthropic-ai/claude-code@2.1.334
-          npm install --global --ignore-scripts @openai/codex@0.173.0
-      - name: Real-host tier
+          uv sync --frozen --python 3.12 --compile-bytecode
+          uv run --frozen python -m compileall -q src
+      - name: Install the agent host CLI (pinned)
+        # Codex runs only trusted (managed) hooks, which need root-owned system paths; managed
+        # scope is excluded from confined runs (the report lists it), so Codex is not installed.
+        # Claude Code's package needs its postinstall (it fetches the native CLI).
+        run: npm install --global @anthropic-ai/claude-code@2.1.334
+      - name: Let root read this checkout with git (the suite checks it is unchanged)
+        run: sudo git config --system --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Real-host tier (as root; the host CLI runs confined)
         run: >-
-          uv run --frozen --project sdk python e2e/run.py --tier real-hosts
+          sudo --preserve-env=PATH,PYTHONUTF8 env GT_E2E_REQUIRE_CONFINE=1
+          "$(command -v uv)" run --frozen --project sdk python e2e/run.py --tier real-hosts
           --junit e2e-report/junit.xml --report e2e-report/matrix.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}

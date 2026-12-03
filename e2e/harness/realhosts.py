@@ -4,7 +4,8 @@ A driver runs the host's own CLI in a sandbox (its HOME, its project) with Guard
 installed there by ``guardtrellis install``, points the host at the recorder through its
 documented base-URL setting, and lets the recorder script the "model" (text or a tool
 call). What the host then sends to the model is in the recorder; what a tool did is on
-disk in the sandbox. Drivers skip cleanly when their host is not installed.
+disk in the sandbox. The CLI runs confined where confined runs are available, so neither it
+nor a hook it starts can write the real home (or anything outside the sandbox).
 
 - Claude Code: ``claude -p`` with ``ANTHROPIC_BASE_URL``.
 - Codex: ``codex exec`` with a custom model provider (``OPENAI_BASE_URL``). Codex runs
@@ -47,17 +48,55 @@ LOOPBACK_KEY = "e2e-loopback-key"
 
 
 def version_of(executable: str) -> str | None:
+    """The host CLI's version, asked with a throwaway HOME and XDG_* (a CLI may write its
+    own state on any start; never into a real home)."""
+    import tempfile
+
     found = shutil.which(executable)
     if not found:
         return None
-    try:
-        proc = subprocess.run(
-            [found, "--version"], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
+    with tempfile.TemporaryDirectory(prefix="gt-e2e-version-home-") as home:
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": home, **QUIET}
+        for variable, relative in (
+            ("XDG_CONFIG_HOME", ".config"),
+            ("XDG_STATE_HOME", ".local/state"),
+            ("XDG_DATA_HOME", ".local/share"),
+            ("XDG_CACHE_HOME", ".cache"),
+        ):
+            env[variable] = os.path.join(home, relative)
+        try:
+            proc = subprocess.run(
+                [found, "--version"], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL, env=env
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
     line = (proc.stdout or proc.stderr).strip().splitlines()
     return line[0] if proc.returncode == 0 and line else None
+
+
+def _host_run(argv: list[str], sandbox: Sandbox, env: dict[str, str], timeout: float) -> HostRun:
+    """Run a host CLI the way a person would, but confined where confined runs are
+    available (``harness.confine``): it and every hook it starts run as the confined uid,
+    whose home is the sandbox's, and nothing either writes outside the sandbox reaches the
+    disk. Those writes cannot be told apart (the host writes its own files), so they are
+    listed for the evidence, not judged: the outside-write check of a real-host run is
+    "unchecked"."""
+    from .binary import spawn
+
+    result = spawn(argv, env=env, cwd=sandbox.project, timeout=timeout, confine_to=sandbox.root)
+    outside: list[str] = []
+    if result.capture is not None:
+        result.capture.consumed = True
+        outside = [w.describe() for w in result.capture.writes]
+        if result.capture.error:
+            outside.append(f"could not confine: {result.capture.error}")
+    return HostRun(
+        None if result.timed_out else result.returncode,
+        result.stdout.decode("utf-8", errors="replace"),
+        result.stderr.decode("utf-8", errors="replace"),
+        confined=result.capture is not None and not result.capture.error,
+        outside=outside,
+    )
 
 
 @dataclass
@@ -65,6 +104,8 @@ class HostRun:
     returncode: int | None
     stdout: str = field(repr=False)
     stderr: str = field(repr=False)
+    confined: bool = False
+    outside: list[str] = field(default_factory=list)  # what the host and its hooks wrote outside
 
 
 class ClaudeCodeDriver:
@@ -80,19 +121,7 @@ class ClaudeCodeDriver:
         argv = [shutil.which(self.executable) or self.executable, "-p", prompt, "--output-format", "json"]
         if allowed_tools:
             argv += ["--allowedTools", ",".join(allowed_tools)]
-        try:
-            proc = subprocess.run(
-                argv,
-                cwd=self.sandbox.project,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                stdin=subprocess.DEVNULL,
-            )
-        except subprocess.TimeoutExpired as error:
-            return HostRun(None, str(error.stdout or ""), str(error.stderr or ""))
-        return HostRun(proc.returncode, proc.stdout, proc.stderr)
+        return _host_run(argv, self.sandbox, env, timeout)
 
 
 class CodexDriver:
@@ -117,19 +146,7 @@ class CodexDriver:
             provider,
             prompt,
         ]
-        try:
-            proc = subprocess.run(
-                argv,
-                cwd=self.sandbox.project,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                stdin=subprocess.DEVNULL,
-            )
-        except subprocess.TimeoutExpired as error:
-            return HostRun(None, str(error.stdout or ""), str(error.stderr or ""))
-        return HostRun(proc.returncode, proc.stdout, proc.stderr)
+        return _host_run(argv, self.sandbox, env, timeout)
 
 
 def write_evidence(

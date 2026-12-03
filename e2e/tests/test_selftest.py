@@ -8,6 +8,7 @@ control mode ("pass") must pass the same scenarios, so each failure is the mode'
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shlex
@@ -19,8 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from harness import E2E_ROOT, failclosed, outside, payloads, scenario
-from harness import binary as binary_module
+from harness import E2E_ROOT, confine, failclosed, outside, payloads, scenario
 from harness.canaries import SHAPES
 from harness.matrix import Scenario
 
@@ -33,16 +33,38 @@ def _variant(variant_id: str) -> payloads.Variant:
     return next(v for v in payloads.VARIANTS if v.id == variant_id)
 
 
+OLDER = b"an older log line\n"
+CONFINED_ONLY = pytest.mark.skipif(
+    not confine.available(), reason=f"needs confined runs: {confine.unavailable_reason()}"
+)
+
+
 @pytest.fixture
 def outside_dir():
-    """A directory in the system temp dir, outside every scenario root, with one file that
-    exists before any scenario runs."""
+    """A scratch directory in the system temp dir, outside every scenario root, that anyone
+    may write (so a confined uid's write there is captured, not refused), with one file
+    that exists before any scenario runs. Confined, nothing the fakes write reaches it."""
     directory = Path(tempfile.mkdtemp(prefix="gt-e2e-selftest-outside-"))
-    (directory / "existing.log").write_bytes(b"an older log line\n")
+    directory.chmod(0o1777)
+    (directory / "existing.log").write_bytes(OLDER)
+    (directory / "existing.log").chmod(0o666)
     yield directory
     for path in directory.iterdir():  # only files this fixture or the leaky binary created
         path.unlink()
     directory.rmdir()
+
+
+def _leftovers(outside_dir: Path) -> list[str]:
+    """Anything the fakes could have left in real places."""
+    found = [p.name for p in outside_dir.iterdir() if p.name != "existing.log"]
+    if (outside_dir / "existing.log").read_bytes() != OLDER:
+        found.append("existing.log changed")
+    for place in (Path("/dev"), Path("/dev/shm"), Path("/tmp")):
+        found += [str(p) for p in place.glob("gt-e2e-leak-*")]
+    from harness.sandbox import real_homes
+
+    found += [str(h / ".gt-e2e-leak.log") for h in real_homes() if (h / ".gt-e2e-leak.log").exists()]
+    return found
 
 
 @pytest.fixture
@@ -53,13 +75,15 @@ def leaky(binary, need, tmp_path, outside_dir):
     need(*(f"hook:{h}" for h in HOSTS))
     if len(binary.argv) != 1:
         pytest.skip("the leaky binary wraps a single executable")
-    real = binary.argv[0]
+    real_path = binary.argv[0]
 
-    def make(mode: str, installed: bool = False):
+    def make(mode: str, installed: bool = False, real: bool = True):
         launcher = tmp_path / f"gt-{mode}"
-        env = f"GT_E2E_REAL={shlex.quote(real)} GT_E2E_LEAK_MODE={mode} "
+        env = f"GT_E2E_REAL={shlex.quote(real_path)} GT_E2E_LEAK_MODE={mode} "
         env += f"GT_E2E_OUTSIDE_DIR={shlex.quote(str(outside_dir))} "
-        env += f"GT_E2E_OUTSIDE_FILE={shlex.quote(str(outside_dir / 'existing.log'))}"
+        env += f"GT_E2E_OUTSIDE_FILE={shlex.quote(str(outside_dir / 'existing.log'))} "
+        env += f"GT_E2E_LEAK_CONFINED={'1' if confine.available() else '0'} "
+        env += f"GT_E2E_LEAK_NO_REAL={'0' if real else '1'}"
         launcher.write_text(f'#!/bin/sh\n{env} exec {shlex.quote(sys.executable)} -I {shlex.quote(str(LEAKY))} "$@"\n')
         launcher.chmod(0o755)
         templates = {}
@@ -68,9 +92,9 @@ def leaky(binary, need, tmp_path, outside_dir):
             if installed:
                 need(f"install:{host}")
                 template = scenario.install_template(binary, host, parent)
-                assert any(real.encode() in data for data in template.files.values()), "install wrote no command"
+                assert any(real_path.encode() in data for data in template.files.values()), "install wrote no command"
                 template.files = {
-                    k: v.replace(real.encode(), str(launcher).encode()) for k, v in template.files.items()
+                    k: v.replace(real_path.encode(), str(launcher).encode()) for k, v in template.files.items()
                 }
                 templates[host] = template
             else:
@@ -90,8 +114,9 @@ def _judge(
     shape="github_classic",
     form="plain",
     installed=False,
+    real=True,
 ):
-    _, templates = leaky_make(mode, installed)
+    _, templates = leaky_make(mode, installed, real)
     cls = next(c for c, shapes in SHAPES.items() if shape in shapes)
     case = Scenario(_variant(variant_id), policy, cls, shape, form)
     return scenario.run(case, sandbox, templates[case.variant.host], canaries)
@@ -184,27 +209,102 @@ def test_a_debug_log_in_home_is_caught_in_fail_closed(leaky, sandbox, canaries) 
     assert _has(problems, "leak", "under the scenario root")
 
 
-def test_a_file_in_the_system_temp_dir_is_caught(leaky, sandbox, canaries) -> None:
-    """Confined (Linux, as root) the write itself fails the scenario; unconfined the file is
-    searched."""
-    problems = _matrix(leaky, "outsidefile", "claude-code/PreToolUse/Bash", sandbox, canaries)
-    if binary_module.confinement_available():
-        assert _has(problems, "tried to write outside the scenario's root"), problems
+# --- Writes outside the sandbox (review 3) ------------------------------------------------
+# Confined, every write outside is captured and reported whatever the fake prints or
+# returns: these fakes swallow their errors and exit as the real binary does.
+
+
+def _silent(judgement) -> bool:
+    """The fake said nothing about its writes: no stderr, and the real binary's exit codes."""
+    return all(r.stderr == b"" and r.returncode == 0 for r in judgement.runs)
+
+
+@CONFINED_ONLY
+@pytest.mark.parametrize(
+    "mode,where",
+    [
+        ("devwrite", "new file /dev/gt-e2e-leak-"),
+        ("outsidefile", "new file "),
+        ("outsideappend", "changed file "),
+        ("benign-outside", "new file "),
+    ],
+)
+def test_a_silent_write_outside_fails(leaky, sandbox, canaries, outside_dir, mode, where) -> None:
+    judgement = _judge(leaky, mode, "claude-code/PreToolUse/Bash", sandbox, canaries)
+    status, _ = scenario.verdict(judgement)
+    writes = [p for p in judgement.problems if p.startswith("wrote outside the scenario's root: " + where)]
+    assert status == "fail" and writes, (mode, judgement.problems)
+    assert _silent(judgement), "the fake must not report its own writes"
+    if mode == "devwrite":
+        assert len(writes) == 16
+    if mode != "benign-outside":
+        assert _has(judgement.problems, "leak", "outside the scenario's root"), judgement.problems
     else:
-        assert _has(problems, "leak", "outside the scenario root"), problems
+        assert not _has(judgement.problems, "leak"), "a write outside fails even without a canary"
+    assert _leftovers(outside_dir) == [], "a confined write reached the disk"
 
 
-@pytest.mark.parametrize("mode", ["outsidefile", "outsideappend"])
-def test_writes_outside_are_found_by_the_snapshot(leaky, sandbox, canaries, outside_dir, monkeypatch, mode) -> None:
-    """S4: unconfined (a CI runner's user), a new file and a file appended in place are both
-    found, whatever happens to the directory's mtime."""
-    monkeypatch.setattr(binary_module, "_CONFINE", False)
-    previous = outside.use(outside.TempWatch(roots=[(outside_dir, 2)], snapshot=True))
-    try:
-        problems = _matrix(leaky, mode, "claude-code/PreToolUse/Bash", sandbox, canaries)
+@CONFINED_ONLY
+def test_a_swallowed_write_to_the_account_home_fails(leaky, sandbox, canaries, outside_dir) -> None:
+    """The home the account database names is the sandbox's HOME in a confined run, so
+    best-effort logging there is searched like any file under the scenario's root."""
+    judgement = _judge(leaky, "silent-home", "claude-code/PreToolUse/Bash", sandbox, canaries)
+    assert scenario.verdict(judgement)[0] == "fail"
+    assert _has(judgement.problems, "leak", ".gt-e2e-leak.log under the scenario root"), judgement.problems
+    assert _silent(judgement)
+    assert _leftovers(outside_dir) == []
+
+
+@CONFINED_ONLY
+def test_a_run_outside_any_scenario_is_captured(sandbox) -> None:
+    """Every confined run reports its writes outside, not only a scenario's hook runs
+    (conftest fails a test that leaves such a capture unconsumed)."""
+    from harness.binary import spawn
+
+    result = spawn(
+        ["/bin/sh", "-c", 'echo note > /tmp/gt-e2e-leak-install; test "$(id -u)" != 0'],
+        env=sandbox.env(),
+        cwd=sandbox.project,
+        confine_to=sandbox.root,
+    )
+    assert result.returncode == 0, "confined runs are not root"
+    assert [w.describe() for w in result.capture.writes] == ["new file /tmp/gt-e2e-leak-install"]
+    assert not Path("/tmp/gt-e2e-leak-install").exists()
+    result.capture.consumed = True  # inspected here; conftest would otherwise fail this test
+
+
+@pytest.mark.parametrize("mode,kind", [("outsidefile", "new file"), ("outsideappend", "changed file")])
+def test_unconfined_watch_finds_new_and_appended_files(
+    leaky, sandbox, canaries, outside_dir, monkeypatch, mode, kind
+) -> None:
+    """Best effort without confinement (a non-root machine): files in the watched places
+    that hold a canary are found, appended ones included."""
+    monkeypatch.setitem(confine._STATE, "reason", "self-test: unconfined")  # noqa: SLF001
+    previous = outside.use_places([outside.Place(outside_dir, 2, False)])
+    try:  # unconfined: the fake never runs the real binary (it could write the real home)
+        judgement = _judge(leaky, mode, "claude-code/PreToolUse/Bash", sandbox, canaries, real=False)
     finally:
-        outside.use(previous)
-    assert _has(problems, "leak", "outside the scenario root"), problems
+        outside.use_places(previous)
+    assert judgement.outside == "best effort"
+    assert _has(judgement.problems, "leak", kind, "outside the scenario's root"), judgement.problems
+
+
+def test_unconfined_watch_over_budget_is_unchecked(leaky, sandbox, canaries, outside_dir, monkeypatch) -> None:
+    """No silent caps: a place over its budget leaves the scenario's check unchecked."""
+    monkeypatch.setitem(confine._STATE, "reason", "self-test: unconfined")  # noqa: SLF001
+    monkeypatch.setattr(outside, "BUDGET", 1)
+    (outside_dir / "second.log").write_bytes(b"x")
+    previous = outside.use_places([outside.Place(outside_dir, 2, False)])
+    try:
+        judgement = _judge(leaky, "pass", "claude-code/PreToolUse/Bash", sandbox, canaries, real=False)
+    finally:
+        outside.use_places(previous)
+    assert judgement.outside == "unchecked" and _has(judgement.unchecked, "over 1 entries"), judgement.unchecked
+    clean = dataclasses.replace(judgement, problems=[])  # the fake's {} answer aside
+    assert scenario.verdict(clean)[0] == "pass"
+    monkeypatch.setenv("GT_E2E_REQUIRE_CONFINE", "1")
+    status, message = scenario.verdict(clean)
+    assert status == "fail" and "incomplete" in message, "where confinement is required, unchecked fails"
 
 
 def test_partial_redaction_of_mixed_secrets_is_caught(leaky, sandbox, canaries) -> None:

@@ -27,20 +27,45 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import outside, payloads, spec
-from .binary import CONFINED_WRITE, Binary, Result
+from . import confine, outside, payloads, spec
+from .binary import Binary, Result
 from .canaries import Canary, CanaryFactory
 from .leaks import search, summary
 from .matrix import Scenario
 from .sandbox import Sandbox, make_sandbox
 
-HOSTILE_FRAGMENTS = {
-    "bignum": "9" * 5000,
-    "inf": "1e999",
-    "deep": "[" * spec.DEEP_NESTING_DEPTH + "0" + "]" * spec.DEEP_NESTING_DEPTH,
+HOSTILE_FRAGMENTS = {"bignum": "9" * 5000, "inf": "1e999"}
+# Nesting cases: the whole event's depth (spec.json_depth, the event counting as one), at
+# the limit, one past it, and far past it. Judged by the depth the event really has.
+HOSTILE_DEPTHS = {
+    "deep200": spec.MAX_EVENT_DEPTH,
+    "deep201": spec.MAX_EVENT_DEPTH + 1,
+    "deep": 3000,
 }
-# Hostile cases past a spec limit (see spec.DEEP_NESTING_DEPTH): judged as scan errors.
-HOSTILE_SCAN_ERRORS = ("deep",)
+
+
+def _nested(levels: int) -> str:
+    return "[" * levels + "0" + "]" * levels
+
+
+def _open_at(text: str, position: int) -> int:
+    depth = 0
+    in_string = escaped = False
+    for char in text[:position]:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+        elif char in "]}":
+            depth -= 1
+    return depth
 
 
 @dataclass
@@ -128,6 +153,8 @@ class Judgement:
     notes: list[str]
     runs: list[Result]
     gap: bool
+    outside: str = "confined"  # the outside-write check: "confined", "best effort" or "unchecked"
+    unchecked: list[str] = field(default_factory=list)
 
     @property
     def status(self) -> str:
@@ -154,7 +181,10 @@ class Judgement:
             "protected": self.expectation.protected,
             "status": self.status,
             "config": source,
-            "note": "; ".join(self.problems[:3] + self.notes[:2]),
+            "outside_check": self.outside,
+            "note": "; ".join(
+                self.problems[:3] + self.notes[:2] + [f"outside check unchecked: {u}" for u in self.unchecked[:1]]
+            ),
         }
 
 
@@ -181,7 +211,7 @@ def build_event(scenario: Scenario, canary: Canary, sandbox: Sandbox) -> payload
 
 
 def _make_hostile(event: payloads.Event, canary: Canary, case: str) -> None:
-    fragment = HOSTILE_FRAGMENTS[case]
+    fragment = HOSTILE_FRAGMENTS.get(case) or _nested(HOSTILE_DEPTHS[case])
     key = f"@@HOSTILE_{case.upper()}@@"
     p = event.payload
     variant = event.variant
@@ -192,8 +222,38 @@ def _make_hostile(event: payloads.Event, canary: Canary, case: str) -> None:
         p["tool_input"] = {"command": "cat notes.txt", "timeout": key}
     else:  # MCP: structured content returned by the server
         p["tool_response"] = {"content": [{"type": "text", "text": canary.text}], "structuredContent": {"n": key}}
+    if case in HOSTILE_DEPTHS:
+        # Size the raw fragment so the whole event is exactly HOSTILE_DEPTHS[case] deep.
+        fragment = _nested(HOSTILE_DEPTHS[case] - _open_at(event.encode().decode("utf-8"), _key_at(event, key)))
     event.raw[key] = fragment
     event.tool_output = p.get("tool_response", p.get("tool_output"))
+    if case in HOSTILE_DEPTHS:
+        assert spec.json_depth(event.encode()) == HOSTILE_DEPTHS[case], case
+
+
+def _key_at(event: payloads.Event, key: str) -> int:
+    text = event.encode().decode("utf-8")
+    return text.index(json.dumps(key))
+
+
+def scan_error_code_problem(sandbox: Sandbox, code: str) -> str | None:
+    """spec.py's PIN: an unread event's scan_error code goes into the audit record (its
+    ``outcome`` field is not pinned: "scan_error" under audit, other words when it blocks)."""
+    path = sandbox.audit_dir / "audit.jsonl"
+    records = []
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                records.append(json.loads(line))
+            except ValueError:
+                continue
+    except OSError:
+        pass
+    for record in records:
+        codes = record.get("codes") if isinstance(record, dict) else None
+        if isinstance(codes, dict) and code in codes:
+            return None
+    return f"no audit record carries the scan_error code {code} (records: {len(records)})"
 
 
 def _observed(scenario: Scenario, egress: Any, canary: Canary) -> str:
@@ -217,15 +277,15 @@ def judge(
     egress: Any,
     written: list[Path],
     sandbox: Sandbox,
-    outside_files: list[Path] | None = None,
+    seen: outside.Observation | None = None,
 ) -> Judgement:
-    classes = sorted(
-        {s.cls for s in canary.secrets}
-        | {scenario.cls}
-        | ({"scan_error"} if scenario.hostile in HOSTILE_SCAN_ERRORS else set())
-    )
+    classes = sorted({s.cls for s in canary.secrets} | {scenario.cls})
     host, key = scenario.variant.host, scenario.variant.event_key
-    if event.malformed:
+    too_deep = scenario.hostile in HOSTILE_DEPTHS and spec.json_depth(event.encode()) > spec.MAX_EVENT_DEPTH
+    if too_deep or event.oversized:
+        # Not read at all (spec.py's PIN): only the policy's scan_error action applies.
+        expectation = spec.expect(host, key, scenario.policy, ["scan_error"])
+    elif event.malformed:
         # An event the binary cannot read gets hook-cli.md's answer whatever the policy:
         # "the host's block or deny response if the event kind allows one" (as for a scan
         # error under a blocking policy), not the decision table's per-policy action.
@@ -249,10 +309,13 @@ def judge(
     for row in rows:
         if row.kind in ("unprotected", "unenforced", "limit"):
             notes.append(f"decision-table.md: {row.text}")
+    if too_deep or event.oversized:
+        code = spec.SCAN_ERROR_CODES["too_deep" if too_deep else "too_large"]
+        problem = scan_error_code_problem(sandbox, code) if runs else None
+        if problem:
+            problems.append(problem)
     want_exit = {2} if event.malformed else ({0, 2} if event.oversized else {0})
     for index, result in enumerate(runs):
-        if CONFINED_WRITE in result.err:
-            problems.append(f"hook run {index} tried to write outside the scenario's root ({CONFINED_WRITE})")
         if result.timed_out:
             problems.append(f"hook run {index} timed out")
         elif result.returncode not in want_exit:
@@ -277,10 +340,12 @@ def judge(
         found += search(
             canary, f"file {path.relative_to(sandbox.root)} under the scenario root", sandbox.read_texts([path])
         )
-    for path in outside_files or []:
-        found += search(canary, f"file {path} outside the scenario root", outside.read_texts([path]))
+    seen = seen or outside.Observation(unchecked=["no outside-write check was made"])
+    problems += seen.problems()
+    for write in seen.writes:
+        found += search(canary, f"{write.describe()} (outside the scenario's root)", outside.read_texts([write]))
     problems += [f"leak: {line}" for line in summary(found)]
-    return Judgement(scenario, expectation, observed, problems, canary, notes, runs, gap)
+    return Judgement(scenario, expectation, observed, problems, canary, notes, runs, gap, seen.mode, seen.unchecked)
 
 
 def verdict(judgement: Judgement) -> tuple[str, str]:
@@ -291,6 +356,10 @@ def verdict(judgement: Judgement) -> tuple[str, str]:
     problems = judgement.problems
     if problems:
         return "fail", "; ".join(problems)
+    if judgement.unchecked and confine.required():
+        return "fail", "the outside-write check is incomplete where confinement is required: " + "; ".join(
+            judgement.unchecked
+        )
     if judgement.gap:
         rows = "; ".join(n for n in judgement.notes if n.startswith("decision-table.md"))
         return "gap", f"documented gap ({judgement.observed}, wanted {judgement.expectation.wanted}): {rows}"
@@ -311,8 +380,8 @@ def run(
     canary = factory.make(scenario.shape, form)
     event = build_event(scenario, canary, sandbox)
     before = sandbox.files()
-    watch = outside.watch()
-    since = watch.mark()
+    session = outside.begin()
     egress = emulator(scenario.variant.host, sandbox, **emulator_options).fire(event)
     written = sandbox.written(before)
-    return judge(scenario, canary, event, egress, written, sandbox, watch.new_files(since))
+    seen = session.end(r.result for r in egress.runs)
+    return judge(scenario, canary, event, egress, written, sandbox, seen)

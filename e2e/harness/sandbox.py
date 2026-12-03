@@ -62,9 +62,12 @@ MAX_WALK_FILES = 5000
 
 
 def real_homes() -> list[Path]:
-    """The home from the environment and from the account database (they can differ, and
-    GuardTrellis's config loader uses the latter on purpose)."""
+    """The home from the environment, the real one run.py replaced it with a fresh one, and
+    the account database's (they can differ, and GuardTrellis's config loader uses the
+    latter on purpose)."""
     homes = [Path(os.path.expanduser("~"))]
+    if os.environ.get("GT_E2E_REAL_HOME"):  # run.py gave the run a fresh HOME; this is the real one
+        homes.append(Path(os.environ["GT_E2E_REAL_HOME"]))
     try:
         import pwd
 
