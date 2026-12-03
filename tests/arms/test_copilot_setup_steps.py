@@ -13,7 +13,7 @@ from typing import Any
 
 import gt_arms
 import pytest
-from conftest import TOOLS_DIR, skip_or_fail
+from armsutil import TOOLS_DIR, skip_or_fail
 
 ROOT = gt_arms.ROOT
 WORKFLOW = ROOT / "arms/copilot/templates/.github/workflows/copilot-setup-steps.yml"
