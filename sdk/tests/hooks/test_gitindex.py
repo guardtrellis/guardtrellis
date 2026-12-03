@@ -365,18 +365,23 @@ def growing_v4(count: int) -> bytes:
 
 
 def _bounded(call, seconds: float, megabytes: int):
+    """Time the call on its own, then measure its peak memory in a second call. Under
+    tracemalloc, allocation-heavy Python runs about 15 times slower on 3.11 and 3.12 (a
+    0.3 s read took 5.2 s), so a time bound taken under it measured the profiler."""
     import time
     import tracemalloc
 
-    tracemalloc.start()
     started = time.perf_counter()
+    result = call()
+    assert time.perf_counter() - started < seconds
+    tracemalloc.start()
     try:
-        result = call()
+        again = call()
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert time.perf_counter() - started < seconds
     assert peak < megabytes << 20, f"peak {peak >> 20} MB"
+    assert again == result
     return result
 
 
