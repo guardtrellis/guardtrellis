@@ -61,7 +61,7 @@ def test_every_event_fails_closed_and_names_the_version_to_install(
     # cannot know which release that is, but every release says which protocols it speaks.
     wanted = protocol if protocol.isdigit() else "the hook protocol this hook names"
     named = f"hook protocol {wanted}" if protocol.isdigit() else wanted
-    assert f"Install a GuardTrellis that speaks {named}" in err
+    assert f"Install a GuardTrellis version that speaks {named}" in err
 
 
 def test_a_protocol_value_is_never_echoed_raw(env, tmp_path):
