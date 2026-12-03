@@ -12,7 +12,7 @@ not from SDK code.
 ```sh
 python e2e/run.py                                  # fast tier, this checkout's SDK
 python e2e/run.py --tier full                      # every scenario
-python e2e/run.py --tier real-hosts                # Claude Code / Codex CLIs (missing ones fail)
+python e2e/run.py --tier real-hosts                # Claude Code, Codex, Copilot CLIs (missing ones fail)
 python e2e/run.py --binary dist/guardtrellis/guardtrellis      # a frozen binary or RC
 python e2e/run.py --binary "uv run --frozen --project ../other/sdk guardtrellis"
 python e2e/run.py --junit junit.xml --report e2e/reports/matrix.md --readiness e2e/reports/enforcement.json
@@ -33,7 +33,7 @@ On Linux, run it as root (`sudo`, as CI does): every run of the binary is then c
 | --- | --- | --- |
 | `fast` | Everything below, the matrix as a stratified sample (every host event, every host x policy x class, every disguise, every hostile case) | a few minutes |
 | `full` | The whole matrix (about 4,800 scenarios, every corpus disguise on every variant) and every fail-closed case | an hour or so |
-| `real-hosts` | Drivers for installed host CLIs against the loopback recorder; writes `e2e/evidence/` | minutes |
+| `real-hosts` | Drivers for installed host CLIs against the loopback recorder, through the arms' routes; writes `e2e/evidence/` | 10 to 20 minutes |
 
 Environment:
 
@@ -46,6 +46,8 @@ Environment:
   `GT_E2E_NO_CONFINE=1`): a confined run cannot write root-owned paths, so in confined mode
   these tests are excluded and the report lists each with that reason. CI does not set it.
 - `GT_E2E_INSTALL_SH=/path/to/install.sh`: test that installer instead of this checkout's.
+- `GT_E2E_COPILOT_CACHE=/path`: a Copilot CLI cache filled beforehand (otherwise the suite
+  fills one per session; see "Real hosts").
 - A real GuardTrellis config in this account (`~/.config/guardtrellis/config.toml`, read
   from the account's home, which no sandbox can redirect) stops the run unless you pass
   `-- --e2e-allow-real-config`.
@@ -122,13 +124,18 @@ Environment:
    (`~/.local/state/guardtrellis` and the like) appear or change during it.
 6. **Robustness.** Large answers go through a non-blocking stdout pipe read late, with
    `PYTHONUNBUFFERED=1`; hostile tool output (huge numbers, `1e999`) must not turn
-   redaction off; malformed, truncated and oversized events fail closed. Events nested
-   200 levels deep (accepted and scanned), 201 and 3,000 (not read) are measured as the
-   spec counts (brackets outside strings, the event itself as one). An unread event gets
-   the policy's `scan_error` action (blocked where the policy blocks; under audit the
-   host's warning) and its code in the audit record: `event_too_deep`, `event_too_large`
-   or `event_invalid_json`. These come from int-fix3; `harness/spec.py` pins them in one
-   marked place (`PIN (int-fix3, ed9c721)`) until `hook-cli.md` states them.
+   redaction off; malformed, truncated, oversized and wrongly shaped events (an event name
+   contradicting `--event`, or a field of the wrong type) and unknown events fail closed.
+   Events nested 200 levels deep (accepted and scanned), 201 and 3,000 (not read) are
+   measured as the spec counts (brackets outside strings, the event itself as one). An
+   unread event gets the policy's `scan_error` action (blocked where the policy blocks;
+   under audit the host's warning or plain allow, exit 0: audit never blocks) and its code
+   in the audit record: `event_too_deep`, `event_too_large`, `event_invalid_json`,
+   `event_bad_shape` or `event_unknown`, each read from `hook-cli.md`'s text. A binary
+   that does not speak the requested protocol cannot decide under any policy, audit
+   included, and must name the protocol and `guardtrellis install <host>`. A secret that
+   is a key of structured tool output is masked like a value; a withheld output keeps none
+   of the original's keys; invisible characters alone are removed exactly, never capped.
 7. **Gaps.** Gaps come only from the spec: decision-table.md's "What the table leaves
    unprotected" (and, when the hook cannot run, host-capabilities.md's "If the hook fails"
    cells). The documented outcome is asserted and the test is reported as `xfail`
@@ -138,13 +145,27 @@ Environment:
    Code's output-shape row, Cursor's non-MCP output row) never excuses MCP output. A row
    saying a block may not be enforced (Cursor's read deny) makes the scenario a gap even
    when the emulator enforced it. Protection the table cannot deliver without a row saying
-   so is a failure.
-8. **Self-tests.** `e2e/selftest/leaky_gt.py` wraps the binary and leaks in one way per mode
+   so is a failure. The git row (a host config reverted by a branch switch, a merge...) is
+   about self-protection: it names no host event, so it excuses no channel's scenario.
+8. **Concurrency** (`harness/concurrency.py`). Eight hook calls run at once (a confined
+   driver starts them all, then writes every event at once), each a different host, event
+   and policy so its audit record is told apart without an id: each leaves exactly one
+   whole record (or, as `hook-cli.md` allows, none with `lock_timeout` on stderr, which the
+   note counts). Eight more are each killed with SIGKILL the moment their stdout is
+   readable: the record is written before the answer, so each keeps it.
+9. **Self-protection.** Edits of a hook config or the binary, wrappers and shells
+   `hook-cli.md` follows, and git commands whose pathspec covers a tracked host config are
+   denied; git discards only while the config differs from its index entry; reading the
+   config and ordinary git are allowed (precision first). Forms it lists as not followed
+   are a known limit (xfail) when they get through. Branch switches and merges are the git
+   row of the gap table: allowed, and `doctor` must fail once they reverted the config.
+10. **Self-tests.** `e2e/selftest/leaky_gt.py` wraps the binary and leaks in one way per mode
    (echoed output, `{}`, stderr with JSON escapes, a debug log in HOME, a new or appended
    file outside the root, partial redaction, allowing unreadable input, a bare exit 2 on
-   MCP output, letting disguises through); each mode must fail a scenario, gap and
-   warn-only cases included, one through the config `install` writes. A binary that always
-   exits 1 must fail every category, gap cases included.
+   MCP output, letting disguises through, the original's keys in a replacement, the audit
+   record after the answer, two records for one call); each mode must fail a scenario, gap
+   and warn-only cases included, one through the config `install` writes. A binary that
+   always exits 1 must fail every category, gap cases included.
 
 Every command `hook-cli.md` defines is required. A missing or broken one makes its tests
 fail, so a broken or mistyped `--binary` fails the run in every category (a self-test checks
@@ -153,11 +174,34 @@ this). `--allow-missing` turns that into skips for local work; CI never passes i
 Host rules from the spec that decide outcomes: Copilot `postToolUse` applies a
 `modifiedResult` only with `resultType: "success"` and shows `additionalContext` to the
 model; Cursor `postToolUse` replaces MCP output only and shows `additional_context` for
-every tool. The real-host tests run only when asked for (`--tier real-hosts`,
-`--with-real-hosts`), and a host CLI that is not installed then fails. The host CLI runs
-confined like the binary (so neither it nor its hooks can write the real home), but its
-own writes outside cannot be told from its hooks', so each real-host result's
-outside-write check is reported as `unchecked`; what reached the model is what it judges.
+every tool; a failed hook blocks where its event's "If the hook fails" cell says the arm's
+entries make it (Claude Code before an action and Codex 0.173+ on every event with
+`onFailure: "block"`, Cursor with `failClosed`, Copilot's crash on `preToolUse`).
+
+## Real hosts
+
+The real-host tests run only when asked for (`--tier real-hosts`, `--with-real-hosts`),
+and a host CLI that is not on PATH then fails. Each installs an arm's route in a sandbox,
+runs the host's own CLI against the loopback recorder with a benign control beside every
+scenario, and writes `e2e/evidence/<host>-<route>-<date>-<os>.json`:
+
+| File | Host and route |
+| --- | --- |
+| `test_real_hosts.py` | Claude Code through `guardtrellis install` (and Codex managed hooks, with `GT_E2E_SYSTEM_SCOPE=1`) |
+| `test_real_hosts_claude_code_plugin.py` | Claude Code through the arm's plugin (`claude plugin marketplace add arms/claude-code`) |
+| `test_real_hosts_codex_user_scope.py` | Codex 0.173+ through `guardtrellis install codex`, hooks trusted for each run (`--dangerously-bypass-hook-trust`) |
+| `test_real_hosts_copilot.py` | Copilot CLI through `guardtrellis install copilot` and the portable `.github/hooks` file |
+
+The three route drivers came from the arms' `tests/arms/e2e_drivers`. Pinned CLIs (CI):
+Claude Code 2.1.335, Codex 0.173.0 (no `--full-auto`: the driver turns Codex's own sandbox
+and approvals off, the run being confined), Copilot CLI 1.0.119. Copilot unpacks its
+runtime (over 300 MiB) into its cache on first start, more than a sandbox or a capture
+holds, so the suite fills one cache per session, confined, in a directory of its own under
+the temp dir, and every run reads it through `COPILOT_CACHE_HOME`; no limit is raised. The
+host CLI runs confined like the binary (so neither it nor its hooks can write the real
+home), but its own writes outside cannot be told from its hooks', so each real-host
+result's outside-write check is reported as `unchecked`; what reached the model is what it
+judges.
 
 ## Reports
 
@@ -216,6 +260,7 @@ From e2e review 6; each is hardening, none a known escape:
 | `harness/payloads.py` | Host payloads from `tests/fixtures/hosts`, checked against `docs/spec/hosts` |
 | `harness/matrix.py`, `harness/scenario.py` | The scenario matrix and its judgement |
 | `harness/recorder.py`, `harness/realhosts.py` | Loopback model recorder and real-host drivers |
+| `harness/concurrency.py`, `harness/concurrent_host.py` | Parallel and killed hook calls, and the confined driver that runs them |
 | `harness/confine.py`, `harness/confine_run.py` | Confined runs and their write capture |
 | `harness/outside.py` | What a scenario's runs wrote outside its root (confined or best effort) |
 | `harness/safefs.py` | The only way the harness touches sandbox files (no links followed) |
@@ -229,8 +274,8 @@ From e2e review 6; each is hardening, none a known escape:
   `harness/payloads.py` (and its host emulator handles it).
 - A new gap row in `decision-table.md` fails `test_oracle` until `GAP_RULES` maps it.
 - A new finding class needs a canary shape in `harness/canaries.py`.
-- Arms (Wave 2) get drivers beside the host emulators; release candidates (Wave 4) run
-  through `--binary`.
+- An arm's route gets a real-host driver in `tests/test_real_hosts_<host>_<route>.py`,
+  with its own evidence route; release candidates (Wave 4) run through `--binary`.
 
 ## Safety
 
