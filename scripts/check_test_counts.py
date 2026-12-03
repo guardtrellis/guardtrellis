@@ -93,6 +93,7 @@ SUITES: dict[str, Suite] = {
     "sdk": Suite("sdk", ()),
     "platform": Suite(".", ("tests/platform",)),
     "structure": Suite(".", ("tests/structure",)),
+    "arms": Suite(".", ("tests/arms",)),
 }
 
 

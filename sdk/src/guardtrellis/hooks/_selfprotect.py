@@ -8,7 +8,20 @@ tool call that edits, moves, deletes, links over or redirects into any of these 
   Copilot's ``.github/hooks`` and ``~/.copilot``), whoever wrote them, since any of them can
   disable or override GuardTrellis's entries (``disableAllHooks``, a later hook);
 - GuardTrellis's own config (``.guardtrellis.toml``, the user and managed config
-  directories), its state (install receipts, audit log), its binary and its package.
+  directories), its state (install receipts, audit log), its binary and its package;
+- GuardTrellis's own plugins, the plugin route (WS2): Claude Code's copies of the
+  guardtrellis@guardtrellis plugin, the plugin's folder in a marketplace it runs in place
+  and that marketplace's own ``.claude-plugin`` manifest folder, and Cursor's
+  guardtrellis-cursor plugin folder (by name, or by its manifest's name), and removing or
+  moving a folder that holds one (``rm -rf ~/.cursor/plugins``). Running ``claude plugin
+  disable|uninstall|remove`` on that plugin (``guardtrellis@guardtrellis``, or
+  ``guardtrellis`` alone; ``--all`` included) or ``claude plugin marketplace remove
+  guardtrellis`` is denied too, read by ``_shell`` like any command: behind wrappers and
+  their options (``time -p``, ``nice -n 5``, ``sudo -E``, ``env -u X``), inside ``sh -c``
+  or ``eval``, through ``xargs`` with the plugin's name earlier in the pipeline, and through
+  ``npx``. Other plugins, and a ``guardtrellis@`` plugin of another marketplace, are not
+  touched. (Settings edits that would switch the plugin off, ``enabledPlugins`` and
+  ``disableAllHooks``, are writes to the protected settings files.)
 
 Precision first: only writes are denied, never reads, and normal agent work is never
 blocked. File tools are judged by their path arguments, as written and as resolved (so a
@@ -58,6 +71,17 @@ PROTECTED: tuple[tuple[str, str], ...] = (
     ),
     ("self_protection_host_config", r"(?:^|/)\.github/hooks(?:/|$)"),
     ("self_protection_host_config", r"(?:^|/)\.copilot(?:/|$)"),
+    # GuardTrellis's own plugins (the plugin route): Claude Code's copy and clone of the
+    # marketplace named guardtrellis, and Cursor's guardtrellis-cursor folder. Plugins
+    # found by their manifest elsewhere are added at run time (_plugin_dirs).
+    (
+        "self_protection_host_config",
+        r"(?:^|/)\.claude/plugins/(?:cache|marketplaces)/guardtrellis(?:/|$)",
+    ),
+    (
+        "self_protection_host_config",
+        r"(?:^|/)\.cursor/plugins/(?:[^/]+/){0,3}guardtrellis-cursor(?:/|$)",
+    ),
     # GuardTrellis's config, salt, state and audit log.
     ("self_protection_config", r"(?:^|/)\.guardtrellis\.toml$"),
     ("self_protection_config", r"(?:^|/)\.config/guardtrellis(?:/|$)"),
@@ -202,9 +226,101 @@ def _state_roots() -> list[str]:
     return roots
 
 
+# GuardTrellis's plugins found by their manifests (WS2 review 1, S2), read once per hook
+# run, and only when a call writes or runs something: folded paths.
+_PLUGIN_DIRS: list[str] | None = None
+_PLUGIN_ID = "guardtrellis@guardtrellis"
+_CURSOR_PLUGIN = "guardtrellis-cursor"
+
+
+def _small_json(path: str) -> Any:
+    import json
+    import stat
+
+    try:
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 4 * 1024 * 1024:
+            return None
+        with open(path, "rb") as handle:
+            return json.loads(handle.read())
+    except (OSError, ValueError):
+        return None
+
+
+def _claude_plugin_dirs(home: str) -> list[str]:
+    """Where Claude Code keeps or runs GuardTrellis's plugin (guardtrellis@guardtrellis):
+    the copies it installed, and the plugin's folder in a marketplace added from a local
+    folder, which it runs in place."""
+    base = os.path.join(home, ".claude", "plugins")
+    found: list[str] = []
+    installed = _small_json(os.path.join(base, "installed_plugins.json"))
+    plugins = installed.get("plugins") if isinstance(installed, dict) else None
+    records = plugins.get(_PLUGIN_ID) if isinstance(plugins, dict) else None
+    for record in records if isinstance(records, list) else []:
+        path = record.get("installPath") if isinstance(record, dict) else None
+        if isinstance(path, str) and os.path.isabs(path):
+            found.append(path)
+    known = _small_json(os.path.join(base, "known_marketplaces.json"))
+    entry = known.get("guardtrellis") if isinstance(known, dict) else None
+    source = entry.get("source") if isinstance(entry, dict) else None
+    if isinstance(entry, dict) and isinstance(source, dict) and source.get("source") == "directory":
+        root = entry.get("installLocation") or source.get("path")
+        manifest = (
+            _small_json(os.path.join(root, ".claude-plugin", "marketplace.json"))
+            if isinstance(root, str) and os.path.isabs(root)
+            else None
+        )
+        items = manifest.get("plugins") if isinstance(manifest, dict) else None
+        for item in items if isinstance(items, list) else []:
+            relative = item.get("source") if isinstance(item, dict) else None
+            if item.get("name") == "guardtrellis" and isinstance(relative, str):
+                parts = relative.split("/")
+                if relative.startswith("./") and ".." not in parts and isinstance(root, str):
+                    found.append(os.path.join(root, *parts[1:]))
+        if isinstance(root, str) and os.path.isabs(root) and isinstance(items, list):
+            # The marketplace's own manifest: Claude Code finds the plugin through it
+            # (WS2 review 2, S2).
+            found.append(os.path.join(root, ".claude-plugin"))
+    return found
+
+
+def _cursor_plugin_dirs(home: str) -> list[str]:
+    """Folders up to three levels under ~/.cursor/plugins whose manifest names
+    guardtrellis-cursor (links are not followed)."""
+    root = os.path.join(home, ".cursor", "plugins")
+    found: list[str] = []
+    seen = 0
+    for directory, dirs, _ in os.walk(root, followlinks=False):
+        depth = 0 if directory == root else directory[len(root) :].count(os.sep)
+        seen += len(dirs)
+        if depth >= 3 or seen > 2000:
+            dirs[:] = []
+        manifest = _small_json(os.path.join(directory, ".cursor-plugin", "plugin.json"))
+        if isinstance(manifest, dict) and manifest.get("name") == _CURSOR_PLUGIN:
+            found.append(directory)
+    return found
+
+
+def _plugin_dirs() -> list[str]:
+    global _PLUGIN_DIRS
+    if _PLUGIN_DIRS is None:
+        folded: list[str] = []
+        try:
+            home = _paths.expand("~")
+            for path in [*_claude_plugin_dirs(home), *_cursor_plugin_dirs(home)]:
+                for form in _paths.forms(path, None):
+                    if form.count("/") >= 3 and form not in folded:
+                        folded.append(form)
+        except Exception:
+            pass
+        _PLUGIN_DIRS = folded
+    return _PLUGIN_DIRS
+
+
 def _code(folded: Iterable[str], extra: Sequence[str]) -> str | None:
     folded = list(folded)
     state = _state_roots() if folded else []
+    plugins = _plugin_dirs() if folded else []
     for form in folded:
         for code, pattern in _COMPILED:
             if pattern.search(form):
@@ -212,6 +328,9 @@ def _code(folded: Iterable[str], extra: Sequence[str]) -> str | None:
         for root in state:
             if form == root or form.startswith(root + "/"):
                 return "self_protection_config"
+        for root in plugins:
+            if form == root or form.startswith(root + "/"):
+                return "self_protection_host_config"
         if _PTH.search(form):
             return BINARY
         for item in extra:
@@ -307,12 +426,55 @@ def _shell(command: str, cwd: str | None, extra: Sequence[str]) -> str | None:
     def check(path: str, where: str | None) -> str | None:
         return protected(path, where, extra)
 
-    code = shell.analyze(command, base, check, extra)
+    dirs = _plugin_dirs()
+    code = shell.analyze(command, base, check, extra, commands=_plugin_argv, dirs=dirs)
     if code is None and "\\" in command:
         # PowerShell and cmd write paths with backslashes, which a POSIX shell would read
         # as escapes: read the command again with them as separators.
-        code = shell.analyze(command.replace("\\", "/"), base, check, extra)
+        code = shell.analyze(
+            command.replace("\\", "/"), base, check, extra, commands=_plugin_argv, dirs=dirs
+        )
     return code
+
+
+# Package runners that run a package's CLI: ``npx [options] @anthropic-ai/claude-code ...``.
+_RUNNERS = frozenset({"npx", "bunx", "pnpx"})
+_RUNNER_VALUED = frozenset({"-p", "--package", "-c", "--call"})
+# GuardTrellis's plugin as Claude Code's CLI names it, and the marketplace it ships in.
+_PLUGIN_NAMES = frozenset({"guardtrellis", _PLUGIN_ID})
+_MARKETPLACE = "guardtrellis"
+
+
+def _plugin_argv(words: list[str], from_stdin: bool, before: list[str]) -> str | None:
+    """One command (after its wrappers, as ``_shell`` reads it): Claude Code's CLI
+    disabling, uninstalling or removing GuardTrellis's plugin (``guardtrellis@guardtrellis``
+    or ``guardtrellis``; ``--all``), or removing the marketplace named guardtrellis, which
+    uninstalls its plugins. Through ``xargs`` (``from_stdin``) the names may come from the
+    pipeline's earlier stages (``before``). Only a command the CLI runs counts, never the
+    same words as another program's argument."""
+    index = 0
+    if words and _basename(words[0]) in _RUNNERS:
+        index = 1
+        while index < len(words) and words[index].startswith("-"):
+            index += 2 if words[index] in _RUNNER_VALUED else 1
+    if index >= len(words) or _basename(words[index]) not in ("claude", "claude-code"):
+        return None
+    args = [word.casefold() for word in words[index + 1 :]]
+    plain = [word for word in args if not word.startswith("-")]
+    flags = {word for word in args if word.startswith("-")}
+    if len(plain) < 2 or plain[0] not in ("plugin", "plugins"):
+        return None
+    named = set(plain[2:])
+    if from_stdin:
+        named.update(word.casefold() for word in before)
+    if plain[1] in ("disable", "uninstall", "remove", "rm"):
+        if {"--all", "-a"} & flags or named & _PLUGIN_NAMES:
+            return "self_protection_host_config"
+    if plain[1] in ("marketplace", "marketplaces") and len(plain) >= 3:
+        rest = set(plain[3:]) | (named if from_stdin else set())
+        if plain[2] in ("remove", "rm") and _MARKETPLACE in rest:
+            return "self_protection_host_config"
+    return None
 
 
 def _patch(text: str, cwd: str | None, extra: Sequence[str]) -> str | None:

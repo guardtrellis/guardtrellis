@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeSubmitPrompt": [
+      {
+        "command": "case \"${XDG_DATA_HOME-}\" in /*) d=$XDG_DATA_HOME ;; \"\") case \"${HOME-}\" in /*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac; exec \"$d/guardtrellis/bin/guardtrellis\" hook cursor --protocol 1 --event beforeSubmitPrompt",
+        "failClosed": true
+      }
+    ],
+    "beforeReadFile": [
+      {
+        "command": "case \"${XDG_DATA_HOME-}\" in /*) d=$XDG_DATA_HOME ;; \"\") case \"${HOME-}\" in /*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac; exec \"$d/guardtrellis/bin/guardtrellis\" hook cursor --protocol 1 --event beforeReadFile",
+        "failClosed": true
+      }
+    ],
+    "beforeTabFileRead": [
+      {
+        "command": "case \"${XDG_DATA_HOME-}\" in /*) d=$XDG_DATA_HOME ;; \"\") case \"${HOME-}\" in /*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac; exec \"$d/guardtrellis/bin/guardtrellis\" hook cursor --protocol 1 --event beforeTabFileRead",
+        "failClosed": true
+      }
+    ],
+    "beforeShellExecution": [
+      {
+        "command": "case \"${XDG_DATA_HOME-}\" in /*) d=$XDG_DATA_HOME ;; \"\") case \"${HOME-}\" in /*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac; exec \"$d/guardtrellis/bin/guardtrellis\" hook cursor --protocol 1 --event beforeShellExecution",
+        "failClosed": true
+      }
+    ],
+    "beforeMCPExecution": [
+      {
+        "command": "case \"${XDG_DATA_HOME-}\" in /*) d=$XDG_DATA_HOME ;; \"\") case \"${HOME-}\" in /*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac; exec \"$d/guardtrellis/bin/guardtrellis\" hook cursor --protocol 1 --event beforeMCPExecution",
+        "failClosed": true
+      }
+    ],
+    "postToolUse": [
+      {
+        "command": "case \"${XDG_DATA_HOME-}\" in /*) d=$XDG_DATA_HOME ;; \"\") case \"${HOME-}\" in /*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac; exec \"$d/guardtrellis/bin/guardtrellis\" hook cursor --protocol 1 --event postToolUse",
+        "failClosed": true
+      }
+    ],
+    "afterShellExecution": [
+      {
+        "command": "case \"${XDG_DATA_HOME-}\" in /*) d=$XDG_DATA_HOME ;; \"\") case \"${HOME-}\" in /*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac; exec \"$d/guardtrellis/bin/guardtrellis\" hook cursor --protocol 1 --event afterShellExecution",
+        "failClosed": true
+      }
+    ]
+  }
+}

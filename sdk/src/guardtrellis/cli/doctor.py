@@ -3,9 +3,13 @@ one line each with its fix (docs/spec/hook-cli.md).
 
 Checks: the binary's path, SHA-256, version and attestation (WS1.5's ``delivery``); the
 hook protocol; config (WS1.6) and the audit log (WS1.7) where present; and per host, the
-host's version against the minimum GuardTrellis needs (Claude Code 2.1.295 for
-``onFailure``), whether its hooks are installed and not duplicated, whether they were edited
-after install or point at another binary, whether that binary exists, and the host
+host's version against the minimum GuardTrellis needs (Claude Code 2.1.295 and Codex 0.173 for
+``onFailure``), whether its hooks are installed and not duplicated (GuardTrellis's plugin
+for the host counts as installed only when it runs GuardTrellis's hooks, failing closed, and
+Claude Code's settings let it run: ``cli/_plugins.py``; one that does not is a warning, and
+one beside installed hooks is a duplicate: one install route per host), whether they were
+edited after install, are an older form than this release writes (``guardtrellis upgrade``
+rewrites them), or point at another binary, whether that binary exists, and the host
 settings that would switch them off (Claude Code's ``disableAllHooks``), and whether
 GuardTrellis's entries changed or vanished since install (compared with the digest the
 install receipt holds: self-protection cannot see every edit, Cursor's own edit tool
@@ -173,6 +177,7 @@ def _host_checks(
     removed: list[str] = []
     unsafe: list[str] = []
     edited: list[str] = []
+    older: list[str] = []
     moved: list[str] = []
     missing: list[str] = []
     duplicated: list[str] = []
@@ -242,14 +247,15 @@ def _host_checks(
             # expands it for whoever runs the hook: check that path for this user instead.
             portable = any(hc.is_portable(h) for h in handlers)
             expected = hc.entries(host, binary, loc.platform, policy, portable)
-            if not unchanged and (
-                set(ours) != set(expected)
-                or any(
-                    items[0] != expected[event]
-                    for event, items in ours.items()
-                    if event in expected
-                )
-            ):
+            differs = set(ours) != set(expected) or any(
+                items[0] != expected[event] for event, items in ours.items() if event in expected
+            )
+            if differs and unchanged:
+                # As installed, but not the form this GuardTrellis writes (a Codex entry
+                # without onFailure "block", say): upgrade rewrites it, even at the same
+                # binary path (WS2 review 2, N2).
+                older.append(str(target.path))
+            elif differs:
                 edited.append(str(target.path))
             if portable:
                 portable_paths.add(str(target.path))
@@ -290,22 +296,57 @@ def _host_checks(
             )
         )
     name = f"{host} hooks"
-    if not installed:
-        checks.append(
-            Check(
-                name,
-                not explicit,
-                "not installed",
-                f"guardtrellis install {host}" if explicit else None,
-                info=not explicit,
+    # One install route per host (WS2): GuardTrellis's plugin for the host is a route only
+    # when it really runs GuardTrellis's hooks, failing closed (cli/_plugins.py); a plugin
+    # that does not is reported, never counted.
+    from . import _plugins
+
+    plugins = _plugins.find(host, loc)
+    plugin = next((item.path for item in plugins if item.protects), None)
+    for item in plugins:
+        if not item.protects:
+            checks.append(
+                Check(
+                    f"{host} plugin",
+                    False,
+                    f"the GuardTrellis plugin in {item.path} is not a working route: "
+                    f"{item.summary()}",
+                    item.problems[0][1],
+                )
             )
-        )
+        for why, fix in item.warnings:
+            checks.append(Check(f"{host} plugin", False, f"{item.path}: {why}", fix))
+    if not installed:
+        if plugin is not None:
+            checks.append(Check(name, True, f"provided by the GuardTrellis plugin ({plugin})"))
+            checks.extend(_host_settings(host, loc, installed))
+        else:
+            checks.append(
+                Check(
+                    name,
+                    not explicit,
+                    "not installed",
+                    f"guardtrellis install {host}" if explicit else None,
+                    info=not explicit,
+                )
+            )
         return checks
     where = ", ".join(
         f"{scope} ({path}; policy: {running.get(scope, 'unknown')})"
         for scope, path in installed.items()
     )
-    if len(installed) > 1 or duplicated:
+    if plugin is not None:
+        checks.append(
+            Check(
+                name,
+                False,
+                f"two routes run GuardTrellis's hooks: the GuardTrellis plugin ({plugin}) and "
+                f"guardtrellis install: {where}",
+                f"keep one: disable the plugin, or guardtrellis uninstall {host} --scope "
+                f"{next(iter(installed))}",
+            )
+        )
+    elif len(installed) > 1 or duplicated:
         checks.append(
             Check(
                 name,
@@ -358,6 +399,19 @@ def _host_checks(
         checks.append(
             Check(f"{host} entries", False, f"edited after install: {', '.join(edited)}", fix)
         )
+    if older:
+        fix = f"guardtrellis upgrade {host}"
+        if host == "codex":
+            fix += " (Codex will ask you to trust the changed hook)"
+        checks.append(
+            Check(
+                f"{host} entries",
+                False,
+                f"the entries in {', '.join(older)} are an older form than this GuardTrellis "
+                "writes",
+                fix,
+            )
+        )
     if moved:
         fix = f"guardtrellis upgrade {host}"
         if host == "codex":
@@ -407,8 +461,26 @@ def _install_fix(
     return command
 
 
+# Variables that move where a host reads its user hooks; install writes the default place.
+_HOST_HOMES = {"codex": ("CODEX_HOME", ".codex"), "copilot": ("COPILOT_HOME", ".copilot")}
+
+
 def _host_settings(host: str, loc: Locations, installed: dict[str, Path]) -> list[Check]:
     checks: list[Check] = []
+    if host in _HOST_HOMES and "user" in installed:
+        variable, folder = _HOST_HOMES[host]
+        moved = os.environ.get(variable, "")
+        if moved and not _same_place(moved, str(loc.home / folder)):
+            checks.append(
+                Check(
+                    f"{host} home",
+                    False,
+                    f"{variable} is set to {moved}: {host} reads user hooks from there, not from "
+                    f"{installed['user']}, which install wrote, so they do not run",
+                    f"guardtrellis uninstall {host} --scope user, then guardtrellis install "
+                    f"{host} --scope project; or unset {variable}",
+                )
+            )
     if host == "claude-code":
         files = [
             loc.home / ".claude" / "settings.json",

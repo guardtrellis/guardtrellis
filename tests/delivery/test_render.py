@@ -38,6 +38,8 @@ def expected_hashes(release) -> dict[str, str]:  # type: ignore[no-untyped-def]
 def test_renders_every_output(rendered: Path) -> None:
     files = sorted(p.relative_to(rendered).as_posix() for p in rendered.rglob("*") if p.is_file())
     assert files == [
+        "arms/claude-code-managed-settings.plugin.json",
+        "arms/copilot-setup-steps.yml",
         "homebrew/guardtrellis.rb",
         "install/install.ps1",
         "install/install.sh",
@@ -238,6 +240,44 @@ def test_install_scripts_are_pinned_to_the_release(rendered: Path, release) -> N
     assert len(sh.splitlines()) == len(source.splitlines())
     with pytest.raises(gt_targets.ReleaseError, match="expected one unrendered version line"):
         render.pin_install_script(sh, "install.sh", VERSION, sums_hash, root_hash)
+
+
+def test_copilot_setup_steps_are_pinned_to_the_release(rendered: Path, release) -> None:  # type: ignore[no-untyped-def]
+    """WS2 review 1, S3: the release copy of arms/copilot's setup steps carries the version,
+    the rendered install.sh's SHA-256 and SHA256SUMS' SHA-256, and no empty pin."""
+    steps = (rendered / "arms" / "copilot-setup-steps.yml").read_text()
+    install_sh = gt_targets.sha256_file(rendered / "install" / "install.sh")
+    sums = gt_targets.sha256_file(release.sums)
+    assert f'      GT_VERSION: "{VERSION}" # @rendered version\n' in steps
+    assert f'      GT_INSTALL_SH_SHA256: "{install_sh}" # @rendered install-sh\n' in steps
+    assert f'      GT_SHA256SUMS_SHA256: "{sums}" # @rendered sha256sums\n' in steps
+    assert render.unrendered_pins(steps) == []
+    source = render.SETUP_STEPS.read_text()
+    assert len(render.unrendered_pins(source)) == 3
+    assert len(steps.splitlines()) == len(source.splitlines())
+    with pytest.raises(gt_targets.ReleaseError, match="expected one unrendered version pin"):
+        render.pin_setup_steps(steps, VERSION, install_sh, sums)
+
+
+def test_a_release_copy_with_an_unfilled_pin_is_refused() -> None:
+    source = render.SETUP_STEPS.read_text()
+    extra = source.replace(
+        '      GT_SHA256SUMS_SHA256: "" # @rendered sha256sums\n',
+        '      GT_SHA256SUMS_SHA256: "" # @rendered sha256sums\n'
+        '      GT_OTHER: "" # @rendered other\n',
+    )
+    with pytest.raises(gt_targets.ReleaseError, match="a pin is still empty"):
+        render.pin_setup_steps(extra, VERSION, "a" * 64, "b" * 64)
+
+
+def test_the_managed_plugin_snippet_names_the_release_tag(rendered: Path) -> None:
+    """WS2 review 1, S4: the managed-plugin snippet fetches the marketplace at the tag of the
+    release it ships with, never a hard-coded older tag."""
+    path = rendered / "arms" / "claude-code-managed-settings.plugin.json"
+    snippet = json.loads(path.read_text())
+    source = snippet["extraKnownMarketplaces"]["guardtrellis"]["source"]
+    assert source["ref"] == f"v{VERSION}"
+    assert '"ref": "v@VERSION@"' in render.MANAGED_PLUGIN.read_text()
 
 
 def test_install_scripts_are_not_rendered_without_a_trusted_root(tmp_path: Path, release) -> None:  # type: ignore[no-untyped-def]

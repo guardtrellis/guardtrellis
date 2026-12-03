@@ -33,9 +33,9 @@ Source: [Codex hooks](https://learn.chatgpt.com/docs/hooks).
 
 | Event | What the hook gets | What it can do | If the hook fails | Tier |
 | --- | --- | --- | --- | --- |
-| `UserPromptSubmit` | `prompt`, plus `model`, `turn_id`, `permission_mode` | Block (`decision: "block"` or exit 2); add context | Proceeds | docs |
-| `PreToolUse` | `tool_name` (`Bash`, `apply_patch`, `mcp__<server>__<tool>`), `tool_input` (`command` for Bash and `apply_patch`; arguments for MCP and local tools) | Deny (`permissionDecision: "deny"`); rewrite with `updatedInput`; `ask` is not supported | Proceeds | docs |
-| `PostToolUse` | Same, plus `tool_response` | Cannot edit the result. `decision: "block"` with a `reason` replaces the result the model sees with that reason | Proceeds | docs |
+| `UserPromptSubmit` | `prompt`, plus `model`, `turn_id`, `permission_mode` | Block (`decision: "block"` or exit 2); add context | Proceeds, unless the handler sets `onFailure: "block"` (0.173+) | docs |
+| `PreToolUse` | `tool_name` (`Bash`, `apply_patch`, `mcp__<server>__<tool>`), `tool_input` (`command` for Bash and `apply_patch`; arguments for MCP and local tools) | Deny (`permissionDecision: "deny"`); rewrite with `updatedInput`; `ask` is not supported | Proceeds, unless the handler sets `onFailure: "block"` (0.173+) | docs |
+| `PostToolUse` | Same, plus `tool_response` | Cannot edit the result. `decision: "block"` with a `reason` replaces the result the model sees with that reason | Proceeds, unless the handler sets `onFailure: "block"` (0.173+) | docs |
 
 There is no Read or WebFetch hook, and hosted tools such as web search bypass hooks. Reads
 done through shell commands are covered, as Bash calls and their output. Hooks are
@@ -94,6 +94,6 @@ and ask beats allow.
 | Tool arguments | Deny | Deny (Bash, `apply_patch`, MCP) | Deny | Deny (shell, MCP) |
 | Tool output | Redact, or replace the whole output | Block with a redacted reason | Redact, or replace the whole output | Redact or replace MCP output; other tools' output (shell included) is not protected, and the finding codes go in `additional_context` |
 | Tool error text | Not protected (warn only) | Not hooked | Not protected | Not protected |
-| Hook failure | Blocks with `onFailure` (2.1.295+) | Proceeds | Crash denies, timeout proceeds | Blocks with `failClosed` |
+| Hook failure | Blocks with `onFailure` (2.1.295+) | Blocks with `onFailure` (0.173+) | Crash denies, timeout proceeds | Blocks with `failClosed` |
 
 - Text inside images is not scanned: image pixel data is passed through unread (no OCR).

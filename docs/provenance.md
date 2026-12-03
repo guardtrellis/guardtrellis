@@ -61,9 +61,38 @@ source commit, so no private history becomes public; nothing is pushed back to a
   pin, the SDK's own Gemini adapter, sample inputs in a fixtures file, offline tests, and the
   private repo's organisation-migration runbook left out.
 
+## `arms/cursor/`: guardtrellis-cursor, the parts that fit a thin arm
+
+- **Source:** guardtrellis-cursor (public, by Sahil Mathur), commit
+  `bed25dbaaf2296ed2ca71884d1c50257168e333c` ("Document published Cursor preview downloads").
+  **Licence:** Apache-2.0; its `LICENSE` and `NOTICE` are kept.
+- **Kept, byte-identical** (commit "Import guardtrellis-cursor's marketplace assets, LICENSE
+  and NOTICE at bed25db"): `assets/publisher-logo.svg` as `arms/cursor/assets/publisher-logo.svg`;
+  `plugins/guardtrellis-cursor/assets/logo.svg` and `LICENSE` under `arms/cursor/plugin/`. The
+  plugin's `NOTICE` keeps the original text unchanged, followed by an addendum (Apache-2.0
+  §4(d)) that says how this plugin differs and lists the files modified from the source (§4(b)).
+- **Adapted** (WS2.4): `.cursor-plugin/marketplace.json` and the plugin's
+  `.cursor-plugin/plugin.json` (same names; version from `VERSION`; description and paths for
+  the new layout); the `guardtrellis-setup`, `guardtrellis-health` and `guardtrellis-remove`
+  commands, rewritten for the binary and `guardtrellis doctor`; `hooks/hooks.json`, now
+  install's own entries for every Cursor event (generated, `failClosed: true`) instead of one
+  advisory prompt hook.
+- **Left out:** the prompt runtime and its own secret signatures and email/phone masking
+  (`adapters/`, `runtime/`, `scripts/guardtrellis.sh`, `scripts/runtime_setup.py`), the
+  `guardtrellis-prepare` command and its prefill flow, the workspace helper and release
+  tooling (`scripts/cursor_*.py`, `integrations/`), the Codex adapter (`plugins/guardtrellis/`),
+  their tests and CI (`tests/`, `.github/workflows/cursor-native.yml`): the SDK decides now,
+  and an arm holds no detection or masking logic and no Python. `README.md`, `SUPPORT.md`,
+  `PRIVACY.md`, `TERMS.md`, `COMPATIBILITY.md`, `SECURITY.md`, `MAINTAINING.md`,
+  `REVIEWER.md` and `PUBLIC-EVIDENCE.md` describe that preview runtime, its data flows and
+  its evidence, so they are replaced by `arms/cursor/README.md`; the support, privacy and
+  incident terms the marketplace listing needs wait for the support address.
+
+`arms/claude-code/` and `arms/codex/` were written new in WS2.1-2.2; nothing was imported from
+guardtrellis-agent-plugins.
+
 ## Pending imports
 
 | Path | Source | Blocked on | Wave |
 | --- | --- | --- | --- |
-| `arms/cursor/` | guardtrellis-cursor (public, Apache-2.0) | Pin commit | 2 |
-| `arms/claude-code/`, `arms/codex/` | guardtrellis-agent-plugins (private, "All rights reserved") | Sahil's relicensing comment | 2 |
+| None: `arms/claude-code/`, `arms/codex/` and `arms/copilot/` were written fresh in WS2; nothing from guardtrellis-agent-plugins (private, "All rights reserved") was imported | | | |

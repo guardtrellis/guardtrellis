@@ -1,0 +1,47 @@
+{
+  "description": "Host schemas the arms' manifests and templates are checked against (tests/arms/test_manifests.py). Published schemas are vendored unchanged; where a host publishes none, the schema is transcribed by hand from its documentation and says so in its $comment. A transcribed schema checks the arms' files against that reading of the docs, not against the host: it catches mistakes in our files, and it cannot confirm the reading. Refresh by downloading again, recording the date and the new SHA-256 here.",
+  "retrieved": "2026-12-03",
+  "schemas": {
+    "claude-code-plugin-manifest.json": {
+      "source": "https://raw.githubusercontent.com/SchemaStore/schemastore/master/src/schemas/json/claude-code-plugin-manifest.json",
+      "published_as": "https://www.schemastore.org/claude-code-plugin-manifest.json",
+      "sha256": "b86168a7ad264150c713476e2693fa2399ad90e4f7ec29ee038644c2c950e799"
+    },
+    "claude-code-marketplace.json": {
+      "source": "https://raw.githubusercontent.com/SchemaStore/schemastore/master/src/schemas/json/claude-code-marketplace.json",
+      "published_as": "https://www.schemastore.org/claude-code-marketplace.json",
+      "sha256": "42c3f80413638e93a420256d942f409104b651379b9ac2451cc636f581de2ffc"
+    },
+    "claude-code-settings.json": {
+      "source": "https://raw.githubusercontent.com/SchemaStore/schemastore/master/src/schemas/json/claude-code-settings.json",
+      "published_as": "https://www.schemastore.org/claude-code-settings.json",
+      "sha256": "1fb7d5722628b31c608ca5c2f86a43ffb092cfee32a9b873bfa780c6e0b8693d"
+    },
+    "codex-hooks.json": {
+      "source": "https://raw.githubusercontent.com/SchemaStore/schemastore/master/src/schemas/json/codex-hooks.json",
+      "published_as": "https://www.schemastore.org/codex-hooks.json",
+      "sha256": "3833ef241453facf45f941caff9e246d74eb8c85d7796d2e099dbebb8fe8ed37"
+    },
+    "github-workflow.json": {
+      "source": "https://raw.githubusercontent.com/SchemaStore/schemastore/master/src/schemas/json/github-workflow.json",
+      "published_as": "https://www.schemastore.org/github-workflow.json",
+      "sha256": "dc7058e3ec7d8bd25530d63120544f2b0b8331c0ca34db0ec0850fe8e8aa5560"
+    },
+    "copilot-hooks.schema.json": {
+      "source": "https://docs.github.com/en/copilot/reference/hooks-reference",
+      "transcribed": true
+    },
+    "cursor-hooks.schema.json": {
+      "source": "https://cursor.com/docs/agent/hooks (redirects to https://docs.grok.com/build/agents-window/hooks)",
+      "transcribed": true
+    },
+    "cursor-plugin.schema.json": {
+      "source": "https://cursor.com/docs/plugins (redirects to https://docs.grok.com/build/agents-window/reference/plugins)",
+      "transcribed": true
+    },
+    "cursor-marketplace.schema.json": {
+      "source": "https://cursor.com/docs/plugins (redirects to https://docs.grok.com/build/agents-window/reference/plugins)",
+      "transcribed": true
+    }
+  }
+}

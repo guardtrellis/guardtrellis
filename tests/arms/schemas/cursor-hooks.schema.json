@@ -1,0 +1,29 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$comment": "Transcribed by hand from Cursor's hooks reference on 2026-12-03: https://cursor.com/docs/agent/hooks, which redirects to https://docs.grok.com/build/agents-window/hooks (no published JSON Schema). Applies to ~/.cursor/hooks.json, <project>/.cursor/hooks.json, the enterprise hooks.json and a plugin's hooks/hooks.json.",
+  "title": "Cursor hooks.json",
+  "type": "object",
+  "required": ["version", "hooks"],
+  "properties": {
+    "version": { "type": "integer", "minimum": 1 },
+    "hooks": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["command"],
+          "additionalProperties": false,
+          "properties": {
+            "command": { "type": "string", "minLength": 1 },
+            "type": { "enum": ["command", "prompt"] },
+            "timeout": { "type": "number", "exclusiveMinimum": 0 },
+            "loop_limit": { "type": ["integer", "null"], "minimum": 0 },
+            "failClosed": { "type": "boolean" },
+            "matcher": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}
