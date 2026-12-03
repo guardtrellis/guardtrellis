@@ -75,3 +75,150 @@ jobs:
           GT_OS: ${{ matrix.os }}
           GT_PYTHON: ${{ matrix.python }}
         run: bash scripts/ci_full.sh
+
+  # --- Wave gate evidence (scripts/evidence/, gates/evidence/) -------------------------
+  # One Linux, Python 3.12 cell each (where gates/test_counts.json is measured). Each job
+  # uploads its evidence only when the step that writes it succeeded: the scripts write
+  # evidence only from complete results, and no upload runs after a failed step, so an
+  # artifact exists only for a clean run. The readiness gate below scores this run's
+  # artifacts and nothing else.
+
+  evidence-detection:
+    name: evidence (detection)
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.plan.outputs.ref }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install uv (pinned, with hashes)
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
+      - name: Install locked dependencies
+        working-directory: sdk
+        run: uv sync --frozen --all-extras --group dev --group build --group observability --python 3.12
+      # The pinned real-file corpus (52 sdists, about 35 MB), keyed on its manifest. On a
+      # miss run.py fetches it from PyPI. Every artifact, cached or fetched, is checked
+      # against the manifest's SHA-256 before it is read (a mismatch exits 2, no evidence).
+      # actions/cache saves only when the job succeeds, so a bad download is never cached.
+      - name: Restore the pinned real-file corpus
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/readiness-cache
+          key: readiness-v2-${{ hashFiles('sdk/evaluation/readiness_v2/real_files_v2.json') }}
+      - name: Detection evidence (readiness_v2, pinned real-file corpus)
+        working-directory: sdk
+        env:
+          GT_READINESS_CACHE: ${{ runner.temp }}/readiness-cache
+        run: >-
+          uv run --frozen python evaluation/readiness_v2/run.py
+          --out "$RUNNER_TEMP/evidence/detection.json"
+          --report "$RUNNER_TEMP/readiness-report/detection-report.json"
+      - name: Upload the detection evidence
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: evidence-detection
+          path: ${{ runner.temp }}/evidence/detection.json
+          if-no-files-found: error
+          retention-days: 30
+
+  evidence-code-quality:
+    name: evidence (code quality)
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.plan.outputs.ref }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install uv (pinned, with hashes)
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
+      - name: Install locked dependencies
+        working-directory: sdk
+        run: uv sync --frozen --all-extras --group dev --group build --group observability --python 3.12
+      # The SDK, platform and structure suites with JUnit XML, mypy and ruff, as CI runs
+      # them; written only from complete results, and the step fails on any finding.
+      - name: Code-quality evidence (tests, types, lint)
+        run: python scripts/evidence/code_quality.py --out "$RUNNER_TEMP/evidence/code_quality.json"
+      - name: Upload the code-quality evidence
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: evidence-code-quality
+          path: ${{ runner.temp }}/evidence/code_quality.json
+          if-no-files-found: error
+          retention-days: 30
+
+  evidence-robustness:
+    name: evidence (robustness)
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.plan.outputs.ref }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install uv (pinned, with hashes)
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
+      - name: Install locked dependencies
+        working-directory: sdk
+        run: uv sync --frozen --all-extras --group dev --group build --group observability --python 3.12
+      # Large inputs, fail closed per host, fuzzing and property tests, each from the named
+      # suites in scripts/evidence/robustness.py; Hypothesis at the gate's seed and count.
+      - name: Robustness evidence (large inputs, fail closed, fuzz, properties)
+        run: python scripts/evidence/robustness.py --out "$RUNNER_TEMP/evidence/robustness.json"
+      - name: Upload the robustness evidence
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: evidence-robustness
+          path: ${{ runner.temp }}/evidence/robustness.json
+          if-no-files-found: error
+          retention-days: 30
+
+  # The Wave 1 gate, scored from this run's evidence artifacts only (never the committed
+  # gates/evidence/ files). It runs even when an evidence job failed, so a missing
+  # artifact shows as a failed gate ("still on the baseline"), not a skipped one.
+  readiness-gate:
+    name: readiness gate (wave 1)
+    needs: [plan, evidence-detection, evidence-code-quality, evidence-robustness]
+    if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.plan.outputs.ref }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Download this run's evidence
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: evidence-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/run-evidence
+      # The table for the gate issue goes to the run's summary; the step fails with the gate.
+      - name: Readiness score, Wave 1 gate
+        run: |
+          status=0
+          python scripts/readiness_score.py --wave 1 --format markdown --evidence-dir "$RUNNER_TEMP/run-evidence" > "$RUNNER_TEMP/gate.md" || status=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/gate.md"
+          exit "$status"

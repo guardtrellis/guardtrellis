@@ -12,9 +12,9 @@
       "reason": "int-fix 5: contradicted-event exits per host, self-protection source/destination reading, isolated host homes (64 tests)."
     },
     "platform": {
-      "count": 189,
+      "count": 302,
       "skipped": 0,
-      "reason": "WS2.7 merged: the release dry run's and the security page's tests (trusted root, stand-ins, glibc floor, package-manager hashes, ps1 parse-only, drift against the spec) add 130."
+      "reason": "Wave 1 gate evidence merged: scripts/evidence (code_quality, robustness) and their protocol and integrity tests add 113."
     },
     "structure": {
       "count": 210,
