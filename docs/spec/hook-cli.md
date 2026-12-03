@@ -92,12 +92,17 @@ it and agrees with the receipt. Otherwise, or without a receipt, it refuses and 
 `install --policy NAME`.
 
 `--portable` (only `install copilot --scope project`): the shared `.github/hooks` file runs
-delivery's stable path as each shell expands it
-(`"${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis/bin/guardtrellis"`, and
-`"$env:LOCALAPPDATA\Programs\GuardTrellis\current\guardtrellis.exe"` in PowerShell), so it
-names no user or machine path. Every collaborator, and the cloud agent, needs GuardTrellis
-installed at that default location. Portable entries are canonical too: `upgrade` keeps
-them portable, and `doctor` checks the path they lead to for the user running it.
+delivery's stable path as each shell expands it (`$XDG_DATA_HOME/guardtrellis/bin/guardtrellis`,
+or `$HOME/.local/share/...` without it; `$env:LOCALAPPDATA\Programs\GuardTrellis\current\guardtrellis.exe`
+in PowerShell), so it names no user or machine path. Each command first exits 2 (a failed
+hook, which Copilot treats as a denial where it can) when that location would not be
+absolute: a relative `XDG_DATA_HOME`, a relative or unset `HOME`, or an unset or relative
+`LOCALAPPDATA`, so it never runs a binary inside the repository or at a drive root. Every
+collaborator, and the cloud agent, needs GuardTrellis installed at that default location by
+install.sh, install.ps1 or the VS Code extension; Homebrew, the macOS pkg, Scoop and winget
+install elsewhere, and their users' tool calls are denied. Portable entries are canonical
+too: `upgrade` keeps them portable, and `doctor` checks the path they lead to for the user
+running it, or says why the command refuses to run.
 
 A standalone binary names its stable path in hooks when the install receipt next to it
 records one that leads to it (`install.sh`, `install.ps1`, `self-install`), never the
