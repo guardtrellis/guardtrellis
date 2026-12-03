@@ -505,7 +505,7 @@ def test_the_job_summary_lists_every_artifact(tmp_path):
     summary = _load("summary")
     code, manifest = run(tmp_path / "out", *ALL_BUT_RENDER)
     text = summary.markdown(manifest)
-    assert text.startswith(f"### Release dry-run {VERSION}: {manifest['result']}")
+    assert text.startswith(f"### Release dry run {VERSION}: {manifest['result']}")
     assert "| `install.sh` | **stand-in** (not publishable) |" in text
     for item in manifest["artifacts"]:
         assert f"`{item['artifact']}`" in text
