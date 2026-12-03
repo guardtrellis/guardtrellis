@@ -77,6 +77,16 @@ function fakeSpawn(t, answer) {
 /** What doctor --json answers when nothing is wrong. */
 const CLEAN_DOCTOR = { ok: true, checks: [{ name: 'version', ok: true, info: false, message: 'guardtrellis 0.2.1', fix: null }] };
 
+/** What `self-install` answers: --check, --dry-run (would-install, or `planned`), or a placement. */
+function selfInstallAnswer(args, stablePath, planned = 'would-install') {
+  const digest = args[args.indexOf('--manifest-sha256') + 1];
+  if (args.includes('--check')) {
+    return { status: 'intact', bundled_version: '0.2.1', manifest_sha256: digest, files: 1 };
+  }
+  const status = args.includes('--dry-run') ? planned : 'installed';
+  return { status, stable_path: stablePath, version: '0.2.1', bundled_version: '0.2.1', previous_version: null };
+}
+
 /**
  * A version --json answer, self-install and doctor answers, then protocol answers from
  * `respond(request)`. `extra(command, args, child)` may answer anything else.
@@ -91,7 +101,7 @@ function binaryAnswers(respond, version = { version: '0.2.1', protocols: [1] }, 
       return;
     }
     if (args[0] === 'self-install') {
-      child.finish(0, { status: 'installed', stable_path: '/fictional/home/.local/share/guardtrellis/bin/guardtrellis', version: '0.2.1', previous_version: null });
+      child.finish(0, selfInstallAnswer(args, '/fictional/home/.local/share/guardtrellis/bin/guardtrellis'));
       return;
     }
     if (args[0] === 'doctor') {
@@ -108,4 +118,26 @@ function binaryAnswers(respond, version = { version: '0.2.1', protocols: [1] }, 
   };
 }
 
-module.exports = { ARM, OUT, CLEAN_DOCTOR, load, fakeSpawn, binaryAnswers, createMock };
+/**
+ * A bundled one-folder build in `extension`: the executable (`content`), its build manifest
+ * and the record of the manifest's SHA-256. Returns the executable's path and the digest.
+ */
+function bundle(extension, content = 'fictional\n') {
+  const { createHash } = require('node:crypto');
+  const fs = require('node:fs');
+  const name = process.platform === 'win32' ? 'guardtrellis.exe' : 'guardtrellis';
+  const folder = path.join(extension, 'bin', 'guardtrellis');
+  fs.mkdirSync(folder, { recursive: true });
+  const executable = path.join(folder, name);
+  fs.writeFileSync(executable, content, { mode: 0o755 });
+  const manifest = `${JSON.stringify({
+    schema: 1, version: '0.2.1', target: null,
+    files: [{ path: name, sha256: createHash('sha256').update(content).digest('hex') }], links: [],
+  })}\n`;
+  fs.writeFileSync(path.join(folder, 'guardtrellis-manifest.json'), manifest);
+  const digest = createHash('sha256').update(manifest).digest('hex');
+  fs.writeFileSync(path.join(extension, 'guardtrellis-binary.json'), JSON.stringify({ manifest_sha256: digest, version: '0.2.1' }));
+  return { executable, digest };
+}
+
+module.exports = { ARM, OUT, CLEAN_DOCTOR, load, fakeSpawn, binaryAnswers, bundle, createMock, selfInstallAnswer };

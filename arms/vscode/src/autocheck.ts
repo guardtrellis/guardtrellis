@@ -28,7 +28,8 @@ export interface AutoCheckSettings {
 }
 
 export interface AutoCheckDeps {
-  check(request: Request, signal: AbortSignal): Promise<CheckResult>;
+  /** `uri`: the document checked, so the check can run in its workspace folder. */
+  check(request: Request, signal: AbortSignal, uri: vscode.Uri): Promise<CheckResult>;
   settings(): AutoCheckSettings;
   /** Workspace trust: nothing is checked in an untrusted workspace. */
   trusted(): boolean;
@@ -208,11 +209,13 @@ export class AutoChecker implements vscode.Disposable {
         )]);
         return;
       }
+      // An automatic check: a file's content, checked unasked, so inline suppression markers in
+      // it never hide a finding (the binary decides it like an agent's event).
       const request: Request = {
-        text, stage: 'input', profile: settings.policy,
-        formattedPhones: false, connectionStrings: false, stripeKeys: false, literals: [],
+        text, stage: 'retrieval', profile: settings.policy,
+        formattedPhones: false, connectionStrings: false, stripeKeys: false, literals: [], automatic: true,
       };
-      const result = await this.deps.check(request, controller.signal);
+      const result = await this.deps.check(request, controller.signal, document.uri);
       if (stale()) {
         return;
       }

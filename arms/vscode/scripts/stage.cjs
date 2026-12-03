@@ -3,13 +3,15 @@
 // VSIX builder (packaging/vsix/build_platform_vsix.py) never sees src/, test/, node_modules/
 // or development fields.
 //
-//   node scripts/stage.cjs --out DIR --binary-sha256 HEX --binary-version V --notices FILE
+//   node scripts/stage.cjs --out DIR --manifest-sha256 HEX --binary-version V --notices FILE
 //
 // - copies the compiled extension (out/*.js) and the listing documents;
 // - writes package.json without scripts, devDependencies or private (and the lockfile, which
 //   the builder's `npm sbom` reads and `files` keeps out of the VSIX);
-// - writes guardtrellis-binary.json, the SHA-256 and version of the binary the builder will
-//   put at bin/guardtrellis/ (the extension refuses a bundled binary that does not match);
+// - writes guardtrellis-binary.json: the SHA-256 of the build manifest
+//   (guardtrellis-manifest.json, every file of the one-folder build) and the version of the
+//   binary the builder will put at bin/guardtrellis/ (the extension refuses a bundled build
+//   that does not match);
 // - copies the third-party notices generated from the binary build's SBOM
 //   (scripts/third-party-notices.cjs) to ThirdPartyNotices.txt.
 // DIR must not exist: nothing is ever overwritten, and every file is created exclusively.
@@ -26,16 +28,16 @@ function parse(args) {
   const options = {};
   for (let index = 0; index < args.length; index += 2) {
     const [name, value] = [args[index], args[index + 1]];
-    if (!['--out', '--binary-sha256', '--binary-version', '--notices'].includes(name) || value === undefined) {
-      throw new Error('usage: stage.cjs --out DIR --binary-sha256 HEX --binary-version V --notices FILE');
+    if (!['--out', '--manifest-sha256', '--binary-version', '--notices'].includes(name) || value === undefined) {
+      throw new Error('usage: stage.cjs --out DIR --manifest-sha256 HEX --binary-version V --notices FILE');
     }
     options[name.slice(2)] = value;
   }
-  if (!options.out || !options['binary-sha256'] || !options['binary-version'] || !options.notices) {
-    throw new Error('usage: stage.cjs --out DIR --binary-sha256 HEX --binary-version V --notices FILE');
+  if (!options.out || !options['manifest-sha256'] || !options['binary-version'] || !options.notices) {
+    throw new Error('usage: stage.cjs --out DIR --manifest-sha256 HEX --binary-version V --notices FILE');
   }
-  if (!/^[0-9a-f]{64}$/.test(options['binary-sha256'])) {
-    throw new Error('--binary-sha256 must be 64 lowercase hex digits');
+  if (!/^[0-9a-f]{64}$/.test(options['manifest-sha256'])) {
+    throw new Error('--manifest-sha256 must be 64 lowercase hex digits');
   }
   return options;
 }
@@ -91,7 +93,7 @@ function stage(options, root = ROOT) {
   // For the builder's `npm sbom` only; `files` keeps it out of the VSIX.
   write(path.join(out, 'package-lock.json'), fs.readFileSync(path.join(root, 'package-lock.json')));
   write(path.join(out, 'guardtrellis-binary.json'),
-    `${JSON.stringify({ sha256: options['binary-sha256'], version: options['binary-version'] })}\n`);
+    `${JSON.stringify({ manifest_sha256: options['manifest-sha256'], version: options['binary-version'] })}\n`);
   write(path.join(out, 'ThirdPartyNotices.txt'), fs.readFileSync(options.notices));
   return out;
 }

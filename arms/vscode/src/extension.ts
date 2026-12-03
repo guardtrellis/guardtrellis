@@ -9,7 +9,8 @@ import {
 import { resolveBinary, type BinaryInfo } from './binary';
 import { GuardTrellisClient } from './client';
 import {
-  apply, COPILOT_GAPS, HOOK_LIMITS, HOOK_TIMEOUT_MS, insideFolder, plan, POLICIES, type HookAction, type HookPolicy, type Runner,
+  apply, COPILOT_GAPS, HOOK_LIMITS, HOOK_TIMEOUT_MS, insideFolder, maskHookFile, plan, POLICIES, type HookAction, type HookPolicy,
+  type Runner,
 } from './hooks';
 import { CheckError, type CheckResult as PolicyResult, type Request as PolicyRequest } from './protocol';
 import { placeStable, runDoctor, type DoctorCheck, type Placed } from './setup';
@@ -18,13 +19,20 @@ import { Status } from './status';
 const previewScheme = 'guardtrellis-preview';
 const setupScheme = 'guardtrellis-setup';
 const setupFixture = 'GuardTrellis setup check.';
+// Whether the user allowed the extension to place its binary at the stable path: 'allowed' or
+// 'declined' (asked once; a command that needs it asks again).
+const CONSENT_KEY = 'guardtrellis.stablePathConsent';
+// Settings changes that need the binary checked again come in bursts (and reach every window).
+export const PREPARE_DEBOUNCE_MS = 1_500;
+const SHARED_HOOKS_INSTALLS = 'GuardTrellis installed at its default location by install.sh, install.ps1 or this extension '
+  + '(Homebrew, the macOS pkg, Scoop and winget install elsewhere, and their users\' tool calls are denied)';
 const installHint = 'Install the GuardTrellis extension built for your platform, which includes the binary, '
   + 'or install the guardtrellis command and set guardtrellis.binaryPath in User Settings to its absolute path.';
 const errorMessages: Record<string, string> = {
   'binary-missing': `GuardTrellis could not find its binary. ${installHint}`,
   'invalid-binary-path': 'Set guardtrellis.binaryPath in User Settings to the absolute path of a guardtrellis executable outside this workspace.',
   'binary-unavailable': 'The GuardTrellis binary could not be started. Check that it exists and is executable, or reinstall the extension.',
-  'binary-unverified': 'The bundled GuardTrellis binary does not match the SHA-256 it was built with. Reinstall the extension.',
+  'binary-unverified': 'The bundled GuardTrellis binary does not match the build it was made from (its manifest). Reinstall the extension.',
   'incompatible-binary': 'The GuardTrellis binary does not speak editor protocol 1. Install the GuardTrellis version that matches this extension.',
   'invalid-input': 'The selected text could not be processed as valid Unicode.',
   'input-too-large': 'The selected text exceeds the GuardTrellis input limit. Select a smaller draft.',
@@ -39,7 +47,7 @@ const unavailableReasons: Record<string, string> = {
   'binary-missing': 'the GuardTrellis binary is missing',
   'invalid-binary-path': 'guardtrellis.binaryPath is not an acceptable path',
   'binary-unavailable': 'the GuardTrellis binary cannot be started',
-  'binary-unverified': 'the bundled binary failed its SHA-256 check',
+  'binary-unverified': 'the bundled binary failed its build check',
   'incompatible-binary': 'the GuardTrellis binary does not speak protocol 1',
 };
 
@@ -63,17 +71,16 @@ const stages = [
 ] as const;
 
 const profiles = [
-  { label: 'Privacy', detail: 'Block supported secrets and personal details; report invisible controls as warnings.', value: 'privacy' },
+  { label: 'Privacy', detail: 'Block supported secrets. Personal details are warnings in a draft (Input) and blocked in other text.', value: 'privacy' },
   { label: 'Secrets', detail: 'Block supported secret patterns.', value: 'secrets' },
-  { label: 'Audit', detail: 'Block supported secrets and report selected invisible controls as warnings.', value: 'audit' },
+  { label: 'Audit', detail: 'Report every finding as a warning and keep the text unchanged.', value: 'audit' },
   { label: 'JSON Validation', detail: 'Check JSON syntax and the User schema when configured.', value: 'json' },
   { label: 'Tool Validation', detail: 'Validate JSON arguments against the configured tool schema.', value: 'tool' },
 ] as const;
 
+// Connection strings and Stripe-shaped keys are always checked, as for hooks: no options.
 const extras = [
   { label: 'Formatted phone numbers', value: 'formattedPhones' },
-  { label: 'Connection strings', value: 'connectionStrings' },
-  { label: 'Stripe-shaped keys', value: 'stripeKeys' },
   { label: 'Custom blocked literals', value: 'literals' },
 ] as const;
 
@@ -260,8 +267,8 @@ async function choosePolicy(token: vscode.CancellationToken): Promise<PolicyOpti
     stage: stage.value,
     profile: profile.value,
     formattedPhones: selected.has('formattedPhones'),
-    connectionStrings: selected.has('connectionStrings'),
-    stripeKeys: selected.has('stripeKeys'),
+    connectionStrings: false,
+    stripeKeys: false,
     literals,
     schema,
     toolName,
@@ -269,7 +276,9 @@ async function choosePolicy(token: vscode.CancellationToken): Promise<PolicyOpti
   };
 }
 
-async function checkWithProgress(title: string, client: GuardTrellisClient, request: PolicyRequest, controller: AbortController) {
+async function checkWithProgress(
+  title: string, client: GuardTrellisClient, request: PolicyRequest, controller: AbortController, cwd?: string,
+) {
   return vscode.window.withProgress(
     { location: vscode.ProgressLocation.Notification, title, cancellable: true },
     async (_progress, token) => {
@@ -278,7 +287,7 @@ async function checkWithProgress(title: string, client: GuardTrellisClient, requ
       }
       const cancellation = token.onCancellationRequested(() => controller.abort());
       try {
-        return await client.check(request, controller.signal);
+        return await client.check(request, controller.signal, cwd);
       } finally {
         cancellation.dispose();
       }
@@ -428,7 +437,7 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
       const text = source.document.getText(source.range);
       const offset = source.range ? source.document.offsetAt(source.range.start) : 0;
       const title = mode === 'file' ? 'GuardTrellis: Checking active file' : 'GuardTrellis: Checking selected text';
-      const result = await checkWithProgress(title, client, { ...options, text }, controller);
+      const result = await checkWithProgress(title, client, { ...options, text }, controller, checkFolder(source.document.uri));
       if (pending?.controller !== controller || controller.signal.aborted) {
         return;
       }
@@ -561,8 +570,17 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
     return vscode.workspace.isTrusted;
   }
 
+  /**
+   * Where `check` runs for a document: its workspace folder in a trusted workspace, so the
+   * project's GuardTrellis config applies as it does for hooks; the temporary folder otherwise.
+   */
+  function checkFolder(uri: vscode.Uri | undefined): string {
+    const folder = uri && trusted() ? vscode.workspace.getWorkspaceFolder(uri) : undefined;
+    return folder?.uri.scheme === 'file' ? folder.uri.fsPath : tmpdir();
+  }
+
   const autoCheck = new AutoChecker(diagnostics, {
-    check: (request, signal) => client.check(request, signal),
+    check: (request, signal, uri) => client.check(request, signal, checkFolder(uri)),
     settings: autoCheckSettings,
     trusted,
     unavailable: error => {
@@ -585,11 +603,45 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
     return localFolders()[0] ?? homedir();
   }
 
+  let consentAsked = false;
+  let consentFlow: Promise<void> = Promise.resolve();
+
   /**
-   * Check the binary, place the bundled one at the stable path, and run doctor. On activation
-   * and whenever the settings change; never blocks activation, never uses the network.
+   * Whether the extension may write the stable path (integrator decision: ask once). With
+   * `interactive`, a command that needs it asks again in a dialog.
    */
-  async function prepare(): Promise<void> {
+  async function mayPlace(stablePath: string, interactive: boolean): Promise<boolean> {
+    const stored = context.globalState.get<string>(CONSENT_KEY);
+    if (stored === 'allowed') {
+      return true;
+    }
+    if (!interactive && (stored === 'declined' || consentAsked)) {
+      return false;
+    }
+    consentAsked = true;
+    const allow = 'Allow';
+    const why = `GuardTrellis would like to place its binary at ${stablePath}, the path agent hooks run, so they keep `
+      + 'working when this extension updates. It stays there if you uninstall the extension; a GuardTrellis you '
+      + 'installed another way is never replaced.';
+    const choice = interactive
+      ? await vscode.window.showWarningMessage('Allow GuardTrellis to place its binary for hooks?', { modal: true, detail: why }, allow)
+      : await vscode.window.showInformationMessage(why, allow, 'Not now');
+    if (choice === allow) {
+      await context.globalState.update(CONSENT_KEY, 'allowed');
+      return true;
+    }
+    if (choice === 'Not now') {
+      await context.globalState.update(CONSENT_KEY, 'declined');
+    }
+    return false;
+  }
+
+  /**
+   * Check the binary, place the bundled one at the stable path (once the user allowed it), and
+   * run doctor. On activation and when the binary setting changes; never blocks activation,
+   * never uses the network. `interactive`: a command needs the stable path and may ask.
+   */
+  async function prepare(interactive = false): Promise<void> {
     const controller = new AbortController();
     checks.add(controller);
     try {
@@ -605,24 +657,41 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
       status.setUnavailable(undefined);
       placed = undefined;
       placeProblem = undefined;
-      if (binary.source === 'bundled' && binary.sha256) {
-        const result = await placeStable(client, binary.sha256, tmpdir(), controller.signal).catch(
-          (error: unknown) => ({ ok: false as const, reason: error instanceof CheckError ? error.code : 'unexpected error' }),
-        );
+      if (binary.source === 'bundled' && binary.manifestSha256) {
+        const digest = binary.manifestSha256;
+        const failed = (error: unknown) => ({ ok: false as const, reason: error instanceof CheckError ? error.code : 'unexpected error' });
+        // What would happen, writing nothing; the stable path is written only with consent, and
+        // only when it is empty or holds a copy this extension placed.
+        let result = await placeStable(client, digest, tmpdir(), controller.signal, true).catch(failed);
+        if (result.ok && result.placed.status === 'would-install') {
+          const stablePath = result.placed.stablePath;
+          if (interactive || context.globalState.get<string>(CONSENT_KEY) === 'allowed') {
+            result = await mayPlace(stablePath, interactive)
+              ? await placeStable(client, digest, tmpdir(), controller.signal).catch(failed)
+              : { ok: false, reason: `you have not allowed GuardTrellis to place its binary at ${stablePath}` };
+          } else {
+            if (!consentAsked && context.globalState.get<string>(CONSENT_KEY) === undefined) {
+              // Asked without holding up start-up; allowing runs the setup again.
+              consentFlow = mayPlace(stablePath, false).then(allowed => (allowed ? prepare() : undefined));
+            }
+            result = { ok: false, reason: `you have not allowed GuardTrellis to place its binary at ${stablePath} yet` };
+          }
+        }
         if (result.ok) {
           placed = result.placed;
         } else {
           placeProblem = result.reason;
         }
       }
-      const doctor = await runDoctor(placed || binary.source === 'configured' ? hooksClient : client, workingFolder(), controller.signal)
-        .catch((error: unknown) => ({ ok: false as const, reason: error instanceof CheckError ? error.code : 'unexpected error' }));
+      const doctor = await runDoctor(
+        placed || binary.source === 'configured' ? hooksClient : client, workingFolder(), controller.signal, localFolders(),
+      ).catch((error: unknown) => ({ ok: false as const, reason: error instanceof CheckError ? error.code : 'unexpected error' }));
       doctorProblems = doctor.ok ? [...doctor.problems] : [{ name: 'doctor', message: `could not run: ${doctor.reason}` }];
       if (placeProblem !== undefined) {
         doctorProblems.unshift({
           name: 'stable binary',
-          message: `the bundled binary could not be placed at the stable path hooks use: ${placeProblem}`,
-          fix: 'run GuardTrellis: Check Setup again; hooks cannot be set up until this works',
+          message: `the bundled binary is not at the stable path hooks use: ${placeProblem}`,
+          fix: 'run GuardTrellis: Set Up GitHub Copilot Hooks, which asks, or GuardTrellis: Check Setup',
         });
       }
       doctorReport = doctor.ok ? doctor.report : undefined;
@@ -630,6 +699,18 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
     } finally {
       checks.delete(controller);
     }
+  }
+
+  let prepareTimer: ReturnType<typeof setTimeout> | undefined;
+  /** prepare() once a burst of settings changes is over. */
+  function schedulePrepare(): void {
+    if (prepareTimer !== undefined) {
+      clearTimeout(prepareTimer);
+    }
+    prepareTimer = setTimeout(() => {
+      prepareTimer = undefined;
+      void prepare().then(checkOpenDocuments);
+    }, PREPARE_DEBOUNCE_MS);
   }
 
   async function checkSetup(): Promise<void> {
@@ -680,7 +761,10 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
       ? ['Problems:', ...doctorProblems.map(item => `- ${item.name}: ${item.message}${item.fix ? ` (fix: ${item.fix})` : ''}`), '']
       : ['No problems found.', ''];
     if (placed) {
-      lines.push(`Hooks use the stable binary at ${placed.stablePath} (GuardTrellis ${placed.version}).`, '');
+      const version = placed.version ?? 'version unknown';
+      lines.push(placed.status === 'foreign'
+        ? `Hooks use the GuardTrellis you installed at ${placed.stablePath} (${version}); this extension leaves it as it is.`
+        : `Hooks use the stable binary at ${placed.stablePath} (GuardTrellis ${version}).`, '');
     }
     if (doctorReport) {
       lines.push('guardtrellis doctor:', doctorReport);
@@ -706,7 +790,9 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
   async function currentContent(path: string): Promise<string> {
     try {
       const info = await lstat(path);
-      return info.isFile() && info.size <= 256 * 1024 ? await readFile(path, 'utf8') : '';
+      // Values GuardTrellis did not write (an env value, say) are hidden: this document can be
+      // read by other extensions.
+      return info.isFile() && info.size <= 256 * 1024 ? maskHookFile(await readFile(path, 'utf8')) : '';
     } catch {
       return '';
     }
@@ -744,7 +830,7 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
     const verb = action.kind === 'install' ? 'set up' : 'remove';
     try {
       if (!placed && (await locate().then(found => found.source === 'bundled', () => false))) {
-        await prepare();
+        await prepare(true);
         if (!placed) {
           void vscode.window.showErrorMessage(`GuardTrellis cannot ${verb} ${what}: its binary is not at the stable path hooks use`
             + `${placeProblem ? ` (${placeProblem})` : ''}. Run GuardTrellis: Show Setup Report.`);
@@ -784,8 +870,8 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
           ? 'GitHub Copilot will then run without GuardTrellis\'s checks.'
           : action.scope === 'project'
             ? 'This file is shared: everyone who uses this repository, and the Copilot cloud agent, needs '
-              + 'GuardTrellis installed at its default location (the stable path), or Copilot denies their '
-              + `tool calls. It names no user or machine path. ${COPILOT_GAPS}`
+              + `${SHARED_HOOKS_INSTALLS}, or Copilot denies their tool calls. It names no user or machine path. `
+              + COPILOT_GAPS
             : `The hooks run ${placed?.stablePath ?? 'the GuardTrellis binary'}, which stays in place when the `
               + `extension updates or is uninstalled. ${COPILOT_GAPS}`;
         const confirm = action.kind === 'install' ? 'Apply' : 'Remove';
@@ -889,9 +975,15 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
       if (event.affectsConfiguration('guardtrellis')) {
         status.setChecking(autoCheckSettings().enabled);
         autoCheck.reset();
-        void prepare().then(checkOpenDocuments);
+        if (event.affectsConfiguration('guardtrellis.binaryPath')) {
+          // Only the binary setting needs the binary checked (and self-install) again.
+          schedulePrepare();
+        } else {
+          checkOpenDocuments();
+        }
       }
     }),
+    { dispose: () => { if (prepareTimer !== undefined) { clearTimeout(prepareTimer); } } },
     vscode.workspace.onDidGrantWorkspaceTrust(checkOpenDocuments),
     vscode.workspace.registerTextDocumentContentProvider(previewScheme, {
       onDidChange: changes.event,
@@ -955,5 +1047,5 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
       }
     });
   }
-  return { ready };
+  return { ready: ready.then(() => consentFlow) };
 }

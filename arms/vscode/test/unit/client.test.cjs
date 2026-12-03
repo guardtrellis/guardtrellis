@@ -73,19 +73,46 @@ test('run() starts another guardtrellis command in the given folder', async t =>
   assert.equal(spawn.mock.calls[1].arguments[2].cwd, '/work/project');
 });
 
-test('a bundled binary is checked against its SHA-256 before it runs, once per file', async t => {
-  const file = fakeBinary(t);
-  const digest = require('node:crypto').createHash('sha256').update('fictional\n').digest('hex');
+test('a bundled build is checked (manifest, executable, then the binary\'s own check) before use, once', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-vscode-client-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { bundle } = require('./helpers/load.cjs');
+  const { executable: file, digest } = bundle(root);
   const { spawn } = fakeSpawn(t, binaryAnswers(sent => ({ action: 'allow', findings: [], text: sent.text })));
-  const good = new GuardTrellisClient(async () => ({ path: file, source: 'bundled', sha256: digest }));
+  const good = new GuardTrellisClient(async () => ({ path: file, source: 'bundled', manifestSha256: digest }));
   assert.equal((await good.check(request('first'), new AbortController().signal)).action, 'allow');
   assert.equal((await good.check(request('second'), new AbortController().signal)).action, 'allow');
-  assert.deepEqual(spawn.mock.calls.map(call => call.arguments[1][0]), ['version', 'check', 'check']);
+  assert.deepEqual(spawn.mock.calls.map(call => call.arguments[1].slice(0, 2)), [
+    ['self-install', '--check'], ['version', '--json'], ['check', '--protocol'], ['check', '--protocol'],
+  ]);
 
-  const bad = new GuardTrellisClient(async () => ({ path: file, source: 'bundled', sha256: 'f'.repeat(64) }));
+  const bad = new GuardTrellisClient(async () => ({ path: file, source: 'bundled', manifestSha256: 'f'.repeat(64) }));
   await assert.rejects(bad.check(request('x'), new AbortController().signal),
     error => error instanceof CheckError && error.code === 'binary-unverified');
-  assert.equal(spawn.mock.callCount(), 3, 'an unverified binary is never started');
+  assert.equal(spawn.mock.callCount(), 4, 'an unverified build is never started');
+});
+
+test('a build the binary itself finds changed is refused', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-vscode-client-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { bundle } = require('./helpers/load.cjs');
+  const { executable: file, digest } = bundle(root);
+  for (const answer of [[1, '', 'refused'], [0, { status: 'intact', manifest_sha256: 'e'.repeat(64) }], [0, 'not json']]) {
+    const { spawn } = fakeSpawn(t, (_command, args, child) => child.finish(...answer));
+    const client = new GuardTrellisClient(async () => ({ path: file, source: 'bundled', manifestSha256: digest }));
+    await assert.rejects(client.check(request('x'), new AbortController().signal),
+      error => error instanceof CheckError && error.code === 'binary-unverified');
+    assert.equal(spawn.mock.callCount(), 1, 'nothing but the check ran');
+    t.mock.restoreAll();
+  }
+});
+
+test('check() runs in the folder it is given (a trusted workspace folder)', async t => {
+  const file = fakeBinary(t);
+  const { spawn } = fakeSpawn(t, binaryAnswers(sent => ({ action: 'allow', findings: [], text: sent.text })));
+  const client = new GuardTrellisClient(async () => ({ path: file, source: 'configured' }));
+  await client.check(request('x'), new AbortController().signal, '/work/project');
+  assert.equal(spawn.mock.calls.at(-1).arguments[2].cwd, '/work/project');
 });
 
 test('only run(..., { path: true }) passes PATH, for doctor', async t => {
@@ -102,4 +129,21 @@ test('only run(..., { path: true }) passes PATH, for doctor', async t => {
   await client.run(['doctor', '--json'], { ...options, path: true });
   const env = spawn.mock.calls.map(call => call.arguments[2].env.PATH);
   assert.deepEqual(env, [undefined, undefined, '/fictional/bin']);
+});
+
+test('doctor\'s PATH never reaches into a workspace folder, nor holds relative entries (review 2, N11)', async t => {
+  const file = fakeBinary(t);
+  const { spawn } = fakeSpawn(t, (_command, args, child) => {
+    child.finish(0, args[0] === 'version' ? { version: '0.2.1', protocols: [1] } : 'done\n');
+  });
+  const saved = process.env.PATH;
+  const workspace = path.join(os.tmpdir(), 'fictional-repo');
+  process.env.PATH = [path.join(workspace, '.venv', 'bin'), '/usr/bin', 'relative/bin', '', workspace, '/opt/tools'].join(path.delimiter);
+  t.after(() => { process.env.PATH = saved; });
+  const client = new GuardTrellisClient(async () => ({ path: file, source: 'configured' }));
+  await client.run(['doctor', '--json'], {
+    cwd: os.tmpdir(), signal: new AbortController().signal, timeoutMs: 1_000, limits: { stdout: 100, stderr: 100 },
+    path: true, excludeFromPath: [workspace],
+  });
+  assert.equal(spawn.mock.calls.at(-1).arguments[2].env.PATH, ['/usr/bin', '/opt/tools'].join(path.delimiter));
 });

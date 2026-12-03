@@ -32,8 +32,8 @@ function code(expected) {
 
 const DIGEST = 'b'.repeat(64);
 
-function manifest(extension, sha256 = DIGEST) {
-  fs.writeFileSync(path.join(extension, 'guardtrellis-binary.json'), JSON.stringify({ sha256, version: '0.2.1' }));
+function manifest(extension, digest = DIGEST) {
+  fs.writeFileSync(path.join(extension, 'guardtrellis-binary.json'), JSON.stringify({ manifest_sha256: digest, version: '0.2.1' }));
 }
 
 function setup(t) {
@@ -53,15 +53,16 @@ test('the bundled binary comes first, at <extension>/bin/guardtrellis/', async t
   assert.equal(binary.bundledBinaryPath(extension), bundled);
   assert.deepEqual(
     await binary.resolveBinary({ extensionPath: extension, configuredPath: configured, workspaceFolders: [workspace] }),
-    { path: bundled, source: 'bundled', sha256: DIGEST },
+    { path: bundled, source: 'bundled', manifestSha256: DIGEST },
   );
 });
 
-test('a bundled binary without the digest it was built with is not used', async t => {
+test('a bundled binary without the manifest digest it was built with is not used', async t => {
   const { root, extension, workspace } = setup(t);
   executable(path.join(extension, 'bin', 'guardtrellis', name));
   const configured = executable(path.join(root, 'elsewhere', name));
-  for (const content of [undefined, '{}', '{"sha256":"short"}', 'not json', JSON.stringify({ sha256: 'B'.repeat(64) })]) {
+  for (const content of [undefined, '{}', '{"manifest_sha256":"short"}', 'not json',
+    JSON.stringify({ manifest_sha256: 'B'.repeat(64) }), JSON.stringify({ sha256: 'b'.repeat(64) })]) {
     const file = path.join(extension, 'guardtrellis-binary.json');
     fs.rmSync(file, { force: true });
     if (content !== undefined) {
@@ -72,6 +73,19 @@ test('a bundled binary without the digest it was built with is not used', async 
       code('binary-unverified'),
     );
   }
+});
+
+test('the build manifest must have the recorded digest and list the executable as it is', async t => {
+  const { extension } = setup(t);
+  const { bundle } = require('./helpers/load.cjs');
+  const { executable: exe, digest } = bundle(extension);
+  await binary.verifyBuildManifest(exe, digest);
+  await assert.rejects(binary.verifyBuildManifest(exe, 'c'.repeat(64)), code('binary-unverified'));
+  fs.appendFileSync(exe, 'changed');
+  await assert.rejects(binary.verifyBuildManifest(exe, digest), code('binary-unverified'));
+  const other = bundle(path.join(extension, 'other'));
+  fs.rmSync(path.join(path.dirname(other.executable), 'guardtrellis-manifest.json'));
+  await assert.rejects(binary.verifyBuildManifest(other.executable, other.digest), code('binary-unverified'));
 });
 
 test('sha256File hashes a file', async t => {

@@ -181,6 +181,7 @@ function createMock() {
     shownDocuments: [],
     quickPicks: [],
     statusItems: [],
+    globalState: new Map(),
   };
   const events = {
     open: new EventEmitter(),
@@ -214,6 +215,13 @@ function createMock() {
           state.settings[`${section}.${name}`] = value;
         },
       };
+    },
+    getWorkspaceFolder(uri) {
+      const nodePath = require('node:path');
+      return (workspace.workspaceFolders ?? []).find(folder => {
+        const child = nodePath.relative(folder.uri.fsPath, uri.fsPath);
+        return uri.scheme === folder.uri.scheme && !child.startsWith('..') && !nodePath.isAbsolute(child);
+      });
     },
     onDidOpenTextDocument: events.open.event,
     onDidCloseTextDocument: events.close.event,
@@ -325,6 +333,11 @@ function createMock() {
       extensionPath,
       subscriptions: [],
       asAbsolutePath: relative => require('node:path').join(extensionPath, relative),
+      globalState: {
+        get: (key, fallback) => (state.globalState.has(key) ? state.globalState.get(key) : fallback),
+        update: async (key, value) => { state.globalState.set(key, value); },
+        keys: () => [...state.globalState.keys()],
+      },
     };
   }
 

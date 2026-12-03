@@ -5,8 +5,8 @@
 //
 //   node scripts/check-inventory.cjs                 what `vsce package` would take from this folder
 //   node scripts/check-inventory.cjs --staged DIR    a folder made by scripts/stage.cjs
-//   node scripts/check-inventory.cjs --vsix FILE     a built platform VSIX: also the binary
-//                                                    against guardtrellis-binary.json
+//   node scripts/check-inventory.cjs --vsix FILE     a built platform VSIX: also the bundled
+//                                                    build manifest against guardtrellis-binary.json
 //
 // Carried over from guardtrellis-VScode's scripts/package.cjs, including its Windows fix:
 // vsce lists files with the OS separator, so names are compared with "/" on every OS.
@@ -111,14 +111,17 @@ function checkVsix(entries, root = ROOT) {
   }
   const digestFile = entries.get('extension/guardtrellis-binary.json');
   const binary = [...entries.keys()].find(name => /^extension\/bin\/guardtrellis\/guardtrellis(\.exe)?$/.test(name));
-  if (digestFile && binary) {
-    const expected = JSON.parse(digestFile.toString('utf8')).sha256;
-    const actual = createHash('sha256').update(entries.get(binary)).digest('hex');
-    if (expected !== actual) {
-      problems.push('guardtrellis-binary.json does not match the bundled binary');
-    }
-  } else if (!binary) {
+  const buildManifest = entries.get('extension/bin/guardtrellis/guardtrellis-manifest.json');
+  if (!binary) {
     problems.push('missing bin/guardtrellis/guardtrellis[.exe]');
+  } else if (!buildManifest) {
+    problems.push('missing bin/guardtrellis/guardtrellis-manifest.json');
+  } else if (digestFile) {
+    const expected = JSON.parse(digestFile.toString('utf8')).manifest_sha256;
+    const actual = createHash('sha256').update(buildManifest).digest('hex');
+    if (expected !== actual) {
+      problems.push('guardtrellis-binary.json does not match the bundled build manifest');
+    }
   }
   const notices = entries.get('extension/ThirdPartyNotices.txt');
   if (notices && notices.length < 100) {

@@ -96,7 +96,8 @@ export function encodeRequest(request: Request): string {
       && codePoints(literal, LIMITS.literalMaxLength) <= LIMITS.literalMaxLength
       && !hasLoneSurrogate(literal))
     || (request.schema !== undefined && !isObject(request.schema))
-    || !validName(request.toolName) || !validName(request.allowedToolName)) {
+    || !validName(request.toolName) || !validName(request.allowedToolName)
+    || (request.automatic !== undefined && typeof request.automatic !== 'boolean')) {
     throw new CheckError('invalid-policy-configuration');
   }
   let line: string;

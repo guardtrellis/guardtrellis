@@ -48,13 +48,18 @@ test('a credential is blocked at UTF-16 offsets, after astral characters', { ski
   assert.equal(key.action, 'block');
 });
 
-test('privacy blocks personal details, as the hooks do for a file\'s content; secrets alone leaves them', { skip }, async () => {
+test('privacy: personal details warn in a draft (a prompt) and block in a file\'s content', { skip }, async () => {
   const email = 'mira@example.org';
   const text = `😀 Email ${email} today`;
-  const blocked = await client().check(request(text, { profile: 'privacy' }), signal());
+  const blocked = await client().check(request(text, { profile: 'privacy', stage: 'retrieval' }), signal());
   assert.equal(blocked.action, 'block');
   assert.equal(blocked.text, undefined);
   assert.ok(blocked.findings.some(finding => text.slice(finding.start, finding.end) === email));
+  const automatic = await client().check(request(text, { profile: 'privacy', automatic: true }), signal());
+  assert.equal(automatic.action, 'block', 'an automatic check is a file\'s content whatever the stage');
+  const draft = await client().check(request(text, { profile: 'privacy' }), signal());
+  assert.equal(draft.action, 'warn');
+  assert.equal(draft.text, text);
   const secretsOnly = await client().check(request(text), signal());
   assert.equal(secretsOnly.action, 'allow');
 });
@@ -164,7 +169,8 @@ test('shared project hooks are portable: no user, home or machine path in the fi
   for (const leaked of [BINARY, home, project]) {
     assert.equal(text.includes(leaked), false);
   }
-  assert.ok(text.includes('${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis/bin/guardtrellis'));
+  assert.ok(text.includes('case \\"${XDG_DATA_HOME-}\\" in /*)'), 'refuses a relative location');
+  assert.ok(text.includes('$d/guardtrellis/bin/guardtrellis'));
   assert.equal((await hooks.plan(run, action, project, signal())).kind, 'unchanged');
 });
 
@@ -184,12 +190,54 @@ function frozen() {
 }
 const frozenSkip = skip || (frozen() ? false : 'needs a standalone (frozen) binary');
 
+function manifestDigest(binary = BINARY) {
+  const { createHash } = require('node:crypto');
+  return createHash('sha256').update(fs.readFileSync(path.join(path.dirname(binary), 'guardtrellis-manifest.json'))).digest('hex');
+}
+
+test('a frozen build whose decision table changed after the build is refused (review 2, S1)', { skip: frozenSkip }, async t => {
+  const { root } = sandbox(t);
+  const digest = manifestDigest();
+  const copy = path.join(root, 'tampered');
+  fs.cpSync(path.dirname(BINARY), copy, { recursive: true, verbatimSymlinks: true });
+  const found = [];
+  const walk = folder => fs.readdirSync(folder, { withFileTypes: true }).forEach(entry => {
+    const full = path.join(folder, entry.name);
+    if (entry.isDirectory()) {
+      walk(full);
+    } else if (entry.name === 'decision-table.json') {
+      found.push(full);
+    }
+  });
+  walk(path.join(copy, '_internal'));
+  assert.equal(found.length, 1, 'the build carries the decision table under _internal/');
+  fs.writeFileSync(found[0], fs.readFileSync(found[0], 'utf8').replace('"block"', '"allow"'));
+  const tampered = path.join(copy, path.basename(BINARY));
+  const prefix = path.join(root, 'prefix');
+  const limits = { stdout: 65536, stderr: 65536 };
+  const options = { cwd: os.tmpdir(), signal: signal(), timeoutMs: 120_000, limits };
+  const runCopy = args => new GuardTrellisClient(async () => ({ path: tampered, source: 'configured' })).run(args, options);
+  const checked = await runCopy(['self-install', '--check', '--manifest-sha256', digest, '--json']);
+  assert.equal(checked.exitCode, 1);
+  assert.match(Buffer.from(checked.stderr).toString(), /changed: _internal\/.*decision-table\.json/);
+  const placed = await runCopy(['self-install', '--manifest-sha256', digest, '--prefix', prefix, '--json']);
+  assert.equal(placed.exitCode, 1);
+  assert.equal(fs.existsSync(prefix), false, 'nothing written');
+  // And the extension's client refuses the tampered bundle before using it.
+  const bundled = new GuardTrellisClient(async () => ({ path: tampered, source: 'bundled', manifestSha256: digest }));
+  await assert.rejects(bundled.check(request('fictional'), signal()), error => error.code === 'binary-unverified');
+});
+
 test('a frozen binary places itself at the stable path, and hooks name that path', { skip: frozenSkip }, async t => {
   const { root, project, home, run } = sandbox(t);
-  const { createHash } = require('node:crypto');
-  const digest = createHash('sha256').update(fs.readFileSync(BINARY)).digest('hex');
+  const digest = manifestDigest();
   const prefix = path.join(root, 'prefix');
-  const placed = await client().run(['self-install', '--sha256', digest, '--prefix', prefix, '--json'], {
+  const dry = await client().run(['self-install', '--manifest-sha256', digest, '--prefix', prefix, '--json', '--dry-run'], {
+    cwd: os.tmpdir(), signal: signal(), timeoutMs: 120_000, limits: { stdout: 65536, stderr: 65536 },
+  });
+  assert.equal(JSON.parse(Buffer.from(dry.stdout).toString()).status, 'would-install');
+  assert.equal(fs.existsSync(prefix), false, 'a dry run writes nothing');
+  const placed = await client().run(['self-install', '--manifest-sha256', digest, '--prefix', prefix, '--json'], {
     cwd: os.tmpdir(), signal: signal(), timeoutMs: 120_000, limits: { stdout: 65536, stderr: 65536 },
   });
   assert.equal(placed.exitCode, 0, Buffer.from(placed.stderr).toString());
@@ -197,7 +245,7 @@ test('a frozen binary places itself at the stable path, and hooks name that path
   assert.equal(answer.status, 'installed');
   const stable = answer.stable_path;
   assert.ok(stable.startsWith(prefix));
-  const again = await client().run(['self-install', '--sha256', digest, '--prefix', prefix, '--json'], {
+  const again = await client().run(['self-install', '--manifest-sha256', digest, '--prefix', prefix, '--json'], {
     cwd: os.tmpdir(), signal: signal(), timeoutMs: 120_000, limits: { stdout: 65536, stderr: 65536 },
   });
   assert.equal(JSON.parse(Buffer.from(again.stdout).toString()).status, 'unchanged');

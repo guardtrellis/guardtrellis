@@ -6,9 +6,9 @@ This pre-release runs in **desktop VS Code in a trusted local workspace**. Every
 
 ## Install
 
-Install the GuardTrellis extension built for your platform (Linux x64 or Arm64, macOS Apple silicon or Intel, Windows x64). It includes the `guardtrellis` binary and checks it against the SHA-256 it was built with before using it.
+Install the GuardTrellis extension built for your platform (Linux x64 or Arm64, macOS Apple silicon or Intel, Windows x64). It includes the `guardtrellis` binary and, before using it, checks every file of it against the build manifest it was built with.
 
-When the extension starts (and again after every update), it places a verified copy of that binary at the stable path the GuardTrellis install scripts use, `~/.local/share/guardtrellis/bin/guardtrellis` (or under `$XDG_DATA_HOME`) on macOS and Linux and `%LOCALAPPDATA%\Programs\GuardTrellis\current\guardtrellis.exe` on Windows. Hooks name only that path, so they keep working when the extension updates. If a newer GuardTrellis is already installed there, the extension leaves it in place.
+Agent hooks need the binary at a path that survives extension updates: the stable path the GuardTrellis install scripts use, `~/.local/share/guardtrellis/bin/guardtrellis` (or under `$XDG_DATA_HOME`) on macOS and Linux and `%LOCALAPPDATA%\Programs\GuardTrellis\current\guardtrellis.exe` on Windows. The first time the extension starts, it asks once whether it may place a verified copy of its binary there (**Allow** or **Not now**); after you allow it, it updates that copy when the extension updates. If you choose **Not now**, nothing is written, and setting up hooks asks again. The extension manages the stable path only when it is empty or holds a copy the extension placed: a GuardTrellis you installed another way (the install script) is used as it is and never replaced, and a newer copy is never downgraded.
 
 Run **GuardTrellis: Check Setup** to check a fixed fictional draft and see which binary and version it used. **GuardTrellis: Show Setup Report** shows what `guardtrellis doctor` reports. The status bar shows whether GuardTrellis is checking: a missing or broken binary stays shown there, and in the Problems panel, until it is fixed.
 
@@ -16,9 +16,9 @@ A development build of the extension (from source) has no bundled binary. Instal
 
 ## Automatic checks
 
-GuardTrellis checks each open file about half a second after you stop typing, and when you save. It sends the whole file to the binary and lists the answer in the **Problems** panel by finding code, at the start of each finding, never with the matched text. Automatic checks report supported secrets by default.
+GuardTrellis checks each open file about half a second after you stop typing, and when you save. It sends the whole file to the binary and lists the answer in the **Problems** panel by finding code, at the start of each finding, never with the matched text. Automatic checks report supported secrets by default. Each file is checked as hooks check a file an agent reads, with your GuardTrellis configuration and, in a trusted workspace, the repository's `.guardtrellis.toml`; inline `guardtrellis: ignore[...]` markers never hide a finding from these checks.
 
-A file GuardTrellis did not check says so in the Problems panel: one larger than the size limit, one the binary could not check (for example, past the binary's own text limit), and every file while the binary is missing.
+A file GuardTrellis did not check says so in the Problems panel: one larger than the size limit, one the binary could not check, and every file while the binary is missing.
 
 | User setting | Default | Effect |
 | --- | --- | --- |
@@ -32,7 +32,7 @@ Only local files and untitled editors are checked, and only in a trusted workspa
 
 **GuardTrellis: Set Up GitHub Copilot Hooks** adds GuardTrellis's hooks to your own Copilot configuration (`~/.copilot/hooks/guardtrellis.json`). GuardTrellis first shows the change as a diff, from `guardtrellis install copilot --scope user --dry-run`, and applies it only after you confirm. If the file changes between the preview and your confirmation, nothing is written and you can review again. The hooks run the policy in `guardtrellis.hooks.policy` (`agent-default` unless you choose another), which the extension always passes explicitly; it never keeps a policy from an existing hook file.
 
-**GuardTrellis: Set Up Shared GitHub Copilot Hooks for This Repository** writes `.github/hooks/guardtrellis.json`, a file you commit and that every collaborator and the Copilot cloud agent then load. Use it only when they all have GuardTrellis installed at its default location: otherwise Copilot denies their tool calls. The shared file names the stable path as each person's shell expands it (`${XDG_DATA_HOME:-$HOME/.local/share}/...`, `$env:LOCALAPPDATA\...`), never your user name or a path on your computer. Run it from the repository's root folder.
+**GuardTrellis: Set Up Shared GitHub Copilot Hooks for This Repository** writes `.github/hooks/guardtrellis.json`, a file you commit and that every collaborator and the Copilot cloud agent then load. Use it only when they all have GuardTrellis installed at its default location by the install script (`install.sh`, `install.ps1`) or this extension: Homebrew, the macOS package, Scoop and winget install elsewhere, and Copilot denies those users' tool calls. The shared file names the stable path as each person's shell expands it (`$XDG_DATA_HOME/...`, or `$HOME/.local/share/...` without it, and `$env:LOCALAPPDATA\...`), never your user name or a path on your computer, and refuses to run when that location is not an absolute path. Run it from the repository's root folder.
 
 What Copilot hooks cannot do: they do not check prompts; a hook that times out lets the tool call through; a failed tool's error text reaches the agent unchecked; a replaced tool result is always reported to the agent as a success, and GuardTrellis's warnings reach the agent as added context. Text inside images is not scanned.
 
@@ -46,28 +46,28 @@ Uninstalling the extension leaves the hooks and the stable binary in place and w
 
 1. Make one nonempty selection in the active editor. For an example, try `Email the team or call the front desk.`
 2. Run **GuardTrellis: Prepare Checked Draft**. You can cancel while the check runs.
-3. Review the result in the read-only draft. A selection with no findings opens unchanged; one with only warnings (such as invisible control characters) opens unchanged with the warnings. A recognized secret or personal detail, such as `mira@example.org`, or a failed check withholds the draft and shows a status message.
+3. Review the result in the read-only draft. A draft is checked as hooks check a prompt: a selection with no findings opens unchanged; personal details such as `mira@example.org` and invisible control characters are reported as warnings and the draft opens unchanged with them; a recognized secret or a failed check withholds the draft and shows a status message. (When a policy masks findings, the draft holds the masked text.)
 4. With the draft active, run **GuardTrellis: Copy Checked Draft**, then paste it in your chosen destination. Run **GuardTrellis: Discard Checked Draft** or close the preview to clear it. Editing the source or starting another check also invalidates the previous draft.
 
 ## Run a policy check
 
 1. Select one range and run **GuardTrellis: Check Selection with Policy**, or open a local file, run **GuardTrellis: Check Active File**, and confirm that you want to check its entire editor buffer. Both commands use the current text, including unsaved edits.
-2. Choose the stage that describes the text, such as input for a prompt, output for a response, retrieval for retrieved material, or tool for arguments. Select a policy and any additional checks when prompted. The stage is kept for older binaries and no longer changes the result.
+2. Choose the stage that describes the text: **Input** is a draft you are about to send and is checked as a prompt; **Output**, **Retrieval** and **Tool** text is checked as content an agent reads, where Privacy blocks personal details. Select a policy and any additional checks when prompted.
 3. Read the result and run **GuardTrellis: Show Findings** for the latest decision, finding codes, counts, and source locations where available. Choose a finding with a location to move the editor caret there. A blocked or failed check withholds the draft. Review an accepted draft and any warnings before copying it.
 
 | Policy | Behavior |
 | --- | --- |
-| Privacy | Blocks supported secrets and personal details, and reports supported invisible Unicode control and format characters as warnings. |
+| Privacy | Blocks supported secrets. Personal details and supported invisible Unicode control and format characters are warnings in a draft (Input); in other text, personal details are blocked. |
 | Secrets | Blocks supported secrets. Text that passes stays unchanged. |
-| Audit | Checks secrets and reports supported invisible Unicode control and format characters as warnings. Audit leaves the checked text unchanged. |
+| Audit | Reports everything it finds, secrets included, as warnings, and leaves the checked text unchanged. |
 | JSON Validation | Checks secrets and validates strict JSON. Set a constrained Draft 2020-12 schema in `guardtrellis.jsonSchema`, or leave it unset for the syntax check. |
 | Tool Validation | Available for the **Tool** stage. Checks the proposed tool name against `guardtrellis.toolName` and validates the selected arguments against `guardtrellis.toolSchema`. Tool execution and authorization take place outside this workflow. |
 
-Each policy is the hooks' policy of that name applied to a file's content (Audit is the hooks' default policy, `agent-default`), with your user and managed GuardTrellis configuration (allowlist, inline suppressions, managed minimum policy) applied as for hooks. A repository's `.guardtrellis.toml` is not read for these checks.
+Each policy is the hooks' policy of that name, with your GuardTrellis configuration (allowlist, inline suppressions, managed minimum policy) and, in a trusted workspace, the repository's `.guardtrellis.toml` applied as for hooks.
 
-In **Optional Checks**, **Formatted phone numbers** extends Privacy to supported formatted numbers such as `+1 (202) 555-0123`. Connection strings with credentials and Stripe-shaped keys are always checked, as for hooks; their two options are kept for compatibility and change nothing. **Custom blocked literals** takes a JSON array such as `["INTERNAL ONLY", "DRAFT EXAMPLE"]`. Each entry is a case-sensitive substring. Enter up to 128 nonempty strings of at most 1,024 Unicode code points each. These entries apply to the current check.
+In **Optional Checks**, **Formatted phone numbers** extends Privacy to supported formatted numbers such as `+1 (202) 555-0123`. Connection strings with credentials and Stripe-shaped keys are always checked, as for hooks. **Custom blocked literals** takes a JSON array such as `["INTERNAL ONLY", "DRAFT EXAMPLE"]`. Each entry is a case-sensitive substring. Enter up to 128 nonempty strings of at most 1,024 Unicode code points each. These entries apply to the current check.
 
-The binary checks up to 1,000,000 characters of a selection or file; anything past that is reported as not scanned and blocked, never accepted. A request is at most 3,000,000 UTF-8 bytes; select a smaller passage if a selection or file exceeds either limit.
+The binary checks up to 1,000,000 characters of a selection or file; anything past that is reported as not scanned and blocked (with Audit, reported), never accepted. A request is at most 3,000,000 UTF-8 bytes; select a smaller passage if a selection or file exceeds either limit.
 
 ### Validate structured text
 

@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { ARM, CLEAN_DOCTOR, fakeSpawn, load } = require('./helpers/load.cjs');
+const { ARM, CLEAN_DOCTOR, bundle, fakeSpawn, load, selfInstallAnswer } = require('./helpers/load.cjs');
 const { createDocument, Uri } = require('./helpers/vscode-mock.cjs');
 
 const manifest = JSON.parse(fs.readFileSync(path.join(ARM, 'package.json'), 'utf8'));
@@ -20,7 +20,6 @@ const flush = async (times = 6) => {
 };
 const EXE = process.platform === 'win32' ? 'guardtrellis.exe' : 'guardtrellis';
 const CONTENT = 'fictional\n';
-const DIGEST = createHash('sha256').update(CONTENT).digest('hex');
 
 function folders(t, { bundled = true, git = true } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gt-vscode-extension-')));
@@ -32,13 +31,8 @@ function folders(t, { bundled = true, git = true } = {}) {
   fs.mkdirSync(extension, { recursive: true });
   fs.mkdirSync(path.dirname(stable), { recursive: true });
   fs.writeFileSync(stable, CONTENT, { mode: 0o755 });
-  if (bundled) {
-    const binary = path.join(extension, 'bin', 'guardtrellis', EXE);
-    fs.mkdirSync(path.dirname(binary), { recursive: true });
-    fs.writeFileSync(binary, CONTENT, { mode: 0o755 });
-    fs.writeFileSync(path.join(extension, 'guardtrellis-binary.json'), JSON.stringify({ sha256: DIGEST, version: '0.2.1' }));
-  }
-  return { root, extension, project, stable };
+  const digest = bundled ? bundle(extension, CONTENT).digest : undefined;
+  return { root, extension, project, stable, digest };
 }
 
 /** A fake binary: version, self-install (to `stable`), doctor, check, install/uninstall. */
@@ -50,10 +44,12 @@ function binary(t, places, options = {}) {
         child.finish(0, { version: '0.2.1', protocols: [1] });
         return;
       case 'self-install':
-        if (options.placeFails) {
+        if (options.placeFails && !args.includes('--check') && !args.includes('--dry-run')) {
           child.finish(1, '', 'guardtrellis self-install: fictional refusal\n');
+        } else if (options.foreign && !args.includes('--check')) {
+          child.finish(0, { status: 'foreign', stable_path: places.stable, version: '0.1.9', bundled_version: '0.2.1', previous_version: '0.1.9' });
         } else {
-          child.finish(0, { status: 'installed', stable_path: places.stable, version: '0.2.1', previous_version: null });
+          child.finish(0, selfInstallAnswer(args, places.stable));
         }
         return;
       case 'doctor':
@@ -70,9 +66,12 @@ function binary(t, places, options = {}) {
   });
 }
 
-function activate(t, places) {
+function activate(t, places, { consent = 'allowed' } = {}) {
   const { module: extension, mock } = load(t, 'extension');
   mock.api.workspace.workspaceFolders = [{ uri: Uri.file(places.project), name: 'project', index: 0 }];
+  if (consent !== undefined) {
+    mock.state.globalState.set('guardtrellis.stablePathConsent', consent);
+  }
   const context = mock.context(places.extension);
   mock.ready = extension.activate(context).ready;
   t.after(() => context.subscriptions.forEach(item => item.dispose()));
@@ -101,8 +100,12 @@ test('activation verifies the bundled binary, places it at the stable path and r
   await mock.ready;
   const calls = commandsOf(spawn);
   const bundled = path.join(places.extension, 'bin', 'guardtrellis', EXE);
-  assert.deepEqual(calls[0], [bundled, ['version', '--json']]);
-  assert.deepEqual(calls[1], [bundled, ['self-install', '--sha256', DIGEST, '--json']]);
+  // The build is checked file by file (the manifest here, the rest by the binary), then the
+  // version; a dry run first, and the placement the user allowed.
+  assert.deepEqual(calls[0], [bundled, ['self-install', '--check', '--manifest-sha256', places.digest, '--json']]);
+  assert.deepEqual(calls[1], [bundled, ['version', '--json']]);
+  assert.deepEqual(calls[2], [bundled, ['self-install', '--manifest-sha256', places.digest, '--json', '--dry-run']]);
+  assert.deepEqual(calls[3], [bundled, ['self-install', '--manifest-sha256', places.digest, '--json']]);
   // doctor runs the stable binary, with PATH; nothing else gets PATH.
   const doctor = spawn.mock.calls.find(call => call.arguments[1][0] === 'doctor');
   assert.equal(doctor.arguments[0], places.stable);
@@ -115,15 +118,101 @@ test('activation verifies the bundled binary, places it at the stable path and r
   assert.equal(mock.state.messages.length, 0);
 });
 
-test('a bundled binary that fails its digest is never run, and the status bar says so', async t => {
+for (const tamper of ['executable', 'manifest']) {
+  test(`a bundled build whose ${tamper} changed is never run, and the status bar says so`, async t => {
+    const places = folders(t);
+    const file = tamper === 'executable' ? EXE : 'guardtrellis-manifest.json';
+    fs.appendFileSync(path.join(places.extension, 'bin', 'guardtrellis', file), ' ');
+    const { spawn } = binary(t, places);
+    const mock = activate(t, places);
+    await mock.ready;
+    assert.equal(spawn.mock.callCount(), 0);
+    assert.equal(mock.state.statusItems[0].text, '$(error) GuardTrellis: not checking');
+    assert.match(mock.state.statusItems[0].tooltip, /failed its build check/);
+  });
+}
+
+test('a bundled build the binary finds changed (its own check) is not used', async t => {
   const places = folders(t);
-  fs.writeFileSync(path.join(places.extension, 'bin', 'guardtrellis', EXE), 'tampered\n');
+  const { spawn } = fakeSpawn(t, (_command, args, child) => {
+    child.finish(args[0] === 'self-install' ? 1 : 0, args[0] === 'version' ? { version: '0.2.1', protocols: [1] } : '',
+      'guardtrellis self-install: the bundle does not check out\n');
+  });
+  const mock = activate(t, places);
+  await mock.ready;
+  assert.deepEqual(spawn.mock.calls.map(call => call.arguments[1][1]), ['--check']);
+  assert.equal(mock.state.statusItems[0].text, '$(error) GuardTrellis: not checking');
+});
+
+test('the stable path is written only after the user allows it, asked once', async t => {
+  const places = folders(t);
+  const { spawn } = binary(t, places);
+  const mock = activate(t, places, { consent: null });
+  mock.state.globalState.delete('guardtrellis.stablePathConsent');
+  mock.state.replies.push('Allow');
+  await mock.ready;
+  const asked = mock.state.messages.filter(message => message.kind === 'information');
+  assert.equal(asked.length, 1);
+  assert.ok(asked[0].text.includes(places.stable));
+  assert.deepEqual(asked[0].rest, ['Allow', 'Not now']);
+  assert.equal(mock.state.globalState.get('guardtrellis.stablePathConsent'), 'allowed');
+  const writes = spawn.mock.calls.filter(call => call.arguments[1][0] === 'self-install'
+    && !call.arguments[1].includes('--dry-run') && !call.arguments[1].includes('--check'));
+  assert.equal(writes.length, 1, 'placed once allowed');
+});
+
+test('"Not now" writes nothing and is not asked again on start-up', async t => {
+  const places = folders(t);
+  const { spawn } = binary(t, places);
+  const mock = activate(t, places, { consent: null });
+  mock.state.globalState.delete('guardtrellis.stablePathConsent');
+  mock.state.replies.push('Not now');
+  await mock.ready;
+  assert.equal(mock.state.globalState.get('guardtrellis.stablePathConsent'), 'declined');
+  const selfInstalls = spawn.mock.calls.filter(call => call.arguments[1][0] === 'self-install').map(call => call.arguments[1]);
+  assert.ok(selfInstalls.every(args => args.includes('--dry-run') || args.includes('--check')), 'nothing written');
+  assert.equal(mock.state.statusItems[0].text, '$(warning) GuardTrellis: 1 setup problem');
+  // A command that needs the stable path asks again, in a dialog; declining writes nothing.
+  mock.state.replies.push(undefined);
+  await mock.api.commands.executeCommand('guardtrellis.setupCopilot');
+  const dialog = mock.state.messages.find(message => message.kind === 'warning' && message.rest[0]?.modal);
+  assert.match(dialog.text, /Allow GuardTrellis to place its binary/);
+  assert.equal(spawn.mock.calls.filter(call => call.arguments[1][0] === 'install').length, 0);
+});
+
+test('a GuardTrellis the user installed another way is used, never replaced, and nothing is asked', async t => {
+  const places = folders(t);
+  const { spawn } = binary(t, places, { foreign: true });
+  const mock = activate(t, places, { consent: null });
+  mock.state.globalState.delete('guardtrellis.stablePathConsent');
+  await mock.ready;
+  assert.equal(mock.state.messages.length, 0);
+  const selfInstalls = spawn.mock.calls.filter(call => call.arguments[1][0] === 'self-install').map(call => call.arguments[1]);
+  assert.ok(selfInstalls.every(args => args.includes('--dry-run') || args.includes('--check')));
+  const doctor = spawn.mock.calls.find(call => call.arguments[1][0] === 'doctor');
+  assert.equal(doctor.arguments[0], places.stable, 'hooks and doctor use the installed CLI');
+  await mock.api.commands.executeCommand('guardtrellis.showSetupReport');
+  const shown = mock.state.shownDocuments.at(-1);
+  // Review 2, N5: the version shown is the one at the stable path, not the bundled one.
+  assert.ok(shown.text.includes(`Hooks use the GuardTrellis you installed at ${places.stable} (0.1.9)`));
+});
+
+test('settings changes re-check the binary only for guardtrellis.binaryPath, once per burst', async t => {
+  const places = folders(t);
   const { spawn } = binary(t, places);
   const mock = activate(t, places);
   await mock.ready;
-  assert.equal(spawn.mock.callCount(), 0);
-  assert.equal(mock.state.statusItems[0].text, '$(error) GuardTrellis: not checking');
-  assert.match(mock.state.statusItems[0].tooltip, /failed its SHA-256 check/);
+  const count = () => spawn.mock.calls.filter(call => call.arguments[1].includes('--dry-run')).length;
+  const before = count();
+  const change = name => mock.events.configuration.fire({ affectsConfiguration: key => name === key || name.startsWith(`${key}.`) });
+  change('guardtrellis.autoCheck.policy');
+  change('guardtrellis.hooks.policy');
+  for (let index = 0; index < 3; index++) {
+    change('guardtrellis.binaryPath');
+  }
+  await new Promise(resolve => setTimeout(resolve, 1_700));
+  await flush(12);
+  assert.equal(count() - before, 1);
 });
 
 test('doctor problems are surfaced in the status bar and once as a notification', async t => {
@@ -141,11 +230,15 @@ test('doctor problems are surfaced in the status bar and once as a notification'
 
 test('open and changed documents are checked automatically and reported by code', async t => {
   const places = folders(t);
+  const sent = [];
   const { spawn } = binary(t, places, {
-    check: request => ({ action: 'block', findings: [{ code: 'zz_future_detector', start: 0, end: request.text.length }] }),
+    check: request => {
+      sent.push(request);
+      return { action: 'block', findings: [{ code: 'zz_future_detector', start: 0, end: request.text.length }] };
+    },
   });
   const mock = activate(t, places);
-  const document = createDocument({ uri: Uri.file('/work/project/fictional.txt'), text: 'FICTIONAL VALUE' });
+  const document = createDocument({ uri: Uri.file(path.join(places.project, 'fictional.txt')), text: 'FICTIONAL VALUE' });
   mock.events.open.fire(document);
   await new Promise(resolve => setTimeout(resolve, 600));
   await flush();
@@ -153,7 +246,12 @@ test('open and changed documents are checked automatically and reported by code'
   assert.equal(list.length, 1);
   assert.equal(list[0].code, 'zz_future_detector');
   assert.equal(list[0].message.includes('FICTIONAL VALUE'), false);
-  assert.equal(spawn.mock.calls.filter(call => call.arguments[1][0] === 'check').length, 1);
+  const checks = spawn.mock.calls.filter(call => call.arguments[1][0] === 'check');
+  assert.equal(checks.length, 1);
+  // An automatic check of a file's content, in its workspace folder (the project's config).
+  assert.equal(sent[0].automatic, true);
+  assert.equal(sent[0].stage, 'retrieval');
+  assert.equal(checks[0].arguments[2].cwd, places.project);
   mock.events.close.fire(document);
   assert.equal(mock.state.diagnostics.has(document.uri.toString()), false);
 });
