@@ -19,11 +19,8 @@ machine, which write root-owned system paths on purpose).
 from __future__ import annotations
 
 import atexit
-import json
 import marshal
 import os
-import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -177,7 +174,15 @@ def _probe() -> str | None:
     try:
         home.mkdir()  # fs-ok: the probe's own new directory
         argv, capture = wrap(["/bin/sh", "-c", PROBE, str(sandbox)], sandbox, {"HOME": str(home)}, sandbox, 60)
-        proc = subprocess.run(argv, capture_output=True, timeout=120, check=False, env={"PATH": "/usr/bin:/bin"})
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+            timeout=120,
+            check=False,
+            env={"PATH": "/usr/bin:/bin"},
+        )
         found = collect(capture, record=False)
         if found.error:
             return f"confinement failed: {found.error}"
@@ -231,7 +236,7 @@ def wrap(
         "timeout": float(timeout),
         "cwd": str(cwd),
         "network": network,
-        "traverse": traverse(argv),
+        "traverse": traverse(),
         "capture_mib": int(_STATE.get("capture_mib", CAPTURE_MIB)),  # type: ignore[call-overload]
     }
     namespaces = ["--mount", "--pid", "--ipc"] + ([] if network else ["--net"])
@@ -244,72 +249,110 @@ def wrap(
 
 # --- What the confined uid must be able to reach -------------------------------------------
 # With no capabilities, the uid traverses only directories searchable by others. The
-# wrapper makes the directories above everything a run needs searchable, in the overlay
-# only: the paths in its command line, scripts' interpreters and the absolute paths in
-# their text, and each Python interpreter's own prefixes and import path.
+# wrapper makes the directories above what a run needs searchable, in the overlay only.
+# What a run needs comes from trusted paths only, never from a command line or a file the
+# binary wrote (e2e review 5, N1): the binary under test as the suite resolved it, the
+# suite's own interpreter and checkout, and the paths a test registers for its own fakes
+# (``trust``). For a Python program, its interpreter, venv and import path are worked out
+# by reading pyvenv.cfg and .pth files (no-follow, regular files, capped), never by running
+# anything as root.
 
-_PATH_TOKEN = re.compile(r"(/[A-Za-z0-9._@+%-][^\s'\"`;|&<>(){}=,]*)")
-_TRAVERSE: dict[tuple[str, ...], list[str]] = {}
-_PYTHON_PATHS: dict[str, list[str]] = {}
+_TRUSTED: set[str] = set()
+_TRAVERSE: list[str] | None = None
+READ_CAP = 256 * 1024
 
 
-def _python_paths(interpreter: str) -> list[str]:
-    real = os.path.realpath(interpreter)
-    if real not in _PYTHON_PATHS:
-        code = "import sys, json; print(json.dumps([sys.prefix, sys.base_prefix, sys.exec_prefix] + sys.path))"
+def trust(*paths: str | Path) -> None:
+    """Paths whose directories confined runs may traverse: the binary under test, a test's
+    own fake or launcher. Never a path the binary under test wrote."""
+    global _TRAVERSE
+    for path in paths:
+        if path:
+            _TRUSTED.add(os.path.abspath(str(path)))
+    _TRAVERSE = None
+
+
+def _read_small(path: str) -> str:
+    """A small regular file, never through a link, never blocking; '' otherwise."""
+    import stat
+
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)  # fs-ok: a trusted program's own files
+    except OSError:
+        return ""
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return ""
+        return os.read(fd, READ_CAP).decode("utf-8", errors="replace")
+    finally:
+        os.close(fd)
+
+
+def _python_dirs(interpreter: str) -> set[str]:
+    """Where a Python interpreter reads from: its own directory, its venv, the base install
+    pyvenv.cfg names, site-packages and the paths its .pth files add (editable installs)."""
+    found = {os.path.dirname(interpreter), os.path.dirname(os.path.realpath(interpreter))}
+    venv = os.path.dirname(os.path.dirname(os.path.abspath(interpreter)))
+    config = _read_small(os.path.join(venv, "pyvenv.cfg"))
+    prefixes = [venv, os.path.dirname(os.path.dirname(os.path.realpath(interpreter)))]
+    for line in config.splitlines():
+        key, _, value = line.partition("=")
+        if key.strip() == "home" and value.strip():
+            prefixes.append(os.path.dirname(value.strip()))
+    for prefix in prefixes:
+        found.add(prefix)
+        lib = os.path.join(prefix, "lib")
         try:
-            out = subprocess.run(
-                [interpreter, "-I", "-c", code], capture_output=True, text=True, timeout=60, check=False
-            ).stdout
-            _PYTHON_PATHS[real] = [p for p in json.loads(out) if isinstance(p, str) and p]
-        except (OSError, subprocess.SubprocessError, ValueError):
-            _PYTHON_PATHS[real] = []
-    return _PYTHON_PATHS[real]
-
-
-def traverse(argv: list[str]) -> list[str]:
-    key = tuple(argv)
-    if key in _TRAVERSE:
-        return _TRAVERSE[key]
-    found: set[str] = {os.path.dirname(os.path.realpath(sys.executable)), sys.base_prefix, sys.prefix}
-    found.update(_python_paths(sys.executable))
-    pending: list[tuple[str, int]] = []
-    for element in argv:
-        try:
-            tokens = shlex.split(element)
-        except ValueError:
-            tokens = element.split()
-        pending += [(m, 0) for t in tokens for m in _PATH_TOKEN.findall(t)]
-    seen: set[str] = set()
-    while pending:
-        path, depth = pending.pop()
-        if path in seen or depth > 3:
-            continue
-        seen.add(path)
-        real = os.path.realpath(path)
-        for candidate in (path, real):
-            if os.path.isdir(candidate):
-                found.add(candidate)
-            elif os.path.lexists(candidate):
-                found.add(os.path.dirname(candidate))
-        if not os.path.isfile(real):
-            continue
-        try:
-            with open(real, "rb") as handle:  # fs-ok: scripts the suite runs, read before any run
-                head = handle.read(64 * 1024)
+            versions = [n for n in os.listdir(lib) if n.startswith("python")]
         except OSError:
-            continue
-        if not head.startswith(b"#!"):
-            continue
-        text = head.decode("utf-8", errors="replace")
-        interpreter = text[2:].splitlines()[0].split() if text[2:].strip() else []
-        pending += [(m, depth + 1) for m in _PATH_TOKEN.findall(text)]
-        for program in (interpreter[0] if interpreter else "", real):
-            if program and os.path.basename(program).startswith("python") and os.path.exists(program):
-                found.update(_python_paths(program))
-    result = sorted(p for p in found if p.startswith("/"))
-    _TRAVERSE[key] = result
-    return result
+            versions = []
+        for version in versions:
+            site = os.path.join(lib, version, "site-packages")
+            found.update({os.path.join(lib, version), site})
+            try:
+                pth = [n for n in os.listdir(site) if n.endswith(".pth")]
+            except OSError:
+                pth = []
+            for name in pth:
+                for entry in _read_small(os.path.join(site, name)).splitlines():
+                    entry = entry.strip()
+                    if entry.startswith("/") and not entry.startswith("import"):
+                        found.add(entry)
+    return found
+
+
+def _program_dirs(path: str) -> set[str]:
+    """A trusted program's directories, and its interpreter's if it is a script."""
+    found: set[str] = set()
+    real = os.path.realpath(path)
+    for candidate in (path, real):
+        found.add(candidate if os.path.isdir(candidate) else os.path.dirname(candidate))
+    if os.path.isfile(real):
+        head = _read_small(real)[:4096]
+        if head.startswith("#!"):
+            words = head[2:].splitlines()[0].split() if head[2:].strip() else []
+            if words and words[0].startswith("/"):
+                found |= _program_dirs(words[0]) if os.path.basename(words[0]) != "env" else set()
+                if os.path.basename(words[0]).startswith("python"):
+                    found |= _python_dirs(words[0])
+        if os.path.basename(real).startswith("python"):
+            found |= _python_dirs(real)
+    return found
+
+
+def traverse() -> list[str]:
+    """Directories a confined run may reach (above the sandbox, which is always reachable)."""
+    global _TRAVERSE
+    if _TRAVERSE is None:
+        from . import E2E_ROOT
+
+        found: set[str] = {str(E2E_ROOT), sys.prefix, sys.base_prefix}
+        found.update(p for p in sys.path if p.startswith("/"))
+        found |= _program_dirs(sys.executable)
+        for path in sorted(_TRUSTED):
+            found |= _program_dirs(path)
+        _TRAVERSE = sorted(p for p in found if p.startswith("/"))
+    return _TRAVERSE
 
 
 def collect(capture: Path, *, record: bool = True) -> Capture:

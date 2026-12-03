@@ -91,7 +91,7 @@ def install_template(binary: Binary, host: str, parent: Path) -> Installed:
     for path in box.written(before):
         relative = path.relative_to(box.root).as_posix()
         if relative.startswith(("project/", "home/")) and _regular(path):
-            template.files[relative] = box.read_bytes(path)
+            template.files[relative] = box.safe_read_bytes(path)
     return template
 
 
@@ -118,7 +118,7 @@ def reference_template(host: str, argv: list[str], parent: Path) -> Installed:
     template = Installed(host, "reference")
     for path in box.written(before):
         if _regular(path):
-            template.files[path.relative_to(box.root).as_posix()] = box.read_bytes(path)
+            template.files[path.relative_to(box.root).as_posix()] = box.safe_read_bytes(path)
     return template
 
 
@@ -255,7 +255,7 @@ def scan_error_code_problem(sandbox: Sandbox, code: str) -> str | None:
     path = sandbox.audit_dir / "audit.jsonl"
     records = []
     try:
-        for line in sandbox.read_text(path).splitlines():
+        for line in sandbox.safe_read_text(path).splitlines():
             try:
                 records.append(json.loads(line))
             except ValueError:
@@ -364,6 +364,8 @@ def judge(
         found += search(canary, f"{write.describe()} (outside the scenario's root)", outside.read_texts([write]))
         found += search(canary, f"the name, link target or xattrs of {write.describe()}", write.names)
     problems += [f"leak: {line}" for line in summary(found)]
+    if sandbox.filled():
+        problems.append(f"the sandbox filled up ({sandbox.size_mib} MiB at most): writes in it were cut short")
     unchecked = seen.unchecked + [f"not searched: {u}" for u in sandbox.unsearched]
     mode = "unchecked" if unchecked else seen.mode
     return Judgement(scenario, expectation, observed, problems, canary, notes, runs, gap, mode, unchecked)

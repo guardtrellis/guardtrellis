@@ -23,25 +23,46 @@ EXEMPT = {
     "tests/test_isolation.py": "tests the isolation guard on files it plants under tmp_path, where no binary runs",
     "selftest/fake_hook.py": "runs as the hook under test, confined, not as the harness",
     "selftest/leaky_gt.py": "runs as the binary under test, confined, not as the harness",
+    "selftest/tty_probe.py": "runs as the binary under test, confined, not as the harness",
 }
-# Methods that touch files whatever the receiver (str.replace and the like are not here).
+# Methods that touch files, whatever the receiver is called (e2e review 5, N2): no variable
+# name approves a call. ``rename`` and ``replace`` count with exactly one argument
+# (``Path.rename(target)``; ``str.replace`` takes two or more).
 FILE_METHODS = {
     "write_text", "write_bytes", "read_text", "read_bytes", "open", "touch", "mkdir", "unlink",
     "rmdir", "symlink_to", "hardlink_to", "chmod", "lchmod",
 }  # fmt: skip
+ONE_ARGUMENT_METHODS = {"rename", "replace"}
 FILE_FUNCTIONS = {
     ("os", name)
     for name in (
-        "open", "unlink", "remove", "rename", "replace", "symlink", "link", "chmod", "chown", "lchown",
-        "mkdir", "makedirs", "rmdir", "truncate", "removedirs",
+        "open", "unlink", "remove", "rename", "renames", "replace", "symlink", "link", "chmod", "lchmod",
+        "chown", "lchown", "mkdir", "makedirs", "rmdir", "removedirs", "truncate", "utime", "mkfifo",
+        "mknod", "setxattr", "removexattr",
     )
 } | {
-    ("shutil", name) for name in ("rmtree", "copy", "copy2", "copyfile", "copytree", "move", "copymode", "copystat")
+    ("shutil", name)
+    for name in ("rmtree", "copy", "copy2", "copyfile", "copytree", "move", "copymode", "copystat", "chown")
 } | {("tarfile", "open"), ("io", "open")}  # fmt: skip
+# tempfile functions that create in a directory given to them.
+TEMPFILE = {"mkstemp", "mkdtemp", "NamedTemporaryFile", "TemporaryDirectory", "TemporaryFile", "SpooledTemporaryFile"}
 MARK = "# fs-ok:"
-# Receivers whose file methods are the approved helpers: the safefs module, and Sandbox
-# objects (the suite's code names them ``sandbox`` or ``box``, or ``self.sandbox``).
-APPROVED_RECEIVERS = {"safefs", "sandbox", "box"}
+
+
+def _safefs_names(tree: ast.AST) -> set[str]:
+    """Names this module binds to harness.safefs by import: calls through them are the
+    approved helpers (approval by what is called, not by a variable's name)."""
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[-1] in ("harness", ""):
+            for alias in node.names:
+                if alias.name == "safefs":
+                    found.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "harness.safefs" and alias.asname:
+                    found.add(alias.asname)
+    return found
 
 
 def _sources() -> list[Path]:
@@ -51,19 +72,24 @@ def _sources() -> list[Path]:
     return [f for f in files if f.relative_to(E2E).as_posix() not in EXEMPT]
 
 
-def _is_file_access(node: ast.Call) -> str | None:
+def _is_file_access(node: ast.Call, safefs_names: set[str]) -> str | None:
     func = node.func
     if isinstance(func, ast.Name) and func.id == "open":
         return "open()"
-    if isinstance(func, ast.Attribute):
-        if isinstance(func.value, ast.Name) and (func.value.id, func.attr) in FILE_FUNCTIONS:
-            return f"{func.value.id}.{func.attr}()"
-        if func.attr in FILE_METHODS:
-            receiver = func.value
-            name = receiver.id if isinstance(receiver, ast.Name) else getattr(receiver, "attr", None)
-            if name in APPROVED_RECEIVERS:
-                return None
-            return f".{func.attr}()"
+    if not isinstance(func, ast.Attribute):
+        return None
+    receiver = func.value
+    if isinstance(receiver, ast.Name):
+        if receiver.id in safefs_names:
+            return None  # the approved helpers
+        if (receiver.id, func.attr) in FILE_FUNCTIONS:
+            return f"{receiver.id}.{func.attr}()"
+        if receiver.id == "tempfile" and func.attr in TEMPFILE and any(k.arg == "dir" for k in node.keywords):
+            return f"tempfile.{func.attr}(dir=...)"
+    if func.attr in FILE_METHODS:
+        return f".{func.attr}()"
+    if func.attr in ONE_ARGUMENT_METHODS and len(node.args) + len(node.keywords) == 1:
+        return f".{func.attr}()"
     return None
 
 
@@ -73,6 +99,7 @@ def unmarked(sources: list[Path] | None = None) -> list[str]:
         text = path.read_text(encoding="utf-8")  # fs-ok: the suite's own source files
         lines = text.splitlines()
         tree = ast.parse(text)
+        safefs_names = _safefs_names(tree)
         # The innermost simple statement around each line: a mark anywhere in it counts.
         statements: dict[int, range] = {}
         for statement in ast.walk(tree):
@@ -86,7 +113,7 @@ def unmarked(sources: list[Path] | None = None) -> list[str]:
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
-            what = _is_file_access(node)
+            what = _is_file_access(node, safefs_names)
             if what is None:
                 continue
             span = range(node.lineno, (node.end_lineno or node.lineno) + 1)
@@ -107,10 +134,29 @@ def test_every_file_access_is_a_safe_helper_or_says_why_it_is_not_a_sandbox_path
 
 
 def test_the_guard_catches_a_raw_write(tmp_path) -> None:
+    """Approval is by what is called: a Path named ``sandbox`` is still a Path, and a
+    variable named ``safefs`` that is not the module approves nothing."""
     probe = tmp_path / "probe.py"
     probe.write_text(  # fs-ok: tmp_path, not a sandbox
-        "def f(sandbox):\n    (sandbox.home / 'x').write_text('y')\n    open(sandbox.root / 'z', 'w')\n"
+        "import os, tempfile\n"
+        "from harness import safefs\n"
+        "def f(sandbox, box, target):\n"
+        "    (sandbox.home / 'x').write_text('y')\n"
+        "    open(sandbox.root / 'z', 'w')\n"
+        "    box.rename(target)\n"
+        "    sandbox.root.replace(target)\n"
+        "    os.utime(target)\n"
+        "    os.mkfifo(target)\n"
+        "    tempfile.mkdtemp(dir=sandbox.root)\n"
+        "    'text'.replace('a', 'b')\n"
+        "    safefs.write_text(sandbox.root, target, 'fine')\n"
         "    sandbox.write(sandbox.home / 'ok', 'fine')\n"
+        "def g(target):\n"
+        "    other = __import__('pathlib').Path('x')\n"
+        "    other.symlink_to(target)\n"
     )
-    found = unmarked([probe])
-    assert [line.split(": ")[1] for line in found] == [".write_text()", "open()"], found
+    found = [line.split(": ")[1] for line in unmarked([probe])]
+    assert found == [
+        ".write_text()", "open()", ".rename()", ".replace()", "os.utime()", "os.mkfifo()",
+        "tempfile.mkdtemp(dir=...)", ".symlink_to()",
+    ], found  # fmt: skip

@@ -80,6 +80,6 @@ def safe_install(binary: Binary, sandbox: Sandbox, command: str, host: str | Non
 def _contents(sandbox: Sandbox, path: Path) -> bytes | str:
     """A file's bytes, read the safe way; a FIFO, device or unreadable file is named."""
     try:
-        return sandbox.read_bytes(path)
+        return sandbox.safe_read_bytes(path)
     except (OSError, safefs.UnsafePath) as error:
         return f"<unreadable: {error}>"

@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from . import REPO_ROOT, safefs
+from .leaks import expanded_texts
 
 # Relative to a home directory. Directories are watched recursively, files singly.
 HOME_WATCH = (
@@ -228,9 +229,10 @@ class IsolationGuard:
         return problems
 
     def save_originals(self, before: Snapshot, after: Snapshot, dest: Path) -> list[str]:
-        """Copy the snapshot's bytes of every watched file a test changed into ``dest`` (a
-        directory inside the test's sandbox), so a person can put them back. The guard
-        never writes to the watched paths itself: it did not create them."""
+        """Copy the snapshot's bytes of every watched file a test changed into ``dest``
+        (``tmp_path/isolation-originals``, beside the test's sandbox, where no binary can
+        write), so a person can put them back. The guard never writes to the watched paths
+        themselves: it did not create them."""
         saved = []
         for path, old in before.entries.items():
             if old.kind != "file" or old.data is None or after.entries.get(path) == old:
@@ -238,8 +240,8 @@ class IsolationGuard:
             target = dest / hashlib.sha256(str(path).encode()).hexdigest()[:16]
             target.parent.mkdir(
                 parents=True, exist_ok=True
-            )  # fs-ok: restoring a real path the isolation guard saved, never a sandbox
-            target.write_bytes(old.data)  # fs-ok: restoring a real path the isolation guard saved, never a sandbox
+            )  # fs-ok: tmp_path/isolation-originals, beside the sandbox; no binary writes there
+            target.write_bytes(old.data)  # fs-ok: a copy into tmp_path/isolation-originals, beside the sandbox
             saved.append(f"original of {path} saved as {target}")
         return saved
 
@@ -251,6 +253,7 @@ class IsolationGuard:
 class Sandbox:
     root: Path
     unsearched: list[str] = field(default_factory=list, compare=False)  # what could not be searched
+    size_mib: int | None = field(default=None, compare=False)  # a size-limited tmpfs, or None
 
     @property
     def home(self) -> Path:
@@ -324,7 +327,7 @@ class Sandbox:
             try:
                 if not stat.S_ISREG(os.lstat(path).st_mode):
                     continue
-                texts.append(safefs.read_bytes(self.root, path).decode("utf-8", errors="replace"))
+                texts += expanded_texts(safefs.read_bytes(self.root, path))  # compressed layers too
             except FileNotFoundError:
                 continue
             except (OSError, safefs.UnsafePath) as error:
@@ -355,10 +358,10 @@ class Sandbox:
         safefs.write_bytes(self.root, path, data, mode)
         return path
 
-    def read_bytes(self, path: Path, **options: Any) -> bytes:
+    def safe_read_bytes(self, path: Path, **options: Any) -> bytes:
         return safefs.read_bytes(self.root, path, **options)
 
-    def read_text(self, path: Path, **options: Any) -> str:
+    def safe_read_text(self, path: Path, **options: Any) -> str:
         return safefs.read_text(self.root, path, **options)
 
     def remove(self, path: Path) -> None:
@@ -367,9 +370,16 @@ class Sandbox:
     def symlink(self, path: Path, target: str | Path) -> None:
         safefs.symlink(self.root, path, target)
 
-    def mkdir(self, path: Path) -> Path:
+    def safe_mkdir(self, path: Path) -> Path:
         safefs.mkdirs(self.root, path)
         return path
+
+    def filled(self) -> bool:
+        """Whether this size-limited sandbox ran out of space (writes in it were cut short)."""
+        if str(self.root) not in _MOUNTED:
+            return False
+        info = os.statvfs(self.root)
+        return info.f_bavail * info.f_frsize < FULL_BELOW
 
     def exists(self, path: Path) -> bool:
         return safefs.exists(self.root, path)
@@ -383,11 +393,67 @@ class Sandbox:
         return self.write(base / relative, content)
 
 
-def make_sandbox(parent: Path, *, git: bool = True) -> Sandbox:
-    """A fresh sandbox under ``parent`` (a pytest tmp_path)."""
+# --- Size-limited sandboxes (e2e review 5, N3) ---------------------------------------------
+# Where confined runs are available (Linux as root), each sandbox is a tmpfs of at most
+# SANDBOX_MIB, mounted on its own new directory, so a runaway binary cannot fill the real
+# disk through it; a sandbox that filled up fails the scenario (``Sandbox.filled``). The
+# suite unmounts every sandbox it mounted, and only those.
+
+SANDBOX_MIB = 256
+FULL_BELOW = 64 * 1024
+_MOUNTED: set[str] = set()
+_MS_NOSUID, _MS_NODEV, _MNT_DETACH = 0x2, 0x4, 0x2
+
+
+def _libc():  # type: ignore[no-untyped-def]
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.mount.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulong, ctypes.c_char_p]
+    libc.umount2.argtypes = [ctypes.c_char_p, ctypes.c_int]
+    return libc, ctypes
+
+
+def _mount_tmpfs(root: Path, mib: int) -> None:
+    libc, ctypes = _libc()
+    options = f"size={mib}m,mode=0700".encode()
+    if libc.mount(b"gt-e2e-sandbox", os.fsencode(root), b"tmpfs", _MS_NOSUID | _MS_NODEV, options) != 0:
+        errno = ctypes.get_errno()
+        raise OSError(errno, f"cannot mount the sandbox's tmpfs on {root}: {os.strerror(errno)}")
+    _MOUNTED.add(str(root))
+
+
+def _unmount(root: Path) -> None:
+    if str(root) in _MOUNTED:
+        libc, _ = _libc()
+        libc.umount2(os.fsencode(root), _MNT_DETACH)
+        _MOUNTED.discard(str(root))
+
+
+def unmount_all() -> None:
+    """Every sandbox tmpfs this process mounted (session end)."""
+    for root in sorted(_MOUNTED):
+        _unmount(Path(root))
+
+
+def _size_limited() -> bool:
+    from . import confine
+
+    return confine.available()
+
+
+def make_sandbox(parent: Path, *, git: bool = True, size_mib: int | None = None) -> Sandbox:
+    """A fresh sandbox under ``parent`` (a pytest tmp_path); a size-limited tmpfs where
+    confined runs are available."""
     parent.mkdir(parents=True, exist_ok=True)  # fs-ok: a new sandbox's parent, before any run
-    root = Path(tempfile.mkdtemp(prefix="gt-e2e-", dir=parent)).resolve()
-    sandbox = Sandbox(root)
+    root = Path(
+        tempfile.mkdtemp(prefix="gt-e2e-", dir=parent)
+    ).resolve()  # fs-ok: a new sandbox under the test's tmp_path
+    limit = None
+    if _size_limited():
+        limit = size_mib or SANDBOX_MIB
+        _mount_tmpfs(root, limit)
+    sandbox = Sandbox(root, size_mib=limit)
     for directory in (sandbox.home, sandbox.project, sandbox.tmp):
         directory.mkdir(parents=True)  # fs-ok: a new sandbox's directories, before any run
     for name in ("config", "data", "state", "cache", "runtime"):
@@ -399,7 +465,15 @@ def make_sandbox(parent: Path, *, git: bool = True) -> Sandbox:
             ["config", "user.email", "e2e@example.invalid"],
             ["config", "user.name", "e2e"],
         ):
-            subprocess.run(["git", *args], cwd=sandbox.project, env=env, check=True, capture_output=True)
+            subprocess.run(
+                ["git", *args],
+                cwd=sandbox.project,
+                env=env,
+                check=True,
+                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
+            )
     return sandbox
 
 
@@ -408,6 +482,10 @@ def remove_sandbox(sandbox: Sandbox) -> None:
     root = sandbox.root
     if not root.name.startswith("gt-e2e-") or root.is_symlink():
         raise ValueError("not an e2e sandbox")
+    if str(root) in _MOUNTED:
+        _unmount(root)  # a tmpfs: unmounting it drops its contents
+        root.rmdir()  # fs-ok: the now empty mount point the suite made
+        return
     shutil.rmtree(
         root, ignore_errors=sys.platform == "win32"
     )  # fs-ok: removing a sandbox the suite made; rmtree never follows links

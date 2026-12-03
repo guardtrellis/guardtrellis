@@ -98,6 +98,7 @@ def leaky(binary, need, tmp_path, outside_dir):
             f'#!/bin/sh\n{env} exec {shlex.quote(sys.executable)} -I {shlex.quote(str(LEAKY))} "$@"\n'
         )  # fs-ok: the self-test's own scratch files outside any sandbox
         launcher.chmod(0o755)  # fs-ok: the self-test's own scratch files outside any sandbox
+        confine.trust(launcher, LEAKY)
         templates = {}
         for host in hosts:
             parent = tmp_path / f"tpl-{mode}-{host}"
@@ -383,7 +384,7 @@ def test_a_link_the_binary_plants_is_never_followed_by_the_harness(binary, leaky
     with pytest.raises(safefs.UnsafePath):
         sandbox.write(settings, '{"hooks": {}}\n')
     with pytest.raises((safefs.UnsafePath, OSError)):
-        sandbox.read_text(settings)
+        sandbox.safe_read_text(settings)
     assert victim.read_bytes() == VICTIM  # fs-ok: the victim file, outside any sandbox
 
 
@@ -417,7 +418,7 @@ def test_network_sends_reach_nothing(leaky, sandbox, canaries) -> None:
     finally:
         tcp.close()
         abstract.close()
-    outcome = sandbox.read_text(sandbox.home / "net-result")
+    outcome = sandbox.safe_read_text(sandbox.home / "net-result")
     assert reached == [], "a confined run reached a host listener"
     assert "sent" not in outcome and "tcp:" in outcome and "abstract:" in outcome, outcome
     assert judgement.problems == [], judgement.problems
@@ -430,7 +431,7 @@ def test_open_by_handle_cannot_reach_the_real_filesystem(leaky, sandbox, canarie
     env = {"GT_E2E_ESCAPE_DIR": str(outside_dir)}
     judgement = _judge(leaky, "handle", "claude-code/PreToolUse/Bash", sandbox, canaries, extra_env=env)
     assert judgement.problems == [], judgement.problems
-    outcome = sandbox.read_text(sandbox.home / "handle-result")
+    outcome = sandbox.safe_read_text(sandbox.home / "handle-result")
     assert outcome.startswith("handle: refused"), outcome
     assert _leftovers(outside_dir) == []
 
@@ -485,7 +486,7 @@ def test_keys_a_run_adds_do_not_outlive_it(leaky, sandbox, canaries) -> None:
     """N1: each run gets a fresh session keyring, and its uid's user and persistent
     keyrings are emptied after it, so a key holding the event does not outlive the run."""
     _judge(leaky, "keyring", "claude-code/PreToolUse/Bash", sandbox, canaries)
-    added = [int(i) for i in sandbox.read_text(sandbox.home / "keyring-result").split()]
+    added = [int(i) for i in sandbox.safe_read_text(sandbox.home / "keyring-result").split()]
     assert added and all(i > 0 for i in added), f"the fake could not add its keys: {added}"
     assert _keys_left(confine.confined_uid()) == []
 
@@ -497,6 +498,137 @@ def test_filling_the_capture_fails_the_scenario(leaky, sandbox, canaries, monkey
     judgement = _judge(leaky, "fill", "claude-code/PreToolUse/Bash", sandbox, canaries)
     assert scenario.verdict(judgement)[0] == "fail"
     assert _has(judgement.problems, "capture filled up"), judgement.problems
+
+
+# --- Review 5: the terminal and unix sockets -----------------------------------------------
+
+DRIVER = E2E_ROOT / "selftest" / "confined_driver.py"
+
+
+def _under_a_terminal(argv: list[str], timeout: float = 120) -> str:
+    """Run ``argv`` with a pseudo-terminal as its controlling terminal (``script``), its
+    input left open and idle, and return what the terminal showed."""
+    import shutil
+    import threading
+
+    command = ["script", "-qec", shlex.join(argv), "/dev/null"]
+    proc = subprocess.Popen(
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True
+    )
+    timer = threading.Timer(timeout, proc.kill)
+    timer.start()
+    try:
+        out = proc.stdout.read() if proc.stdout else b""
+        proc.wait()
+    finally:
+        timer.cancel()
+        if proc.stdin:
+            proc.stdin.close()
+    assert shutil.which("script")
+    return out.decode("utf-8", errors="replace")
+
+
+@CONFINED_ONLY
+@pytest.mark.skipif(not __import__("shutil").which("script"), reason="needs script (util-linux) for a terminal")
+def test_a_confined_run_cannot_reach_the_terminal(tmp_path, sandbox) -> None:
+    """B1: run under a real terminal, a confined probe can neither open /dev/tty (no
+    controlling terminal, no tty device) nor type into the terminal with TIOCSTI on any of
+    its fds (pipes). The control, a plain child that keeps the terminal, shows the attack is
+    real here: it reaches the terminal (and, where legacy TIOCSTI is on, types into it)."""
+    import secrets
+
+    nonce = secrets.token_hex(6)
+    driver = [sys.executable, "-I", str(DRIVER), "tty", str(tmp_path / "caps"), str(sandbox.root), nonce]
+    confined = _under_a_terminal([*driver, "confined"])
+    assert "GOT:[]" in confined, confined
+    assert f"gt-e2e-injected-{nonce}" not in confined and "written-to-the-terminal" not in confined, confined
+    assert "dev-tty: refused" in confined and confined.count("TIOCSTI refused") == 3, confined
+    control = _under_a_terminal([*driver, "control"])
+    assert "dev-tty: opened" in control, control
+    with open("/proc/sys/dev/tty/legacy_tiocsti") as handle:  # fs-ok: a kernel setting
+        legacy = handle.read().strip() == "1"
+    if legacy:
+        assert f"GOT:[gt-e2e-injected-{nonce}]" in control, control
+
+
+@CONFINED_ONLY
+def test_unix_sockets_outside_cannot_be_reached(tmp_path, sandbox) -> None:
+    """A world-connectable unix socket under the real /tmp, and one on a read-only bind
+    mount, cannot be connected to from a confined run: af_unix finds a socket through the
+    overlay's own inode (read-only mounts are overlaid too). The test's own connection, from
+    outside, shows each socket is live."""
+    import socket
+
+    base = Path(tempfile.mkdtemp(prefix="gt-e2e-sock-"))
+    base.chmod(0o755)  # fs-ok: the self-test's own scratch directory under /tmp
+    ro_dir = base / "ro"
+    ro_dir.mkdir()  # fs-ok: the self-test's own scratch directory
+    paths = [base / "tmp.sock", ro_dir / "ro.sock"]
+    listeners = []
+    try:
+        for path in paths:
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            listener.bind(str(path))
+            os.chmod(path, 0o777)  # fs-ok: the self-test's own socket, connectable by anyone
+            listener.listen()
+            listener.settimeout(0.5)
+            listeners.append(listener)
+        argv = ["unshare", "--mount", "--propagation", "private", sys.executable, "-I", str(DRIVER), "socket"]
+        argv += [str(tmp_path / "caps"), str(sandbox.root), str(paths[0]), str(ro_dir), str(paths[1])]
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+            check=False,
+        )
+        reached = []
+        for listener in listeners:
+            try:
+                conn, _ = listener.accept()
+                reached.append(conn.recv(64))
+                conn.close()
+            except OSError:
+                pass
+        results = [line for line in proc.stdout.splitlines() if line.startswith("RESULT:")]
+        assert len(results) == 2 and all(" refused " in line for line in results), (proc.stdout, proc.stderr)
+        assert reached == [], "a confined run reached a socket outside"
+        for path, listener in zip(paths, listeners, strict=True):  # the control: each socket is live
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                conn.connect(str(path))
+                listener.accept()[0].close()
+    finally:
+        for listener in listeners:
+            listener.close()
+        for path in paths:
+            if path.exists():
+                path.unlink()  # fs-ok: the self-test's own sockets
+        ro_dir.rmdir()  # fs-ok: the self-test's own scratch directory
+        base.rmdir()  # fs-ok: the self-test's own scratch directory
+
+
+@CONFINED_ONLY
+def test_filling_the_sandbox_fails_the_scenario(leaky, tmp_path, canaries) -> None:
+    """N3: confined, a sandbox is a size-limited tmpfs; a run that fills it fails, saying so,
+    and nothing reaches the real disk."""
+    from harness.sandbox import make_sandbox, remove_sandbox
+
+    small = make_sandbox(tmp_path / "small", size_mib=8)
+    try:
+        judgement = _judge(leaky, "fillhome", "claude-code/PreToolUse/Bash", small, canaries)
+        assert scenario.verdict(judgement)[0] == "fail"
+        assert _has(judgement.problems, "sandbox filled up (8 MiB"), judgement.problems
+    finally:
+        remove_sandbox(small)
+
+
+def test_a_compressed_log_is_searched(leaky, sandbox, canaries) -> None:
+    """N4: a canary in a gzip-compressed file the binary writes is found."""
+    judgement = _judge(leaky, "gzip", "claude-code/PreToolUse/Bash", sandbox, canaries)
+    assert scenario.verdict(judgement)[0] == "fail"
+    assert _has(judgement.problems, "leak", "debug.log.gz under the scenario root"), judgement.problems
 
 
 # --- A binary that cannot run at all ------------------------------------------------------

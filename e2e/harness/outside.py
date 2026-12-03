@@ -27,6 +27,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .leaks import expanded_texts
+
 MAX_BYTES_READ = 64 * 1024 * 1024
 BUDGET = 20_000  # entries per place per scan
 HOME_TREES = (".config", ".local/state", ".local/share", ".cache", "Library/Logs", "Library/Application Support")
@@ -181,7 +183,7 @@ def read_texts(found: Iterable[Found]) -> list[str]:
             with os.fdopen(fd, "rb") as handle:
                 if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                     continue
-                texts.append(handle.read(MAX_BYTES_READ).decode("utf-8", errors="replace"))
+                texts += expanded_texts(handle.read(MAX_BYTES_READ))  # compressed layers too
         except OSError:
             continue
     return texts

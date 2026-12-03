@@ -103,7 +103,7 @@ def _audit_lines(sandbox) -> list[dict]:
     path = sandbox.audit_dir / "audit.jsonl"
     if not sandbox.exists(path):
         return []
-    return [json.loads(line) for line in sandbox.read_text(path).splitlines() if line.strip()]
+    return [json.loads(line) for line in sandbox.safe_read_text(path).splitlines() if line.strip()]
 
 
 def test_audit_log_records_codes_and_counts_only(binary, sandbox, need, canaries, record) -> None:
@@ -119,7 +119,7 @@ def test_audit_log_records_codes_and_counts_only(binary, sandbox, need, canaries
     assert isinstance(entry.get("codes"), dict) and all(isinstance(n, int) for n in entry["codes"].values())
     judged = scenario.judge(case, canary, event, egress, written, sandbox, elsewhere)
     assert judged.problems == []
-    text = sandbox.read_text(sandbox.audit_dir / "audit.jsonl")
+    text = sandbox.safe_read_text(sandbox.audit_dir / "audit.jsonl")
     assert str(sandbox.project) not in text, "no paths in the audit log"
     if sys.platform != "win32":
         assert stat.S_IMODE(os.stat(sandbox.audit_dir).st_mode) == 0o700

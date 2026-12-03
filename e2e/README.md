@@ -70,19 +70,29 @@ Environment:
    block or redact, no planted value may reach the model in any normalised form, whole or
    in part (any 8 consecutive characters of a random part); nothing planted may ever appear
    on the hook's stdout or stderr, in a file the binary wrote or created under the
-   scenario's root (the audit log included; in its contents, its path below the root, a
-   link's target or its extended attributes), or in a file written outside it.
+   scenario's root (the audit log included; in its contents, compressed or not, its path
+   below the root, a link's target or its extended attributes), or in a file written
+   outside it. Compressed data (gzip, zlib, bz2, xz, zip members, zstd where Python has
+   it) is decompressed two levels deep, at most 16 MiB out of each stream.
    **Outside the root, confined** (`harness/confine.py`, `harness/confine_run.py`; Linux as
    root, CI's mode and required there): every hook, install, delivery, performance and
    real-host run happens in fresh mount, PID and IPC namespaces whose whole filesystem view
-   is overlays: every real filesystem is the lower layer of an overlay with a fresh upper
-   layer; `/dev`, `/dev/shm` and `/run` are fresh tmpfs (anyone may write them, so a write
+   is overlays: every real filesystem, read-only ones included, is the lower layer of an
+   overlay with a fresh upper layer (so a unix socket there cannot be connected to: af_unix
+   finds it through the overlay's own inode; a self-test pins this for `/tmp` and for a
+   read-only mount); `/dev`, `/dev/shm` and `/run` are fresh tmpfs (anyone may write them, so a write
    there is captured, not refused; the host's sockets under `/run` are not there); `/proc`
    is the namespace's own and `/sys` read-only. Only the scenario's root is bound writable.
-   The command runs chrooted there as an unprivileged uid with no capabilities at all (the
-   bounding set emptied, `no_new_privs`), so `open_by_handle_at` and the like are refused;
-   the directories above what the run needs (the binary, its interpreter and import path,
-   the sandbox) are made searchable by others in the overlay only, never on disk. The
+   The command runs in a new session, with no controlling terminal and no tty or pty
+   device, its stdin, stdout and stderr always pipes (so it can neither write to nor type
+   into the terminal that started the suite: a self-test runs it under `script`), chrooted
+   there as an unprivileged uid with no capabilities at all (the bounding set emptied,
+   `no_new_privs`), so `open_by_handle_at` and the like are refused. The directories above
+   what runs need are made searchable by others in the overlay only, never on disk, and
+   only for trusted paths: the binary under test as the suite resolved it, the suite's own
+   interpreter and checkout, and what a test registers for its own fakes (never a path
+   from a config the binary wrote); a Python program's venv and import path are read from
+   its `pyvenv.cfg` and `.pth` files, never found by running anything as root. The
    account database names the sandbox's HOME as that uid's home, so a home found through
    `pwd` is the sandbox's too. Each run gets a fresh session keyring, and the uid's user and
    persistent keyrings are emptied before and after it. Hook, install, delivery and
@@ -93,8 +103,8 @@ Environment:
    `/run` are listed: every file, link, deletion or new directory there is a write outside
    the sandbox, which fails the scenario whether or not it holds a canary, and each is
    searched for the canaries, in its bytes, its path, a link's target and its xattrs. The
-   capture tmpfs is limited (256 MiB; `/dev` 64, `/run` 16): filling one fails the
-   scenario, saying so. Detection never depends on what the command prints or returns, and
+   capture tmpfs is limited (256 MiB; `/dev` 64, `/run` 16), and so is each sandbox, a
+   tmpfs of 256 MiB at most: filling one fails the scenario, saying so. Detection never depends on what the command prints or returns, and
    nothing it writes outside reaches the disk. A run of the binary outside any scenario
    (an install, a delivery run) that writes outside fails its test.
    **Unconfined** (non-root Linux, macOS; best effort, never CI): the real home (its
@@ -202,7 +212,9 @@ removals and links made after a run in that sandbox are made confined, as the sa
 uid, so a planted link is refused (and could only reach a capture layer). Before any run
 they are made directly, links refused. `tests/test_structure.py` fails on any other file
 access in the suite's code that is not marked `# fs-ok: <reason>` (why that path is not a
-sandbox's).
+sandbox's): reads, writes, renames, links, removals, permission and time changes, FIFOs,
+xattrs, `tempfile(dir=...)`. It approves by what is called (the `safefs` module, the
+`Sandbox.safe_*` helpers), never by what a variable is named.
 
 Tests write only inside their sandboxes. The leaky self-test binary's outside writes land
 in confined runs' capture layers, never on disk (its home and `/dev` modes act only when
