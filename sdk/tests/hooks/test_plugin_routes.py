@@ -120,25 +120,96 @@ def test_settings_that_stop_the_plugin_make_it_no_route(loc, binary, tmp_path, w
 @pytest.mark.parametrize(
     "files,protects",
     [
+        # The review's matrix against Claude Code 2.1.335 (review 2): U, P and L are the
+        # user, project and project-local settings files.
+        ({"user": True}, True),
+        ({"user": True, "project": False}, False),
+        ({"user": True, "local": False}, False),
+        ({"user": True, "project": False, "local": True}, True),
         ({"user": False, "project": True}, True),
+        ({"user": False, "local": True}, True),
+        ({"user": True, "project": True, "local": False}, False),
+        ({"user": True, "home-local": False}, True),  # ~/.claude/settings.local.json is not read
+        ({}, False),  # no entry in any settings file: Claude Code runs none of its hooks (S1)
+        ({"home-local": True}, False),
         ({"project": False, "local": True}, True),
         ({"local": False, "managed": True}, True),
-        ({"user": True, "project": False}, False),
         ({"project": True, "local": False}, False),
+        # Managed settings: managed-settings.json, then managed-settings.d/*.json in
+        # alphabetical order, a later file winning; hidden and non-.json files are skipped.
+        ({"user": True, "managed": False, "d/10-a.json": True}, True),
+        ({"user": True, "d/10-a.json": True, "d/20-b.json": False}, False),
+        ({"user": True, "d/20-b.json": True, "d/10-a.json": False}, True),
+        ({"user": True, "d/.hidden.json": False, "d/10-a.txt": False}, True),
+        ({"user": False, "d/10-a.json": True}, True),
     ],
 )
-def test_enabled_plugins_follow_claude_codes_precedence(loc, binary, files, protects):
+def test_enabled_plugins_follow_claude_codes_precedence(loc, binary, tmp_path, files, protects):
     claude_plugin(loc.home)
+    (loc.home / ".claude" / "settings.json").write_text("{}")
+    managed = _managed(loc)
     paths = {
-        "managed": _managed(loc),
+        "managed": managed,
         "local": loc.project / ".claude" / "settings.local.json",
         "project": loc.project / ".claude" / "settings.json",
         "user": loc.home / ".claude" / "settings.json",
+        "home-local": loc.home / ".claude" / "settings.local.json",
     }
     for where, enabled in files.items():
-        settings(paths[where], enabledPlugins={"guardtrellis@guardtrellis": enabled})
+        path = paths.get(where) or managed.parent / "managed-settings.d" / where[2:]
+        settings(path, enabledPlugins={"guardtrellis@guardtrellis": enabled})
     [plugin] = _plugins.find("claude-code", loc)
     assert plugin.protects is protects
+    checks = report("claude-code", loc, tmp_path)
+    assert bool(failing(checks)) is not protects
+    if protects:
+        with pytest.raises(Refused, match="already active"):
+            install("claude-code", loc, tmp_path)
+    else:
+        said = install("claude-code", loc, tmp_path)
+        assert any("is not a working route" in line for line in said)
+
+
+def test_a_plugin_no_settings_file_enables_is_no_route(loc, binary, tmp_path):
+    """Review 2, S1: installed (installed_plugins.json and the marketplace intact) but no
+    enabledPlugins entry anywhere: Claude Code makes 0 hook calls, so doctor reports it
+    (exit 1) and install goes ahead."""
+    claude_plugin(loc.home)
+    (loc.home / ".claude" / "settings.json").write_text('{"model": "opus"}')
+    [plugin] = _plugins.find("claude-code", loc)
+    assert not plugin.protects
+    assert "not enabled in any settings file" in plugin.summary()
+    checks = report("claude-code", loc, tmp_path)
+    [problem] = checks["claude-code plugin"]
+    assert "not enabled in any settings file" in problem.message
+    assert problem.fix == "claude plugin enable guardtrellis@guardtrellis"
+    assert checks["claude-code hooks"][0].info  # not installed: the plugin is no route
+    assert doctor.main(["--host", "claude-code"]) == 1
+    said = install("claude-code", loc, tmp_path)
+    assert any("is not a working route" in line for line in said)
+
+
+def test_settings_local_in_the_home_folder_is_not_read(loc, binary, tmp_path):
+    """Review 2, N5: Claude Code does not read ~/.claude/settings.local.json, so its
+    disableAllHooks or enabledPlugins false changes nothing."""
+    claude_plugin(loc.home)
+    settings(
+        loc.home / ".claude" / "settings.local.json",
+        disableAllHooks=True,
+        enabledPlugins={"guardtrellis@guardtrellis": False},
+    )
+    [plugin] = _plugins.find("claude-code", loc)
+    assert plugin.protects
+
+
+def test_a_managed_drop_in_can_stop_the_plugin(loc, binary, tmp_path):
+    """Review 2, N6: managed-settings.d's files are managed settings too."""
+    claude_plugin(loc.home)
+    folder = _managed(loc).parent / "managed-settings.d"
+    settings(folder / "50-policy.json", allowManagedHooksOnly=True)
+    [plugin] = _plugins.find("claude-code", loc)
+    assert not plugin.protects and "allowManagedHooksOnly" in plugin.summary()
+    assert str(folder / "50-policy.json") in plugin.summary()
 
 
 def test_hooks_that_are_not_guardtrellis_s_make_it_no_route(loc, binary, tmp_path):
@@ -146,7 +217,7 @@ def test_hooks_that_are_not_guardtrellis_s_make_it_no_route(loc, binary, tmp_pat
     del hooks["hooks"]["PreToolUse"][0]["hooks"][0]["onFailure"]  # fails open
     claude_plugin(loc.home, hooks=hooks)
     [plugin] = _plugins.find("claude-code", loc)
-    assert not plugin.protects and "not GuardTrellis's protocol-1 hooks" in plugin.summary()
+    assert not plugin.protects and "its hooks are not GuardTrellis's" in plugin.summary()
     assert failing(report("claude-code", loc, tmp_path))
     install("claude-code", loc, tmp_path)  # proceeds
 
@@ -222,7 +293,7 @@ def test_a_working_cursor_plugin_is_found_by_its_manifest(loc, binary, tmp_path,
 
 def test_the_advisory_preview_is_no_route(loc, binary, tmp_path):
     """Review 1, B2 (b): the published guardtrellis-cursor preview (one advisory hook,
-    failClosed false) protects nothing: doctor says so, install proceeds with a note."""
+    failClosed false) is not a route: doctor says so, install proceeds with a note."""
     cursor_plugin(loc.home, manifest=PREVIEW_MANIFEST, hooks=PREVIEW_HOOKS)
     [plugin] = _plugins.find("cursor", loc)
     assert not plugin.protects and "advisory preview" in plugin.summary()
@@ -230,7 +301,31 @@ def test_the_advisory_preview_is_no_route(loc, binary, tmp_path):
     assert any("advisory preview" in c.message for c in checks["cursor plugin"])
     assert failing(checks)
     said = install("cursor", loc, tmp_path)
-    assert any("protects nothing" in line and "advisory preview" in line for line in said)
+    assert any("is not a working route" in line and "advisory preview" in line for line in said)
+
+
+def test_doctor_says_truthfully_what_the_preview_does(loc, tmp_path):
+    """Review 2, N1: the preview's hook runs its own script with failClosed false, so it
+    warns and blocks nothing; with the binary missing doctor does not claim every action
+    is blocked, nor that the preview fails closed."""
+    cursor_plugin(loc.home, manifest=PREVIEW_MANIFEST, hooks=PREVIEW_HOOKS)
+    [plugin] = _plugins.find("cursor", loc)
+    assert plugin.warnings == []
+    assert "blocks nothing" in plugin.summary() and "failing closed" not in plugin.summary()
+    text = " ".join(c.message for c in failing(report("cursor", loc, tmp_path)))
+    assert "every action is blocked" not in text and "failing closed" not in text
+
+
+def test_a_missing_binary_is_named_only_for_guardtrellis_hooks(loc, tmp_path):
+    hooks = copy.deepcopy(_plugins.plugin_hooks("cursor"))
+    first = next(iter(hooks["hooks"].values()))
+    first[0]["failClosed"] = False
+    cursor_plugin(loc.home, hooks=hooks)
+    [plugin] = _plugins.find("cursor", loc)
+    assert not plugin.protects and plugin.warnings == []
+    cursor_plugin(loc.home, "local/second")  # GuardTrellis's own: the missing binary is named
+    second = next(p for p in _plugins.find("cursor", loc) if p.path.name == "second")
+    assert "which is missing" in second.warnings[0][0]
 
 
 def test_folders_named_guardtrellis_never_count(loc, binary, tmp_path):

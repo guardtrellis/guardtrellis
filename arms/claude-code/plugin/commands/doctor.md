@@ -21,9 +21,9 @@ What the common lines mean:
   with `guardtrellis install claude-code`, so every event is checked twice. Keep one route:
   disable this plugin with `/plugin`, or run the `guardtrellis uninstall` command the fix
   names.
-- `claude-code plugin: the GuardTrellis plugin in ... protects nothing`: this plugin does not
-  run, and the line says why: it is disabled in a settings file (`claude plugin enable
-  guardtrellis@guardtrellis`), `disableAllHooks` is on, managed settings set
+- `claude-code plugin: the GuardTrellis plugin in ... is not a working route`: this plugin
+  does not run, and the line says why: it is disabled in a settings file, or no settings
+  file enables it (`claude plugin enable guardtrellis@guardtrellis`), `disableAllHooks` is on, managed settings set
   `allowManagedHooksOnly`, or its hooks are not the ones GuardTrellis ships (reinstall it).
 - `claude-code plugin: its hooks call ..., which is missing`: the binary is not installed
   at its stable path, so every action is blocked. Run `/guardtrellis:setup`.

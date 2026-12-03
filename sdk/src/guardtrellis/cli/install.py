@@ -845,7 +845,7 @@ def installed_scopes(host: str, loc: Locations) -> dict[str, int]:
 
 def preflight(host: str, scope: str, loc: Locations) -> list[str]:
     """Refused when another route runs GuardTrellis for ``host``; otherwise the notes install
-    prints first (a GuardTrellis plugin that is installed but protects nothing)."""
+    prints first (a GuardTrellis plugin that is installed but is not a working route)."""
     from . import _plugins
 
     plugins = _plugins.find(host, loc)
@@ -856,7 +856,7 @@ def preflight(host: str, scope: str, loc: Locations) -> list[str]:
             "these checks already. Disable the plugin first if you want the hooks instead"
         )
     notes = [
-        f"note: the GuardTrellis plugin for {host} in {plugin.path} protects nothing "
+        f"note: the GuardTrellis plugin for {host} in {plugin.path} is not a working route "
         f"({plugin.summary()}); installing the hooks. Remove the plugin, so that one route "
         "runs GuardTrellis"
         for plugin in plugins

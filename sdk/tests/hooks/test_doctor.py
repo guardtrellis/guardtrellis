@@ -145,6 +145,34 @@ def test_duplicates_edits_moved_and_missing_binaries_warn(loc):
     assert not found["codex binary"].ok and "/nowhere/guardtrellis" in found["codex binary"].message
 
 
+def test_entries_of_an_older_form_warn_even_at_the_same_binary_path(loc):
+    """Review 2, N2: Codex entries an earlier GuardTrellis wrote (no onFailure), matching
+    their receipt and calling the same binary, are not this release's form: doctor says so
+    and names upgrade, which rewrites them."""
+    put(loc, "codex", "user")
+    [target] = hc.targets("codex", "user", loc)
+    data = json.loads(target.path.read_text())
+    for groups in data["hooks"].values():
+        for group in groups:
+            for handler in group["hooks"]:
+                del handler["onFailure"]
+    text = json.dumps(data, indent=2) + "\n"
+    target.path.write_text(text)
+    receipt = ins.read_receipt(ins.state_dir(), target)
+    assert receipt is not None
+    receipt["entries_sha256"] = ins.entries_digest(text, "codex")  # as that release recorded
+    ins._save_receipt(ins.state_dir(), target, receipt)
+    found = checks(loc, ["codex"])
+    entries = found["codex entries"]
+    assert not entries.ok and "older form" in entries.message and str(target.path) in entries.message
+    assert entries.fix is not None and entries.fix.startswith("guardtrellis upgrade codex")
+    assert "edited" not in entries.message
+    ins.upgrade(["codex"], loc=loc, state=ins.state_dir(), binary=CURRENT, out=lambda _: None)
+    found = checks(loc, ["codex"])
+    assert "codex entries" not in found
+    assert all(c.ok or c.info for c in found.values() if c.name != "codex version")
+
+
 @pytest.mark.parametrize("host", ["claude-code", "cursor"])
 def test_a_plugin_and_installed_hooks_are_two_routes_and_warn(loc, isolate, host):
     """One install route per host (WS2): hooks installed with `guardtrellis install` and
