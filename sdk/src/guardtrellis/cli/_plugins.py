@@ -15,16 +15,20 @@ A plugin is a working route only when all of these hold:
   is advisory (``failClosed: false``), is not a route.
 - **The host runs it.** Claude Code: it is installed for this user or this project
   (``~/.claude/plugins/installed_plugins.json``; a marketplace added from a local folder
-  runs the plugin in place), the ``enabledPlugins`` entry that wins (managed settings, then
-  the project's ``settings.local.json``, then its ``settings.json``, then the user's) does
-  not disable it, no settings file sets ``disableAllHooks``, and managed settings do not set
-  ``allowManagedHooksOnly`` (which, by Claude Code's settings schema, keeps plugin hooks from
-  loading). Cursor: it is installed under ``~/.cursor/plugins`` (Cursor keeps no
-  enabled state GuardTrellis can read).
+  runs the plugin in place); the ``enabledPlugins`` entry that wins is ``true`` (managed
+  settings, ``managed-settings.json`` then ``managed-settings.d/*.json`` with the later file
+  winning, then the project's ``settings.local.json``, then its ``settings.json``, then the
+  user's ``~/.claude/settings.json``); with no entry in any of them Claude Code runs none of
+  its hooks (WS2 review 2, S1). No settings file sets ``disableAllHooks``, and no managed
+  file sets ``allowManagedHooksOnly`` (which, by Claude Code's settings schema, keeps plugin
+  hooks from loading; a lock, so any managed file's ``true`` counts). Claude Code does not
+  read ``~/.claude/settings.local.json``. Cursor: it is installed under
+  ``~/.cursor/plugins`` (Cursor keeps no enabled state GuardTrellis can read).
 
 A working route can still have warnings: its hooks call the binary at delivery's stable
 path, so where that binary is missing (or on Windows, where the hooks cannot run) they fail
-closed and every action is blocked. Codex and Copilot have no plugin route.
+closed and every action is blocked. Those warnings are given only for a plugin whose hooks
+are GuardTrellis's. Codex and Copilot have no plugin route.
 """
 
 from __future__ import annotations
@@ -111,11 +115,12 @@ class Plugin:
         return "; ".join(why for why, _ in self.problems)
 
 
-def _json(path: Path) -> Any:
-    """A JSON file's value, or None: never through a link, never anything but a regular
-    file, at most 4 MiB."""
+def _json(path: Path, follow: bool = False) -> Any:
+    """A JSON file's value, or None: never anything but a regular file, at most 4 MiB, and
+    never through a link unless ``follow`` (managed settings, which an administrator may
+    link into place)."""
     try:
-        info = os.lstat(path)
+        info = os.stat(path) if follow else os.lstat(path)
         if not stat.S_ISREG(info.st_mode) or info.st_size > 4 * 1024 * 1024:
             return None
         with open(path, "rb") as handle:
@@ -159,9 +164,15 @@ def _hooks_problem(host: str, directory: Path, manifest: Mapping[str, Any]) -> s
         return None
     if hooks is None:
         return "it has no readable hooks file"
-    advisory = isinstance(manifest.get("version"), str) and "preview" in manifest["version"]
-    what = "the advisory preview" if advisory else "not GuardTrellis's protocol-1 hooks"
-    return f"its hooks are {what} (each event, failing closed, through the stable path)"
+    if isinstance(manifest.get("version"), str) and "preview" in manifest["version"]:
+        return (
+            f"it is the {manifest.get('name')} advisory preview: its one prompt hook warns "
+            "and blocks nothing, and tool calls, file reads and tool output are not checked"
+        )
+    return (
+        "its hooks are not GuardTrellis's (guardtrellis hook --protocol 1 on every event, "
+        "through the stable path, failing closed)"
+    )
 
 
 def _binary_warning(
@@ -188,18 +199,34 @@ def _binary_warning(
 # --- Claude Code ------------------------------------------------------------------------------
 
 
-def _claude_settings(loc: Locations) -> list[tuple[str, Path]]:
-    """Claude Code's settings files, highest precedence first."""
-    found: list[tuple[str, Path]] = []
+def _managed_files(loc: Locations) -> list[Path]:
+    """Claude Code's managed settings files in the order it merges them:
+    ``managed-settings.json``, then the ``*.json`` files of ``managed-settings.d`` beside it
+    in alphabetical order (hidden files skipped); a later file's value wins."""
     try:
-        found += [("managed", t.path) for t in hc.targets("claude-code", "managed", loc)]
+        targets = hc.targets("claude-code", "managed", loc)
     except hc.Refused:
-        pass
+        return []
+    found: list[Path] = []
+    for target in targets:
+        found.append(target.path)
+        folder = target.path.parent / "managed-settings.d"
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            continue
+        found += [folder / n for n in names if n.endswith(".json") and not n.startswith(".")]
+    return found
+
+
+def _claude_settings(loc: Locations) -> list[tuple[str, Path]]:
+    """Claude Code's settings files, highest precedence first (the last managed file
+    first). ``~/.claude/settings.local.json`` is not one: Claude Code does not read it."""
+    found = [("managed", path) for path in reversed(_managed_files(loc))]
     found += [
         ("local", loc.project / ".claude" / "settings.local.json"),
         ("project", loc.project / ".claude" / "settings.json"),
         ("user", loc.home / ".claude" / "settings.json"),
-        ("user", loc.home / ".claude" / "settings.local.json"),
     ]
     return found
 
@@ -208,7 +235,10 @@ def claude_settings_problems(loc: Locations) -> list[tuple[str, str]]:
     """Why Claude Code would not run GuardTrellis's plugin's hooks, from its settings."""
     spec = SPECS["claude-code"]
     problems: list[tuple[str, str]] = []
-    files = [(scope, path, _json(path)) for scope, path in _claude_settings(loc)]
+    files = [
+        (scope, path, _json(path, follow=scope == "managed"))
+        for scope, path in _claude_settings(loc)
+    ]
     for _, path, data in files:
         plugins = data.get("enabledPlugins") if isinstance(data, dict) else None
         if isinstance(plugins, dict) and spec.plugin_id in plugins:
@@ -220,6 +250,15 @@ def claude_settings_problems(loc: Locations) -> list[tuple[str, str]]:
                     )
                 )
             break
+    else:
+        # No settings file enables it: Claude Code runs none of its hooks (review 2, S1).
+        problems.append(
+            (
+                "it is not enabled in any settings file (enabledPlugins), so Claude Code runs "
+                "none of its hooks",
+                f"claude plugin enable {spec.plugin_id}",
+            )
+        )
     for scope, path, data in files:
         if not isinstance(data, dict):
             continue
@@ -344,8 +383,9 @@ def find(host: str, loc: Locations, environ: Mapping[str, str] | None = None) ->
                         f"guardtrellis install {host}",
                     )
                 )
+        ours = not plugin.problems  # GuardTrellis's manifest and hooks
         plugin.problems += settings
-        warning = _binary_warning(host, loc, environ)
+        warning = _binary_warning(host, loc, environ) if ours else None
         if warning is not None:
             plugin.warnings.append(warning)
         found.append(plugin)
