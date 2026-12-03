@@ -347,7 +347,11 @@ def _check_protocol(raw: bytes) -> None:
         return  # a malformed request: nothing is written, exit 2
     assert line.endswith(b"\n") and line.count(b"\n") == 1
     response = protocol.parse_response(line)  # what an arm reads must parse
-    assert TOKEN.encode() not in line, "the planted credential was echoed"
+    if TOKEN.encode() in line:
+        # Only the audit policy returns text holding a credential: its own text, with the
+        # credential reported, and never anywhere but in the text field.
+        assert response.action == "warn" and response.findings, "the planted credential was echoed"
+        assert TOKEN not in json.dumps({**json.loads(line), "text": None})
     if response.action not in ("allow", "warn"):
         assert MARKER not in json.dumps({**json.loads(line), "text": None})
     value = json.loads(line)

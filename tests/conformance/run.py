@@ -603,12 +603,22 @@ def define(suite: Suite) -> None:  # noqa: C901 - one flat list of cases reads b
     @suite.case("protocol", "privacy-blocks-personal-details")
     def _() -> None:
         # Decided as the hooks decide a file read's content: privacy blocks personal details.
-        response = answered(*exchange(request(text="mail mira@example.org", profile="privacy")))
+        text = "mail mira@example.org"
+        response = answered(*exchange(request(text=text, profile="privacy", stage="retrieval")))
         codes = [(f["code"], f["start"], f["end"]) for f in response["findings"]]
         if response["action"] != "block" or "text" in response:
             raise Failure("expected block without text")
         if codes != [("pii_email", 5, 21)]:
             raise Failure("expected one pii_email finding at its offsets")
+
+    @suite.case("protocol", "a-draft-is-a-prompt")
+    def _() -> None:
+        # Stage input is a draft about to be sent: decided as a prompt, where privacy warns
+        # on personal details and the text comes back.
+        text = "mail mira@example.org"
+        response = answered(*exchange(request(text=text, profile="privacy", stage="input")))
+        if response["action"] != "warn" or response.get("text") != text:
+            raise Failure("expected warn with the text for a draft")
 
     @suite.case("protocol", "text-past-the-scan-budget-is-blocked")
     def _() -> None:

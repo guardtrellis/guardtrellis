@@ -61,13 +61,18 @@ The editor protocol. Without `--protocol`, the 0.2.1 behaviour (one file or stdi
 a policy, text or JSON output) is unchanged. With `--protocol 1`, it reads one request and
 writes one response as defined in `protocol-v1.schema.json`.
 
-Each request is decided as the hooks decide: the engine, event kind `file_read_content`,
-origin `editor`, with the effective config for the working directory (managed floors,
-allowlist, inline suppressions) and the engine's scan budget. The request's profile names
-the policy: `privacy` and `secrets` as named, `audit` is `agent-default`, and `json` and
-`tool` are `secrets` plus their validation, whose codes block. The text is checked whole up
-to 1,000,000 characters (a request is at most 3,000,000 bytes); past that, the rest is a
-`scan_budget_exceeded` finding and the answer is `block`, never `allow`.
+Each request is decided as the hooks decide: the engine, with the effective config for the
+working directory (managed floors, allowlist, inline suppressions) and the engine's scan
+budget. A draft (stage `input`) is a `prompt`; any other stage is a `file_read_content`. An
+automatic check (`automatic: true`, the editor checking an open file unasked) is always a
+`file_read_content`, decided like an agent's event, so inline suppression markers never
+hide its findings. The request's profile names the policy: `privacy`, `secrets` and `audit`
+as named, and `json` and `tool` are `secrets` plus their validation, whose codes block. A
+`redact` decision returns the engine's masked text. The text is checked whole up to
+1,000,000 characters (a request is at most 3,000,000 bytes); past that, the rest is a
+`scan_budget_exceeded` finding and the answer is `block` (`warn` under `audit`), never
+`allow`. The VS Code extension runs `check` in the document's workspace folder in trusted
+workspaces, so the project's config applies too.
 
 ## `guardtrellis install <host> [--scope user|project|managed] [--policy NAME] [--dry-run] [--portable]`
 

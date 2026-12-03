@@ -1,12 +1,12 @@
 """Editor protocol v1: the wire format, and the engine behind it.
 
-A request is decided by the same engine and decision path as the hooks (``engine.decide``,
-event kind ``file_read_content``, origin ``editor``), with the engine's scan budget, not by
-the 0.2.1 scanner the VS Code arm's Python bridge ran. Profiles name decision-table
-policies: ``secrets`` and ``privacy`` as they are, ``audit`` as ``agent-default`` (its 0.2.1
-meaning: secrets block, invisible characters warn), and ``json`` and ``tool`` as ``secrets``
-plus their validation. Packets are shaped as the VS Code arm builds them (``{ ...options,
-text }`` through ``JSON.stringify``); non-BMP characters exercise the UTF-16 offsets.
+A request is decided by the same engine and decision path as the hooks (``engine.decide``),
+with the engine's scan budget, not by the 0.2.1 scanner the VS Code arm's Python bridge
+ran. A draft (stage ``input``) is a ``prompt``; anything else, and every automatic check, is
+a ``file_read_content``. Profiles name decision-table policies (``json`` and ``tool`` are
+``secrets`` plus their validation). Packets are shaped as the VS Code arm builds them
+(``{ ...options, text }`` through ``JSON.stringify``); non-BMP characters exercise the UTF-16
+offsets.
 """
 
 from __future__ import annotations
@@ -65,7 +65,7 @@ def vscode_request(text: str, **options: Any) -> dict[str, Any]:
     for key in ("stage", "profile", "formattedPhones", "connectionStrings", "stripeKeys"):
         packet[key] = options.pop(key, packet[key])
     packet["literals"] = options.pop("literals", [])
-    for key in ("schema", "toolName", "allowedToolName"):
+    for key in ("schema", "toolName", "allowedToolName", "automatic"):
         if key in options:
             packet[key] = options.pop(key)
     assert not options, options
@@ -137,15 +137,24 @@ def engine_cases() -> list[tuple[str, dict[str, Any], bytes]]:
                 expected("warn", [("invisible_control", 0, 1)], draft),
             ),
             (
-                f"personal details block under privacy, {stage}",
+                # A draft is a prompt: privacy warns on personal details there, as for a
+                # hook's prompt; a file's content with them is blocked.
+                f"personal details under privacy, {stage}",
                 vscode_request("dev@example.org", stage=stage),
+                expected("warn", [("pii_email", 0, 15)], "dev@example.org")
+                if stage == "input"
+                else expected("block", [("pii_email", 0, 15)]),
+            ),
+            (
+                f"an automatic check is a file read, {stage}",
+                vscode_request("dev@example.org", stage=stage, automatic=True),
                 expected("block", [("pii_email", 0, 15)]),
             ),
         ]
     cases += [
         (
             "UTF-16 ranges after an emoji",
-            vscode_request(contact),
+            vscode_request(contact, stage="retrieval"),
             expected("block", [("pii_email", 3, 18), ("pii_phone", 19, 31), ("pii_ssn", 32, 43)]),
         ),
         (
@@ -156,7 +165,7 @@ def engine_cases() -> list[tuple[str, dict[str, Any], bytes]]:
         ("contiguous phones only", vscode_request(phone), expected("allow", (), phone)),
         (
             "formatted phones opt-in",
-            vscode_request(phone, formattedPhones=True),
+            vscode_request(phone, stage="retrieval", formattedPhones=True),
             expected("block", [("pii_phone", 5, 22)]),
         ),
         (
@@ -206,9 +215,10 @@ def engine_cases() -> list[tuple[str, dict[str, Any], bytes]]:
             ),
         ),
         (
-            "audit still blocks secrets",
+            # The audit policy only reports: the text comes back, with the finding.
+            "audit warns on secrets and keeps the text",
             vscode_request(KEY, profile="audit"),
-            expected("block", [("secret_private_key", 0, len(KEY))]),
+            expected("warn", [("secret_private_key", 0, len(KEY))], KEY),
         ),
         (
             "a secret glued by a zero-width space is still found",
@@ -310,12 +320,15 @@ def test_the_protocol_decides_as_the_engine_does_for_a_file_read():
     from guardtrellis import engine
 
     text = f"key {token()} and dev@example.org"
-    profiles = (("secrets", "secrets"), ("privacy", "privacy"), ("audit", "agent-default"))
-    for profile, policy in profiles:
-        decision = engine.decide(text, policy=policy, kind="file_read_content", origin="editor")
-        body = json.loads(protocol.handle(stringify(vscode_request(text, profile=profile))))
-        assert body["action"] == decision.action.value, profile
+    profiles = (("secrets", "secrets"), ("privacy", "privacy"), ("audit", "audit"))
+    stages = (("input", "prompt"), ("output", "file_read_content"), ("tool", "file_read_content"))
+    for (profile, policy), (stage, kind) in ((p, s) for p in profiles for s in stages):
+        decision = engine.decide(text, policy=policy, kind=kind, origin="editor")
+        packet = vscode_request(text, profile=profile, stage=stage)
+        body = json.loads(protocol.handle(stringify(packet)))
+        assert body["action"] == decision.action.value, (profile, stage)
         assert [item["code"] for item in body["findings"]] == [f.code for f in decision.findings]
+        assert body.get("text") == decision.text
 
 
 def test_past_the_engines_budget_the_rest_is_a_scan_error_never_allowed():
@@ -323,11 +336,14 @@ def test_past_the_engines_budget_the_rest_is_a_scan_error_never_allowed():
 
     text = "fictional text\n" * (engine.MAX_SCAN_CHARS // 15 + 100)
     assert len(text) > engine.MAX_SCAN_CHARS
-    for profile, action in (("secrets", "block"), ("privacy", "block"), ("audit", "block")):
+    for profile in ("secrets", "privacy"):
         body = json.loads(protocol.handle(stringify(vscode_request(text, profile=profile))))
-        assert body["action"] == action and "text" not in body, profile
+        assert body["action"] == "block" and "text" not in body, profile
         assert "scan_budget_exceeded" in [item["code"] for item in body["findings"]]
         schema_validator("response").validate(body)
+    # The audit policy never blocks; it reports that the rest was not scanned.
+    body = json.loads(protocol.handle(stringify(vscode_request(text, profile="audit"))))
+    assert body["action"] == "warn" and "scan_budget_exceeded" in str(body["findings"])
 
 
 def test_a_large_document_within_the_budget_comes_back_whole():
@@ -367,7 +383,47 @@ def test_the_effective_config_applies_as_for_a_hook(tmp_path):
     assert protocol.handle(audit, load_config=load_config) == expected(
         "allow", (), "fictional draft"
     )
-    assert asked == ["privacy", "agent-default"]
+    assert asked == ["privacy", "audit"]
+
+
+def test_automatic_checks_never_honour_inline_suppressions(tmp_path):
+    """Review 2, N9: an automatic check is not a scan a person asked for, so a marker an
+    agent or a dependency planted next to a finding cannot hide it from the Problems panel.
+    A check a person runs honours the user's inline suppressions."""
+    from guardtrellis.config import load_effective
+
+    user = tmp_path / "user"
+    user.mkdir()
+    (user / "config.toml").write_text(
+        "schema_version = 1\n[suppressions]\ninline = true\n", encoding="utf-8"
+    )
+
+    def load_config(policy):
+        return load_effective(None, policy=policy, managed_file=tmp_path / "none", user_dir=user)
+
+    text = "mail dev@example.org  # guardtrellis: ignore[pii_email]"
+    asked = stringify(vscode_request(text, stage="retrieval"))
+    assert protocol.handle(asked, load_config=load_config) == expected("allow", (), text)
+    automatic = stringify(vscode_request(text, stage="retrieval", automatic=True))
+    assert protocol.handle(automatic, load_config=load_config) == expected(
+        "block", [("pii_email", 5, 20)]
+    )
+
+
+def test_a_redaction_returns_the_engines_masked_text(monkeypatch):
+    """The response carries the engine's masked text when it decides redact (no policy
+    redacts a prompt or a file's content today; an event kind that does stands in)."""
+    monkeypatch.setitem(protocol.KIND_BY_STAGE, "input", "tool_output")
+    text = f"{GRIN} mail dev@example.org today"
+    body = json.loads(protocol.handle(stringify(vscode_request(text))))
+    assert body == {
+        "version": 1,
+        "sdkVersion": guardtrellis.__version__,
+        "action": "redact",
+        "findings": [{"code": "pii_email", "start": 8, "end": 23}],
+        "text": f"{GRIN} mail [PII] today",
+    }
+    schema_validator("response").validate(body)
 
 
 def test_a_config_that_cannot_be_loaded_is_a_runtime_error():
@@ -403,6 +459,8 @@ MALFORMED = [
     stringify(vscode_request("x", literals=[""])),
     stringify(vscode_request("x", schema=None)),
     stringify(vscode_request("x", toolName="")),
+    stringify(vscode_request("x", automatic=1)),
+    stringify(vscode_request("x", automatic=None)),
     stringify({"text": "x", "stage": "input"}),
     b'{"text":"x","stage":"input","profile":"privacy","formattedPhones":false,'
     b'"connectionStrings":false,"stripeKeys":false,"literals":[],"n":NaN}',
@@ -511,7 +569,7 @@ def test_serve_writes_one_line_and_reports_write_failures():
     raw = stringify(vscode_request("dev@example.org"))
     stdout = io.BytesIO()
     assert protocol.serve(io.BytesIO(raw), stdout) == 0
-    assert stdout.getvalue() == expected("block", [("pii_email", 0, 15)])
+    assert stdout.getvalue() == expected("warn", [("pii_email", 0, 15)], "dev@example.org")
 
     class Closed(io.BytesIO):
         def write(self, data):  # type: ignore[override]

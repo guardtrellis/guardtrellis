@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/guardtrellis/guardtrellis-platform/docs/spec/protocol-v1.schema.json",
   "title": "GuardTrellis editor protocol v1",
-  "description": "One JSON request on stdin to `guardtrellis check --protocol 1`, one JSON response on stdout. The wire format of the VS Code arm's 0.2.1 runtime (runtime/policy.py); each request is decided by the engine on the hooks' decision path, as the content of a file read (event kind file_read_content, origin editor). Arms must tolerate finding codes they do not know.",
+  "description": "One JSON request on stdin to `guardtrellis check --protocol 1`, one JSON response on stdout. The wire format of the VS Code arm's 0.2.1 runtime (runtime/policy.py); each request is decided by the engine on the hooks' decision path: a draft (stage input) as a prompt, anything else and every automatic check as the content of a file read (file_read_content). Arms must tolerate finding codes they do not know.",
   "$defs": {
     "request": {
       "type": "object",
@@ -20,10 +20,10 @@
         "text": {
           "type": "string",
           "maxLength": 3000000,
-          "description": "The draft or document to check. The whole request is at most 3,000,000 UTF-8 bytes; a larger one is malformed. The engine scans the first 1,000,000 characters (its scan budget); the rest is a scan_budget_exceeded finding (class scan_error), so such text is blocked, never allowed."
+          "description": "The draft or document to check. The whole request is at most 3,000,000 UTF-8 bytes; a larger one is malformed. The engine scans the first 1,000,000 characters (its scan budget); the rest is a scan_budget_exceeded finding (class scan_error), so such text is blocked (under the audit policy, reported), never allowed."
         },
         "stage": {
-          "description": "Checked and otherwise unused: every request is decided as a file read's content.",
+          "description": "input: a draft about to be sent, decided as a prompt (event kind prompt); output, retrieval and tool: decided as a file read's content (file_read_content).",
           "enum": [
             "input",
             "output",
@@ -32,7 +32,7 @@
           ]
         },
         "profile": {
-          "description": "The decision-table policy: privacy and secrets as named; audit is agent-default (secrets block, invisible characters warn); json and tool are secrets plus validation of the whole text, whose codes (class scan_error) block.",
+          "description": "The decision-table policy: privacy, secrets and audit as named; json and tool are secrets plus validation of the whole text, whose codes (class scan_error) block.",
           "enum": [
             "privacy",
             "secrets",
@@ -71,6 +71,10 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128
+        },
+        "automatic": {
+          "type": "boolean",
+          "description": "True for a check the editor runs unasked on an open file: always decided as a file read's content, like an agent's event, so inline suppression markers in the text never hide a finding. Default false: a check a person asked for."
         },
         "allowedToolName": {
           "type": "string",
