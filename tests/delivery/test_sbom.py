@@ -199,7 +199,10 @@ def test_binary_sbom(archive: Path, monkeypatch: pytest.MonkeyPatch, schema_dir:
     assert main["hashes"] == [{"alg": "SHA-256", "content": gt_targets.sha256_file(archive)}]
     assert {"name": "guardtrellis:target", "value": "linux-x64"} in main["properties"]
     names = {c["name"] for c in doc["components"]}
-    assert names == RUNTIME | {"cpython", "pyinstaller"}
+    # CPython's extension modules link these into every build (review 2, N10).
+    in_cpython = {item.name for item in gt_sbom.NATIVE if item.in_cpython}
+    assert in_cpython == {"openssl", "libffi", "zlib", "expat", "mpdecimal", "bzip2", "xz"}
+    assert names == RUNTIME | {"cpython", "pyinstaller"} | in_cpython
     for component in doc["components"]:
         if component["name"] in RUNTIME:
             assert component["purl"].startswith("pkg:pypi/")
@@ -214,6 +217,59 @@ def test_binary_sbom(archive: Path, monkeypatch: pytest.MonkeyPatch, schema_dir:
     assert again == doc, "same inputs, same SBOM"
     errors = sorted(_schemas.cyclonedx_validator(schema_dir).iter_errors(doc), key=str)
     assert errors == []
+
+
+def make_build(root: Path, *natives: str) -> Path:
+    """A one-folder build's _internal/ with the given top-level native files."""
+    internal = root / "_internal"
+    (internal / "rpds").mkdir(parents=True)
+    (internal / "lib-dynload").mkdir()
+    (internal / "rpds" / "rpds.cpython-312-x86_64-linux-gnu.so").write_bytes(b"\x7fELF")
+    (internal / "lib-dynload" / "_ssl.cpython-312-x86_64-linux-gnu.so").write_bytes(b"\x7fELF")
+    (internal / "libpython3.12.so.1.0").write_bytes(b"\x7fELF")
+    (internal / "_hashlib.pyd").write_bytes(b"MZ")
+    (root / "guardtrellis").write_bytes(b"\x7fELF")
+    for name in natives:
+        (internal / name).write_bytes(b"\x7fELF")
+    return root
+
+
+def test_native_libraries_a_build_carries_are_components_with_licences(
+    archive: Path, tmp_path: Path, schema_dir: Path
+) -> None:
+    """Review 2, N10: native libraries PyInstaller collects next to CPython (OpenSSL,
+    libffi, libgcc_s, the MSVC runtime...) are listed, each with a licence the notices use."""
+    build = make_build(tmp_path / "build", "libgcc_s.so.1", "libcrypto.so.3", "VCRUNTIME140.dll")
+    assert gt_sbom.native_libraries(build) == {
+        "libgcc": ["libgcc_s.so.1"],
+        "msvc-runtime": ["VCRUNTIME140.dll"],
+        "openssl": ["libcrypto.so.3"],
+    }
+    doc = gt_sbom.python_sbom(
+        LOCK, archive, VERSION, target="linux-x64", python="3.12.8", pyinstaller=True,
+        build=build,
+    )  # fmt: skip
+    native = {c["name"]: c for c in doc["components"] if c["purl"].startswith("pkg:generic/")}
+    assert {"libgcc", "msvc-runtime", "openssl", "cpython"} <= set(native)
+    assert native["libgcc"]["licenses"] == [
+        {"expression": "GPL-3.0-or-later WITH GCC-exception-3.1"}
+    ]
+    assert {"name": "guardtrellis:files", "value": "libgcc_s.so.1"} in native["libgcc"][
+        "properties"
+    ]
+    assert sorted(_schemas.cyclonedx_validator(schema_dir).iter_errors(doc), key=str) == []
+    licences = PACKAGING / "sbom" / "licenses"
+    for item in gt_sbom.NATIVE:
+        assert (licences / f"{item.name}.txt").stat().st_size > 100, item.name
+
+
+@pytest.mark.parametrize("unknown", ["libstdc++.so.6", "libuuid.so.1", "mystery.dll"])
+def test_a_native_library_without_a_licence_entry_fails_the_sbom(
+    tmp_path: Path, unknown: str
+) -> None:
+    build = make_build(tmp_path / "build", unknown)
+    with pytest.raises(gt_sbom.ReleaseError, match="licence"):
+        gt_sbom.native_libraries(build)
 
 
 def test_wheel_sbom_validates(tmp_path: Path, schema_dir: Path) -> None:
@@ -266,7 +322,11 @@ def test_vsix_sbom_nests_the_binary(archive: Path, tmp_path: Path, schema_dir: P
     assert doc["metadata"]["component"]["hashes"][0]["content"] == gt_targets.sha256_file(vsix)
     binary = next(c for c in doc["components"] if c["bom-ref"] == "guardtrellis-binary@0.3.0")
     assert binary["hashes"][0]["content"] == "ab" * 32
-    assert {c["name"] for c in binary["components"]} == RUNTIME | {"cpython", "pyinstaller"}
+    in_cpython = {item.name for item in gt_sbom.NATIVE if item.in_cpython}
+    assert {c["name"] for c in binary["components"]} == RUNTIME | {
+        "cpython",
+        "pyinstaller",
+    } | in_cpython
     root = next(d for d in doc["dependencies"] if d["ref"] == "ext@0.3.0")
     assert root["dependsOn"] == ["left-pad@1.3.0", "guardtrellis-binary@0.3.0"]
     assert sorted(_schemas.cyclonedx_validator(schema_dir).iter_errors(doc), key=str) == []

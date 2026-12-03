@@ -57,6 +57,31 @@ test('notices hold every bundled component\'s licence text, CPython\'s included'
   assert.ok(text.indexOf('cpython') < text.indexOf('jsonschema 4.26.0'), 'sorted by name');
 });
 
+test('native libraries take their licence text from the vendored folder (review 2, N10)', t => {
+  const root = scratch(t);
+  const site = path.join(root, 'site-packages');
+  fs.mkdirSync(site);
+  const python = path.join(root, 'LICENSE.txt');
+  fs.writeFileSync(python, 'x');
+  const native = path.join(root, 'licenses');
+  fs.mkdirSync(native);
+  fs.writeFileSync(path.join(native, 'openssl.txt'), 'Fictional Apache text for OpenSSL');
+  const run = components => notices.notices({
+    sbom: sbom(root, components), 'site-packages': site, 'python-license': python, 'native-licenses': native,
+  });
+  const openssl = { name: 'openssl', purl: 'pkg:generic/openssl', licenses: [{ expression: 'Apache-2.0' }] };
+  const text = run([openssl]);
+  assert.ok(text.includes('openssl (pkg:generic/openssl, Apache-2.0)'));
+  assert.ok(text.includes('Fictional Apache text for OpenSSL'));
+  assert.throws(() => run([{ name: 'libgcc', purl: 'pkg:generic/libgcc' }]), /no licence text for libgcc/);
+  assert.throws(() => run([{ name: '../x', purl: 'pkg:generic/../x' }]), /no licence/);
+  // The repository's own folder has a text for every native library gt_sbom.py lists.
+  const vendored = path.join(__dirname, '..', '..', '..', '..', 'packaging', 'sbom', 'licenses');
+  for (const name of ['openssl', 'libffi', 'zlib', 'expat', 'mpdecimal', 'bzip2', 'xz', 'libgcc', 'sqlite', 'msvc-runtime']) {
+    assert.ok(fs.statSync(path.join(vendored, `${name}.txt`)).size > 100, name);
+  }
+});
+
 test('a component without a licence, at another version, or of an unknown kind fails', t => {
   const root = scratch(t);
   const site = path.join(root, 'site-packages');
@@ -71,26 +96,29 @@ test('a component without a licence, at another version, or of an unknown kind f
   assert.throws(() => run([]), /no components/);
 });
 
-test('staging copies what ships, strips development fields and records the binary digest', t => {
+test('staging copies what ships, strips development fields and records the build manifest digest', t => {
   const root = scratch(t);
   const out = path.join(root, 'stage');
   const noticesFile = path.join(root, 'notices.txt');
   fs.writeFileSync(noticesFile, 'Fictional notices '.repeat(10));
   const digest = 'c'.repeat(64);
-  stage.stage({ out, 'binary-sha256': digest, 'binary-version': '0.2.1', notices: noticesFile });
+  stage.stage({ out, 'manifest-sha256': digest, 'binary-version': '0.2.1', notices: noticesFile });
   const manifest = JSON.parse(fs.readFileSync(path.join(out, 'package.json'), 'utf8'));
   assert.deepEqual(inventory.developmentFields(manifest), []);
   assert.equal(manifest.version, JSON.parse(fs.readFileSync(path.join(ARM, 'package.json'), 'utf8')).version);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(out, 'guardtrellis-binary.json'), 'utf8')), { sha256: digest, version: '0.2.1' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(out, 'guardtrellis-binary.json'), 'utf8')), { manifest_sha256: digest, version: '0.2.1' });
   assert.ok(fs.existsSync(path.join(out, 'ThirdPartyNotices.txt')));
   assert.ok(fs.existsSync(path.join(out, 'out', 'extension.js')));
   for (const absent of ['src', 'test', 'scripts', 'node_modules', 'tsconfig.json']) {
     assert.equal(fs.existsSync(path.join(out, absent)), false, absent);
   }
-  assert.throws(() => stage.stage({ out, 'binary-sha256': digest, 'binary-version': '0.2.1', notices: noticesFile }), /EEXIST/);
+  assert.throws(() => stage.stage({ out, 'manifest-sha256': digest, 'binary-version': '0.2.1', notices: noticesFile }), /EEXIST/);
   assert.throws(() => stage.parse(['--out', out]), /usage/);
-  assert.throws(() => stage.parse(['--out', out, '--binary-sha256', 'X', '--binary-version', '1', '--notices', noticesFile]), /64 lowercase hex/);
+  assert.throws(() => stage.parse(['--out', out, '--manifest-sha256', 'X', '--binary-version', '1', '--notices', noticesFile]), /64 lowercase hex/);
+  assert.throws(() => stage.parse(['--out', out, '--binary-sha256', 'c'.repeat(64), '--binary-version', '1', '--notices', noticesFile]), /usage/);
 });
+
+const BUILD_MANIFEST = Buffer.from('{"schema": 1, "files": []}\n');
 
 function vsixEntries(binary, digest, extra = {}) {
   const entries = new Map();
@@ -98,8 +126,9 @@ function vsixEntries(binary, digest, extra = {}) {
     const name = { 'README.md': 'readme.md', 'CHANGELOG.md': 'changelog.md' }[file] ?? file;
     entries.set(`extension/${name}`, Buffer.from(file === 'package.json' ? '{"name":"x"}' : 'Fictional content '.repeat(10)));
   }
-  entries.set('extension/guardtrellis-binary.json', Buffer.from(JSON.stringify({ sha256: digest, version: '0.2.1' })));
+  entries.set('extension/guardtrellis-binary.json', Buffer.from(JSON.stringify({ manifest_sha256: digest, version: '0.2.1' })));
   entries.set('extension/bin/guardtrellis/guardtrellis', binary);
+  entries.set('extension/bin/guardtrellis/guardtrellis-manifest.json', BUILD_MANIFEST);
   entries.set('extension.vsixmanifest', Buffer.from('<x/>'));
   for (const [name, value] of Object.entries(extra)) {
     entries.set(name, Buffer.from(value));
@@ -107,11 +136,14 @@ function vsixEntries(binary, digest, extra = {}) {
   return entries;
 }
 
-test('a built VSIX must carry the notices, the binary its digest names, and no development fields', () => {
+test('a built VSIX must carry the notices, the build manifest its digest names, and no development fields', () => {
   const binary = Buffer.from('fictional binary');
-  const digest = createHash('sha256').update(binary).digest('hex');
+  const digest = createHash('sha256').update(BUILD_MANIFEST).digest('hex');
   assert.deepEqual(inventory.checkVsix(vsixEntries(binary, digest)), []);
-  assert.deepEqual(inventory.checkVsix(vsixEntries(binary, 'd'.repeat(64))), ['guardtrellis-binary.json does not match the bundled binary']);
+  assert.deepEqual(inventory.checkVsix(vsixEntries(binary, 'd'.repeat(64))), ['guardtrellis-binary.json does not match the bundled build manifest']);
+  const withoutManifest = vsixEntries(binary, digest);
+  withoutManifest.delete('extension/bin/guardtrellis/guardtrellis-manifest.json');
+  assert.deepEqual(inventory.checkVsix(withoutManifest), ['missing bin/guardtrellis/guardtrellis-manifest.json']);
   assert.deepEqual(inventory.checkVsix(vsixEntries(binary, digest, { 'extension/package.json': '{"scripts":{}}' })),
     ['package.json carries scripts']);
   assert.deepEqual(inventory.checkVsix(vsixEntries(binary, digest, { 'extension/src/extension.ts': 'x' })),
