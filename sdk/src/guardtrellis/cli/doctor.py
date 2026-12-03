@@ -445,8 +445,26 @@ def _install_fix(
     return command
 
 
+# Variables that move where a host reads its user hooks; install writes the default place.
+_HOST_HOMES = {"codex": ("CODEX_HOME", ".codex"), "copilot": ("COPILOT_HOME", ".copilot")}
+
+
 def _host_settings(host: str, loc: Locations, installed: dict[str, Path]) -> list[Check]:
     checks: list[Check] = []
+    if host in _HOST_HOMES and "user" in installed:
+        variable, folder = _HOST_HOMES[host]
+        moved = os.environ.get(variable, "")
+        if moved and not _same_place(moved, str(loc.home / folder)):
+            checks.append(
+                Check(
+                    f"{host} home",
+                    False,
+                    f"{variable} is set to {moved}: {host} reads user hooks from there, not from "
+                    f"{installed['user']}, which install wrote, so they do not run",
+                    f"guardtrellis uninstall {host} --scope user, then guardtrellis install "
+                    f"{host} --scope project; or unset {variable}",
+                )
+            )
     if host == "claude-code":
         files = [
             loc.home / ".claude" / "settings.json",
