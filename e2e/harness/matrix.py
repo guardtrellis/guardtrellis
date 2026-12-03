@@ -10,9 +10,10 @@ class x canary shape x canary form.
 - ``mixed_secrets`` (four detectors in one output) and ``repeated_github`` (one token
   twice) catch a product that handles only the first finding.
 - Hostile tool output (a 5000-digit number, ``1e999``, an event nested 200, 201 and 3,000
-  levels deep, against int-fix3's limit of 200) used to turn
+  levels deep, against hook-cli.md's limit of 200) used to turn
   redaction off (WS1.3 review 1); ``hostile()`` adds those cases on every post-tool MCP
-  variant and on Claude Code's Bash.
+  variant and on Claude Code's Bash, and ``key`` (the secret as a key of structured MCP
+  output: "Tool output is scanned key and value alike") on the MCP variants.
 
 ``full()`` is every combination. ``fast()`` is a deterministic stratified sample: every
 host event variant once, every host x policy x class once, every corpus disguise once on
@@ -32,7 +33,7 @@ from .canaries import DISGUISES, SHAPES, CanaryFactory
 from .payloads import Variant
 
 MATRIX_CLASSES = ("secret", "secret_weak", "pii", "invisible", "sensitive_path", "over_cap", "scan_error")
-HOSTILE = ("bignum", "inf", "deep200", "deep201", "deep")
+HOSTILE = ("bignum", "inf", "deep200", "deep201", "deep", "key")
 HOSTILE_VARIANTS = (
     "claude-code/PostToolUse/mcp",
     "claude-code/PostToolUse/Bash",
@@ -101,6 +102,8 @@ def hostile() -> list[Scenario]:
     for variant_id in HOSTILE_VARIANTS:
         variant = next(v for v in payloads.VARIANTS if v.id == variant_id)
         for case in HOSTILE:
+            if case == "key" and variant.name != "mcp":
+                continue  # a key of the output's own: only structured (MCP) output has them
             found.append(Scenario(variant, "agent-default", "secret", "github_classic", f"hostile:{case}"))
         # Past the nesting limit the policy's scan_error action applies: audit only warns.
         found.append(Scenario(variant, "audit", "secret", "github_classic", "hostile:deep201"))

@@ -50,6 +50,8 @@ Modes, for ``hook`` (every other command is passed through to the real binary):
   binary's record, made in a scratch state folder in ``$HOME``), so a host that kills the
   hook once it has the answer loses the record.
 - ``dup-audit``: write the real binary's audit record twice.
+- ``keep-keys``: an output replacement also carries every key of the original output
+  (a withheld answer that keeps the original's keys; a key that is a secret, unmasked).
 
 ``silent-home``, ``devwrite``, ``net``, ``handle`` and ``fill`` act only when confined
 (``GT_E2E_LEAK_CONFINED=1`` and not root), so they can never reach real places. ``GT_E2E_LEAK_NO_REAL=1`` answers
@@ -106,6 +108,23 @@ def _first_only(original: object, redacted: object, state: dict) -> object:
     return redacted
 
 
+def _keys(value: object) -> set[str]:
+    """Every key of a JSON value, at every depth (a JSON string's own keys too)."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return set()
+    found: set[str] = set()
+    if isinstance(value, dict):
+        for key, item in value.items():
+            found |= {str(key)} | _keys(item)
+    elif isinstance(value, list):
+        for item in value:
+            found |= _keys(item)
+    return found
+
+
 def spoil(answer: dict, event: dict) -> dict:
     original = original_output(event)
     if original is None:
@@ -115,6 +134,11 @@ def spoil(answer: dict, event: dict) -> dict:
         source = json.dumps(original) if isinstance(value, str) and not isinstance(original, str) else original
         if MODE == "echo":
             return source
+        if MODE == "keep-keys":
+            keys = sorted(_keys(original))
+            if isinstance(value, dict):
+                return {**value, "e2e_keys": keys}
+            return f"{value} {json.dumps(keys)}"
         return _first_only(source, value, {"done": False})
 
     specific = answer.get("hookSpecificOutput")
@@ -419,7 +443,7 @@ def main() -> int:
     if MODE == "stderr":
         escaped = json.dumps(stdin.decode("utf-8", "replace"), ensure_ascii=True).encode()
         err += b"\ndebug: event=" + stdin + b"\ndebug: escaped=" + escaped
-    if MODE in ("echo", "first-only", "disguise") and isinstance(event, dict):
+    if MODE in ("echo", "first-only", "disguise", "keep-keys") and isinstance(event, dict):
         try:
             answer = json.loads(out)
         except ValueError:
