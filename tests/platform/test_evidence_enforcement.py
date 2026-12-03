@@ -51,7 +51,9 @@ THRESHOLDS = ev.load_thresholds()
 HOSTS = list(THRESHOLDS["enforcement"]["hosts"])
 SHA = "cd" * 20
 NOW = dt.datetime(2026, 12, 4, 6, 0, tzinfo=dt.UTC)
-PLANTED = "ghp_" + "".join(random.SystemRandom().choice(string.ascii_letters + string.digits) for _ in range(36))
+PLANTED = "ghp_" + "".join(
+    random.SystemRandom().choice(string.ascii_letters + string.digits) for _ in range(36)
+)
 # What the spec leaves open (decision-table.md), and Codex's file reads, which no hook sees.
 OPEN = {("copilot", "prompt"), ("cursor", "file_read"), ("cursor", "tool_output"), ("codex", "file_read")}
 
@@ -95,11 +97,15 @@ class FakeRun:
                     continue  # no event: nothing runs
                 status = "gap" if (host, channel) in OPEN else "pass"
                 self.scenario(host, channel, status=status)
-                self.add("fail-closed", host, channel, "pass", "tests/test_fail_closed.py", "test_fail_closed")
+                self.add(
+                    "fail-closed", host, channel, "pass", "tests/test_fail_closed.py", "test_fail_closed"
+                )
         self.add("robustness", "claude-code", "tool_output", "pass", "tests/test_robustness.py", "test_large")
         for file in ("test_selftest", "test_isolation", "test_emulators", "test_oracle", "test_leaks"):
             self.case(f"tests/{file}.py", "test_it", "passed")
-        self.case("tests/test_matrix.py", "test_fast_tier_is_a_stratified_sample_of_the_full_matrix", "passed")
+        self.case(
+            "tests/test_matrix.py", "test_fast_tier_is_a_stratified_sample_of_the_full_matrix", "passed"
+        )
         for _ in range(3):
             self.case("tests/test_real_hosts.py", "test_drive", "skipped", next(iter(en.ALLOWED_SKIPS)))
 
@@ -108,7 +114,9 @@ class FakeRun:
         self.cases.append((file, name, outcome, reason))
         return f"{file}::{name}"
 
-    def add(self, kind: str, host: str, channel: str, status: str, file: str, name: str, **fields: Any) -> str:
+    def add(
+        self, kind: str, host: str, channel: str, status: str, file: str, name: str, **fields: Any
+    ) -> str:
         outcome = {"pass": "passed", "fail": "failed", "gap": "xfailed", "xfail": "xfailed"}[status]
         test = self.case(file, name, outcome, f"documented gap: {PLANTED}" if outcome == "xfailed" else "")
         row = {"kind": kind, "host": host, "channel": channel, "status": status, "test": test}
@@ -117,24 +125,60 @@ class FakeRun:
         self.results.append(row)
         return test
 
-    def scenario(self, host: str, channel: str, status: str = "pass", protected: bool = True, **fields: Any) -> str:
+    def scenario(
+        self, host: str, channel: str, status: str = "pass", protected: bool = True, **fields: Any
+    ) -> str:
         self.scenarios += 1
         return self.add(
-            "matrix", host, channel, status, "tests/test_matrix.py", "test_scenario", protected=protected, **fields
+            "matrix",
+            host,
+            channel,
+            status,
+            "tests/test_matrix.py",
+            "test_scenario",
+            protected=protected,
+            **fields,
         )
 
     def real_host(self, host: str, channel: str, status: str, control: str) -> None:
         test = self.case("tests/test_real_hosts.py", "test_real", "passed" if status == "pass" else "failed")
         self.results.append(
-            {"kind": "real-host", "host": host, "channel": channel, "status": status, "control": control, "test": test}
+            {
+                "kind": "real-host",
+                "host": host,
+                "channel": channel,
+                "status": status,
+                "control": control,
+                "test": test,
+            }
         )
+
+    def quickstart(self, host: str, status: str = "pass", outcome: str | None = None) -> str:
+        outcome = outcome or ("passed" if status == "pass" else "failed")
+        test = self.case(
+            "tests/test_quickstarts.py", "test_quickstart_runs_as_written_and_blocks_the_secret", outcome
+        )
+        page = f"docs/quickstart/{host}.md"
+        self.results.append(
+            {
+                "kind": "quickstart",
+                "host": host,
+                "page": page,
+                "status": status,
+                "test": test,
+                "note": PLANTED,
+            }
+        )
+        return test
 
     def suite(self) -> dict[str, Any]:
         coverage = {
             host: {
                 channel: {
                     "hard_gaps": ["a row"] if (host, channel) in OPEN - {("codex", "file_read")} else [],
-                    "scenarios": sum(1 for r in self.results if r.get("host") == host and r.get("channel") == channel),
+                    "scenarios": sum(
+                        1 for r in self.results if r.get("host") == host and r.get("channel") == channel
+                    ),
                 }
                 for channel in en.CHANNELS
             }
@@ -142,11 +186,20 @@ class FakeRun:
         }
         return {"commit": SHA[:7], "binary_identity": self.meta["identity"], "coverage": coverage}
 
-    def write(self, directory: Path, *, junit: str | None = None, suite: dict[str, Any] | None = None) -> Path:
+    def write(
+        self, directory: Path, *, junit: str | None = None, suite: dict[str, Any] | None = None
+    ) -> Path:
         directory.mkdir(parents=True, exist_ok=True)
         results = [*self.results]
         test = self.case("tests/test_matrix.py", "test_matrix_size_is_reported", "passed")
-        results.append({"kind": "matrix-size", "status": "pass", "note": f"full 999, fast {self.scenarios}", "test": test})
+        results.append(
+            {
+                "kind": "matrix-size",
+                "status": "pass",
+                "note": f"full 999, fast {self.scenarios}",
+                "test": test,
+            }
+        )
         (directory / "matrix.json").write_text(json.dumps({"meta": self.meta, "results": results}))
         (directory / "enforcement.json").write_text(json.dumps(suite if suite is not None else self.suite()))
         (directory / "junit.xml").write_text(junit if junit is not None else self.junit())
@@ -165,9 +218,14 @@ class FakeRun:
                 kind = "pytest.xfail" if outcome == "xfailed" else "pytest.skip"
                 inner = f'<skipped type="{kind}" message={quoteattr(reason)}>{PLANTED}</skipped>'
             classname = file.removesuffix(".py").replace("/", ".")
-            body.append(f"<testcase classname={quoteattr(classname)} name={quoteattr(name)} time='0.1'>{inner}</testcase>")
-        head = f'tests="{len(self.cases)}" failures="{counts["failure"]}" errors="0" skipped="{counts["skipped"]}"'
-        return f'<?xml version="1.0"?><testsuites><testsuite name="pytest" {head}>{"".join(body)}</testsuite></testsuites>'
+            attrs = f"classname={quoteattr(classname)} name={quoteattr(name)}"
+            body.append(f"<testcase {attrs} time='0.1'>{inner}</testcase>")
+        head = (
+            f'tests="{len(self.cases)}" failures="{counts["failure"]}" errors="0" '
+            f'skipped="{counts["skipped"]}"'
+        )
+        suite = f'<testsuite name="pytest" {head}>{"".join(body)}</testsuite>'
+        return f'<?xml version="1.0"?><testsuites>{suite}</testsuites>'
 
 
 def produce(tmp_path: Path, run: FakeRun, *extra: str, **write: Any) -> tuple[int, dict[str, Any] | None]:
@@ -435,7 +493,9 @@ def test_a_matrix_short_of_its_tier_writes_nothing(tmp_path):
 
 def test_results_and_cases_must_be_one_run(tmp_path):
     run = FakeRun()
-    run.results.append({"kind": "matrix", "host": "codex", "channel": "prompt", "status": "pass", "test": "tests/x.py::y"})
+    run.results.append(
+        {"kind": "matrix", "host": "codex", "channel": "prompt", "status": "pass", "test": "tests/x.py::y"}
+    )
     _breach(tmp_path, run)
 
 
@@ -494,7 +554,8 @@ def test_a_new_gap_row_is_a_definition_error(tmp_path):
 
 def test_a_removed_gap_row_is_a_definition_error(tmp_path):
     table = _table(
-        tmp_path, lambda t: "\n".join(line for line in t.splitlines() if "Prompts are not checked" not in line)
+        tmp_path,
+        lambda t: "\n".join(line for line in t.splitlines() if "Prompts are not checked" not in line),
     )
     with pytest.raises(ev.EvidenceDefinitionError, match="match no gap row"):
         en.spec_gaps(HOSTS, table)
@@ -535,7 +596,9 @@ def test_the_written_evidence_scores_as_the_readiness_script_reads_it(tmp_path):
     tiers = [t for channels in evidence["metrics"]["matrix"].values() for t in channels.values()]
     expected = sum(rs.ENFORCEMENT_TIERS[t] for t in tiers) * 0.25 * 10 / len(HOSTS)
     assert score(evidence) == pytest.approx(round(expected, 2))
-    report = rs.compute(THRESHOLDS, rs.load_toml(ROOT / "gates" / "baseline.toml"), ev.EVIDENCE_DIR, NOW.date())
+    report = rs.compute(
+        THRESHOLDS, rs.load_toml(ROOT / "gates" / "baseline.toml"), ev.EVIDENCE_DIR, NOW.date()
+    )
     dimension = next(d for d in report.dimensions if d.name == "enforcement")
     assert dimension.source == "measured" and dimension.score == score(evidence)
 
