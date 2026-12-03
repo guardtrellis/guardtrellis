@@ -30,6 +30,12 @@ function code(expected) {
   return error => error instanceof CheckError && error.code === expected;
 }
 
+const DIGEST = 'b'.repeat(64);
+
+function manifest(extension, sha256 = DIGEST) {
+  fs.writeFileSync(path.join(extension, 'guardtrellis-binary.json'), JSON.stringify({ sha256, version: '0.2.1' }));
+}
+
 function setup(t) {
   const root = scratch(t);
   const extension = path.join(root, 'extension');
@@ -42,12 +48,37 @@ function setup(t) {
 test('the bundled binary comes first, at <extension>/bin/guardtrellis/', async t => {
   const { root, extension, workspace } = setup(t);
   const bundled = executable(path.join(extension, 'bin', 'guardtrellis', name));
+  manifest(extension);
   const configured = executable(path.join(root, 'elsewhere', name));
   assert.equal(binary.bundledBinaryPath(extension), bundled);
   assert.deepEqual(
     await binary.resolveBinary({ extensionPath: extension, configuredPath: configured, workspaceFolders: [workspace] }),
-    { path: bundled, source: 'bundled' },
+    { path: bundled, source: 'bundled', sha256: DIGEST },
   );
+});
+
+test('a bundled binary without the digest it was built with is not used', async t => {
+  const { root, extension, workspace } = setup(t);
+  executable(path.join(extension, 'bin', 'guardtrellis', name));
+  const configured = executable(path.join(root, 'elsewhere', name));
+  for (const content of [undefined, '{}', '{"sha256":"short"}', 'not json', JSON.stringify({ sha256: 'B'.repeat(64) })]) {
+    const file = path.join(extension, 'guardtrellis-binary.json');
+    fs.rmSync(file, { force: true });
+    if (content !== undefined) {
+      fs.writeFileSync(file, content);
+    }
+    await assert.rejects(
+      binary.resolveBinary({ extensionPath: extension, configuredPath: configured, workspaceFolders: [workspace] }),
+      code('binary-unverified'),
+    );
+  }
+});
+
+test('sha256File hashes a file', async t => {
+  const { root } = setup(t);
+  const file = path.join(root, 'data');
+  fs.writeFileSync(file, 'abc');
+  assert.equal(await binary.sha256File(file), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
 });
 
 test('without a bundled binary, the absolute path from User Settings is used', async t => {
@@ -84,6 +115,24 @@ test('relative, padded or non-string paths are refused', async t => {
       code('invalid-binary-path'),
     );
   }
+});
+
+test('a workspace folder that holds the home folder (~ or /) does not refuse delivery\'s path', async t => {
+  const { root, extension } = setup(t);
+  const home = path.join(root, 'home');
+  const stable = executable(path.join(home, '.local', 'share', 'guardtrellis', 'bin', name));
+  for (const folder of [home, root]) {
+    assert.deepEqual(
+      await binary.resolveBinary({ extensionPath: extension, configuredPath: stable, workspaceFolders: [folder], home }),
+      { path: stable, source: 'configured' },
+    );
+  }
+  const repository = path.join(home, 'repository');
+  const planted = executable(path.join(repository, 'tools', name));
+  await assert.rejects(
+    binary.resolveBinary({ extensionPath: extension, configuredPath: planted, workspaceFolders: [repository], home }),
+    code('invalid-binary-path'),
+  );
 });
 
 test('a configured binary inside an open workspace folder is refused', async t => {
@@ -139,8 +188,9 @@ test('a bundled binary that is a link or not executable is refused, not skipped'
 
 test('Windows paths: drive-letter absolute only, the .exe name, case-insensitive containment', () => {
   assert.equal(binary.acceptablePath('C:\\Tools\\guardtrellis.exe', 'win32'), true);
-  assert.equal(binary.acceptablePath('d:/tools/guardtrellis.exe', 'win32'), true);
-  for (const value of ['\\\\server\\share\\guardtrellis.exe', '\\\\?\\C:\\guardtrellis.exe', 'guardtrellis.exe', '/usr/bin/guardtrellis', 'C:guardtrellis.exe']) {
+  assert.equal(binary.acceptablePath('d:/tools/guardtrellis.EXE', 'win32'), true);
+  for (const value of ['\\\\server\\share\\guardtrellis.exe', '\\\\?\\C:\\guardtrellis.exe', 'guardtrellis.exe', '/usr/bin/guardtrellis', 'C:guardtrellis.exe',
+    'C:\\tools\\guardtrellis', 'C:\\tools\\guardtrellis.com', 'C:\\tools\\guardtrellis.exe.txt']) {
     assert.equal(binary.acceptablePath(value, 'win32'), false, value);
   }
   assert.equal(binary.bundledBinaryPath('C:\\ext', 'win32'), 'C:\\ext\\bin\\guardtrellis\\guardtrellis.exe');

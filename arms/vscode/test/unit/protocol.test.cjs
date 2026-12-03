@@ -45,20 +45,17 @@ test('a request is one JSON object with only schema keys', () => {
   assert.throws(() => encodeRequest(request('x', { schema: [] })), code('invalid-policy-configuration'));
 });
 
-test('text must be valid Unicode within 100,000 characters and 400,000 UTF-8 bytes', () => {
-  validateText('😀'.repeat(100_000));
-  validateText('a'.repeat(100_000));
-  for (const [text, expected] of [
-    ['', 'invalid-input'],
-    ['lone \ud800 high', 'invalid-input'],
-    ['lone \udc00 low', 'invalid-input'],
-    ['a'.repeat(100_001), 'input-too-large'],
-    ['😀'.repeat(100_001), 'input-too-large'],
-    ['ü'.repeat(100_000) + 'é'.repeat(100_001), 'input-too-large'],
-  ]) {
-    assert.throws(() => validateText(text), code(expected));
+test('text must be non-empty valid Unicode; its length is for the SDK to judge', () => {
+  // No chunking or trimming here: a document past the protocol's limit goes as it is, and the
+  // SDK answers with an error naming the limit.
+  validateText('a'.repeat(250_000));
+  validateText('😀'.repeat(100_001));
+  for (const text of ['', 'lone \ud800 high', 'lone \udc00 low', 'x\udbff']) {
+    assert.throws(() => validateText(text), code('invalid-input'));
   }
+  assert.equal(JSON.parse(encodeRequest(request('a'.repeat(250_000)))).text.length, 250_000);
   assert.throws(() => encodeRequest(request('x', { schema: { big: 'a'.repeat(3_000_000) } })), code('input-too-large'));
+  assert.throws(() => encodeRequest(request('a'.repeat(3_000_001))), code('input-too-large'));
 });
 
 test('unknown finding codes and unknown response keys are tolerated', () => {

@@ -2,9 +2,9 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { Readable } from 'node:stream';
 
 export type CheckErrorCode =
-  | 'binary-missing' | 'invalid-binary-path' | 'binary-unavailable' | 'incompatible-binary'
-  | 'invalid-input' | 'input-too-large' | 'cancelled' | 'timeout' | 'invalid-response'
-  | 'binary-failure' | 'invalid-policy-configuration';
+  | 'binary-missing' | 'invalid-binary-path' | 'binary-unavailable' | 'binary-unverified'
+  | 'incompatible-binary' | 'invalid-input' | 'input-too-large' | 'cancelled' | 'timeout'
+  | 'invalid-response' | 'binary-failure' | 'invalid-policy-configuration';
 
 /** A failed check. Carries a fixed code only: never text, paths or process output. */
 export class CheckError extends Error {
@@ -31,16 +31,18 @@ export interface ProcessOptions {
 
 // What the binary may see of the extension host's environment: where the user's home,
 // config and temporary folders are, and what Windows needs to start a process. Never
-// PATH-like search variables, PYTHON* or GUARDTRELLIS* overrides.
+// PYTHON* or GUARDTRELLIS* overrides, and PATH only for `doctor`, which looks host CLIs up
+// on a cleaned PATH; `check`, `install` and `self-install` never get it.
 const PASSED_ENVIRONMENT = [
   'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA',
   'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME',
   'TMPDIR', 'TEMP', 'TMP', 'SystemRoot', 'SYSTEMROOT', 'windir', 'LANG', 'LC_ALL',
 ];
 
-export function childEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function childEnvironment(source: NodeJS.ProcessEnv = process.env, options: { path?: boolean } = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const name of PASSED_ENVIRONMENT) {
+  const names = options.path ? [...PASSED_ENVIRONMENT, 'PATH', 'Path', 'PATHEXT'] : PASSED_ENVIRONMENT;
+  for (const name of names) {
     const value = source[name];
     if (typeof value === 'string' && value !== '' && !value.includes('\0')) {
       env[name] = value;

@@ -6,6 +6,6 @@ https://github.com/guardtrellis/guardtrellis
 
 Platform-specific builds of this extension include that binary in bin/guardtrellis/. It is a
 self-contained build of the GuardTrellis Python package and the software it needs to run:
-the CPython runtime (Python Software Foundation License) and the Python packages the
-GuardTrellis package depends on, each under its own licence. The CycloneDX software bill of
-materials published next to each build lists every bundled component and its licence.
+the CPython runtime, the PyInstaller bootloader and the Python packages the GuardTrellis
+package depends on, each under its own licence. Their licence texts are in
+ThirdPartyNotices.txt, generated from the binary build's software bill of materials.

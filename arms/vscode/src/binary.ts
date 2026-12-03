@@ -5,14 +5,21 @@
 //   2. an absolute path the user set in User Settings (guardtrellis.binaryPath);
 //   3. otherwise a CheckError('binary-missing'), which the UI turns into install instructions.
 // It never searches PATH, the workspace or a relative path: a repository could plant a fake
-// binary there. A configured path inside an open workspace folder is refused for that reason.
-import { constants } from 'node:fs';
-import { access, lstat, realpath, stat } from 'node:fs/promises';
+// binary there. A configured path inside an open workspace folder is refused for that reason
+// (a workspace folder that holds the home folder itself, such as ~ or /, does not count).
+//
+// The bundled binary is checked against the SHA-256 it was built with, which the platform
+// build writes to <extension>/guardtrellis-binary.json; without that file it is not used.
+import { createHash } from 'node:crypto';
+import { constants, createReadStream } from 'node:fs';
+import { access, lstat, readFile, realpath, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import * as nodePath from 'node:path';
 import { PROTOCOL_VERSION } from './protocol.generated';
 import { CheckError, childEnvironment, decodeUtf8, runProcess } from './process';
 
 export const BUNDLED_BINARY_DIR = ['bin', 'guardtrellis'] as const;
+export const BUNDLED_MANIFEST = 'guardtrellis-binary.json';
 export const VERSION_TIMEOUT_MS = 10_000;
 
 export type BinarySource = 'bundled' | 'configured';
@@ -20,6 +27,8 @@ export type BinarySource = 'bundled' | 'configured';
 export interface ResolvedBinary {
   path: string;
   source: BinarySource;
+  /** The SHA-256 the bundled binary was built with; the client checks it before any use. */
+  sha256?: string;
 }
 
 export interface BinaryInfo extends ResolvedBinary {
@@ -32,6 +41,7 @@ export interface LookupInput {
   configuredPath: unknown;
   workspaceFolders: readonly string[];
   platform?: NodeJS.Platform;
+  home?: string;
 }
 
 function pathApi(platform: NodeJS.Platform): typeof nodePath.posix {
@@ -52,7 +62,8 @@ export function acceptablePath(value: unknown, platform: NodeJS.Platform = proce
     return false;
   }
   if (platform === 'win32') {
-    return /^[a-z]:[\\/]/i.test(value);
+    // The executable itself: Windows would run "x.com" or "x.exe" for a name without one.
+    return /^[a-z]:[\\/]/i.test(value) && /\.exe$/i.test(value);
   }
   return nodePath.posix.isAbsolute(value);
 }
@@ -88,6 +99,36 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
+/** The SHA-256 the bundled binary was built with, from the extension's manifest. */
+export async function bundledDigest(extensionPath: string, platform: NodeJS.Platform = process.platform): Promise<string> {
+  try {
+    const file = pathApi(platform).join(extensionPath, BUNDLED_MANIFEST);
+    const info = await lstat(file);
+    if (!info.isFile() || info.size > 4096) {
+      throw new Error('not a manifest');
+    }
+    const manifest = JSON.parse(await readFile(file, 'utf8')) as { sha256?: unknown };
+    if (typeof manifest.sha256 === 'string' && /^[0-9a-f]{64}$/.test(manifest.sha256)) {
+      return manifest.sha256;
+    }
+  } catch {
+    // Missing or malformed: the bundled binary cannot be verified.
+  }
+  throw new CheckError('binary-unverified');
+}
+
+export function sha256File(path: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash('sha256');
+    createReadStream(path).on('error', reject).on('data', chunk => hash.update(chunk)).on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+/** Whether a workspace folder holds the home folder itself (~ or /): it plants nothing. */
+function holdsHome(folder: string, home: string, platform: NodeJS.Platform): boolean {
+  return containsPath(folder, home, platform);
+}
+
 export async function resolveBinary(input: LookupInput): Promise<ResolvedBinary> {
   const platform = input.platform ?? process.platform;
   const bundled = bundledBinaryPath(input.extensionPath, platform);
@@ -95,7 +136,7 @@ export async function resolveBinary(input: LookupInput): Promise<ResolvedBinary>
     if (!(await executableFile(bundled, platform))) {
       throw new CheckError('binary-unavailable');
     }
-    return { path: bundled, source: 'bundled' };
+    return { path: bundled, source: 'bundled', sha256: await bundledDigest(input.extensionPath, platform) };
   }
 
   const configured = input.configuredPath;
@@ -111,7 +152,11 @@ export async function resolveBinary(input: LookupInput): Promise<ResolvedBinary>
   } catch {
     throw new CheckError('binary-unavailable');
   }
+  const home = input.home ?? homedir();
   for (const folder of input.workspaceFolders) {
+    if (holdsHome(folder, home, platform)) {
+      continue;
+    }
     const canonicalFolder = await realpath(folder).catch(() => folder);
     if (containsPath(folder, configured, platform)
       || canonical.some(path => containsPath(canonicalFolder, path, platform))) {

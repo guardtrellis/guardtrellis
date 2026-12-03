@@ -1,10 +1,19 @@
 import { randomUUID } from 'node:crypto';
+import { lstat, readFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
 import * as vscode from 'vscode';
-import { AutoChecker, DEFAULT_MAX_FILE_SIZE, type AutoCheckPolicy, type AutoCheckSettings } from './autocheck';
-import { resolveBinary } from './binary';
+import {
+  AutoChecker, DEFAULT_MAX_FILE_SIZE, UNAVAILABLE as autoCheckUnavailable, type AutoCheckPolicy, type AutoCheckSettings,
+} from './autocheck';
+import { resolveBinary, type BinaryInfo } from './binary';
 import { GuardTrellisClient } from './client';
-import * as copilot from './copilot';
+import {
+  apply, COPILOT_GAPS, HOOK_LIMITS, HOOK_TIMEOUT_MS, insideFolder, plan, POLICIES, type HookAction, type HookPolicy, type Runner,
+} from './hooks';
 import { CheckError, type CheckResult as PolicyResult, type Request as PolicyRequest } from './protocol';
+import { placeStable, runDoctor, type DoctorCheck, type Placed } from './setup';
+import { Status } from './status';
 
 const previewScheme = 'guardtrellis-preview';
 const setupScheme = 'guardtrellis-setup';
@@ -15,6 +24,7 @@ const errorMessages: Record<string, string> = {
   'binary-missing': `GuardTrellis could not find its binary. ${installHint}`,
   'invalid-binary-path': 'Set guardtrellis.binaryPath in User Settings to the absolute path of a guardtrellis executable outside this workspace.',
   'binary-unavailable': 'The GuardTrellis binary could not be started. Check that it exists and is executable, or reinstall the extension.',
+  'binary-unverified': 'The bundled GuardTrellis binary does not match the SHA-256 it was built with. Reinstall the extension.',
   'incompatible-binary': 'The GuardTrellis binary does not speak editor protocol 1. Install the GuardTrellis version that matches this extension.',
   'invalid-input': 'The selected text could not be processed as valid Unicode.',
   'input-too-large': 'The selected text exceeds the GuardTrellis input limit. Select a smaller draft.',
@@ -24,6 +34,14 @@ const errorMessages: Record<string, string> = {
   'invalid-policy-configuration': 'The selected policy settings are invalid. Check the GuardTrellis User Settings.',
 };
 const settingsErrors: ReadonlySet<string> = new Set(['binary-missing', 'invalid-binary-path', 'binary-unavailable', 'incompatible-binary']);
+// Short reasons for the status bar and the "not checked" diagnostics.
+const unavailableReasons: Record<string, string> = {
+  'binary-missing': 'the GuardTrellis binary is missing',
+  'invalid-binary-path': 'guardtrellis.binaryPath is not an acceptable path',
+  'binary-unavailable': 'the GuardTrellis binary cannot be started',
+  'binary-unverified': 'the bundled binary failed its SHA-256 check',
+  'incompatible-binary': 'the GuardTrellis binary does not speak protocol 1',
+};
 
 type PolicyOptions = Omit<PolicyRequest, 'text'>;
 type Source = { document: vscode.TextDocument; version: number; range?: vscode.Range };
@@ -128,6 +146,11 @@ function autoCheckSettings(): AutoCheckSettings {
     policy: policy === 'privacy' ? 'privacy' : 'secrets' satisfies AutoCheckPolicy,
     maxFileSize: typeof size === 'number' && Number.isSafeInteger(size) && size >= 0 ? size : DEFAULT_MAX_FILE_SIZE,
   };
+}
+
+function hookPolicy(): HookPolicy {
+  const policy = userSetting('hooks.policy');
+  return (POLICIES as readonly unknown[]).includes(policy) ? policy as HookPolicy : 'agent-default';
 }
 
 function localFolders(): string[] {
@@ -263,14 +286,20 @@ async function checkWithProgress(title: string, client: GuardTrellisClient, requ
   );
 }
 
-export function activate(context: vscode.ExtensionContext): void {
-  const client = new GuardTrellisClient(() => resolveBinary({
+/** What activation hands back: `ready` settles once the start-up setup has run. */
+export interface GuardTrellisApi {
+  ready: Promise<void>;
+}
+
+export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
+  const locate = () => resolveBinary({
     extensionPath: context.extensionPath,
     configuredPath: userSetting('binaryPath'),
     workspaceFolders: localFolders(),
-  }));
+  });
+  const client = new GuardTrellisClient(locate);
   const changes = new vscode.EventEmitter<vscode.Uri>();
-  const setupPreviews = new Map<string, string>();
+  const setupDocuments = new Map<string, string>();
   const setupChanges = new vscode.EventEmitter<vscode.Uri>();
   let draft: Draft | undefined;
   let pending: PendingDraft | undefined;
@@ -510,6 +539,99 @@ export function activate(context: vscode.ExtensionContext): void {
     await clearDraft();
   }
 
+  const status = new Status(vscode.window.createStatusBarItem('guardtrellis.status', vscode.StatusBarAlignment.Left, 0));
+  const diagnostics = vscode.languages.createDiagnosticCollection('guardtrellis');
+  // The stable path the bundled binary was placed at (self-install); hooks name only that.
+  let placed: Placed | undefined;
+  let placeProblem: string | undefined;
+  let doctorReport: string | undefined;
+  let doctorProblems: DoctorCheck[] = [];
+  const hooksClient = new GuardTrellisClient(async () => {
+    const resolved = await locate();
+    if (resolved.source === 'configured') {
+      return resolved;
+    }
+    if (!placed) {
+      throw new CheckError('binary-unavailable');
+    }
+    return { path: placed.stablePath, source: 'configured' };
+  });
+
+  function trusted(): boolean {
+    return vscode.workspace.isTrusted;
+  }
+
+  const autoCheck = new AutoChecker(diagnostics, {
+    check: (request, signal) => client.check(request, signal),
+    settings: autoCheckSettings,
+    trusted,
+    unavailable: error => {
+      const reason = unavailableReasons[error.code] ?? 'the GuardTrellis binary cannot be used';
+      status.setUnavailable(reason);
+      return reason;
+    },
+  });
+
+  function checkOpenDocuments(): void {
+    if (!trusted()) {
+      return;
+    }
+    for (const document of vscode.workspace.textDocuments) {
+      autoCheck.schedule(document);
+    }
+  }
+
+  function workingFolder(): string {
+    return localFolders()[0] ?? homedir();
+  }
+
+  /**
+   * Check the binary, place the bundled one at the stable path, and run doctor. On activation
+   * and whenever the settings change; never blocks activation, never uses the network.
+   */
+  async function prepare(): Promise<void> {
+    const controller = new AbortController();
+    checks.add(controller);
+    try {
+      let binary: BinaryInfo;
+      try {
+        binary = await client.binary(controller.signal);
+      } catch (error) {
+        if (error instanceof CheckError && error.code !== 'cancelled') {
+          status.setUnavailable(unavailableReasons[error.code] ?? 'the GuardTrellis binary cannot be used');
+        }
+        return;
+      }
+      status.setUnavailable(undefined);
+      placed = undefined;
+      placeProblem = undefined;
+      if (binary.source === 'bundled' && binary.sha256) {
+        const result = await placeStable(client, binary.sha256, tmpdir(), controller.signal).catch(
+          (error: unknown) => ({ ok: false as const, reason: error instanceof CheckError ? error.code : 'unexpected error' }),
+        );
+        if (result.ok) {
+          placed = result.placed;
+        } else {
+          placeProblem = result.reason;
+        }
+      }
+      const doctor = await runDoctor(placed || binary.source === 'configured' ? hooksClient : client, workingFolder(), controller.signal)
+        .catch((error: unknown) => ({ ok: false as const, reason: error instanceof CheckError ? error.code : 'unexpected error' }));
+      doctorProblems = doctor.ok ? [...doctor.problems] : [{ name: 'doctor', message: `could not run: ${doctor.reason}` }];
+      if (placeProblem !== undefined) {
+        doctorProblems.unshift({
+          name: 'stable binary',
+          message: `the bundled binary could not be placed at the stable path hooks use: ${placeProblem}`,
+          fix: 'run GuardTrellis: Check Setup again; hooks cannot be set up until this works',
+        });
+      }
+      doctorReport = doctor.ok ? doctor.report : undefined;
+      status.setProblems(doctorProblems.length);
+    } finally {
+      checks.delete(controller);
+    }
+  }
+
   async function checkSetup(): Promise<void> {
     if (!supportedWindow()) {
       return;
@@ -525,13 +647,26 @@ export function activate(context: vscode.ExtensionContext): void {
         if (result.action !== 'allow' || result.text !== setupFixture) {
           throw new CheckError('invalid-response');
         }
+        status.setUnavailable(undefined);
+        if (autoCheck.pausedReason !== undefined) {
+          autoCheck.reset();
+          checkOpenDocuments();
+        }
+        await prepare();
         const where = binary.source === 'bundled' ? 'the bundled binary' : 'the binary set in guardtrellis.binaryPath';
+        const stable = placed ? ` Hooks use ${placed.stablePath}.` : '';
+        const problems = doctorProblems.length
+          ? ` ${doctorProblems.length} setup ${doctorProblems.length === 1 ? 'problem' : 'problems'} remain: run GuardTrellis: Show Setup Report.`
+          : '';
         void vscode.window.showInformationMessage(
-          `GuardTrellis ${binary.version} (${where}) checked a sample draft successfully.`,
+          `GuardTrellis ${binary.version} (${where}) checked a sample draft successfully.${stable}${problems}`,
         );
       }
     } catch (error) {
       if (!controller.signal.aborted) {
+        if (error instanceof CheckError && autoCheckUnavailable.has(error.code)) {
+          status.setUnavailable(unavailableReasons[error.code] ?? 'the GuardTrellis binary cannot be used');
+        }
         notifyError(error);
       }
     } finally {
@@ -539,101 +674,201 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   }
 
-  const diagnostics = vscode.languages.createDiagnosticCollection('guardtrellis');
-  let pausedNotice = false;
-  const autoCheck = new AutoChecker(diagnostics, {
-    check: (request, signal) => client.check(request, signal),
-    settings: autoCheckSettings,
-    unavailable: error => {
-      // Said once until the settings change; the checks pause meanwhile.
-      if (!pausedNotice) {
-        pausedNotice = true;
+  async function showSetupReport(): Promise<void> {
+    await prepare();
+    const lines = doctorProblems.length
+      ? ['Problems:', ...doctorProblems.map(item => `- ${item.name}: ${item.message}${item.fix ? ` (fix: ${item.fix})` : ''}`), '']
+      : ['No problems found.', ''];
+    if (placed) {
+      lines.push(`Hooks use the stable binary at ${placed.stablePath} (GuardTrellis ${placed.version}).`, '');
+    }
+    if (doctorReport) {
+      lines.push('guardtrellis doctor:', doctorReport);
+    }
+    await showReadOnly('/GuardTrellis setup report.txt', lines.join('\n'));
+  }
+
+  async function showReadOnly(path: string, content: string): Promise<vscode.Uri> {
+    const uri = vscode.Uri.from({ scheme: setupScheme, path, query: randomUUID() });
+    setupDocuments.set(uri.toString(), content);
+    const document = await vscode.workspace.openTextDocument(uri);
+    await vscode.window.showTextDocument(document, { preview: true, viewColumn: vscode.ViewColumn.Beside });
+    return uri;
+  }
+
+  async function forgetReadOnly(uri: vscode.Uri): Promise<void> {
+    setupDocuments.delete(uri.toString());
+    setupChanges.fire(uri);
+    await closePreview(uri);
+  }
+
+  /** The hook file's current content for the diff, when it is a small regular file. */
+  async function currentContent(path: string): Promise<string> {
+    try {
+      const info = await lstat(path);
+      return info.isFile() && info.size <= 256 * 1024 ? await readFile(path, 'utf8') : '';
+    } catch {
+      return '';
+    }
+  }
+
+  async function pickRepository(purpose: string): Promise<vscode.WorkspaceFolder | undefined> {
+    const folders = (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file');
+    const folder = folders.length > 1
+      ? await vscode.window.showWorkspaceFolderPick({ placeHolder: purpose })
+      : folders[0];
+    if (!folder) {
+      if (folders.length === 0) {
+        void vscode.window.showInformationMessage('Open the repository\'s root folder first.');
+      }
+      return undefined;
+    }
+    if (!(await lstat(join(folder.uri.fsPath, '.git')).then(() => true, () => false))) {
+      // The binary writes to the nearest repository root: refuse anything above this folder.
+      void vscode.window.showWarningMessage(
+        'GuardTrellis sets up shared hooks only in a repository\'s root folder (the one holding .git). Open that folder and run the command again.',
+      );
+      return undefined;
+    }
+    return folder;
+  }
+
+  async function changeHooks(action: HookAction, folder?: vscode.WorkspaceFolder): Promise<void> {
+    const controller = new AbortController();
+    checks.add(controller);
+    const run: Runner = (args, cwd, signal) => hooksClient.run(args, {
+      cwd, signal, timeoutMs: HOOK_TIMEOUT_MS, limits: HOOK_LIMITS,
+    });
+    const cwd = folder?.uri.fsPath ?? workingFolder();
+    const what = action.scope === 'user' ? 'GitHub Copilot hooks' : 'shared GitHub Copilot hooks for this repository';
+    const verb = action.kind === 'install' ? 'set up' : 'remove';
+    try {
+      if (!placed && (await locate().then(found => found.source === 'bundled', () => false))) {
+        await prepare();
+        if (!placed) {
+          void vscode.window.showErrorMessage(`GuardTrellis cannot ${verb} ${what}: its binary is not at the stable path hooks use`
+            + `${placeProblem ? ` (${placeProblem})` : ''}. Run GuardTrellis: Show Setup Report.`);
+          return;
+        }
+      }
+      const planned = await plan(run, action, cwd, controller.signal);
+      if (planned.kind === 'refused') {
+        void vscode.window.showErrorMessage(planned.message
+          ? `GuardTrellis did not ${verb} ${what}: ${planned.message}`
+          : `GuardTrellis did not ${verb} ${what}.`);
+        return;
+      }
+      if (planned.kind === 'unchanged') {
+        void vscode.window.showInformationMessage(action.kind === 'install'
+          ? `GuardTrellis ${what} are already set up this way.`
+          : `There are no GuardTrellis ${what} to remove.`);
+        return;
+      }
+      if (folder && !insideFolder(planned.target, folder.uri.fsPath)) {
+        void vscode.window.showErrorMessage(`GuardTrellis did not ${verb} ${what}: the change is not inside ${folder.name}.`);
+        return;
+      }
+      const opened: vscode.Uri[] = [];
+      try {
+        if (planned.target) {
+          const before = vscode.Uri.from({ scheme: setupScheme, path: `${planned.target.path} (now)`, query: randomUUID() });
+          const after = vscode.Uri.from({ scheme: setupScheme, path: `${planned.target.path} (after)`, query: randomUUID() });
+          setupDocuments.set(before.toString(), await currentContent(planned.target.path));
+          setupDocuments.set(after.toString(), planned.target.after ?? '');
+          opened.push(before, after);
+          await vscode.commands.executeCommand('vscode.diff', before, after, `GuardTrellis: ${what} (dry run)`, { preview: true });
+        } else {
+          opened.push(await showReadOnly(`/${what} (dry run).txt`, planned.preview));
+        }
+        const detail = action.kind === 'remove'
+          ? 'GitHub Copilot will then run without GuardTrellis\'s checks.'
+          : action.scope === 'project'
+            ? 'This file is shared: everyone who uses this repository, and the Copilot cloud agent, needs '
+              + 'GuardTrellis installed at its default location (the stable path), or Copilot denies their '
+              + `tool calls. It names no user or machine path. ${COPILOT_GAPS}`
+            : `The hooks run ${placed?.stablePath ?? 'the GuardTrellis binary'}, which stays in place when the `
+              + `extension updates or is uninstalled. ${COPILOT_GAPS}`;
+        const confirm = action.kind === 'install' ? 'Apply' : 'Remove';
+        const choice = await vscode.window.showWarningMessage(
+          `${action.kind === 'install' ? 'Apply' : 'Remove'} the ${what} shown?`, { modal: true, detail }, confirm,
+        );
+        if (choice !== confirm || controller.signal.aborted) {
+          return;
+        }
+        const applied = await apply(run, action, cwd, planned.preview, controller.signal);
+        if (applied.ok) {
+          void vscode.window.showInformationMessage(action.kind === 'install'
+            ? `GuardTrellis set up ${what}.`
+            : `GuardTrellis removed ${what}.`);
+          void prepare();
+        } else if (applied.changed) {
+          void vscode.window.showWarningMessage('The hook file changed after the dry run. Run the command again to review the new changes.');
+        } else {
+          void vscode.window.showErrorMessage(applied.message
+            ? `GuardTrellis did not ${verb} ${what}: ${applied.message}`
+            : `GuardTrellis did not ${verb} ${what}.`);
+        }
+      } finally {
+        for (const uri of opened) {
+          await forgetReadOnly(uri);
+        }
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
         notifyError(error);
       }
-    },
-  });
-
-  function checkOpenDocuments(): void {
-    if (!vscode.workspace.isTrusted) {
-      return;
-    }
-    for (const document of vscode.workspace.textDocuments) {
-      autoCheck.schedule(document);
+    } finally {
+      checks.delete(controller);
     }
   }
 
   async function setupCopilot(): Promise<void> {
+    if (supportedWindow()) {
+      await changeHooks({ kind: 'install', scope: 'user', policy: hookPolicy() });
+    }
+  }
+
+  async function setupCopilotProject(): Promise<void> {
     if (!supportedWindow()) {
       return;
     }
-    const folders = (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file');
-    const folder = folders.length > 1
-      ? await vscode.window.showWorkspaceFolderPick({ placeHolder: 'Choose the project to set up GitHub Copilot hooks in' })
-      : folders[0];
-    if (!folder) {
-      if (folders.length === 0) {
-        void vscode.window.showInformationMessage('Open a local folder to set up GitHub Copilot hooks for it.');
-      }
+    const proceed = await vscode.window.showWarningMessage(
+      'Set up GitHub Copilot hooks for everyone who uses this repository?',
+      {
+        modal: true,
+        detail: 'GuardTrellis will write .github/hooks/guardtrellis.json, which you commit. Every collaborator, '
+          + 'and the Copilot cloud agent, then needs GuardTrellis installed at its default location, or Copilot '
+          + 'denies their tool calls. For your own use, run GuardTrellis: Set Up GitHub Copilot Hooks instead.',
+      },
+      'Continue',
+    );
+    if (proceed !== 'Continue') {
       return;
     }
-    const controller = new AbortController();
-    checks.add(controller);
-    const run: copilot.Runner = (args, cwd, signal) => client.run(args, {
-      cwd, signal, timeoutMs: copilot.INSTALL_TIMEOUT_MS, limits: copilot.INSTALL_LIMITS,
-    });
-    const cwd = folder.uri.fsPath;
-    try {
-      const planned = await copilot.plan(run, cwd, controller.signal);
-      if (planned.kind === 'refused') {
-        void vscode.window.showErrorMessage(planned.message
-          ? `GuardTrellis did not set up GitHub Copilot hooks: ${planned.message}`
-          : 'GuardTrellis did not set up GitHub Copilot hooks.');
-        return;
-      }
-      if (planned.kind === 'unchanged') {
-        void vscode.window.showInformationMessage('GitHub Copilot hooks for GuardTrellis are already set up in this project.');
-        return;
-      }
-      const uri = vscode.Uri.from({ scheme: setupScheme, path: '/GitHub Copilot hooks (dry run).txt', query: randomUUID() });
-      setupPreviews.set(uri.toString(), planned.preview);
-      try {
-        const document = await vscode.workspace.openTextDocument(uri);
-        await vscode.window.showTextDocument(document, { preview: true, viewColumn: vscode.ViewColumn.Beside });
-        const choice = await vscode.window.showWarningMessage(
-          'Apply the GitHub Copilot hook changes shown?',
-          {
-            modal: true,
-            detail: 'GuardTrellis writes .github/hooks/guardtrellis.json in this project. It names this '
-              + 'computer\'s GuardTrellis binary by absolute path, which changes when the extension '
-              + 'updates: run this command again after an update, or Copilot will deny tool calls '
-              + 'until you do. Commit the file only if your collaborators use the same path.',
-          },
-          'Apply',
-        );
-        if (choice !== 'Apply' || controller.signal.aborted) {
-          return;
-        }
-        const applied = await copilot.apply(run, cwd, planned.preview, controller.signal);
-        if (applied.ok) {
-          void vscode.window.showInformationMessage('GuardTrellis set up GitHub Copilot hooks in .github/hooks/guardtrellis.json.');
-        } else if (applied.changed) {
-          void vscode.window.showWarningMessage('The project changed after the dry run. Run the setup again to review the new changes.');
-        } else {
-          void vscode.window.showErrorMessage(applied.message
-            ? `GuardTrellis did not set up GitHub Copilot hooks: ${applied.message}`
-            : 'GuardTrellis did not set up GitHub Copilot hooks.');
-        }
-      } finally {
-        setupPreviews.delete(uri.toString());
-        setupChanges.fire(uri);
-        await closePreview(uri);
-      }
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        notifyError(error);
-      }
-    } finally {
-      checks.delete(controller);
+    const folder = await pickRepository('Choose the repository to set up shared GitHub Copilot hooks in');
+    if (folder) {
+      await changeHooks({ kind: 'install', scope: 'project', policy: hookPolicy() }, folder);
+    }
+  }
+
+  async function removeHooks(): Promise<void> {
+    if (!supportedWindow()) {
+      return;
+    }
+    const picked = await vscode.window.showQuickPick([
+      { label: 'GitHub Copilot hooks (yours)', description: '~/.copilot/hooks', scope: 'user' as const },
+      { label: 'Shared GitHub Copilot hooks (this repository)', description: '.github/hooks', scope: 'project' as const },
+    ], { title: 'GuardTrellis: Remove Hooks', placeHolder: 'Choose which hooks to remove' });
+    if (!picked) {
+      return;
+    }
+    if (picked.scope === 'user') {
+      await changeHooks({ kind: 'remove', scope: 'user' });
+      return;
+    }
+    const folder = await pickRepository('Choose the repository to remove shared GitHub Copilot hooks from');
+    if (folder) {
+      await changeHooks({ kind: 'remove', scope: 'project' }, folder);
     }
   }
 
@@ -642,18 +877,19 @@ export function activate(context: vscode.ExtensionContext): void {
     setupChanges,
     diagnostics,
     autoCheck,
+    status,
     { dispose: () => { checks.forEach(check => check.abort()); draft = undefined; latest = undefined; } },
     vscode.workspace.registerTextDocumentContentProvider(setupScheme, {
       onDidChange: setupChanges.event,
-      provideTextDocumentContent: uri => setupPreviews.get(uri.toString()) ?? '',
+      provideTextDocumentContent: uri => setupDocuments.get(uri.toString()) ?? '',
     }),
     vscode.workspace.onDidOpenTextDocument(document => autoCheck.schedule(document)),
     vscode.workspace.onDidSaveTextDocument(document => autoCheck.schedule(document)),
     vscode.workspace.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration('guardtrellis')) {
-        pausedNotice = false;
+        status.setChecking(autoCheckSettings().enabled);
         autoCheck.reset();
-        checkOpenDocuments();
+        void prepare().then(checkOpenDocuments);
       }
     }),
     vscode.workspace.onDidGrantWorkspaceTrust(checkOpenDocuments),
@@ -695,8 +931,29 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('guardtrellis.copyDraft', copyDraft),
     vscode.commands.registerCommand('guardtrellis.discardDraft', discardDraft),
     vscode.commands.registerCommand('guardtrellis.checkSetup', checkSetup),
+    vscode.commands.registerCommand('guardtrellis.showSetupReport', showSetupReport),
     vscode.commands.registerCommand('guardtrellis.setupCopilot', setupCopilot),
+    vscode.commands.registerCommand('guardtrellis.setupCopilotProject', setupCopilotProject),
+    vscode.commands.registerCommand('guardtrellis.removeHooks', removeHooks),
   );
   updateContext();
+  status.setChecking(autoCheckSettings().enabled);
   checkOpenDocuments();
+  let ready = Promise.resolve();
+  if (trusted()) {
+    // The binary and doctor once at start-up: local processes only, never the network.
+    ready = prepare().then(() => {
+      if (doctorProblems.length > 0) {
+        void vscode.window.showWarningMessage(
+          `GuardTrellis found ${doctorProblems.length} setup ${doctorProblems.length === 1 ? 'problem' : 'problems'}: ${doctorProblems[0]?.name}: ${doctorProblems[0]?.message}`,
+          'Show Setup Report',
+        ).then(choice => {
+          if (choice === 'Show Setup Report') {
+            void showSetupReport();
+          }
+        });
+      }
+    });
+  }
+  return { ready };
 }

@@ -103,6 +103,12 @@ class CancellationTokenSource {
   dispose() {}
 }
 
+class ThemeColor {
+  constructor(id) {
+    this.id = id;
+  }
+}
+
 class TabInputText {
   constructor(uri) {
     this.uri = uri;
@@ -174,6 +180,7 @@ function createMock() {
     providers: new Map(),
     shownDocuments: [],
     quickPicks: [],
+    statusItems: [],
   };
   const events = {
     open: new EventEmitter(),
@@ -226,6 +233,14 @@ function createMock() {
   };
 
   const window = {
+    createStatusBarItem(id, alignment, priority) {
+      const item = { id, alignment, priority, text: '', tooltip: '', command: undefined, visible: false };
+      item.show = () => { item.visible = true; };
+      item.hide = () => { item.visible = false; };
+      item.dispose = () => { item.visible = false; item.disposed = true; };
+      state.statusItems.push(item);
+      return item;
+    },
     activeTextEditor: undefined,
     onDidChangeActiveTextEditor: events.activeEditor.event,
     tabGroups: { all: [], onDidChangeTabs: events.tabs.event, close: async () => true },
@@ -284,7 +299,8 @@ function createMock() {
   const clipboard = { text: '' };
   const api = {
     Disposable, EventEmitter, Uri, Position, Range, Selection, Diagnostic, DiagnosticSeverity,
-    CancellationTokenSource, TabInputText,
+    CancellationTokenSource, TabInputText, ThemeColor,
+    StatusBarAlignment: { Left: 1, Right: 2 },
     UIKind: { Desktop: 1, Web: 2 },
     ProgressLocation: { SourceControl: 1, Window: 10, Notification: 15 },
     ViewColumn: { Active: -1, Beside: -2, One: 1 },

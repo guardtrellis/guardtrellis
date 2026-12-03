@@ -7,8 +7,11 @@ name: vscode
 #     the release binary comes from binaries.yml's manylinux2014 build, this one only tests;
 #   - runs the extension's unit tests (mocked VS Code API) with that binary, and the
 #     conformance suite's protocol cases through the extension's own protocol client;
-#   - checks what the VSIX would ship, then builds the platform VSIX with WS1.5's builder
-#     (packaging/vsix/build_platform_vsix.py, pinned vsce);
+#   - generates third-party notices for everything the binary bundles from its SBOM
+#     (packaging/sbom/gt_sbom.py) and the build environment's licence files, stages the
+#     extension without development files and with the binary's SHA-256, builds the platform
+#     VSIX with WS1.5's builder (packaging/vsix/build_platform_vsix.py, pinned vsce) and
+#     checks what it ships;
 #   - installs that VSIX into VS Code and runs the desktop tests against it
 #     (@vscode/test-electron; xvfb on Linux), plus the development-host tests and, on Linux,
 #     Restricted Mode and the minimum VS Code version in engines.vscode.
@@ -24,6 +27,7 @@ on:
       - "sdk/src/**"
       - "sdk/uv.lock"
       - "sdk/pyproject.toml"
+      - "scripts/ci-requirements.txt"
       - "VERSION"
       - ".github/workflows/vscode.yml"
   push:
@@ -125,16 +129,44 @@ jobs:
           fi
           export GUARDTRELLIS_TEST_BINARY GT_CONFORMANCE_PYTHON
           npm run test:conformance
-      - name: What the VSIX ships
+      - name: What the development folder would ship
         working-directory: arms/vscode
         run: npm run check:inventory
-      - name: Build the platform VSIX (WS1.5 builder, pinned vsce)
+      - name: Third-party notices from the binary build's SBOM
+        working-directory: sdk
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          python packaging/vsix/build_platform_vsix.py --extension arms/vscode --out "$GITHUB_WORKSPACE/dist/vsix" \
-            --version "$(cat VERSION)" --no-dependencies --pre-release --sbom \
-            --binary "$TARGET=dist/guardtrellis" | tee dist/vsix.jsonl
+          version="$(cat ../VERSION)"
+          case "$TARGET" in windows-*) ext=zip ;; *) ext=tar.gz ;; esac
+          archive="../dist/guardtrellis-$version-$TARGET.$ext"
+          py() { uv run --frozen --no-default-groups --group binary python "$@"; }
+          python_version="$(py -c 'import platform; print(platform.python_version())')"
+          py ../packaging/sbom/gt_sbom.py binary --lock uv.lock --target "$TARGET" \
+            --python "$python_version" --version "$version" --artifact "$archive"
+          site="$(py -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+          license="$(py -c 'import os, sys; v = "python%d.%d" % sys.version_info[:2]; c = [os.path.join(sys.base_prefix, "lib", v, "LICENSE.txt"), os.path.join(sys.base_prefix, "LICENSE.txt")]; print(next(p for p in c if os.path.isfile(p)))')"
+          node ../arms/vscode/scripts/third-party-notices.cjs --sbom "$archive.cdx.json" \
+            --site-packages "$site" --python-license "$license" --out ../dist/ThirdPartyNotices.txt
+      - name: Stage the extension (no development files; the binary's SHA-256; notices)
+        working-directory: arms/vscode
+        env:
+          EXECUTABLE: ${{ matrix.executable }}
+        run: |
+          binary="$GITHUB_WORKSPACE/dist/guardtrellis/$EXECUTABLE"
+          digest="$(node -e 'const c = require("crypto"), f = require("fs"); process.stdout.write(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex"))' "$binary")"
+          npm run stage -- --out "$RUNNER_TEMP/extension" --binary-sha256 "$digest" \
+            --binary-version "$(cat "$GITHUB_WORKSPACE/VERSION")" --notices "$GITHUB_WORKSPACE/dist/ThirdPartyNotices.txt"
+          npm run check:inventory -- --staged "$RUNNER_TEMP/extension"
+      - name: Build the platform VSIX (WS1.5 builder, pinned vsce) and check what it ships
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          python packaging/vsix/build_platform_vsix.py --extension "$RUNNER_TEMP/extension" \
+            --out "$GITHUB_WORKSPACE/dist/vsix" --version "$(cat VERSION)" --no-dependencies \
+            --pre-release --sbom --binary "$TARGET=dist/guardtrellis" | tee dist/vsix.jsonl
+          vsix="$(python -c 'import json, sys; print(json.loads(open(sys.argv[1]).readline())["vsix"])' dist/vsix.jsonl)"
+          (cd arms/vscode && npm run check:inventory -- --vsix "$vsix")
       - name: Desktop tests against the installed VSIX
         working-directory: arms/vscode
         run: |
@@ -162,8 +194,11 @@ jobs:
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         if: ${{ !cancelled() }}
         with:
+          # For inspection only: never ship these. Release VSIXs are built from attested
+          # manylinux/macOS/Windows release archives (--release-dir), not from this job.
           name: vsix-${{ matrix.target }}
           path: |
             dist/vsix/*
             dist/conformance-*.json
+            dist/ThirdPartyNotices.txt
           if-no-files-found: error

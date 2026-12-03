@@ -42,23 +42,34 @@ function blockNetwork(t) {
   return asked;
 }
 
-test('activation and an automatic check succeed with the network blocked', async t => {
+test('activation, self-install, doctor and an automatic check succeed with the network blocked', async t => {
   const asked = blockNetwork(t);
-  fakeSpawn(t, binaryAnswers(request => ({
-    action: 'block', findings: [{ code: 'fictional_code', start: 0, end: request.text.length }],
-  })));
-  const { module: extension, mock } = load(t, 'extension');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-vscode-offline-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const binary = path.join(root, 'bin', 'guardtrellis', process.platform === 'win32' ? 'guardtrellis.exe' : 'guardtrellis');
+  const { spawn } = fakeSpawn(t, binaryAnswers(request => ({
+    action: 'block', findings: [{ code: 'fictional_code', start: 0, end: request.text.length }],
+  }), undefined, (_command, args, child) => {
+    if (args[0] !== 'self-install') {
+      return false;
+    }
+    child.finish(0, { status: 'unchanged', stable_path: binary, version: '0.2.1', previous_version: '0.2.1' });
+    return true;
+  }));
+  const { module: extension, mock } = load(t, 'extension');
   fs.mkdirSync(path.dirname(binary), { recursive: true });
   fs.writeFileSync(binary, 'fictional\n', { mode: 0o755 });
+  const sha256 = require('node:crypto').createHash('sha256').update('fictional\n').digest('hex');
+  fs.writeFileSync(path.join(root, 'guardtrellis-binary.json'), JSON.stringify({ sha256, version: '0.2.1' }));
   const document = createDocument({ uri: Uri.file('/work/offline.txt'), text: 'fictional text' });
   mock.api.workspace.textDocuments = [document];
   const context = mock.context(root);
-  extension.activate(context);
+  const api = extension.activate(context);
   t.after(() => context.subscriptions.forEach(item => item.dispose()));
   assert.ok(mock.state.commands.size > 0);
+  await api.ready;
+  const ran = spawn.mock.calls.map(call => call.arguments[1][0]);
+  assert.ok(ran.includes('self-install') && ran.includes('doctor'), ran.join(' '));
   await new Promise(resolve => setTimeout(resolve, 600));
   for (let index = 0; index < 5; index++) {
     await new Promise(resolve => setImmediate(resolve));

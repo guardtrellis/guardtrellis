@@ -1,20 +1,26 @@
 #!/usr/bin/env node
-// Check what `vsce package` would put in the VSIX: exactly the extension's runtime files, the
-// listing documents and, in a platform build, the bundled binary. Nothing from src/, test/,
-// scripts/ or node_modules/ ships.
+// Check what ships: exactly the extension's runtime files and listing documents, and in a
+// platform build the bundled binary, its digest file and the third-party notices. Nothing
+// from src/, test/, scripts/ or node_modules/, and no development fields in package.json.
 //
-//   node scripts/check-inventory.cjs [--with-binary]
+//   node scripts/check-inventory.cjs                 what `vsce package` would take from this folder
+//   node scripts/check-inventory.cjs --staged DIR    a folder made by scripts/stage.cjs
+//   node scripts/check-inventory.cjs --vsix FILE     a built platform VSIX: also the binary
+//                                                    against guardtrellis-binary.json
 //
 // Carried over from guardtrellis-VScode's scripts/package.cjs, including its Windows fix:
 // vsce lists files with the OS separator, so names are compared with "/" on every OS.
 'use strict';
 
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
 const DOCUMENTS = ['package.json', 'README.md', 'CHANGELOG.md', 'LICENSE.txt', 'NOTICE', 'PRIVACY.md', 'SUPPORT.md', 'assets/icon.png'];
+const PLATFORM_FILES = ['ThirdPartyNotices.txt', 'guardtrellis-binary.json'];
 const BINARY_DIR = 'bin/guardtrellis/';
+const DEVELOPMENT_FIELDS = ['scripts', 'devDependencies', 'private'];
 
 /** vsce's file names, with Windows separators turned into "/". */
 function normalize(files) {
@@ -22,9 +28,9 @@ function normalize(files) {
 }
 
 /** What should ship: the documents and one out/<name>.js per src/<name>.ts. */
-function expectedFiles(root = ROOT) {
+function expectedFiles(root = ROOT, platform = false) {
   const sources = fs.readdirSync(path.join(root, 'src')).filter(name => name.endsWith('.ts') && !name.endsWith('.d.ts'));
-  return [...DOCUMENTS, ...sources.map(name => `out/${name.slice(0, -3)}.js`)].sort();
+  return [...DOCUMENTS, ...(platform ? PLATFORM_FILES : []), ...sources.map(name => `out/${name.slice(0, -3)}.js`)].sort();
 }
 
 /** Problems with a listing: missing files, unexpected files, and a binary where none belongs. */
@@ -53,21 +59,105 @@ function compare(listed, expected, withBinary) {
   return problems;
 }
 
-async function main(args) {
-  const withBinary = args.length === 1 && args[0] === '--with-binary';
-  if (args.length && !withBinary) {
-    throw new Error('usage: check-inventory.cjs [--with-binary]');
+/** Development fields that must not ship in package.json. */
+function developmentFields(manifest) {
+  return DEVELOPMENT_FIELDS.filter(field => Object.hasOwn(manifest, field)).map(field => `package.json carries ${field}`);
+}
+
+function readZip(file) {
+  const yauzl = require('yauzl');
+  return new Promise((resolve, reject) => {
+    yauzl.open(file, { lazyEntries: true }, (error, zip) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+      const entries = new Map();
+      zip.on('entry', entry => {
+        if (entry.fileName.endsWith('/')) {
+          zip.readEntry();
+          return;
+        }
+        zip.openReadStream(entry, (streamError, stream) => {
+          if (streamError) {
+            reject(streamError);
+            return;
+          }
+          const chunks = [];
+          stream.on('data', chunk => chunks.push(chunk));
+          stream.on('end', () => {
+            entries.set(entry.fileName, Buffer.concat(chunks));
+            zip.readEntry();
+          });
+        });
+      });
+      zip.on('end', () => resolve(entries));
+      zip.on('error', reject);
+      zip.readEntry();
+    });
+  });
+}
+
+/** Problems with a built platform VSIX (entries: name -> bytes). */
+function checkVsix(entries, root = ROOT) {
+  // vsce stores the readme and changelog under lower-case names.
+  const renamed = { 'readme.md': 'README.md', 'changelog.md': 'CHANGELOG.md' };
+  const files = [...entries.keys()].filter(name => name.startsWith('extension/'))
+    .map(name => name.slice('extension/'.length)).map(name => renamed[name] ?? name);
+  const problems = compare(files, expectedFiles(root, true), true);
+  const manifest = entries.get('extension/package.json');
+  if (manifest) {
+    problems.push(...developmentFields(JSON.parse(manifest.toString('utf8'))));
   }
-  const { listFiles } = require('@vscode/vsce');
-  const listed = await listFiles({ cwd: ROOT, dependencies: false });
-  const problems = compare(listed, expectedFiles(), withBinary);
+  const digestFile = entries.get('extension/guardtrellis-binary.json');
+  const binary = [...entries.keys()].find(name => /^extension\/bin\/guardtrellis\/guardtrellis(\.exe)?$/.test(name));
+  if (digestFile && binary) {
+    const expected = JSON.parse(digestFile.toString('utf8')).sha256;
+    const actual = createHash('sha256').update(entries.get(binary)).digest('hex');
+    if (expected !== actual) {
+      problems.push('guardtrellis-binary.json does not match the bundled binary');
+    }
+  } else if (!binary) {
+    problems.push('missing bin/guardtrellis/guardtrellis[.exe]');
+  }
+  const notices = entries.get('extension/ThirdPartyNotices.txt');
+  if (notices && notices.length < 100) {
+    problems.push('ThirdPartyNotices.txt is empty');
+  }
+  return problems;
+}
+
+async function main(args) {
+  let problems;
+  let what;
+  if (args.length === 0) {
+    const { listFiles } = require('@vscode/vsce');
+    const listed = await listFiles({ cwd: ROOT, dependencies: false });
+    problems = compare(listed, expectedFiles(), false);
+    what = `${listed.length} files`;
+  } else if (args.length === 2 && args[0] === '--staged') {
+    const { listFiles } = require('@vscode/vsce');
+    const staged = path.resolve(args[1]);
+    const listed = await listFiles({ cwd: staged, dependencies: false });
+    problems = [
+      ...compare(listed, expectedFiles(ROOT, true), false),
+      ...developmentFields(JSON.parse(fs.readFileSync(path.join(staged, 'package.json'), 'utf8'))),
+    ];
+    what = `${listed.length} staged files`;
+  } else if (args.length === 2 && args[0] === '--vsix') {
+    const entries = await readZip(path.resolve(args[1]));
+    problems = checkVsix(entries);
+    what = `${entries.size} VSIX entries`;
+  } else {
+    throw new Error('usage: check-inventory.cjs [--staged DIR | --vsix FILE]');
+  }
   if (problems.length) {
     throw new Error(`Unexpected VSIX inventory: ${problems.join(', ')}`);
   }
-  console.log(`VSIX inventory: ${listed.length} files, as expected`);
+  console.log(`VSIX inventory: ${what}, as expected`);
 }
 
-module.exports = { compare, expectedFiles, normalize };
+module.exports = { checkVsix, compare, developmentFields, expectedFiles, normalize };
 
 if (require.main === module) {
   main(process.argv.slice(2)).catch(error => {

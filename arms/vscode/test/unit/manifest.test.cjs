@@ -14,7 +14,7 @@ const PLACEHOLDER = 'guardtrellis-publisher-placeholder';
 
 function walk(directory, found = []) {
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-    if (['node_modules', 'out', '.git', 'dist', '.vscode-test'].includes(entry.name)) {
+    if (['node_modules', 'out', '.git', 'dist', '.vscode-test', 'bin'].includes(entry.name)) {
       continue;
     }
     const full = path.join(directory, entry.name);
@@ -38,7 +38,7 @@ test('the publisher is one clearly marked placeholder, for the owner to decide',
   assert.equal(manifest.publisher, PLACEHOLDER);
   const mentions = walk(ARM).filter(file => fs.readFileSync(file).includes(PLACEHOLDER));
   assert.deepEqual(mentions.map(file => path.relative(ARM, file).replaceAll('\\', '/')).sort(),
-    ['package.json', 'test/unit/manifest.test.cjs']);
+    ['README.md', 'package.json', 'test/unit/manifest.test.cjs'], 'used in package.json, named in the release checklist');
 });
 
 test('no Python anywhere in the arm', () => {
@@ -65,10 +65,15 @@ test('settings that choose the binary or the checks are User Settings only', () 
   assert.equal(properties['guardtrellis.autoCheck.maxFileSize'].default, 1_000_000);
   assert.equal(properties['guardtrellis.autoCheck.enabled'].default, true);
   assert.equal(properties['guardtrellis.pythonPath'], undefined);
+  assert.deepEqual(properties['guardtrellis.hooks.policy'].enum, ['agent-default', 'secrets', 'privacy', 'audit']);
+  assert.equal(properties['guardtrellis.hooks.policy'].default, 'agent-default');
 });
 
-test('the package ships compiled code and documents only, and has no runtime dependencies', () => {
-  assert.deepEqual(manifest.files, ['out/*.js', 'assets/icon.png', 'README.md', 'CHANGELOG.md', 'LICENSE.txt', 'NOTICE', 'PRIVACY.md', 'SUPPORT.md']);
+test('the package ships compiled code, documents, notices and the binary digest, and no runtime dependencies', () => {
+  assert.deepEqual(manifest.files, [
+    'out/*.js', 'assets/icon.png', 'README.md', 'CHANGELOG.md', 'LICENSE.txt', 'NOTICE', 'PRIVACY.md', 'SUPPORT.md',
+    'ThirdPartyNotices.txt', 'guardtrellis-binary.json',
+  ]);
   assert.equal(manifest.dependencies, undefined);
   assert.equal(manifest.scripts['vscode:prepublish'], undefined, 'the VSIX builder packages a prebuilt out/');
 });
