@@ -96,7 +96,7 @@ VALIDATORS = {
     "rendered-pins": "every `# @rendered` pin holds this release's value; no placeholder left",
     "actionlint": "pinned actionlint and shellcheck (scripts/check_workflows.py)",
     "syntax": "the file parses (sh -n, ruby -c, PowerShell's parser, JSON, YAML)",
-    "pkg": "the macOS installer package (checked on macOS by packaging/macos)",
+    "pkg": "the macOS package's Distribution names this version, identifier and CPU",
 }
 # Each store's own checks, which no offline tool can make.
 STORE_ONLY = {
@@ -690,8 +690,16 @@ class DryRun:
             self.not_built(pkg, "built on macOS (packaging/macos/build_pkg.py); not in --prebuilt")
             return
         path = gt_targets.write_file(self.assets / pkg.artifact, source.read_bytes())
-        self.built(pkg, path, self.version if self.version in pkg.artifact else None)
-        pkg.check("pkg", NOT_RUN, "pkgutil and the package checks run on macOS only")
+        section = self.config.section("macos_pkg")
+        problems, version = checks.pkg_problems(
+            path,
+            identifier=str(section["identifier"]),
+            version=self.version,
+            host_architecture=str(target.raw["pkg_arch"]),
+        )
+        self.built(pkg, path, version)
+        pkg.problems("pkg", problems)
+        pkg.note = "from --prebuilt; its signature and notarization are checked on macOS"
 
     def _prebuilt(self, name: str) -> Path | None:
         if self.o.prebuilt is None:

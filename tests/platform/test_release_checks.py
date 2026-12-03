@@ -372,3 +372,56 @@ def test_marketplace_and_plugin_paths_must_resolve_inside_the_bundle(tmp_path):
     assert any("named 'p'" in p for p in rc.marketplace_problems(root, market, ".cursor-plugin"))
     plugin["hooks"] = "../../outside.json"
     assert any("hooks" in p for p in rc.plugin_path_problems(root / "plugin", plugin))
+
+
+# --- the macOS installer package ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("gzip", [False, True])
+def test_a_package_naming_this_release_passes(tmp_path, gzip):
+    from release_fakes import distribution, make_xar
+
+    pkg = make_xar(
+        tmp_path / "a.pkg",
+        {"Distribution": distribution("dev.guardtrellis.cli", VERSION, "arm64")},
+        gzip=gzip,
+    )
+    problems, version = rc.pkg_problems(
+        pkg, identifier="dev.guardtrellis.cli", version=VERSION, host_architecture="arm64"
+    )
+    assert problems == [] and version == VERSION
+
+
+def test_a_package_for_another_cpu_or_component_is_reported(tmp_path):
+    from release_fakes import distribution, make_xar
+
+    pkg = make_xar(
+        tmp_path / "a.pkg", {"Distribution": distribution("other.id", "0.0.1", "x86_64")}
+    )
+    problems, version = rc.pkg_problems(
+        pkg, identifier="dev.guardtrellis.cli", version=VERSION, host_architecture="arm64"
+    )
+    assert version is None
+    assert any("no versioned pkg-ref" in p for p in problems)
+    assert any("arm64 CPU" in p for p in problems)
+
+
+def test_what_is_not_a_package_is_reported(tmp_path):
+    from release_fakes import make_xar
+
+    not_xar = tmp_path / "b.pkg"
+    not_xar.write_bytes(b"PK\x03\x04 not a xar")
+    problems, _ = rc.pkg_problems(
+        not_xar, identifier="x", version=VERSION, host_architecture="arm64"
+    )
+    assert problems and "not a xar archive" in problems[0]
+    empty = make_xar(tmp_path / "c.pkg", {"Bom": b""})
+    assert (
+        "has no Distribution"
+        in rc.pkg_problems(empty, identifier="x", version=VERSION, host_architecture="arm64")[0][0]
+    )
+    evil = make_xar(tmp_path / "d.pkg", {"Distribution": b'<!DOCTYPE x [<!ENTITY a "b">]><x/>'})
+    assert (
+        "DOCTYPE"
+        in rc.pkg_problems(evil, identifier="x", version=VERSION, host_architecture="arm64")[0][0]
+    )
