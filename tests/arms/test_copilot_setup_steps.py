@@ -48,6 +48,51 @@ def test_the_job_is_the_one_copilot_runs_with_only_keys_it_honours():
     assert "workflow_dispatch" in data["on"]
 
 
+def test_every_step_runs_bash_with_pipefail():
+    """Review 1, N1: without `shell: bash`, GitHub runs `bash -e {0}`, without pipefail."""
+    for step in load()["jobs"]["copilot-setup-steps"]["steps"]:
+        assert step.get("shell") == "bash", step["name"]
+
+
+def test_the_pinned_sha256sums_decides_the_archive_install_accepts(isolate, tmp_path):
+    """Review 1, N2: the pinned SHA256SUMS is fed in: the archive hash for this runner comes
+    from it, exactly one entry, and install.sh gets it as --archive-sha256."""
+    script = steps()["Take this runner's archive hash from the pinned SHA256SUMS"]["run"]
+    temp = tmp_path / "runner"
+    (temp / "guardtrellis").mkdir(parents=True)
+    sums = temp / "guardtrellis" / "SHA256SUMS"
+    github_env = tmp_path / "github_env"
+    env = {
+        "PATH": os.environ["PATH"],
+        **isolate,
+        "GT_VERSION": "1.2.3",
+        "RUNNER_TEMP": str(temp),
+        "GITHUB_ENV": str(github_env),
+    }
+    import platform
+
+    target = {"x86_64": "linux-x64", "aarch64": "linux-arm64"}.get(platform.machine())
+    if target is None:
+        pytest.skip("the step knows x64 and arm64 runners only")
+    name = f"guardtrellis-1.2.3-{target}.tar.gz"
+    sums.write_text(f"{'c' * 64}  {name}\n{'d' * 64}  guardtrellis-1.2.3-darwin-arm64.tar.gz\n")
+    assert _bash(script, env, tmp_path).returncode == 0
+    assert github_env.read_text() == f"GT_ARCHIVE_SHA256={'c' * 64}\n"
+    install = steps()["Install GuardTrellis at its stable path"]["run"]
+    assert '--archive-sha256 "$GT_ARCHIVE_SHA256"' in install
+    for broken in (f"{'c' * 64}  other.tar.gz\n", f"{'c' * 64}  {name}\n{'e' * 64}  {name}\n"):
+        sums.write_text(broken)
+        github_env.write_text("")
+        assert _bash(script, env, tmp_path).returncode != 0
+        assert github_env.read_text() == ""
+
+
+def test_the_token_never_goes_into_argv():
+    """Review 1, N2: sudo passes GH_TOKEN through its environment, not as an argument."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert 'GH_TOKEN="$GH_TOKEN"' not in text and "--preserve-env=GH_TOKEN" in text
+
+
 def test_pins_are_marked_for_the_release_and_empty_in_the_source_tree():
     text = WORKFLOW.read_text(encoding="utf-8")
     for pin in PINS:
