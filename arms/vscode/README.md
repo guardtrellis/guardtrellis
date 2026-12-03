@@ -46,19 +46,19 @@ Uninstalling the extension leaves the hooks and the stable binary in place and w
 
 1. Make one nonempty selection in the active editor. For an example, try `Email the team or call the front desk.`
 2. Run **GuardTrellis: Prepare Checked Draft**. You can cancel while the check runs.
-3. Review the result in the read-only draft. A draft is checked as hooks check a prompt: a selection with no findings opens unchanged; personal details such as `mira@example.org` and invisible control characters are reported as warnings and the draft opens unchanged with them; a recognized secret or a failed check withholds the draft and shows a status message. (When a policy masks findings, the draft holds the masked text.)
+3. Review the result in the read-only draft. A draft is judged as hooks judge tool output: the text is masked before it leaves the editor. With the default Privacy policy, `Email mira@example.org` becomes `Email [PII]`, a recognized secret becomes `[SECRET]`, and invisible control characters are removed. A selection with no findings opens unchanged; a failed check withholds the draft and shows a status message.
 4. With the draft active, run **GuardTrellis: Copy Checked Draft**, then paste it in your chosen destination. Run **GuardTrellis: Discard Checked Draft** or close the preview to clear it. Editing the source or starting another check also invalidates the previous draft.
 
 ## Run a policy check
 
 1. Select one range and run **GuardTrellis: Check Selection with Policy**, or open a local file, run **GuardTrellis: Check Active File**, and confirm that you want to check its entire editor buffer. Both commands use the current text, including unsaved edits.
-2. Choose the stage that describes the text: **Input** is a draft you are about to send and is checked as a prompt; **Output**, **Retrieval** and **Tool** text is checked as content an agent reads, where Privacy blocks personal details. Select a policy and any additional checks when prompted.
+2. Choose the stage that describes the text: **Input** is a draft you are about to send and comes back masked; **Output**, **Retrieval** and **Tool** text is checked as content an agent reads, where findings are blocked rather than masked. Select a policy and any additional checks when prompted.
 3. Read the result and run **GuardTrellis: Show Findings** for the latest decision, finding codes, counts, and source locations where available. Choose a finding with a location to move the editor caret there. A blocked or failed check withholds the draft. Review an accepted draft and any warnings before copying it.
 
 | Policy | Behavior |
 | --- | --- |
-| Privacy | Blocks supported secrets. Personal details and supported invisible Unicode control and format characters are warnings in a draft (Input); in other text, personal details are blocked. |
-| Secrets | Blocks supported secrets. Text that passes stays unchanged. |
+| Privacy | In a draft (Input), masks supported secrets and personal details and removes supported invisible Unicode control and format characters; in other text, blocks secrets and personal details and reports invisible characters as warnings. |
+| Secrets | In a draft (Input), masks supported secrets; in other text, blocks them. Text without findings stays unchanged. |
 | Audit | Reports everything it finds, secrets included, as warnings, and leaves the checked text unchanged. |
 | JSON Validation | Checks secrets and validates strict JSON. Set a constrained Draft 2020-12 schema in `guardtrellis.jsonSchema`, or leave it unset for the syntax check. |
 | Tool Validation | Available for the **Tool** stage. Checks the proposed tool name against `guardtrellis.toolName` and validates the selected arguments against `guardtrellis.toolSchema`. Tool execution and authorization take place outside this workflow. |

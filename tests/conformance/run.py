@@ -574,7 +574,9 @@ def define(suite: Suite) -> None:  # noqa: C901 - one flat list of cases reads b
         if run.exit != 0:
             raise Failure(f"exit {run.exit}, expected 0")
         suite.valid("protocol-v1.schema.json", "response", response)
-        if not run.stdout.decode().rstrip("\n") == json.dumps(response, separators=(",", ":")):
+        # What JSON.stringify writes: compact, non-ASCII characters as they are.
+        line = json.dumps(response, separators=(",", ":"), ensure_ascii=False)
+        if not run.stdout.decode().rstrip("\n") == line:
             raise Failure("the response line is not compact JSON")
         return dict(response)
 
@@ -592,7 +594,7 @@ def define(suite: Suite) -> None:  # noqa: C901 - one flat list of cases reads b
     def _() -> None:
         # An astral character first: offsets count UTF-16 code units, as VS Code ranges do.
         text = chr(0x1F600) + " key " + s
-        response = answered(*exchange(request(text=text)))
+        response = answered(*exchange(request(text=text, stage="retrieval")))
         findings = response["findings"]
         if response["action"] != "block" or "text" in response:
             raise Failure("expected block without text")
@@ -611,14 +613,14 @@ def define(suite: Suite) -> None:  # noqa: C901 - one flat list of cases reads b
         if codes != [("pii_email", 5, 21)]:
             raise Failure("expected one pii_email finding at its offsets")
 
-    @suite.case("protocol", "a-draft-is-a-prompt")
+    @suite.case("protocol", "a-draft-is-masked")
     def _() -> None:
-        # Stage input is a draft about to be sent: decided as a prompt, where privacy warns
-        # on personal details and the text comes back.
+        # Stage input is a draft about to be sent: judged like tool output, so it comes back
+        # masked, the address replaced, before it leaves the editor.
         text = "mail mira@example.org"
         response = answered(*exchange(request(text=text, profile="privacy", stage="input")))
-        if response["action"] != "warn" or response.get("text") != text:
-            raise Failure("expected warn with the text for a draft")
+        if response["action"] != "redact" or response.get("text") != "mail [PII]":
+            raise Failure("expected redact with the address masked")
 
     @suite.case("protocol", "text-past-the-scan-budget-is-blocked")
     def _() -> None:

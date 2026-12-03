@@ -103,11 +103,14 @@ def test_check_protocol_applies_the_effective_config_for_its_working_directory(
     assert calls == [(str(tmp_path), "privacy")]
 
 
-def test_check_protocol_blocks_a_secret_without_echoing_it():
+def test_check_protocol_masks_or_blocks_a_secret_without_echoing_it():
     secret = "ghp_" + "Z9y8" * 9
-    proc = run("check", "--protocol", "1", data=json.dumps({**REQUEST, "text": secret}).encode())
-    response = json.loads(proc.stdout)
-    assert response["action"] == "block" and secret not in proc.stdout.decode()
+    # A draft (stage input) comes back masked; the same text read as content is blocked.
+    for stage, action in (("input", "redact"), ("retrieval", "block")):
+        request = {**REQUEST, "text": secret, "stage": stage}
+        proc = run("check", "--protocol", "1", data=json.dumps(request).encode())
+        response = json.loads(proc.stdout)
+        assert response["action"] == action and secret not in proc.stdout.decode()
 
 
 @pytest.mark.parametrize("requested", ["2", "0", "one", ""])

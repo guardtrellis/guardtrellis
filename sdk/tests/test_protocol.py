@@ -2,11 +2,11 @@
 
 A request is decided by the same engine and decision path as the hooks (``engine.decide``),
 with the engine's scan budget, not by the 0.2.1 scanner the VS Code arm's Python bridge
-ran. A draft (stage ``input``) is a ``prompt``; anything else, and every automatic check, is
-a ``file_read_content``. Profiles name decision-table policies (``json`` and ``tool`` are
-``secrets`` plus their validation). Packets are shaped as the VS Code arm builds them
-(``{ ...options, text }`` through ``JSON.stringify``); non-BMP characters exercise the UTF-16
-offsets.
+ran. A draft (stage ``input``) is judged like ``tool_output``, so it is masked before it
+leaves the editor; anything else, and every automatic check, is a ``file_read_content``.
+Profiles name decision-table policies (``json`` and ``tool`` are ``secrets`` plus their
+validation). Packets are shaped as the VS Code arm builds them (``{ ...options, text }``
+through ``JSON.stringify``); non-BMP characters exercise the UTF-16 offsets.
 """
 
 from __future__ import annotations
@@ -132,16 +132,19 @@ def engine_cases() -> list[tuple[str, dict[str, Any], bytes]]:
                 expected("allow", (), draft),
             ),
             (
-                f"a byte order mark warns under privacy, {stage}",
+                # In a draft the invisible character is removed; elsewhere it is a warning.
+                f"a byte order mark under privacy, {stage}",
                 vscode_request(draft, stage=stage),
-                expected("warn", [("invisible_control", 0, 1)], draft),
+                expected("redact", [("invisible_control", 0, 1)], draft[1:])
+                if stage == "input"
+                else expected("warn", [("invisible_control", 0, 1)], draft),
             ),
             (
-                # A draft is a prompt: privacy warns on personal details there, as for a
-                # hook's prompt; a file's content with them is blocked.
+                # A draft is judged like tool output: masked before it leaves the editor. A
+                # file's content with personal details is blocked.
                 f"personal details under privacy, {stage}",
                 vscode_request("dev@example.org", stage=stage),
-                expected("warn", [("pii_email", 0, 15)], "dev@example.org")
+                expected("redact", [("pii_email", 0, 15)], "[PII]")
                 if stage == "input"
                 else expected("block", [("pii_email", 0, 15)]),
             ),
@@ -169,25 +172,34 @@ def engine_cases() -> list[tuple[str, dict[str, Any], bytes]]:
             expected("block", [("pii_phone", 5, 22)]),
         ),
         (
-            "a key and an address",
+            "a key and an address in a draft are masked",
             vscode_request(f"dev@example.org\n{KEY}"),
+            expected(
+                "redact",
+                [("pii_email", 0, 15), ("secret_private_key", 16, 16 + len(KEY))],
+                "[PII]\n[SECRET]",
+            ),
+        ),
+        (
+            "a key and an address in retrieved text are blocked",
+            vscode_request(f"dev@example.org\n{KEY}", stage="retrieval"),
             expected("block", [("pii_email", 0, 15), ("secret_private_key", 16, 16 + len(KEY))]),
         ),
         (
             "secret after non-BMP text",
-            vscode_request(f"{GRIN}{SCRIPT_X} {secret}", profile="secrets"),
+            vscode_request(f"{GRIN}{SCRIPT_X} {secret}", profile="secrets", stage="output"),
             expected("block", [("secret_github_classic", 5, 45)]),
         ),
         # The engine always runs the URI and Stripe detectors, as for the hooks: the
         # request's flags can no longer turn them off.
         (
             "URI flag off",
-            vscode_request(uri, profile="secrets"),
+            vscode_request(uri, profile="secrets", stage="retrieval"),
             expected("block", [("secret_postgresql_uri", 0, len(uri))]),
         ),
         (
             "Stripe flag off",
-            vscode_request(stripe, profile="secrets"),
+            vscode_request(stripe, profile="secrets", stage="retrieval"),
             expected("block", [("secret_stripe_secret_test", 0, len(stripe))]),
         ),
         (
@@ -197,8 +209,17 @@ def engine_cases() -> list[tuple[str, dict[str, Any], bytes]]:
         ),
         (
             "literal matches",
-            vscode_request(phrase, profile="secrets", literals=["Project Blue"]),
+            vscode_request(phrase, profile="secrets", stage="retrieval", literals=["Project Blue"]),
             expected("block", [("literal_match", 23, 35)]),
+        ),
+        (
+            "a literal in a draft is masked",
+            vscode_request(phrase, profile="secrets", literals=["Project Blue"]),
+            expected(
+                "redact",
+                [("literal_match", 23, 35)],
+                "Fictional team phrase: [SECRET]. Email dev@example.org.",
+            ),
         ),
         (
             "audit warns on invisible characters with UTF-16 offsets",
@@ -222,7 +243,7 @@ def engine_cases() -> list[tuple[str, dict[str, Any], bytes]]:
         ),
         (
             "a secret glued by a zero-width space is still found",
-            vscode_request(f"{secret[:10]}{ZWSP}{secret[10:]}", profile="secrets"),
+            vscode_request(f"{secret[:10]}{ZWSP}{secret[10:]}", profile="secrets", stage="output"),
             expected("block", [("secret_github_classic", 0, 41)]),
         ),
         (
@@ -237,7 +258,9 @@ def engine_cases() -> list[tuple[str, dict[str, Any], bytes]]:
         ),
         (
             "a secret inside valid JSON",
-            vscode_request(json.dumps({"count": 2, "note": secret}), profile="json"),
+            vscode_request(
+                json.dumps({"count": 2, "note": secret}), profile="json", stage="output"
+            ),
             expected("block", [("secret_github_classic", 22, 62)]),
         ),
         (
@@ -321,7 +344,11 @@ def test_the_protocol_decides_as_the_engine_does_for_a_file_read():
 
     text = f"key {token()} and dev@example.org"
     profiles = (("secrets", "secrets"), ("privacy", "privacy"), ("audit", "audit"))
-    stages = (("input", "prompt"), ("output", "file_read_content"), ("tool", "file_read_content"))
+    stages = (
+        ("input", "tool_output"),
+        ("output", "file_read_content"),
+        ("tool", "file_read_content"),
+    )
     for (profile, policy), (stage, kind) in ((p, s) for p in profiles for s in stages):
         decision = engine.decide(text, policy=policy, kind=kind, origin="editor")
         packet = vscode_request(text, profile=profile, stage=stage)
@@ -372,7 +399,7 @@ def test_the_effective_config_applies_as_for_a_hook(tmp_path):
         asked.append(policy)
         return load_effective(None, policy=policy, managed_file=tmp_path / "none", user_dir=user)
 
-    raw = stringify(vscode_request(f"fictional{ZWSP}draft", profile="privacy"))
+    raw = stringify(vscode_request(f"fictional{ZWSP}draft", profile="privacy", stage="output"))
     assert protocol.handle(raw) == expected(
         "warn", [("invisible_control", 9, 10)], f"fictional{ZWSP}draft"
     )
@@ -410,20 +437,42 @@ def test_automatic_checks_never_honour_inline_suppressions(tmp_path):
     )
 
 
-def test_a_redaction_returns_the_engines_masked_text(monkeypatch):
-    """The response carries the engine's masked text when it decides redact (no policy
-    redacts a prompt or a file's content today; an event kind that does stands in)."""
-    monkeypatch.setitem(protocol.KIND_BY_STAGE, "input", "tool_output")
-    text = f"{GRIN} mail dev@example.org today"
-    body = json.loads(protocol.handle(stringify(vscode_request(text))))
-    assert body == {
-        "version": 1,
-        "sdkVersion": guardtrellis.__version__,
-        "action": "redact",
-        "findings": [{"code": "pii_email", "start": 8, "end": 23}],
-        "text": f"{GRIN} mail [PII] today",
-    }
+@pytest.mark.parametrize(
+    "policy, action, codes, masked",
+    [
+        # Every blocking policy masks the secret in a draft; privacy the address too.
+        ("agent-default", "redact", ["secret_github_classic"], "key [SECRET], mail {email}"),
+        ("secrets", "redact", ["secret_github_classic"], "key [SECRET], mail {email}"),
+        ("privacy", "redact", ["secret_github_classic", "pii_email"], "key [SECRET], mail [PII]"),
+        # Audit only reports: the draft comes back as it was.
+        ("audit", "warn", ["secret_github_classic", "pii_email"], "key {secret}, mail {email}"),
+    ],
+)
+def test_a_draft_is_masked_like_tool_output_under_each_policy(
+    monkeypatch, policy, action, codes, masked
+):
+    """A draft (stage input) is judged like tool output: the engine's masked text is what
+    comes back, so the secret never leaves the editor (integrator decision, review 2)."""
+    secret, email = token(), "dev@example.org"
+    text = f"key {secret}, mail {email}"
+    profile = {"agent-default": "secrets", "secrets": "secrets", "privacy": "privacy"}.get(
+        policy, "audit"
+    )
+    if policy == "agent-default":
+        # No profile names agent-default; the hooks' default policy stands in for secrets.
+        monkeypatch.setitem(protocol.POLICY_BY_PROFILE, "secrets", "agent-default")
+    body = json.loads(protocol.handle(stringify(vscode_request(text, profile=profile))))
+    assert body["action"] == action
+    assert [item["code"] for item in body["findings"]] == codes
+    assert body["text"] == masked.format(secret=secret, email=email)
+    if action == "redact":
+        assert secret not in json.dumps(body)
     schema_validator("response").validate(body)
+    # The same text read as a file's content is blocked, never masked (except under audit).
+    content = json.loads(
+        protocol.handle(stringify(vscode_request(text, profile=profile, stage="retrieval")))
+    )
+    assert content["action"] == ("warn" if policy == "audit" else "block")
 
 
 def test_a_config_that_cannot_be_loaded_is_a_runtime_error():
@@ -540,7 +589,9 @@ def test_findings_after_a_redaction_have_no_position(monkeypatch):
 
 
 def test_capped_findings_fit_the_schema_with_a_marker():
-    packet = vscode_request(" ".join(f"user{index}@example.org" for index in range(300)))
+    packet = vscode_request(
+        " ".join(f"user{index}@example.org" for index in range(300)), stage="retrieval"
+    )
     response = protocol.handle(stringify(packet))
     body = json.loads(response)
     schema_validator("response").validate(body)
@@ -569,7 +620,7 @@ def test_serve_writes_one_line_and_reports_write_failures():
     raw = stringify(vscode_request("dev@example.org"))
     stdout = io.BytesIO()
     assert protocol.serve(io.BytesIO(raw), stdout) == 0
-    assert stdout.getvalue() == expected("warn", [("pii_email", 0, 15)], "dev@example.org")
+    assert stdout.getvalue() == expected("redact", [("pii_email", 0, 15)], "[PII]")
 
     class Closed(io.BytesIO):
         def write(self, data):  # type: ignore[override]
