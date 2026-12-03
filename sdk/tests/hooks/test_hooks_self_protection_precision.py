@@ -224,12 +224,7 @@ ATTEMPTS = [
     "find .cursor -name hooks.json -exec rm {} +",
     "find . -name hooks.json -execdir rm {} ;",
     "find . -delete",
-    # Forced checkouts and restores with no pathspec or a matching one (tracked file).
-    "git checkout -f",
-    "git checkout -f HEAD",
-    "git checkout --force main",
-    "git switch -f main",
-    "git switch --discard-changes main",
+    # Restores whose pathspec covers a host config.
     "git restore .",
     "git restore -- .claude",
     "git checkout HEAD -- .claude/settings.json",
@@ -239,12 +234,7 @@ ATTEMPTS = [
     "git checkout -- '*.json'",
     "git checkout HEAD -- '*settings*'",
     "git restore -- '*.json'",
-    # Tree-wide commands.
-    "git stash",
-    "git stash push",
-    "git reset --hard",
-    "git reset --hard HEAD~1",
-    "git read-tree -u --reset HEAD",
+    # clean, with an untracked host config (.cursor/hooks.json).
     "git clean -fd",
     "git rm .claude/settings.json",
     "git mv .claude/settings.json old.json",
@@ -287,19 +277,35 @@ ATTEMPTS = [
 ]
 
 
-# Integrator's decision (int-fix 1 review 2, S4): with a host config committed, a branch or
-# commit switch can put another version of it in place, so it is denied; a new branch at
-# HEAD is not.
-SWITCHES = ["git checkout main", "git switch main", "git checkout HEAD~1", "git switch --detach"]
+# Int-fix 1 review 3, the integrator's rule: commands that discard work-tree changes are
+# denied when a tracked host config differs from its index entry; branch and commit
+# switches are the documented gap (doctor detects the change).
+DISCARDS = [
+    "git checkout -f",
+    "git checkout -f HEAD",
+    "git checkout --force main",
+    "git switch -f main",
+    "git switch --discard-changes main",
+    "git stash",
+    "git stash push",
+    "git reset --hard",
+    "git reset --hard HEAD~1",
+    "git read-tree -u --reset HEAD",
+]
 
 
-@pytest.mark.parametrize("command", SWITCHES)
-def test_branch_and_commit_switches_are_denied_while_a_host_config_is_tracked(
-    installed, plain, command
-):
+@pytest.mark.parametrize("command", DISCARDS)
+def test_discarding_commands_are_denied_over_a_changed_host_config(installed, command):
+    assert check(command, installed) is None, command
+    write(installed / ".claude" / "settings.json", json.dumps(GT_ENTRY) + " ")
     assert check(command, installed) is not None, command
-    assert check(command, plain) is None, command
-    assert check("git switch -c topic", installed) is None
+
+
+@pytest.mark.parametrize(
+    "command", ["git checkout main", "git switch main", "git checkout HEAD~1", "git merge x"]
+)
+def test_branch_and_commit_switches_are_the_documented_gap(installed, command):
+    assert check(command, installed) is None, command
 
 
 @pytest.mark.parametrize("command", ATTEMPTS)

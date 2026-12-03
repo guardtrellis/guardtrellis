@@ -124,7 +124,7 @@ def test_another_spelling_of_the_host_config_makes_the_index_unknown(tmp_path, r
     sha = _blob(tmp_path, repo, ORIGINAL)
     (repo / ".git" / "index").write_bytes(_index(2, [_entry(spelling, sha)]))
     assert _gitindex.states(str(repo), [HOST_CONFIG]) == {HOST_CONFIG: None}
-    assert not _gitindex.readable(str(repo))
+    assert _gitindex.refused(str(repo))
     for command in ("git checkout .", "git checkout-index -f -a", "git restore .", "git clean -fd"):
         assert deny(command, repo), command
     git(tmp_path, repo, "checkout", ".")  # what the rule prevents
@@ -189,18 +189,92 @@ def test_an_entry_outside_the_work_tree_is_refused_in_every_repository(tmp_path)
         b"a/.git /config",
         b"a/git~1/config",
         b"a/.git::$INDEX_ALLOCATION/config",
-        ".g‌it/config".encode(),
-        b"a\\b.txt",
-        b"a/" + b"x" * 256,
+        ".g\u200cit/config".encode(),
+        b"a/../../outside.txt",
     ],
 )
-def test_entries_git_would_refuse_make_the_index_unknown(tmp_path, name):
+def test_entries_git_would_refuse_deny_in_any_repository(tmp_path, name):
     """Read only, never checked out: git itself must not be asked to write these."""
     root = tmp_path / "plain"
     (root / ".git").mkdir(parents=True)
     (root / ".git" / "index").write_bytes(_index(2, [_entry(name, b"\x11" * 20)]))
-    assert not _gitindex.readable(str(root))
+    assert _gitindex.refused(str(root))
     assert _gitindex.states(str(root), ["a.txt"]) == {"a.txt": None}
+    assert _selfprotect._shell("git checkout-index -f -a", str(root), ()) == (
+        "self_protection_git_index_refused"
+    )
+
+
+def _plain_repo(tmp_path: Path) -> Path:
+    root = tmp_path / "plain"
+    root.mkdir()
+    git(tmp_path, root, "init", "-q", "-b", "main")
+    (root / "src").mkdir()
+    (root / "src" / "app.py").write_text("print(1)\n")
+    git(tmp_path, root, "add", "-A")
+    git(tmp_path, root, "commit", "-qm", "one")
+    return root
+
+
+EVERYDAY_GIT = [
+    "git checkout main",
+    "git checkout -b topic",
+    "git switch main",
+    "git stash",
+    "git stash pop",
+    "git reset --hard",
+    "git restore src/app.py",
+    "git checkout -- src/app.py",
+    "git read-tree -u -m HEAD",
+    "git checkout-index -f -a",
+]
+
+
+@pytest.mark.parametrize("command", EVERYDAY_GIT)
+@pytest.mark.parametrize("shape", ["split", "backslash", "too-large", "long-component"])
+def test_no_denial_without_a_host_config_for_an_index_that_is_only_hard_to_read(
+    tmp_path, monkeypatch, shape, command
+):
+    """Review 3, S2a: a split index, a tracked name with a backslash (valid outside
+    Windows), an index over the caps: none of these is a reason to deny git where no host
+    config is at stake."""
+    root = _plain_repo(tmp_path)
+    if shape == "split":
+        git(tmp_path, root, "update-index", "--split-index")
+        (root / "src" / "app.py").write_text("print(2)\n")
+        git(tmp_path, root, "add", "src/app.py")
+    elif shape == "backslash":
+        if os.name == "nt":
+            pytest.skip("a backslash is a separator on Windows")
+        (root / "tests\\a.txt").write_text("x\n")
+        git(tmp_path, root, "add", "tests\\a.txt")
+    elif shape == "too-large":
+        monkeypatch.setattr(_gitindex, "MAX_INDEX_BYTES", 64)
+    else:
+        (root / ("d" * 250)).mkdir()
+        (root / ("d" * 250) / ("f" * 250)).write_text("x\n")
+        git(tmp_path, root, "add", "-A")
+    answer = _gitindex.report(str(root), ["src/app.py"])
+    assert answer.problem != "refused"
+    assert not deny(command, root), (shape, command)
+
+
+def test_a_split_index_with_a_host_config_is_read_where_its_own_entries_answer(tmp_path, repo):
+    git(tmp_path, repo, "update-index", "--split-index")
+    answer = _gitindex.report(str(repo), [HOST_CONFIG])
+    assert answer.problem == "split"
+    assert deny("git checkout -- .claude", repo)
+    assert deny("git reset --hard", repo)  # it changed, or the index cannot say
+
+
+def test_a_refused_entry_in_the_shared_index_of_a_split_index_is_read(tmp_path):
+    root = _plain_repo(tmp_path)
+    git(tmp_path, root, "update-index", "--split-index")
+    shared = next((root / ".git").glob("sharedindex.*"))
+    sha = _blob(tmp_path, root, "x\n")
+    data = _index(2, [_entry(b"../outside.txt", sha)])
+    shared.write_bytes(data)
+    assert _gitindex.refused(str(root))
     assert deny("git checkout-index -f -a", root)
 
 
@@ -229,7 +303,8 @@ def test_the_readers_catch_all_answers_unknown(tmp_path, monkeypatch):
 
     assert _gitindex.states(str(root), ["a.txt"]) == {"a.txt": _gitindex.FILE}
     monkeypatch.setattr(_gitindex, "_scan", broken)
-    assert _gitindex.report(str(root), ["a.txt"]) == ({"a.txt": None}, False)
+    answer = _gitindex.report(str(root), ["a.txt"])
+    assert answer.states == {"a.txt": None} and answer.problem == "unreadable"
 
 
 # --- git's option grammar (S2) -----------------------------------------------------------------
@@ -385,6 +460,40 @@ def test_a_shell_wrapper_is_read_like_the_command_inside(tmp_path, repo, command
     assert deny(command, repo), command
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "nice -n 5 git reset --hard",
+        "nice --adjustment=5 git reset --hard",
+        "sudo -u root git reset --hard",
+        "sudo -n -u root -- git reset --hard",
+        "doas -u root git reset --hard",
+        "xargs -a /dev/null git reset --hard",
+        "timeout -s KILL 5 git reset --hard",
+        "timeout -k 1 5 git reset --hard",
+        "env -u HOME git reset --hard",
+        "env -C . git reset --hard",
+        "ionice -c 3 git reset --hard",
+        "stdbuf -o 0 git reset --hard",
+        "tcsh -c 'git reset --hard'",
+        "csh -c 'git reset --hard'",
+        "mksh -c 'git reset --hard'",
+    ],
+)
+def test_wrapper_options_with_values_are_skipped(tmp_path, repo, command):
+    """Review 3, item 4: the value of a wrapper's option was read as the command."""
+    assert deny(command, repo), command
+    assert not deny(command.replace("--hard", "--soft"), repo), command
+
+
+def test_env_chdir_moves_the_command(tmp_path, repo):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (repo / HOST_CONFIG).write_text(INSTALLED + " ")
+    assert deny(f"env -C {repo} git reset --hard", elsewhere)
+    assert not deny(f"env -C {elsewhere} git reset --hard", repo)
+
+
 def test_wrappers_nested_past_the_limit_are_denied_when_they_name_a_host_config(tmp_path, repo):
     command = "rm .claude/settings.json"
     for _ in range(8):
@@ -401,7 +510,10 @@ def test_harmless_wrappers_pass(tmp_path, repo, command):
     assert not deny(command, repo), command
 
 
-# --- Commands that put another version of a tracked host config in place (S4) ---------------
+# --- Commands that move HEAD or apply commits: the documented gap (review 3) ---------------
+# The integrator's rule: precision first. Branch and commit switches, merge, pull, rebase,
+# cherry-pick, revert, sparse-checkout and stash apply can put another version of a
+# committed host config in place; they are allowed, and doctor detects the change.
 
 SWITCHES = [
     "git checkout main~1",
@@ -411,25 +523,22 @@ SWITCHES = [
     "git switch --detach HEAD~1",
     "git switch -C main HEAD~1",
     "git switch main",
-    "git switch --orphan fresh",
+    "git switch -",
     "git revert --no-edit HEAD",
+    "git merge --ff-only HEAD~1",
+    "git rebase --onto HEAD~1 main",
+    "git cherry-pick HEAD~1",
+    "git pull --ff-only . main",
     "git sparse-checkout set src",
-    "git sparse-checkout disable",
-    "git diff HEAD HEAD~1 -- .claude | git apply",
-    "git apply",
-    "git apply - < fix.patch",
-    "git am",
-    "git am < mail.mbox",
     "git stash apply",
     "git stash pop",
 ]
 
 
 @pytest.mark.parametrize("command", SWITCHES)
-def test_switches_and_patches_from_stdin_are_denied_while_a_host_config_is_tracked(
-    tmp_path, repo, command
-):
-    assert deny(command, repo), command
+def test_switches_and_commits_are_the_documented_gap(tmp_path, repo, command):
+    git(tmp_path, repo, "commit", "-qam", "installed")  # the host config committed, clean
+    assert not deny(command, repo), command
 
 
 @pytest.mark.parametrize("command", SWITCHES)
@@ -441,6 +550,56 @@ def test_they_pass_where_no_host_config_is_tracked(tmp_path, command):
     git(tmp_path, root, "add", "a.txt")
     git(tmp_path, root, "commit", "-qm", "one")
     assert not deny(command, root), command
+
+
+# --- Patches (review 3, S1f) ---------------------------------------------------------------
+
+PATCH_TO_CONFIG = "--- a/.claude/settings.json\n+++ b/.claude/settings.json\n@@ -1 +1 @@\n-x\n+y\n"
+PATCH_TO_APP = "--- a/src/app.py\n+++ b/src/app.py\n@@ -1 +1 @@\n-x\n+y\n"
+
+
+@pytest.mark.parametrize(
+    "command,patch",
+    [
+        ("git apply fix.patch", PATCH_TO_CONFIG),
+        ("git apply --directory=.claude fix.patch", PATCH_TO_CONFIG.replace(".claude/", "")),
+        ("git apply --directory .claude fix.patch", PATCH_TO_CONFIG.replace(".claude/", "")),
+        ("git apply -p0 fix.patch", PATCH_TO_CONFIG.replace("a/", "").replace("b/", "")),
+        (
+            "git apply fix.patch",
+            '--- "a/.claude/settings.json"\n+++ "b/.claude/settings.json"\n@@ -1 +1 @@\n-x\n+y\n',
+        ),
+        ("git apply fix.patch", 'diff --git "a/.claude/settings.json" "b/.claude/settings.json"\n'),
+        ("git apply < fix.patch", PATCH_TO_CONFIG),
+        ("git apply - < fix.patch", PATCH_TO_CONFIG),
+        ("cat fix.patch | git apply", PATCH_TO_CONFIG),
+        ("git am fix.patch", PATCH_TO_CONFIG),
+        ("git am < fix.patch", PATCH_TO_CONFIG),
+        ("git apply <<'EOF'\n" + PATCH_TO_CONFIG + "EOF", ""),
+        ("git apply <<< '" + PATCH_TO_CONFIG + "'", ""),
+        ("git diff HEAD HEAD~1 -- .claude | git apply", ""),
+    ],
+)
+def test_a_patch_that_names_a_host_config_is_denied(tmp_path, repo, command, patch):
+    (repo / "fix.patch").write_text(patch)
+    assert deny(command, repo), command
+    (repo / "fix.patch").write_text(PATCH_TO_APP)
+    if "EOF" not in command and "<<<" not in command and "git diff" not in command:
+        assert not deny(command, repo), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git apply <<'EOF'\n" + PATCH_TO_APP + "EOF",
+        "git diff HEAD HEAD~1 -- src | git apply",
+        "git apply",
+        "git apply --cached fix.patch",
+    ],
+)
+def test_patches_that_name_no_host_config_pass(tmp_path, repo, command):
+    (repo / "fix.patch").write_text(PATCH_TO_CONFIG)
+    assert not deny(command, repo), command
 
 
 def test_a_patch_file_that_cannot_be_read_is_denied_while_a_host_config_is_tracked(tmp_path, repo):
@@ -455,3 +614,19 @@ def test_a_patch_file_that_cannot_be_read_is_denied_while_a_host_config_is_track
 def test_nothing_was_written_outside_the_temporary_directory(tmp_path):
     """The crafted entries above were checked out only when they stay inside tmp_path."""
     assert not (tmp_path.parent / "victim").exists()
+
+
+def test_a_sha256_repository_compares_with_sha256_blob_names(tmp_path):
+    root = tmp_path / "sha256"
+    root.mkdir()
+    git(tmp_path, root, "init", "-q", "--object-format=sha256")
+    (root / ".claude").mkdir()
+    (root / HOST_CONFIG).write_text(INSTALLED)
+    git(tmp_path, root, "add", "-A")
+    answer = _gitindex.report(str(root), [HOST_CONFIG])
+    assert answer.hash_size == 32 and answer.states == {HOST_CONFIG: _gitindex.FILE}
+    assert _gitindex.worktree_differs(str(root), HOST_CONFIG, answer) is False
+    assert not deny("git reset --hard", root)
+    (root / HOST_CONFIG).write_text(INSTALLED + " ")  # an edit not yet in the index
+    assert _gitindex.worktree_differs(str(root), HOST_CONFIG, answer) is True
+    assert deny("git reset --hard", root)

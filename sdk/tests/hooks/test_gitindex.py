@@ -227,8 +227,10 @@ def test_a_planted_fsmonitor_never_runs(tmp_path, command):
     marker.unlink()
     verdict = _selfprotect._shell(command, str(repo), ())
     assert not marker.exists(), "self-protection ran a command the repository chose"
-    # The host configs are tracked, so all but clean (which removes untracked files) deny.
-    assert (verdict is None) is (command == "git clean -fd")
+    # The host configs are tracked and unchanged: the discarding commands and clean leave
+    # them alone; a checkout or restore whose pathspec covers one rewrites it.
+    targeted = command in ("git checkout -- .claude/settings.json", "git restore .")
+    assert (verdict is not None) is targeted
 
 
 # --- A hostile index: linear, bounded, never a crash (int-fix 1 review, B1, N5, N6) ----------
@@ -451,10 +453,10 @@ def test_known_answers_still_decide(tmp_path):
     assert _deny("git clean -fd", repo)  # now untracked: clean would delete it
 
 
-# S4: reset, stash, forced checkouts and checkout-index rewrite a host config from HEAD or
-# the index whatever the index says now, so they are denied while one exists in the work
-# tree. Each sequence below reverted the file under real git when the rules asked the index.
-WHATEVER_THE_INDEX = [
+# Review 3 (the integrator's rule): a command that discards work-tree changes is denied
+# only when a host config is tracked and differs from its index entry, or the index
+# cannot say; a pathspec that covers a host config is denied whatever the index says.
+DISCARDS = [
     "git reset --hard",
     "git reset --merge",
     "git reset --keep HEAD",
@@ -464,27 +466,71 @@ WHATEVER_THE_INDEX = [
     "git checkout -f",
     "git switch -f main",
     "git read-tree -u --reset HEAD",
+    "git checkout-index -f -a",
+    "git checkout-index -fa",
+]
+TARGETED = [
     "git checkout HEAD -- .",
     "git restore --source=HEAD .",
     "git restore -s HEAD .claude",
-    "git checkout-index -f -a",
-    "git checkout-index -fa",
     "git checkout-index -f .claude/settings.json",
+    "git checkout-index -f -- .claude/settings.json",
+    "git checkout-index -u -f -- .claude/settings.json",
     "git checkout-index -f --stdin",
 ]
 
 
-@pytest.mark.parametrize("command", WHATEVER_THE_INDEX)
+@pytest.mark.parametrize("command", DISCARDS)
+def test_discarding_commands_are_denied_only_over_a_changed_host_config(tmp_path, command):
+    repo, _ = _repo(tmp_path)
+    assert not _deny(command, repo), command  # committed and unchanged: nothing to lose
+    (repo / ".claude" / "settings.json").write_text('{"guardtrellis": "edited"}\n')
+    assert _deny(command, repo), command
+
+
+@pytest.mark.parametrize("command", DISCARDS)
+def test_a_missing_index_in_a_repository_with_commits_is_unknown(tmp_path, command):
+    """rm .git/index, then reset --hard, wrote HEAD's host config back (review 1, S4)."""
+    repo, _ = _repo(tmp_path)
+    (repo / ".git" / "index").unlink()
+    assert _gitindex.report(str(repo), [".claude/settings.json"]).problem == "missing"
+    if command != "git checkout-index -f -a" and command != "git checkout-index -fa":
+        assert _deny(command, repo), command
+
+
+@pytest.mark.parametrize("command", TARGETED)
 @pytest.mark.parametrize("index", ["intact", "force-removed", "deleted"])
-def test_commands_that_restore_from_head_are_denied_whatever_the_index_says(
-    tmp_path, index, command
-):
+def test_a_pathspec_over_a_host_config_is_denied_whatever_the_index_says(tmp_path, index, command):
     repo, home = _repo(tmp_path)
     if index == "force-removed":
         _git(repo, "update-index", "--force-remove", *PATHS[:4], home=home)
     elif index == "deleted":
         (repo / ".git" / "index").unlink()
     assert _deny(command, repo), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm .git/index",
+        "mv .git/index /tmp/elsewhere",
+        "cp /tmp/crafted .git/index",
+        "echo > .git/index",
+        "git read-tree --empty",
+        "git read-tree HEAD~1",
+        "GIT_INDEX_FILE=/tmp/other git reset --hard",
+    ],
+)
+def test_the_index_that_decides_cannot_be_swapped_first(tmp_path, command):
+    """The content check trusts the index, so the index of a repository holding a host
+    config is protected too: replacing it first would make a later reset --hard look
+    harmless."""
+    repo, _ = _repo(tmp_path)
+    assert _deny(command, repo), command
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    _git(plain, "init", "-q", home=tmp_path / "home")
+    assert not _deny(command, plain), command
 
 
 @pytest.mark.parametrize(
@@ -622,5 +668,5 @@ def test_a_fifo_in_place_of_a_host_config_is_not_waited_on(tmp_path):
     (repo / ".cursor" / "hooks.json").unlink()
     os.mkfifo(repo / ".cursor" / "hooks.json")
     started = time.monotonic()
-    assert _deny("git reset --hard", repo)  # the other host configs are still there
+    assert _deny("git checkout -- .", repo)  # the other host configs are still there
     assert time.monotonic() - started < 5
