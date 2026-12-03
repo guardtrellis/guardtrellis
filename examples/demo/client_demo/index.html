@@ -216,7 +216,7 @@
         <div class="brand">
           ◈ GuardTrellis <span style="color: #8aa7b0">/ boundary lab</span>
         </div>
-        <span class="tag">CLIENT DEMO · v1</span>
+        <span class="tag" id="sdkVersion">CLIENT DEMO</span>
       </header>
       <h1>See what leaves your app.</h1>
       <p class="intro">
@@ -237,6 +237,8 @@
               <option value="redact">Contact details · redaction</option>
               <option value="block">Fabricated secret · block</option>
               <option value="warn">Invisible character · warning</option>
+              <option value="disguised">Disguised secret · block</option>
+              <option value="connection">Connection string · block</option>
             </select></label
           ><label
             >PII policy<select id="policy">
@@ -278,9 +280,11 @@
           </p>
         </div>
         <p class="muted">
-          Fixed policies: secret signatures BLOCK first; selected PII policy
-          next; invisible characters WARN and remain allowed. No arbitrary
-          regex, semantic safety, or general prompt-injection detection.
+          Fixed policies: secret signatures BLOCK first, including keys
+          disguised by invisible characters or common encodings and
+          connection strings with a password; selected PII policy next;
+          invisible characters WARN and remain allowed. No arbitrary regex,
+          semantic safety, or general prompt-injection detection.
         </p>
         <div id="live" hidden>
           <div class="notice">
@@ -671,6 +675,7 @@
         .then((r) => r.json())
         .then((d) => {
           examples = d.examples;
+          $("sdkVersion").textContent = `CLIENT DEMO · SDK ${d.sdk_version}`;
           fixture();
           $("status").textContent =
             "Ready · deterministic mock, real GuardTrellis checks.";
