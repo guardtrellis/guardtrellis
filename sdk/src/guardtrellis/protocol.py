@@ -4,27 +4,30 @@ docs/spec/protocol-v1.schema.json; arms must tolerate finding codes they do not 
 One JSON request in, one JSON response out, with finding offsets in UTF-16 code units and
 compact serialisation, so ``JSON.stringify(JSON.parse(line)) + "\\n"`` reproduces the line.
 
-**What decides.** The engine, on the hooks' decision path: ``engine.decide`` with event
-kind ``file_read_content`` and origin ``editor``, the built-in detectors and the engine's
-scan budget. Past ``engine.MAX_SCAN_CHARS`` characters the rest of the text is a
-``scan_budget_exceeded`` finding (class scan_error), so such text is blocked, never
-allowed; the protocol has no text limit of its own beyond the request's 3,000,000 bytes.
-The profile names the decision-table policy:
+**What decides.** The engine, on the hooks' decision path: ``engine.decide`` with the
+built-in detectors and the engine's scan budget. Past ``engine.MAX_SCAN_CHARS`` characters
+the rest of the text is a ``scan_budget_exceeded`` finding (class scan_error), so such text
+is blocked (under ``audit``, reported), never allowed; the protocol has no text limit of its
+own beyond the request's 3,000,000 bytes.
 
-- ``privacy`` and ``secrets``: the policies of those names;
-- ``audit``: ``agent-default`` (secrets block, invisible characters warn, personal details
-  pass), what the 0.2.1 profile did;
-- ``json`` and ``tool``: ``secrets``, plus validation of the whole text as JSON (and, for
-  ``tool``, of the tool name and that it is an object); validation codes are class
-  scan_error, so they block.
+- The event kind: a draft a person is about to send (stage ``input``) is a ``prompt``; any
+  other stage is a ``file_read_content``. An automatic check (``automatic: true``, the
+  editor checking an open file unasked) is always a ``file_read_content``.
+- The origin: ``editor`` for a check a person asked for. An automatic check is decided
+  like an agent's event (origin ``hook``, no file path), so inline suppression markers in
+  the text never hide its findings; the allowlist still applies.
+- The profile names the decision-table policy: ``privacy``, ``secrets`` and ``audit`` the
+  policies of those names; ``json`` and ``tool``: ``secrets``, plus validation of the
+  whole text as JSON (and, for ``tool``, of the tool name and that it is an object), whose
+  codes are class scan_error, so they block.
+- When the decision is ``redact``, the response's text is the engine's masked text.
 
 The engine always runs its URI and Stripe detectors, as for the hooks, so
 ``connectionStrings`` and ``stripeKeys`` are accepted but no longer turn them off.
 ``formattedPhones`` uses the formatted phone pattern; ``literals`` are one more detector
-(``literal_match``, class secret, case-sensitive). ``stage`` is checked and otherwise
-unused. Given ``load_config`` (a policy name to an effective config,
-``config.load_effective``), the config's managed floors, allowlist and inline
-suppressions apply as for a hook; the CLI loads it for its working directory.
+(``literal_match``, class secret, case-sensitive). Given ``load_config`` (a policy name to
+an effective config, ``config.load_effective``), the config's managed floors, allowlist and
+inline suppressions apply as for a hook; the CLI loads it for its working directory.
 
 Differences from the VS Code arm's 0.2.1 bridge (runtime/policy.py), all deliberate:
 
@@ -64,6 +67,7 @@ __all__ = [
     "PROFILES",
     "PROTOCOL_VERSION",
     "EVENT_KIND",
+    "KIND_BY_STAGE",
     "Outcome",
     "POLICY_BY_PROFILE",
     "ProtocolError",
@@ -91,13 +95,23 @@ PROFILES = ("privacy", "secrets", "audit", "json", "tool")
 POLICY_BY_PROFILE = {
     "privacy": "privacy",
     "secrets": "secrets",
-    "audit": "agent-default",
+    "audit": "audit",
     "json": "secrets",
     "tool": "secrets",
 }
-# What an editor check is to the engine: a file's content, read on a person's request.
+# What an editor check is to the engine: a draft about to be sent is a prompt; other text
+# a person checks, and every automatic check, is a file's content.
 EVENT_KIND = "file_read_content"
+KIND_BY_STAGE = {
+    "input": "prompt",
+    "output": EVENT_KIND,
+    "retrieval": EVENT_KIND,
+    "tool": EVENT_KIND,
+}
 ORIGIN = "editor"
+# An automatic check is not asked for: decided like an agent's event, without a file path,
+# so no inline marker in the text can hide a finding.
+AUTOMATIC_ORIGIN = "hook"
 ACTIONS = ("allow", "warn", "redact", "block", "error")
 REQUIRED_KEYS = (
     "text",
@@ -126,7 +140,7 @@ class UnknownRequestKeys(ProtocolError):
         self.codes = codes
 
 
-OPTIONAL_KEYS = ("schema", "toolName", "allowedToolName")
+OPTIONAL_KEYS = ("schema", "toolName", "allowedToolName", "automatic")
 _KEY_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]{0,39}")
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 UNKNOWN_KEY = "unknown_request_key"
@@ -153,6 +167,7 @@ class Request:
     schema: dict[str, Any] | None = field(default=None, repr=False)
     tool_name: str | None = field(default=None, repr=False)
     allowed_tool_name: str | None = field(default=None, repr=False)
+    automatic: bool = False
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -240,6 +255,9 @@ def parse_request(raw: bytes | str) -> Request:
         ):
             raise ProtocolError("Invalid tool name")
         names[key] = name
+    automatic = value.get("automatic", False)
+    if type(automatic) is not bool:
+        raise ProtocolError("Invalid flag")
     unknown = set(value) - set(REQUIRED_KEYS) - set(OPTIONAL_KEYS)
     if unknown:
         codes = sorted({_unknown_key_code(key) for key in unknown})
@@ -255,6 +273,7 @@ def parse_request(raw: bytes | str) -> Request:
         schema,
         names["toolName"],
         names["allowedToolName"],
+        automatic,
     )
 
 
@@ -329,13 +348,14 @@ def _scan(request: Request, load_config: LoadConfig | None = None) -> Outcome:
     from .detectors import catalogue
 
     policy = POLICY_BY_PROFILE[request.profile]
+    kind = EVENT_KIND if request.automatic else KIND_BY_STAGE[request.stage.value]
     validation = _validate(request)
     config = load_config(policy) if load_config is not None else None
     rules: dict[str, Any] = {"config": config} if config is not None else {"policy": policy}
     decision = engine.decide(
         request.text,
-        kind=EVENT_KIND,
-        origin=ORIGIN,
+        kind=kind,
+        origin=AUTOMATIC_ORIGIN if request.automatic else ORIGIN,
         detectors=_detectors(request),
         **rules,
     )
@@ -343,7 +363,7 @@ def _scan(request: Request, load_config: LoadConfig | None = None) -> Outcome:
     classes += [catalogue.finding_class(item.code) for item in validation]
     # The engine's own resolution over every class, so validation weighs in exactly as a
     # finding of its class would.
-    action = engine.resolve_action(classes=classes, kind=EVENT_KIND, **rules).value
+    action = engine.resolve_action(classes=classes, kind=kind, **rules).value
     findings = [*validation, *decision.findings]
     if action in ("allow", "log", "warn"):
         # No editor event logs; were a policy to ask for it, the person still sees why.
