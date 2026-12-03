@@ -73,6 +73,36 @@ def test_check_protocol_1_serves_exactly_what_the_protocol_module_answers():
     assert run("check", "--protocol=1", data=raw).stdout == proc.stdout
 
 
+def test_check_protocol_applies_the_effective_config_for_its_working_directory(
+    monkeypatch, tmp_path
+):
+    """The hooks' decision path includes the effective config (managed floors, allowlist,
+    inline suppressions): `check --protocol 1` loads it for its working directory and the
+    profile's policy. A config that cannot be used fails closed, so a warning blocks."""
+    from guardtrellis.cli import _config
+    from guardtrellis.config import load_effective
+
+    user = tmp_path / "user"
+    user.mkdir()
+    (user / "config.toml").write_text("this is [not toml", encoding="utf-8")
+    calls = []
+
+    def load(cwd, policy):
+        calls.append((cwd, policy))
+        effective = load_effective(None, policy=policy, managed_file=tmp_path / "x", user_dir=user)
+        return _config.Settings(policy=effective.policy.name, config=effective)
+
+    monkeypatch.setattr(_config, "load", load)
+    monkeypatch.chdir(tmp_path)
+    request = {**REQUEST, "profile": "privacy", "text": "fictional\u200bdraft"}
+    _, stdout, _ = streams(monkeypatch, json.dumps(request).encode())
+    assert cli.main(["check", "--protocol", "1"]) == 0
+    response = json.loads(stdout.getvalue())
+    assert response["action"] == "block"
+    assert [item["code"] for item in response["findings"]] == ["invisible_control"]
+    assert calls == [(str(tmp_path), "privacy")]
+
+
 def test_check_protocol_blocks_a_secret_without_echoing_it():
     secret = "ghp_" + "Z9y8" * 9
     proc = run("check", "--protocol", "1", data=json.dumps({**REQUEST, "text": secret}).encode())
