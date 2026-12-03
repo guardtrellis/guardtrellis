@@ -604,3 +604,17 @@ def test_a_hostile_index_cannot_starve_the_hook(env, tmp_path, host):
     done, seconds = _limited_hook(env, repo, host, "git log -1")
     assert done.returncode == 0 and json.loads(done.stdout) == {}
     assert seconds < 15
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFOs")
+def test_a_fifo_in_place_of_a_host_config_is_not_waited_on(tmp_path):
+    """Review N6: looking for GuardTrellis's entries opened each host config, and a FIFO
+    there blocked the hook until its deadline."""
+    import time
+
+    repo, _ = _repo(tmp_path)
+    (repo / ".cursor" / "hooks.json").unlink()
+    os.mkfifo(repo / ".cursor" / "hooks.json")
+    started = time.monotonic()
+    assert _deny("git reset --hard", repo)  # the other host configs are still there
+    assert time.monotonic() - started < 5
