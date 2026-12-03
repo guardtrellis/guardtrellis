@@ -183,3 +183,53 @@ def test_when_the_deadline_answers_the_main_thread_exits_with_its_status(capfd, 
     assert audited == ["timeout"]
     answer = json.loads(capfd.readouterr().out)
     assert "updatedToolOutput" in answer["hookSpecificOutput"]
+
+
+def test_fail_answers_even_when_the_audit_raises(capfd, monkeypatch):
+    """Review B1 (4): the audit ran out of memory inside fail(), which then raised and the
+    process exited 1, which Claude Code and Codex let through."""
+    import guardtrellis.hooks.claude_code as claude_module
+    from guardtrellis.cli import _audit
+
+    def broken(*args: Any, **kwargs: Any) -> None:
+        raise MemoryError
+
+    monkeypatch.setattr(_audit, "record", broken)
+    run = hook._Run(hook._parse(["claude-code", "--event", "PreToolUse"]))
+    run.module = claude_module
+    assert run.fail(hook._Failure("error")) == 2
+    assert "deny" in capfd.readouterr().out
+
+
+def test_main_answers_after_the_failure_is_released(monkeypatch):
+    """Review B1 (4): fail() ran inside the except block, where the traceback still held
+    whatever ran out of memory."""
+    seen = []
+
+    def boom(run: Any) -> int:
+        raise MemoryError
+
+    def fail(self: Any, failure: Any) -> int:
+        seen.append(sys.exc_info()[0])
+        return 2
+
+    monkeypatch.setattr(hook, "_main", boom)
+    monkeypatch.setattr(hook._Run, "fail", fail)
+    assert hook.main(["claude-code"]) == 2
+    assert seen == [None]
+
+
+def test_a_hook_that_raises_after_answering_exits_2(env, tmp_path):
+    """Review B1 (5): an exception out of main() ended the hook with exit 1."""
+    script = (
+        "import sys, guardtrellis.cli as cli\n"
+        "def boom(args):\n"
+        "    sys.stdout.write('{}\\n'); sys.stdout.flush(); raise MemoryError\n"
+        "cli.main = boom\n"
+        "sys.argv = ['guardtrellis', 'hook', 'claude-code', '--protocol', '1']\n"
+        "cli.run()\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, env=env, cwd=tmp_path, timeout=60
+    )
+    assert done.returncode == 2, done.stderr.decode()[-300:]

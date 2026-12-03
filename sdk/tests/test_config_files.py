@@ -373,6 +373,30 @@ def test_a_dotted_key_with_too_many_parts_is_refused_before_parsing(tmp_path):
             _effective.parse("project", path, text.encode())
 
 
+def test_many_keys_just_under_the_part_cap_are_refused_by_a_file_budget(tmp_path):
+    """Review N8: 1 MiB of distinct 64-part table headers passed the per-key cap and cost
+    tomllib 4.5 to 6.7 s and about 514 MB on every hook. The dots in a file's keys have a
+    budget too."""
+    import time
+
+    from guardtrellis.config import _effective
+
+    parts = _effective.MAX_KEY_PARTS
+    lines = []
+    size = 0
+    index = 0
+    while size < (1 << 20) - 400:
+        line = "[" + ".".join([f"k{index}"] + ["a"] * (parts - 1)) + "]\n"
+        lines.append(line)
+        size += len(line)
+        index += 1
+    text = "schema_version = 1\n" + "".join(lines)
+    started = time.monotonic()
+    with pytest.raises(_effective.ConfigError, match="dots outside strings and comments"):
+        _effective.parse("project", tmp_path / ".guardtrellis.toml", text.encode())
+    assert time.monotonic() - started < 2
+
+
 DOTS_ELSEWHERE = {
     "comment": "# " + "." * 5000,
     "literal string": "x = '" + "a." * 3000 + "'",

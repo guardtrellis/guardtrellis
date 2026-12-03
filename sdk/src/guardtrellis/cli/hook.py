@@ -574,18 +574,23 @@ class _Run:
         return 2
 
     def audit(self, decision: Any, outcome: str, action: str | None) -> None:
-        from . import _audit
+        """The audit record; never raises, so a failing audit (out of memory, say) cannot
+        turn an answer already written into an exit the host lets through."""
+        try:
+            from . import _audit
 
-        _audit.record(
-            decision,
-            host=self.args.host or "unknown",
-            event=self.event or self.hint() or "unknown",
-            policy=self.policy,
-            duration_ms=self.elapsed_ms(),
-            outcome=outcome,
-            action=action,
-            enabled=self.audit_enabled,
-        )
+            _audit.record(
+                decision,
+                host=self.args.host or "unknown",
+                event=self.event or self.hint() or "unknown",
+                policy=self.policy,
+                duration_ms=self.elapsed_ms(),
+                outcome=outcome,
+                action=action,
+                enabled=self.audit_enabled,
+            )
+        except Exception:
+            _stderr("audit_error")
 
 
 # Fail-closed answers that replace tool output take effect only with exit 0: on exit 2 the
@@ -663,17 +668,23 @@ def _expire_unblocked(run: _Run, exit: Callable[[int], Any]) -> bool:
 
 def main(args: Sequence[str]) -> int:
     run = _Run(_parse(args))
+    failure = _Failure("error")
     try:
         return _main(run)
     except KeyboardInterrupt:
-        return run.fail(_Failure("interrupted"))
+        failure = _Failure("interrupted")
     except Exception:
-        # An internal error is a scan error too: blocking policies fail closed, audit
-        # warns (review 3, N3).
+        failure = _Failure("error", code="internal_error")
+    # Answered after the except block, once the exception and its traceback are released:
+    # whatever ran out of memory is no longer held (int-fix 1 review, B1). An internal
+    # error is a scan error too: blocking policies fail closed, audit warns (int-fix3
+    # review 3, N3).
+    if failure.code == "internal_error":
         try:
-            return run.scan_error(_Failure("error", code="internal_error"))
+            return run.scan_error(failure)
         except Exception:
             return run.fail(_Failure("error"))
+    return run.fail(failure)
 
 
 def _main(run: _Run) -> int:
@@ -691,10 +702,15 @@ def _main(run: _Run) -> int:
         wanted = args.protocol or "none"
         if not re.fullmatch(r"[0-9A-Za-z._-]{1,16}", wanted):
             wanted = "another one"  # the flag's value comes from a hook config: never echo it
+        # The binary cannot know which release speaks another protocol, but every release
+        # lists the protocols it speaks (`guardtrellis version --json`): name the protocol.
+        target = (
+            f"hook protocol {wanted}" if wanted.isdigit() else "the hook protocol this hook names"
+        )
         message = (
-            f"GuardTrellis {__version__} speaks hook protocol 1, not {wanted}. Install the "
-            f"GuardTrellis version this hook was written for, then run "
-            f"`guardtrellis install {args.host}`."
+            f"GuardTrellis {__version__} speaks hook protocol 1, not {wanted}. Install a "
+            f"GuardTrellis version that speaks {target}, or run `guardtrellis install "
+            f"{args.host}` to rewrite this hook for version {__version__}."
         )
         # Some answers have no room for a message (Copilot's prompt event drops output), so
         # the version to install is always on stderr too (e2e E4).

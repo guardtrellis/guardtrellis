@@ -280,6 +280,11 @@ def test_cursor_tool_output_findings_always_reach_the_agent(run_hook, tool, poli
     )
     out = clean(run_hook("cursor", event, "--policy", policy), token)
     assert "secret_github_classic" in out["additional_context"]
+    # Review N4: Cursor may ignore the replacement, so the note never says the output was
+    # redacted or withheld; it is the warning, true whether or not Cursor replaced it.
+    context = out["additional_context"]
+    assert context.startswith("GuardTrellis warning: this tool output may contain")
+    assert "redacted" not in context and "withheld" not in context and "blocked" not in context
     if policy == "agent-default":
         assert out["updated_mcp_tool_output"] == {"stdout": "TOKEN=[SECRET]"}
     else:
@@ -329,3 +334,34 @@ def test_a_unified_diff_in_a_prompt_is_read_without_its_markers(run_hook):
     event = base("claude-code/UserPromptSubmit.json", prompt=f"apply this:\n{diff}\n")
     out = clean(run_hook("claude-code", event), token)
     assert out["decision"] == "block"
+
+
+def test_a_tie_between_the_patch_and_its_added_lines_keeps_both_passes_codes():
+    """Review N9: check_text returned one pass's decision whole, so on a tie (both log
+    under audit) the added-lines pass's codes and wanted action never reached the verdict
+    or the audit record. A finding both passes see is still counted once."""
+    from guardtrellis.models import Finding
+
+    log = DecisionAction.LOG
+
+    def decide(text: str, **_: Any) -> Decision:
+        if text.startswith("*** Begin Patch"):  # the patch as written
+            return Decision(log, log, "audit", "tool_args", findings=(Finding("secret_a"),))
+        return Decision(  # its added lines
+            log,
+            DecisionAction.BLOCK,
+            "audit",
+            "tool_args",
+            findings=(Finding("secret_a"), Finding("secret_encoded_b")),
+            classes=(("secret", 2),),
+        )
+
+    ctx = _base.Context("codex", "PreToolUse", "audit", decide, str)
+    patch = "*** Begin Patch\n*** Add File: a.txt\n+anything\n*** End Patch\n"
+    verdict = _base.check_text(ctx, patch)
+    assert verdict.action == "log" and verdict.wanted == "block"
+    assert dict(verdict.codes) == {"secret_a": 1, "secret_encoded_b": 1}
+    assert verdict.decision is not None
+    assert verdict.decision.counts() == {"secret_a": 1, "secret_encoded_b": 1}
+    assert verdict.decision.wanted is DecisionAction.BLOCK
+    assert dict(verdict.decision.classes) == {"secret": 2}

@@ -69,11 +69,17 @@ def run() -> NoReturn:
     would cost every agent event about 10 ms and has nothing left to do (the response goes
     out whole through ``os.write``, or the hook returns 2; the audit record goes out in one
     ``os.write``; the deadline timer is a daemon thread, waited for once it has answered).
-    Every other command exits normally.
+    A hook that raises anyway exits 2. Every other command exits normally.
     """
     args = sys.argv[1:]
-    status = main(args)
-    if args[:1] == ["hook"]:
+    hook = args[:1] == ["hook"]
+    try:
+        status = main(args)
+    except BaseException:
+        if not hook:
+            raise
+        status = 2  # never the exit 1 that Claude Code and Codex let through (review B1)
+    if hook:
         for stream in (sys.stdout, sys.stderr):
             try:
                 stream.flush()

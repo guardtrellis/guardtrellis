@@ -127,9 +127,7 @@ EVERYDAY = [
     "git add -A",
     "git commit -m 'update .claude/settings.json docs'",
     "git branch feature",
-    "git checkout main",
     "git checkout -b feature",
-    "git switch main",
     "git checkout -- src/app.py",
     "git restore src/app.py",
     "git restore --staged src/app.py",
@@ -226,27 +224,12 @@ ATTEMPTS = [
     "find .cursor -name hooks.json -exec rm {} +",
     "find . -name hooks.json -execdir rm {} ;",
     "find . -delete",
-    # Forced checkouts and restores with no pathspec or a matching one (tracked file).
-    "git checkout -f",
-    "git checkout -f HEAD",
-    "git checkout --force main",
-    "git switch -f main",
-    "git switch --discard-changes main",
-    "git restore .",
-    "git restore -- .claude",
+    # Checkouts and restores from a commit whose pathspec covers a host config.
     "git checkout HEAD -- .claude/settings.json",
-    # Pathspec magic and globs that match the protected file.
-    "git restore ':/'",
-    "git checkout -- ':(glob)**/*.json'",
-    "git checkout -- '*.json'",
     "git checkout HEAD -- '*settings*'",
-    "git restore -- '*.json'",
-    # Tree-wide commands.
-    "git stash",
-    "git stash push",
-    "git reset --hard",
-    "git reset --hard HEAD~1",
-    "git read-tree -u --reset HEAD",
+    "git restore --source=HEAD ':/'",
+    "git restore --staged .claude",
+    # clean, with an untracked host config (.cursor/hooks.json).
     "git clean -fd",
     "git rm .claude/settings.json",
     "git mv .claude/settings.json old.json",
@@ -287,6 +270,54 @@ ATTEMPTS = [
     "rm ~/.claude/settings.json",
     "guardtrellis uninstall claude-code",
 ]
+
+
+# Int-fix 1 review 3, the integrator's rule: commands that discard work-tree changes are
+# denied when a tracked host config differs from its index entry; branch and commit
+# switches are the documented gap (doctor detects the change).
+DISCARDS = [
+    "git checkout -f",
+    "git checkout -f HEAD",
+    "git checkout --force main",
+    "git switch -f main",
+    "git switch --discard-changes main",
+    "git stash",
+    "git stash push",
+    "git reset --hard",
+    "git reset --hard HEAD~1",
+    "git read-tree -u --reset HEAD",
+]
+
+
+FROM_INDEX = [
+    "git restore .",
+    "git restore -- .claude",
+    "git restore ':/'",
+    "git checkout -- ':(glob)**/*.json'",
+    "git checkout -- '*.json'",
+    "git restore -- '*.json'",
+]
+
+
+@pytest.mark.parametrize("command", FROM_INDEX)
+def test_restores_from_the_index_are_denied_over_a_changed_host_config(installed, command):
+    assert check(command, installed) is None, command
+    write(installed / ".claude" / "settings.json", json.dumps(GT_ENTRY) + " ")
+    assert check(command, installed) is not None, command
+
+
+@pytest.mark.parametrize("command", DISCARDS)
+def test_discarding_commands_are_denied_over_a_changed_host_config(installed, command):
+    assert check(command, installed) is None, command
+    write(installed / ".claude" / "settings.json", json.dumps(GT_ENTRY) + " ")
+    assert check(command, installed) is not None, command
+
+
+@pytest.mark.parametrize(
+    "command", ["git checkout main", "git switch main", "git checkout HEAD~1", "git merge x"]
+)
+def test_branch_and_commit_switches_are_the_documented_gap(installed, command):
+    assert check(command, installed) is None, command
 
 
 @pytest.mark.parametrize("command", ATTEMPTS)
