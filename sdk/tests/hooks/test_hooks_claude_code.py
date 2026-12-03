@@ -203,8 +203,8 @@ def test_a_blocked_output_is_replaced_in_the_same_shape(tool):
     if isinstance(original, dict | list) and not tool.startswith("mcp__"):
         assert fits(verdict.replacement, original)
     elif isinstance(original, dict):
-        # MCP output is not schema-checked: keys that were never scanned clean are dropped.
-        assert set(verdict.replacement) <= set(original)
+        # MCP output is not schema-checked: keys outside the closed set are dropped.
+        assert set(verdict.replacement) <= set(original) & _shapes.KNOWN_KEYS
     assert token not in json.dumps(verdict.replacement)
     assert "GuardTrellis withheld this tool output" in json.dumps(verdict.replacement)
 
@@ -215,17 +215,32 @@ def test_blocked_read_keeps_its_enum_and_puts_the_notice_in_the_content():
     assert replaced["file"]["filePath"] == "" and replaced["file"]["numLines"] == 2
     bash = _shapes.blocked(SHAPES["Bash"], "Bash", "NOTICE")
     assert bash == {"stdout": "NOTICE", "stderr": "", "interrupted": False, "isImage": False}
-    numbers = {"card": 4111111111111111, "n": 3}
-    assert _shapes.blocked(numbers, None, "N", keep=lambda key: True) == {"card": 0, "n": 3}
+    numbers = {"bytes": 4111111111111111, "numLines": 3}
+    assert _shapes.blocked(numbers, None, "N") == {"bytes": 0, "numLines": 3}
 
 
-def test_a_secret_in_a_key_blocks_the_whole_output(run_hook):
+@pytest.mark.parametrize("held", [{"created": 1}, None, True, 7, "x"])
+def test_a_secret_in_a_key_is_masked_like_a_value(run_hook, held):
+    # int-fix 4: keys are scanned and masked like values, whatever they hold (a key that
+    # held null or a boolean was not scanned at all before).
     token = secret()
     event = payload("PostToolUse", tool_name="mcp__kv__list")
-    event["tool_response"] = {token: {"created": 1}, "note": "listing"}
+    event["tool_response"] = {"rows": [{token: held}], "note": "listing"}
     out = json.loads(run_hook("claude-code", event).stdout)["hookSpecificOutput"]
     assert token not in json.dumps(out)
-    assert "GuardTrellis withheld" in json.dumps(out["updatedToolOutput"])
+    assert out["updatedToolOutput"] == {"rows": [{"[SECRET]": held}], "note": "listing"}
+    assert out["additionalContext"].startswith("GuardTrellis redacted this tool output")
+
+
+def test_keys_that_clash_once_masked_are_withheld(run_hook):
+    first, second = secret(), secret()
+    event = payload("PostToolUse", tool_name="mcp__kv__list")
+    event["tool_response"] = {first: 1, second: 2, "content": "listing"}
+    out = json.loads(run_hook("claude-code", event).stdout)["hookSpecificOutput"]
+    text = json.dumps(out)
+    assert first not in text and second not in text
+    assert list(out["updatedToolOutput"]) == ["content"]
+    assert "GuardTrellis withheld" in out["updatedToolOutput"]["content"]
 
 
 def test_a_finding_split_across_leaves_blocks_rather_than_slipping_through():
@@ -278,10 +293,12 @@ def test_hook_and_event_flag_must_agree(run_hook):
 def test_blocked_shapes_drop_keys_that_could_hold_a_finding():
     token = secret()
     original = {token: 1, "snake_case": "x", "fine": "y", "content": "z"}
-    # Only known keys are echoed unscanned (review 2, WS1.4b's fuzz finding).
+    # Only known keys are echoed (review 2, WS1.4b's fuzz finding), and only known keys at
+    # any depth, even ones that scan clean (int-fix 4): a withheld answer carries nothing
+    # of the original's own.
     assert _shapes.blocked(original, None, "N") == {"content": "N"}
-    kept = _shapes.blocked(original, None, "N", keep=lambda key: key != token)
-    assert kept == {"snake_case": "", "fine": "", "content": "N"}
+    nested = {"filePath": "/p", "type": {" fz marker ": None, "deeper": [{"k": True}]}}
+    assert _shapes.blocked(nested, None, "N") == {"filePath": "N", "type": {}}
 
 
 @pytest.mark.parametrize(
