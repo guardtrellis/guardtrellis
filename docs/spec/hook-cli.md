@@ -107,17 +107,37 @@ writing anything, when any scope's entries and receipt disagree. Run it after th
 moves (a new version at a new path); `doctor` says when. `uninstall` removes exactly what
 `install` wrote, leaving the config byte-identical to before.
 
-## `guardtrellis self-install --sha256 HEX [--prefix DIR] [--json]`
+## `guardtrellis self-install --manifest-sha256 HEX [--prefix DIR] [--json] [--dry-run | --check]`
 
 For arms that ship the standalone binary inside a versioned folder (the VS Code extension).
-The running binary checks its executable against `--sha256`, copies its one-folder build into
-delivery's layout (`<prefix>/versions/<version>.<random>/` with `install-receipt.json`) and
-switches the stable path once: `<prefix>/bin/guardtrellis`, or `<prefix>\current\guardtrellis.exe`
-through a junction on Windows. The default prefix is install.sh's and install.ps1's. The same
-version and SHA-256 already in place is left unchanged; a newer installed version is kept.
-Anything under the prefix that is not in the layout's own form is refused, never replaced.
-Prints the stable path (or a JSON object with `--json`). Exit 0 done, 1 refused, 2 usage, 3
+The running binary checks every file of its one-folder build against the build manifest
+(`guardtrellis-manifest.json`, written by the build next to the executable) and the manifest
+against `--manifest-sha256`; copies the build into delivery's layout
+(`<prefix>/versions/<version>.<random>/` with `install-receipt.json`, which records the
+manifest's SHA-256), checks the copy the same way, and switches the stable path once:
+`<prefix>/bin/guardtrellis`, or `<prefix>\current\guardtrellis.exe` through a junction on
+Windows. The default prefix is install.sh's and install.ps1's.
+
+- The whole run holds an exclusive lock, `<prefix>/.self-install.lock`, and decides only
+  under it; a run that waits longer than 60 s gives up (exit 1).
+- It manages the stable path only when the stable path is empty or points at a copy it made:
+  a CLI the user installed another way is left as it is (`foreign`).
+- The same version and manifest already in place is left unchanged; a newer installed
+  version is kept (PEP 440 order).
+- The switch happens only if the stable path still points where it did when the run decided.
+  Afterwards, of the copies it made, it keeps the new one and the previous version, never
+  the one the stable path points at now or a copy another installer made; removal failures
+  do not fail the install.
+- Anything under the prefix that is not in the layout's own form is refused, never replaced.
+
+`--dry-run` checks the build and prints what would happen (`would-install`, `unchanged`,
+`kept`, `foreign`), writing nothing; `--check` only checks the build (`intact`). Prints the
+stable path (or with `--json` an object: `status`, `stable_path`, `version` at the stable
+path afterwards, `bundled_version`, `previous_version`). Exit 0 done, 1 refused, 2 usage, 3
 I/O error.
+
+`doctor` checks every file of the running build against its manifest (the `files` line), and
+`doctor --verify-attestation` checks the manifest's attestation.
 
 ## `guardtrellis doctor [--host HOST] [--json]`
 

@@ -91,6 +91,8 @@ def test_render_only_lays_out_the_install_sh_layout(release, tmp_path: Path) -> 
         "usr/local/guardtrellis/bin/guardtrellis",
         "usr/local/guardtrellis/versions/0.3.0/_internal/base_library.zip",
         "usr/local/guardtrellis/versions/0.3.0/guardtrellis",
+        # The build manifest travels with the build, so doctor can check every file.
+        "usr/local/guardtrellis/versions/0.3.0/guardtrellis-manifest.json",
     ]
     ET.parse(out / "distribution.xml")
 

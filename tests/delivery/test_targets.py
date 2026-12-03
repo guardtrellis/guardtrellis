@@ -43,6 +43,7 @@ EMBEDDED = [
     ("GT_SIGNATURE_SUFFIX", "GtSignatureSuffix", ATT["signature_suffix"]),
     ("GT_TRUSTED_ROOT", "GtTrustedRoot", ATT["trusted_root"]),
     ("GT_RECEIPT", "GtReceipt", INSTALL_CFG["receipt"]),
+    ("GT_MANIFEST", "GtManifest", ARCHIVE["manifest"]),
 ]
 
 
@@ -73,6 +74,10 @@ def test_install_sh_archive_names_match() -> None:
     assert ARCHIVE["name"] == "guardtrellis-{version}-{target}{ext}"
     assert 'root="guardtrellis-$version-$target"' in SH
     assert ARCHIVE["root"] == "guardtrellis-{version}-{target}"
+    assert ARCHIVE["manifest"] == "guardtrellis-manifest.json"
+    assert (
+        CONFIG.manifest_asset("0.3.0", "linux-x64") == "guardtrellis-0.3.0-linux-x64.manifest.json"
+    )
     assert sh_value("GT_EXECUTABLE") == "guardtrellis"
     assert INSTALL_CFG["posix_root"] in SH
     assert INSTALL_CFG["posix_stable"] == "bin/guardtrellis"
