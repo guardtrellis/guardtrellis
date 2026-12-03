@@ -31,10 +31,13 @@ JSON checks the implementation on every pull request.
 - **warn:** let it through and attach a notice. Where the host has a channel the user sees
   (Cursor's `user_message`), the notice goes there; otherwise it goes into the model's
   context (`additionalContext` and its equivalents), so the agent can tell the user.
-- **redact:** let it through with every finding masked.
+- **redact:** let it through with every finding masked. Tool output is scanned key and value
+  alike; a finding in a key is masked as in a value.
 - **block:** stop it. Before an action, that is the host's deny or block. After a tool ran,
   the host cannot un-run it, so block means replacing the whole output the model would see
-  with a short notice (`block_via: replace_output`). A post-tool `decision: "block"` is
+  with a short notice (`block_via: replace_output`). A withheld answer keeps only
+  GuardTrellis's closed set of output keys, at every depth, and of the original's values only
+  enum values from a closed set. A post-tool `decision: "block"` is
   not used for this on Claude Code, because the model still sees the original output.
 
 Codex cannot edit a tool result, so on its `PostToolUse` a redaction travels as a block whose
