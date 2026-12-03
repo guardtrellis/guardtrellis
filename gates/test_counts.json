@@ -12,9 +12,9 @@
       "reason": "WS2.1-2.4 (agent-host arms) merged: doctor's plugin routes, Codex onFailure, plugin self-protection and the audit record before the answer add 127 tests. Measured with all extras and groups."
     },
     "platform": {
-      "count": 59,
+      "count": 189,
       "skipped": 0,
-      "reason": "Wave 1 integration: WS1.4b's latency harness tests plus int-fix1's measure_latency checks (temporary home, cache dir)."
+      "reason": "WS2.7 merged: the release dry run's and the security page's tests (trusted root, stand-ins, glibc floor, package-manager hashes, ps1 parse-only, drift against the spec) add 130."
     },
     "structure": {
       "count": 210,
