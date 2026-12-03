@@ -32,7 +32,14 @@ source of detection and policy; agent hosts and editors reach it through one com
   project precedence; a project can only tighten. A local audit log in JSON lines with
   codes and counts only, never matched text.
 - **Editor protocol.** `guardtrellis check --protocol 1` speaks the versioned editor
-  protocol (`docs/spec/protocol-v1.schema.json`).
+  protocol (`docs/spec/protocol-v1.schema.json`) and decides with the same engine and
+  policies as the hooks, up to 1,000,000 characters: a draft (stage `input`) is judged like
+  tool output and comes back masked; other text is judged as file content.
+- **Bundled binaries.** `guardtrellis self-install --sha256 HEX` places a verified bundled
+  binary at the stable path (one atomic switch, under a lock, never over a GuardTrellis
+  installed another way); each build carries a manifest of every file's SHA-256, checked by
+  `self-install` and `doctor`. `install copilot --scope project --portable` writes hook
+  commands with no user name or local path; they fail closed when the binary is missing.
 - **Delivery.** Standalone binaries for Linux, macOS and Windows with install scripts
   (`install/`), SHA256SUMS and attestation checks, an install receipt and a stable path.
 

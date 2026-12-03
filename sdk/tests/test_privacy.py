@@ -65,6 +65,23 @@ ALLOWLIST: dict[tuple[str, str], tuple[int, str]] = {
         "attestation: absolute path from a cleaned PATH (never the cwd), no shell, a timeout; "
         "only when a person asks for it",
     ),
+    ("cli/self_install.py", "import subprocess"): (
+        1,
+        "self-install runs the copy it just made (`<copy> version --json`, no shell, a "
+        "timeout, stdin closed) to check it before switching to it; run only when the VS Code "
+        "extension or a person runs self-install",
+    ),
+    ("cli/self_install.py", "import _winapi"): (
+        1,
+        "Windows only: self-install creates the `current` directory junction "
+        "(_winapi.CreateJunction), as install.ps1 does; no network or process calls",
+    ),
+    ("cli/self_install.py", "import ctypes"): (
+        2,
+        "Windows only: self-install retargets the `current` junction in place "
+        "(kernel32 CreateFileW and DeviceIoControl FSCTL_SET_REPARSE_POINT), as install.ps1 "
+        "does; no network or process calls",
+    ),
     ("config/_locations.py", "import ctypes"): (
         3,
         "Windows only: reads known-folder paths (shell32 SHGetKnownFolderPath) and a managed "

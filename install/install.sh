@@ -66,6 +66,7 @@ GT_ATTESTATION_SUFFIX='.intoto.jsonl'
 GT_SIGNATURE_SUFFIX='.sigstore.json'
 GT_TRUSTED_ROOT='trusted_root.jsonl'
 GT_RECEIPT='install-receipt.json'
+GT_MANIFEST='guardtrellis-manifest.json'
 GT_EXECUTABLE='guardtrellis'
 
 gt_target_for() {
@@ -628,6 +629,12 @@ case "$(printf '%s' "$reported" | tr -d ' \t\r\n')" in
   *) die "the unpacked binary does not report version $version; refusing to install" ;;
 esac
 binary_hash=$(gt_hash_of "$executable")
+# The build manifest lists every file of the build; doctor checks them against it, and
+# against this record of the manifest installed.
+manifest_json=null
+if [ -f "$installdir/$GT_MANIFEST" ] && [ ! -L "$installdir/$GT_MANIFEST" ]; then
+  manifest_json="\"$(gt_hash_of "$installdir/$GT_MANIFEST")\""
+fi
 
 # --- install -----------------------------------------------------------------------------
 
@@ -643,6 +650,7 @@ receipt_tmp=$(mktemp "$installdir/.receipt.XXXXXX") || die "cannot write $GT_REC
   printf '  "archive": %s,\n' "$(gt_json_string "$archive")"
   printf '  "archive_sha256": "%s",\n' "$actual"
   printf '  "binary_sha256": "%s",\n' "$binary_hash"
+  printf '  "manifest_sha256": %s,\n' "$manifest_json"
   printf '  "sha256sums_pinned": %s,\n' "$([ -n "$pinned_sums" ] && echo true || echo false)"
   printf '  "attestation": {"state": "%s", "method": "%s"},\n' "$attestation_state" "$attestation_method"
   printf '  "source": "%s",\n' "$source_kind"

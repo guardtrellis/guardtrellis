@@ -123,7 +123,7 @@ _DESTRUCTIVE = frozenset(
         "out-file",
     }
 )
-_LIFECYCLE = frozenset({"install", "uninstall", "upgrade", "remove", "reinstall"})
+_LIFECYCLE = frozenset({"install", "uninstall", "upgrade", "remove", "reinstall", "self-install"})
 
 # Tools that only read; their arguments are not inspected. MCP tools are matched by the
 # name after the server (``mcp__fs__read_file`` is ``read_file``).

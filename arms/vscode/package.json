@@ -1,0 +1,226 @@
+{
+  "name": "guardtrellis-vscode",
+  "displayName": "GuardTrellis for VS Code",
+  "description": "Check drafts, files and open editors locally with GuardTrellis secret, privacy and validation policies.",
+  "version": "0.3.0",
+  "publisher": "guardtrellis-publisher-placeholder",
+  "license": "SEE LICENSE IN LICENSE.txt",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/guardtrellis/guardtrellis.git",
+    "directory": "arms/vscode"
+  },
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "privacy",
+    "secrets",
+    "redaction",
+    "copilot",
+    "json schema"
+  ],
+  "preview": true,
+  "icon": "assets/icon.png",
+  "main": "./out/extension.js",
+  "extensionKind": [
+    "ui"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "guardtrellis.prepareDraft",
+        "category": "GuardTrellis",
+        "title": "Prepare Checked Draft"
+      },
+      {
+        "command": "guardtrellis.checkSetup",
+        "category": "GuardTrellis",
+        "title": "Check Setup"
+      },
+      {
+        "command": "guardtrellis.showSetupReport",
+        "category": "GuardTrellis",
+        "title": "Show Setup Report"
+      },
+      {
+        "command": "guardtrellis.setupCopilot",
+        "category": "GuardTrellis",
+        "title": "Set Up GitHub Copilot Hooks"
+      },
+      {
+        "command": "guardtrellis.setupCopilotProject",
+        "category": "GuardTrellis",
+        "title": "Set Up Shared GitHub Copilot Hooks for This Repository"
+      },
+      {
+        "command": "guardtrellis.removeHooks",
+        "category": "GuardTrellis",
+        "title": "Remove Hooks"
+      },
+      {
+        "command": "guardtrellis.checkWithPolicy",
+        "category": "GuardTrellis",
+        "title": "Check Selection with Policy"
+      },
+      {
+        "command": "guardtrellis.checkActiveFile",
+        "category": "GuardTrellis",
+        "title": "Check Active File"
+      },
+      {
+        "command": "guardtrellis.showFindings",
+        "category": "GuardTrellis",
+        "title": "Show Findings",
+        "enablement": "guardtrellis.hasFindings"
+      },
+      {
+        "command": "guardtrellis.copyDraft",
+        "category": "GuardTrellis",
+        "title": "Copy Checked Draft",
+        "enablement": "guardtrellis.canCopy"
+      },
+      {
+        "command": "guardtrellis.discardDraft",
+        "category": "GuardTrellis",
+        "title": "Discard Checked Draft",
+        "enablement": "guardtrellis.hasDraft"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "guardtrellis.prepareDraft",
+          "when": "editorHasSelection && resourceScheme != guardtrellis-preview",
+          "group": "9_cutcopypaste"
+        },
+        {
+          "command": "guardtrellis.checkWithPolicy",
+          "when": "editorHasSelection && resourceScheme != guardtrellis-preview",
+          "group": "9_cutcopypaste"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "GuardTrellis",
+      "properties": {
+        "guardtrellis.binaryPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Absolute path to a `guardtrellis` executable. Used only when this installation has no bundled binary (the platform-specific extension includes one). Set it in User Settings; paths inside a workspace folder are refused."
+        },
+        "guardtrellis.autoCheck.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "markdownDescription": "Check open files automatically after changes and saves, and list findings in the Problems panel by finding code."
+        },
+        "guardtrellis.autoCheck.policy": {
+          "type": "string",
+          "enum": [
+            "secrets",
+            "privacy"
+          ],
+          "enumDescriptions": [
+            "Report supported secrets.",
+            "Report supported secrets and personal details."
+          ],
+          "default": "secrets",
+          "scope": "machine",
+          "markdownDescription": "Policy for automatic checks. `privacy` also reports supported personal details."
+        },
+        "guardtrellis.autoCheck.maxFileSize": {
+          "type": "number",
+          "default": 1000000,
+          "minimum": 0,
+          "scope": "machine",
+          "markdownDescription": "Files larger than this many UTF-8 bytes are not checked automatically."
+        },
+        "guardtrellis.hooks.policy": {
+          "type": "string",
+          "enum": [
+            "agent-default",
+            "secrets",
+            "privacy",
+            "audit"
+          ],
+          "enumDescriptions": [
+            "Block secrets going out, redact them coming back, warn on weaker evidence (the default).",
+            "Secrets only.",
+            "agent-default, plus personal details: blocked going out, redacted coming back.",
+            "Never blocks; everything is a warning. For trying GuardTrellis out."
+          ],
+          "default": "agent-default",
+          "scope": "machine",
+          "markdownDescription": "Policy the GitHub Copilot hooks set up by this extension run (`--policy`). The extension always passes it explicitly and never takes a policy from an existing hook file."
+        },
+        "guardtrellis.jsonSchema": {
+          "type": "object",
+          "default": {},
+          "scope": "machine",
+          "description": "Optional inline JSON Schema used by the JSON Validation policy. Without a schema, the policy checks strict JSON syntax."
+        },
+        "guardtrellis.toolName": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Exact tool name to validate arguments against locally."
+        },
+        "guardtrellis.toolSchema": {
+          "type": "object",
+          "default": {},
+          "scope": "machine",
+          "description": "Inline JSON Schema for the named tool's arguments. Set this explicitly to enable Tool Validation."
+        }
+      }
+    }
+  },
+  "files": [
+    "out/*.js",
+    "assets/icon.png",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE.txt",
+    "NOTICE",
+    "PRIVACY.md",
+    "SUPPORT.md",
+    "ThirdPartyNotices.txt",
+    "guardtrellis-binary.json"
+  ],
+  "scripts": {
+    "generate": "node scripts/generate-protocol-types.cjs",
+    "build": "node -e \"require('fs').rmSync('out',{recursive:true,force:true})\" && node scripts/generate-protocol-types.cjs --check && tsc --project tsconfig.json",
+    "lint": "tsc --project tsconfig.json --noEmit",
+    "test": "npm run build && node --test \"test/unit/*.test.cjs\"",
+    "test:conformance": "npm run build && node test/run-conformance.cjs",
+    "test:host": "npm run build && node scripts/test-host.cjs",
+    "test:restricted": "npm run build && node scripts/test-host.cjs --restricted",
+    "test:package": "node scripts/test-host.cjs --vsix",
+    "check:inventory": "node scripts/check-inventory.cjs",
+    "stage": "node scripts/stage.cjs",
+    "notices": "node scripts/third-party-notices.cjs"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "@types/vscode": "1.100.0",
+    "@vscode/test-electron": "3.1.0",
+    "@vscode/vsce": "4.1.1",
+    "typescript": "5.9.3"
+  }
+}

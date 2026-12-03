@@ -1,0 +1,8 @@
+Microsoft Visual C++ Runtime (vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll), as the
+CPython for Windows build that the binary is made from distributes it.
+
+These files are Microsoft "Distributable Code" under the Microsoft Software License Terms
+of Microsoft Visual Studio, which permit their redistribution with an application that runs
+on Windows. They are not covered by GuardTrellis's licence. The terms are published at
+https://visualstudio.microsoft.com/license-terms/ and the list of distributable files at
+https://learn.microsoft.com/visualstudio/releases/2022/redistribution.

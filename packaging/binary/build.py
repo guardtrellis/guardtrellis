@@ -8,12 +8,20 @@ Run it with the interpreter of the build environment (``uv sync --frozen --no-de
 --group binary`` in sdk/, so nothing but the runtime dependencies is bundled). It
 
 1. runs PyInstaller on packaging/binary/guardtrellis.spec into ``dist/guardtrellis/``;
-2. runs the conformance suite (tests/conformance/run.py) against the result, writing
+2. writes the build manifest (the SDK's ``guardtrellis.delivery.build_manifest``: every
+   file's relative path and SHA-256) as ``guardtrellis-manifest.json`` next to the
+   executable, and a copy as ``dist/<manifest_asset>`` for the release, and prints its
+   SHA-256: the digest SHA256SUMS, the attestation and the editor extension name;
+3. runs the conformance suite (tests/conformance/run.py) against the result, writing
    ``dist/conformance-<target>.json``; any failure stops the build;
-3. on Linux, with ``--max-glibc``, refuses a bundle that needs a newer glibc than given;
-4. archives the folder under the name and root directory packaging/targets.toml (WS1.5)
+4. on Linux, with ``--max-glibc``, refuses a bundle that needs a newer glibc than given;
+5. checks every file against the manifest again (nothing may change after it), then
+   archives the folder under the name and root directory packaging/targets.toml (WS1.5)
    gives the target: a deterministic .tar.gz (mode, owner and time normalised;
    SOURCE_DATE_EPOCH honoured) or .zip.
+
+A release that signs the executables (macOS, Windows) changes them, so it must write the
+manifest again after signing, with ``--skip-build --no-smoke``, before archiving.
 
 Output goes only under ``--dist`` (default ``dist/`` at the repository root): it refuses a
 symbolic link at or inside it, and writes each archive to a temporary file it then renames.
@@ -25,6 +33,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import gzip
+import hashlib
 import os
 import platform
 import re
@@ -66,6 +75,8 @@ class Target:
     executable: str
     archive: str  # file name
     root: str  # the one top-level directory inside it
+    manifest: str  # the build manifest's name next to the executable
+    manifest_asset: str  # its copy published next to the archive
 
 
 def load_target(name: str, version: str, path: Path = TARGETS) -> Target:
@@ -94,6 +105,8 @@ def load_target(name: str, version: str, path: Path = TARGETS) -> Target:
         executable=table["executable"],
         archive=str(archive["name"]).format(**fields),
         root=str(archive["root"]).format(**fields),
+        manifest=str(archive["manifest"]),
+        manifest_asset=str(archive["manifest_asset"]).format(**fields),
     )
 
 
@@ -253,6 +266,33 @@ def pyinstaller(dist: Path, work: Path) -> Path:
     return dist / "guardtrellis"
 
 
+def write_manifest(folder: Path, target: Target, version: str, out_dir: Path) -> str:
+    """Write the build manifest into ``folder`` and beside the archive; its SHA-256."""
+    from guardtrellis import delivery  # the SDK's one implementation, shared with doctor
+
+    if target.manifest != delivery.MANIFEST_NAME:
+        raise BuildError(
+            f"targets.toml names the manifest {target.manifest!r}, the SDK reads another"
+        )
+    try:
+        raw = delivery.build_manifest(folder, version=version, target=target.name)
+    except delivery.ManifestError as error:
+        raise BuildError(str(error)) from None
+    _replace(folder / target.manifest, lambda handle: handle.write(raw))
+    _replace(safe_dir(out_dir) / target.manifest_asset, lambda handle: handle.write(raw))
+    return hashlib.sha256(raw).hexdigest()
+
+
+def check_manifest(folder: Path, digest: str) -> None:
+    """Every file of ``folder`` still as the manifest with ``digest`` lists it."""
+    from guardtrellis import delivery
+
+    try:
+        delivery.verify_build(folder, digest)
+    except delivery.ManifestError as error:
+        raise BuildError(str(error)) from None
+
+
 def smoke(binary: Path, report: Path) -> None:
     """The conformance suite against the built binary; any failure stops the build."""
     status = subprocess.run(
@@ -286,6 +326,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             folder = pyinstaller(dist, safe_dir(args.work.absolute()))
         binary = folder / target.executable
+        digest = write_manifest(folder, target, version, dist)
         if not args.no_smoke:
             smoke(binary, dist / f"conformance-{target.name}.json")
         if args.max_glibc:
@@ -296,6 +337,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"build: the bundle needs glibc {'.'.join(map(str, floor))} or newer")
             if floor > limit:
                 raise BuildError(f"the bundle needs a glibc newer than {args.max_glibc}")
+        check_manifest(folder, digest)
         out = archive(folder, target, dist)
     except BuildError as error:
         print(f"build: {error}", file=sys.stderr)
@@ -304,6 +346,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"build: {type(error).__name__}: {error}", file=sys.stderr)
         return 2
     print(f"build: wrote {out}")
+    print(f"build: manifest sha256 {digest} ({target.manifest_asset})")
     return 0
 
 

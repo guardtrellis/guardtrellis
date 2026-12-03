@@ -146,6 +146,28 @@ def test_receipt_from_a_skipped_check_is_unverified(binary: Path) -> None:
     assert checks["attestation"].fix
 
 
+def test_receipt_from_an_editor_package_is_unknown_not_a_warning(binary: Path) -> None:
+    # guardtrellis self-install: the VS Code extension placed the binary it carries, after
+    # checking its SHA-256; no release attestation was checked, and none was skipped.
+    write_receipt(
+        binary,
+        tool="guardtrellis self-install",
+        attestation={"state": "editor-package", "method": "sha256"},
+    )
+    info = delivery.binary_info(executable=binary, frozen=True, which=which_of(), run=FakeRun())
+    assert info.attestation.state == "unknown"
+    assert "from the editor extension that carries it" in info.attestation.reason
+    assert delivery.VERIFY_FLAG in info.attestation.reason
+    assert {c.name: c for c in delivery.doctor_checks(info)}["attestation"].ok
+
+
+def test_an_editor_package_binary_changed_since_is_still_unverified(binary: Path) -> None:
+    write_receipt(binary, attestation={"state": "editor-package", "method": "sha256"})
+    binary.write_bytes(b"\x7fELF swapped binary")
+    info = delivery.binary_info(executable=binary, frozen=True, which=which_of(), run=FakeRun())
+    assert info.attestation.state == "unverified"
+
+
 def test_binary_changed_since_install_is_unverified(binary: Path) -> None:
     write_receipt(binary)
     binary.write_bytes(b"\x7fELF swapped binary")
@@ -355,6 +377,7 @@ def test_constants_match_targets_toml(targets_toml: dict[str, Any]) -> None:
     assert delivery.ATTESTATION_SUFFIX == att["attestation_suffix"]
     assert delivery.SIGNATURE_SUFFIX == att["signature_suffix"]
     assert delivery.RECEIPT_NAME == targets_toml["install"]["receipt"]
+    assert delivery.MANIFEST_NAME == targets_toml["archive"]["manifest"]
 
 
 def test_platform_table_matches_targets_toml(targets_toml: dict[str, Any]) -> None:
@@ -463,3 +486,199 @@ def test_gh_that_cannot_check_is_unknown_not_unverified(binary: Path, stderr: st
     info = delivery.BinaryInfo(True, binary, "ab" * 32, "0.3.0", "linux-x64", None, att)
     check = delivery.doctor_checks(info)[1]
     assert check.ok is False and check.fix and "gh auth login" in check.fix
+
+
+# --- the build manifest: every file of the one-folder build -----------------------------------
+
+
+def make_build(root: Path, version: str = "0.3.0") -> Path:
+    """A stand-in one-folder build, laid out as PyInstaller's noarchive build is: the
+    executable, and _internal/ with the package's modules and data."""
+    package = root / "_internal" / "guardtrellis"
+    package.mkdir(parents=True)
+    exe = root / "guardtrellis"
+    exe.write_bytes(b"\x7fELF pretend bootloader")
+    (package / "engine.pyc").write_bytes(b"pretend engine")
+    (package / "decision-table.json").write_text('{"policies": {}}', encoding="utf-8")
+    (root / "_internal" / "libpython3.12.so.1.0").write_bytes(b"pretend libpython")
+    return exe
+
+
+def write_manifest(root: Path, version: str = "0.3.0") -> str:
+    raw = delivery.build_manifest(root, version=version, target="linux-x64")
+    (root / delivery.MANIFEST_NAME).write_bytes(raw)
+    return hashlib.sha256(raw).hexdigest()
+
+
+def test_the_manifest_lists_every_file_sorted_with_its_digest(tmp_path: Path) -> None:
+    root = tmp_path / "guardtrellis"
+    make_build(root)
+    if sys.platform != "win32":
+        os.symlink("libpython3.12.so.1.0", root / "_internal" / "libpython3.12.so")
+    raw = delivery.build_manifest(root, version="0.3.0", target="linux-x64")
+    assert raw == delivery.build_manifest(root, version="0.3.0", target="linux-x64")
+    data = json.loads(raw)
+    assert data["schema"] == 1 and data["version"] == "0.3.0" and data["target"] == "linux-x64"
+    paths = [item["path"] for item in data["files"]]
+    assert (
+        paths
+        == sorted(paths)
+        == [
+            "_internal/guardtrellis/decision-table.json",
+            "_internal/guardtrellis/engine.pyc",
+            "_internal/libpython3.12.so.1.0",
+            "guardtrellis",
+        ]
+    )
+    table = root / "_internal" / "guardtrellis" / "decision-table.json"
+    assert data["files"][0]["sha256"] == hashlib.sha256(table.read_bytes()).hexdigest()
+    if sys.platform != "win32":
+        assert data["links"] == [
+            {"path": "_internal/libpython3.12.so", "target": "libpython3.12.so.1.0"}
+        ]
+
+
+def test_an_intact_build_verifies_against_its_manifest_digest(tmp_path: Path) -> None:
+    root = tmp_path / "guardtrellis"
+    make_build(root)
+    digest = write_manifest(root)
+    manifest = delivery.verify_build(root, digest)
+    assert manifest.digest == digest and manifest.version == "0.3.0"
+    assert (
+        manifest.files["guardtrellis"]
+        == hashlib.sha256((root / "guardtrellis").read_bytes()).hexdigest()
+    )
+    # What an install adds next to the executable afterwards is not part of the build.
+    (root / delivery.RECEIPT_NAME).write_text("{}")
+    (root / ("guardtrellis" + delivery.ATTESTATION_SUFFIX)).write_text("{}")
+    (root / (delivery.MANIFEST_NAME + delivery.SIGNATURE_SUFFIX)).write_text("{}")
+    delivery.verify_build(root, digest)
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["decision table", "module", "executable", "missing", "added", "added inside", "link"],
+)
+def test_any_change_to_the_build_is_refused(tmp_path: Path, change: str) -> None:
+    root = tmp_path / "guardtrellis"
+    make_build(root)
+    if change == "link" and sys.platform == "win32":
+        pytest.skip("symbolic links")
+    if change == "link":
+        os.symlink("libpython3.12.so.1.0", root / "_internal" / "libpython3.12.so")
+    digest = write_manifest(root)
+    internal = root / "_internal"
+    if change == "decision table":
+        (internal / "guardtrellis" / "decision-table.json").write_text('{"policies": {"x": 1}}')
+    elif change == "module":
+        (internal / "guardtrellis" / "engine.pyc").write_bytes(b"other engine")
+    elif change == "executable":
+        (root / "guardtrellis").write_bytes(b"\x7fELF other bootloader")
+    elif change == "missing":
+        (internal / "guardtrellis" / "engine.pyc").unlink()
+    elif change == "added":
+        (root / "sitecustomize.py").write_text("")
+    elif change == "added inside":
+        (internal / "guardtrellis" / "extra.pyc").write_bytes(b"")
+    else:
+        (internal / "libpython3.12.so").unlink()
+        os.symlink("../guardtrellis", internal / "libpython3.12.so")
+    with pytest.raises(delivery.ManifestError) as refused:
+        delivery.verify_build(root, digest)
+    assert "guardtrellis-manifest.json" in str(refused.value)
+
+
+def test_a_manifest_that_is_not_the_expected_one_is_refused(tmp_path: Path) -> None:
+    root = tmp_path / "guardtrellis"
+    make_build(root)
+    digest = write_manifest(root)
+    # A manifest rewritten to match a changed tree no longer has the shipped digest.
+    (root / "_internal" / "guardtrellis" / "decision-table.json").write_text("{}")
+    write_manifest(root)
+    with pytest.raises(delivery.ManifestError):
+        delivery.verify_build(root, digest)
+    with pytest.raises(delivery.ManifestError):
+        delivery.verify_build(root, "not hex")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"not json",
+        b'{"schema": 2, "version": "0.3.0", "target": null, "files": [], "links": []}',
+        b'{"schema": 1, "version": "0.3.0", "target": null, "files": [{"path": "/etc/x", '
+        b'"sha256": "' + b"a" * 64 + b'"}], "links": []}',
+        b'{"schema": 1, "version": "0.3.0", "target": null, "files": [{"path": "../x", '
+        b'"sha256": "' + b"a" * 64 + b'"}], "links": []}',
+        b'{"schema": 1, "version": "0.3.0", "target": null, "files": [{"path": "a", '
+        b'"sha256": "xyz"}], "links": []}',
+        b'{"schema": 1, "version": "0.3.0", "target": null, "files": [{"path": "a", '
+        b'"sha256": "' + b"a" * 64 + b'"}, {"path": "a", "sha256": "' + b"b" * 64 + b'"}], '
+        b'"links": []}',
+    ],
+)
+def test_a_malformed_manifest_is_refused(tmp_path: Path, body: bytes) -> None:
+    root = tmp_path / "guardtrellis"
+    make_build(root)
+    (root / delivery.MANIFEST_NAME).write_bytes(body)
+    with pytest.raises(delivery.ManifestError):
+        delivery.verify_build(root, hashlib.sha256(body).hexdigest())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symbolic links")
+def test_a_manifest_that_is_a_link_is_refused(tmp_path: Path) -> None:
+    root = tmp_path / "guardtrellis"
+    make_build(root)
+    raw = delivery.build_manifest(root, version="0.3.0", target="linux-x64")
+    (tmp_path / "elsewhere.json").write_bytes(raw)
+    os.symlink(tmp_path / "elsewhere.json", root / delivery.MANIFEST_NAME)
+    with pytest.raises(delivery.ManifestError):
+        delivery.verify_build(root, hashlib.sha256(raw).hexdigest())
+
+
+def test_doctor_checks_every_file_of_a_frozen_build(tmp_path: Path) -> None:
+    root = tmp_path / "versions" / "0.3.0.abcdef"
+    exe = make_build(root)
+    digest = write_manifest(root)
+    write_receipt(exe, manifest_sha256=digest)
+    info = delivery.binary_info(executable=exe, frozen=True, which=which_of())
+    assert info.manifest_sha256 == digest and info.problem is None
+    files = {check.name: check for check in delivery.doctor_checks(info)}["files"]
+    assert files.ok and digest in files.message
+    # A changed decision table after install: doctor fails the files line.
+    (root / "_internal" / "guardtrellis" / "decision-table.json").write_text("{}")
+    info = delivery.binary_info(executable=exe, frozen=True, which=which_of())
+    files = {check.name: check for check in delivery.doctor_checks(info)}["files"]
+    assert not files.ok and "decision-table.json" in files.message and files.fix
+
+
+def test_doctor_fails_a_frozen_build_without_a_manifest(binary: Path) -> None:
+    info = delivery.binary_info(executable=binary, frozen=True, which=which_of())
+    files = {check.name: check for check in delivery.doctor_checks(info)}["files"]
+    assert not files.ok and delivery.MANIFEST_NAME in files.message
+
+
+def test_a_python_install_has_no_files_line(binary: Path) -> None:
+    info = delivery.binary_info(executable=binary, frozen=False, which=which_of())
+    assert "files" not in {check.name for check in delivery.doctor_checks(info)}
+
+
+def test_a_manifest_replaced_since_install_is_unverified(tmp_path: Path) -> None:
+    root = tmp_path / "versions" / "0.3.0.abcdef"
+    exe = make_build(root)
+    write_manifest(root)
+    write_receipt(exe, manifest_sha256="ab" * 32)
+    info = delivery.binary_info(executable=exe, frozen=True, which=which_of())
+    assert info.attestation.state == "unverified"
+    assert delivery.MANIFEST_NAME in info.attestation.reason
+
+
+def test_the_live_check_attests_the_manifest_when_the_build_has_one(tmp_path: Path) -> None:
+    root = tmp_path / "versions" / "0.3.0.abcdef"
+    exe = make_build(root)
+    write_manifest(root)
+    run = FakeRun()
+    delivery.binary_info(
+        executable=exe, frozen=True, verify_attestation=True, which=which_of("gh"), run=run
+    )
+    assert run.calls[0][3] == str((root / delivery.MANIFEST_NAME).resolve())

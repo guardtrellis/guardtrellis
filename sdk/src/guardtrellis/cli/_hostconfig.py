@@ -21,7 +21,9 @@ An entry is GuardTrellis's when its command runs ``guardtrellis`` (by file name,
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -218,12 +220,30 @@ def binary_argv() -> list[str]:
     absolute but not resolved, so a stable link (``<prefix>/bin/guardtrellis``) survives
     upgrades."""
     if getattr(sys, "frozen", False):
-        return [os.path.abspath(sys.executable)]
+        executable = os.path.abspath(sys.executable)
+        return [_recorded_stable_path(executable) or executable]
     argv0 = sys.argv[0] if sys.argv else ""
     name = os.path.basename(argv0).casefold()
     if name in ("guardtrellis", "guardtrellis.exe") and os.path.isfile(argv0):
         return [os.path.abspath(argv0)]
     return [os.path.abspath(sys.executable), *_isolation(), "-m", "guardtrellis"]
+
+
+def _recorded_stable_path(executable: str) -> str | None:
+    """The stable path the install receipt next to this standalone binary records
+    (install.sh, install.ps1, ``self-install``), when it still leads to this very file.
+    PyInstaller may report the resolved copy under ``versions/``; hooks must name the path
+    that survives upgrades."""
+    real = os.path.normcase(os.path.realpath(executable))
+    receipt = os.path.join(os.path.dirname(real), "install-receipt.json")
+    try:
+        with open(receipt, "rb") as handle:
+            stable = json.loads(handle.read(64 * 1024)).get("stable_path")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(stable, str) or not os.path.isabs(stable) or not os.path.isfile(stable):
+        return None
+    return stable if os.path.normcase(os.path.realpath(stable)) == real else None
 
 
 def _isolation() -> list[str]:
@@ -251,6 +271,66 @@ def _powershell(argv: Sequence[str]) -> str:
     return "& " + " ".join(quoted)
 
 
+# Delivery's stable path (install.sh, install.ps1, ``self-install``) as each shell expands
+# it for whoever runs the hook. ``install copilot --scope project --portable`` writes these,
+# so a committed project file names no user, home folder or machine-specific path; every
+# collaborator, and the cloud agent, needs GuardTrellis installed at the default location.
+# Each command first refuses (exit 2, which Copilot treats as a failed hook) when that
+# location would not be absolute: a relative XDG_DATA_HOME or HOME, or an unset or relative
+# LOCALAPPDATA, would otherwise run a binary inside the repository or at a drive root.
+PORTABLE_BASH_BINARY = "$d/guardtrellis/bin/guardtrellis"
+PORTABLE_BASH_PREFIX = (
+    'case "${XDG_DATA_HOME-}" in /*) d=$XDG_DATA_HOME ;; "") case "${HOME-}" in '
+    "/*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac; "
+    f'exec "{PORTABLE_BASH_BINARY}" '
+)
+PORTABLE_POWERSHELL_BINARY = "$env:LOCALAPPDATA\\Programs\\GuardTrellis\\current\\guardtrellis.exe"
+PORTABLE_POWERSHELL_GUARD = (
+    "if ($env:LOCALAPPDATA -notmatch '^([A-Za-z]:\\\\|\\\\\\\\[^\\\\])') { exit 2 }; "
+)
+
+
+def delivery_prefix(environ: Any, home: Path, windows: bool) -> Path:
+    """Where install.sh and install.ps1 install by default, for this user."""
+    if windows:
+        local = environ.get("LOCALAPPDATA") or str(home / "AppData" / "Local")
+        return Path(local) / "Programs" / "GuardTrellis"
+    data = environ.get("XDG_DATA_HOME", "")
+    base = Path(data) if os.path.isabs(data) else home / ".local" / "share"
+    return base / "guardtrellis"
+
+
+def portable_problem(environ: Any, home: Path, platform: str) -> str | None:
+    """Why the portable command refuses to run for this user (exit 2), or None."""
+    if platform.startswith(("win", "cygwin")):
+        local = environ.get("LOCALAPPDATA") or ""
+        if not re.match(r"^([A-Za-z]:\\|\\\\[^\\])", local):
+            return (
+                "LOCALAPPDATA is not set to an absolute path, so the portable hooks refuse to run"
+            )
+        return None
+    data = environ.get("XDG_DATA_HOME", "")
+    if data and not data.startswith("/"):
+        return "XDG_DATA_HOME is not an absolute path, so the portable hooks refuse to run"
+    if not data and not str(home).startswith("/"):
+        return "HOME is not an absolute path, so the portable hooks refuse to run"
+    return None
+
+
+def portable_binary(environ: Any, home: Path, platform: str) -> Path:
+    """What the portable command runs for this user: the stable path under the default
+    install prefix (see portable_problem for when it runs nothing)."""
+    windows = platform.startswith(("win", "cygwin"))
+    prefix = delivery_prefix(environ, home, windows)
+    return prefix / "current" / "guardtrellis.exe" if windows else prefix / "bin" / "guardtrellis"
+
+
+def is_portable(handler: object) -> bool:
+    """Whether a Copilot hook entry runs the portable command."""
+    text = handler.get("bash") if isinstance(handler, dict) else None
+    return isinstance(text, str) and text.startswith(PORTABLE_BASH_PREFIX)
+
+
 def hook_argv(
     host: str, binary: Sequence[str], event: str | None, policy: str | None = None
 ) -> list[str]:
@@ -269,11 +349,16 @@ def command(
 
 
 def entries(
-    host: str, binary: Sequence[str], platform: str, policy: str | None = None
+    host: str,
+    binary: Sequence[str],
+    platform: str,
+    policy: str | None = None,
+    portable: bool = False,
 ) -> dict[str, Any]:
     """The event -> entry GuardTrellis adds for ``host`` (a matcher group for Claude Code and
     Codex, a hook object for Copilot and Cursor). Every command names its event with
-    ``--event``, so the hook knows it even when the event on stdin cannot be read."""
+    ``--event``, so the hook knows it even when the event on stdin cannot be read. With
+    ``portable`` (Copilot only), commands run delivery's stable path, not ``binary``."""
     windows = platform.startswith(("win", "cygwin"))
     out: dict[str, Any] = {}
     for event in EVENTS[host]:
@@ -290,10 +375,19 @@ def entries(
             out[event] = group
         elif host == "copilot":
             argv = hook_argv(host, binary, event, policy)
+            bash, powershell = shlex.join(argv), _powershell(argv)
+            if portable:
+                rest = hook_argv(host, [], event, policy)
+                bash = PORTABLE_BASH_PREFIX + shlex.join(rest)
+                powershell = (
+                    PORTABLE_POWERSHELL_GUARD
+                    + f'& "{PORTABLE_POWERSHELL_BINARY}" '
+                    + _powershell(rest)[2:]
+                )
             out[event] = {
                 "type": "command",
-                "bash": shlex.join(argv),
-                "powershell": _powershell(argv),
+                "bash": bash,
+                "powershell": powershell,
                 "timeoutSec": TIMEOUT_SECONDS,
             }
         else:
@@ -305,9 +399,9 @@ def entries(
 
 
 def copilot_document(
-    binary: Sequence[str], platform: str, policy: str | None = None
+    binary: Sequence[str], platform: str, policy: str | None = None, portable: bool = False
 ) -> dict[str, Any]:
-    found = entries("copilot", binary, platform, policy)
+    found = entries("copilot", binary, platform, policy, portable)
     return {"version": 1, "hooks": {event: [entry] for event, entry in found.items()}}
 
 
