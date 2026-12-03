@@ -467,10 +467,15 @@ def _main(run: _Run) -> int:
         wanted = args.protocol or "none"
         if not re.fullmatch(r"[0-9A-Za-z._-]{1,16}", wanted):
             wanted = "another one"  # the flag's value comes from a hook config: never echo it
+        # The binary cannot know which release speaks another protocol, but every release
+        # lists the protocols it speaks (`guardtrellis version --json`): name the protocol.
+        target = (
+            f"hook protocol {wanted}" if wanted.isdigit() else "the hook protocol this hook names"
+        )
         message = (
-            f"GuardTrellis {__version__} speaks hook protocol 1, not {wanted}. Install the "
-            f"GuardTrellis version this hook was written for, then run "
-            f"`guardtrellis install {args.host}`."
+            f"GuardTrellis {__version__} speaks hook protocol 1, not {wanted}. Install a "
+            f"GuardTrellis that speaks {target}, or run `guardtrellis install {args.host}` "
+            f"to rewrite this hook for GuardTrellis {__version__}."
         )
         # Some answers have no room for a message (Copilot's prompt event drops output), so
         # the version to install is always on stderr too (e2e E4).

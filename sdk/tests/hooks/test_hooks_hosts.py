@@ -280,6 +280,11 @@ def test_cursor_tool_output_findings_always_reach_the_agent(run_hook, tool, poli
     )
     out = clean(run_hook("cursor", event, "--policy", policy), token)
     assert "secret_github_classic" in out["additional_context"]
+    # Review N4: Cursor may ignore the replacement, so the note never says the output was
+    # redacted or withheld; it is the warning, true whether or not Cursor replaced it.
+    context = out["additional_context"]
+    assert context.startswith("GuardTrellis warning: this tool output may contain")
+    assert "redacted" not in context and "withheld" not in context and "blocked" not in context
     if policy == "agent-default":
         assert out["updated_mcp_tool_output"] == {"stdout": "TOKEN=[SECRET]"}
     else:
