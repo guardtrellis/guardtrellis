@@ -9,7 +9,11 @@ after install or point at another binary, whether that binary exists, and the ho
 settings that would switch them off (Claude Code's ``disableAllHooks``), and whether
 GuardTrellis's entries changed or vanished since install (compared with the digest the
 install receipt holds: self-protection cannot see every edit, Cursor's own edit tool
-included), and whether managed config is owned by root and writable by no one else.
+included), and whether managed config is owned by root and writable by no one else. The
+hooks line names the policy the entries run; a scope that runs ``audit`` (nothing is
+blocked), one without an install receipt, and one whose entries and receipt name
+different policies each warn. Every fix that reinstalls names the scope and the
+``--policy`` install was given.
 Nothing is written. Exit 0 when every check passes, 1 when any warns; ``info`` lines never fail.
 """
 
@@ -142,10 +146,24 @@ def _binary_of(entry: Any) -> list[str] | None:
 def _host_checks(
     host: str, loc: Locations, explicit: bool, runner: Runner, state: Path
 ) -> list[Check]:
-    from .install import entries_digest, managed_problems, read_receipt, recorded_policy
+    from .install import (
+        entries_digest,
+        entry_policies,
+        managed_problems,
+        policy_name,
+        read_receipt,
+        recorded_policy,
+    )
 
     checks = [_version_check(host, runner)]
     installed: dict[str, Path] = {}
+    # Per installed file: its scope and the --policy install recorded (fixes name both),
+    # the policies its entries run, receipts missing or disagreeing, scopes running audit.
+    fixes: dict[str, tuple[str, str | None]] = {}
+    running: dict[str, str] = {}
+    unreceipted: list[tuple[str, Path]] = []
+    disagree: list[tuple[str, Path, str]] = []
+    audit_runs: list[tuple[str, Path]] = []
     tampered: list[str] = []
     removed: list[str] = []
     unsafe: list[str] = []
@@ -164,6 +182,8 @@ def _host_checks(
                 continue
             receipt = read_receipt(state, target)
             ours = _ours(_load(target.path), host)
+            recorded = recorded_policy(receipt)
+            fixes[str(target.path)] = (scope, recorded)
             if receipt is not None and receipt.get("entries_sha256"):
                 try:
                     text = target.path.read_text(encoding="utf-8")
@@ -176,6 +196,14 @@ def _host_checks(
             if not ours:
                 continue
             installed[scope] = target.path
+            runs = entry_policies(ours)
+            running[scope] = ", ".join(sorted(policy_name(item) for item in runs))
+            if receipt is None:
+                unreceipted.append((scope, target.path))
+            elif runs != {recorded} or (receipt.get("policy") is not None and recorded is None):
+                disagree.append((scope, target.path, f"install recorded {policy_name(recorded)}"))
+            if "audit" in runs:
+                audit_runs.append((scope, target.path))
             if scope == "managed":
                 unsafe.extend(managed_problems(target.path, loc))
             if any(len(items) > 1 for items in ours.values()):
@@ -211,7 +239,8 @@ def _host_checks(
                 f"{host} entries",
                 False,
                 "; ".join(parts) + " (an agent or another program edited the hook config)",
-                f"guardtrellis install {host} restores them; review who changed the file",
+                f"{_install_fix(host, fixes, [*tampered, *removed])} restores them; review "
+                "who changed the file",
             )
         )
     if unsafe:
@@ -235,7 +264,10 @@ def _host_checks(
             )
         )
         return checks
-    where = ", ".join(f"{scope} ({path})" for scope, path in installed.items())
+    where = ", ".join(
+        f"{scope} ({path}; policy: {running.get(scope, 'unknown')})"
+        for scope, path in installed.items()
+    )
     if len(installed) > 1 or duplicated:
         checks.append(
             Check(
@@ -247,9 +279,43 @@ def _host_checks(
         )
     else:
         checks.append(Check(name, True, f"installed: {where}"))
+    for scope, path in audit_runs:
+        checks.append(
+            Check(
+                f"{host} policy",
+                False,
+                f"the hooks in {path} run the audit policy: nothing is blocked; findings are "
+                "only warned about and logged",
+                f"guardtrellis install {host} --scope {scope} for the default policy, or "
+                "--policy NAME for another one",
+            )
+        )
+    for scope, path in unreceipted:
+        checks.append(
+            Check(
+                f"{host} receipt",
+                False,
+                f"no install receipt for {path}: which policy install was given, and whether "
+                f"the entries changed since, cannot be told (they run {running[scope]}); "
+                "upgrade refuses until it is settled",
+                f"guardtrellis install {host} --scope {scope} --policy NAME, with the policy "
+                "you want",
+            )
+        )
+    for scope, path, recorded_text in disagree:
+        checks.append(
+            Check(
+                f"{host} receipt",
+                False,
+                f"the entries in {path} run {running[scope]} but {recorded_text}: the hook "
+                "config or the receipt was edited; upgrade refuses until it is settled",
+                f"guardtrellis install {host} --scope {scope} --policy NAME, with the policy "
+                "you want",
+            )
+        )
     edited = [path for path in edited if path not in tampered]
     if edited:
-        fix = f"guardtrellis install {host} --scope {next(iter(installed))} restores them"
+        fix = f"{_install_fix(host, fixes, edited)} restores them"
         if host == "codex":
             fix += "; Codex will then ask you to trust the hook again"
         checks.append(
@@ -275,6 +341,18 @@ def _host_checks(
         )
     checks.extend(_host_settings(host, loc, installed))
     return checks
+
+
+def _install_fix(host: str, fixes: dict[str, tuple[str, str | None]], paths: list[str]) -> str:
+    """The install command that puts back the entries of the first of ``paths``: its
+    scope and the --policy install recorded for it."""
+    scope, policy = next((fixes[path] for path in paths if path in fixes), (None, None))
+    command = f"guardtrellis install {host}"
+    if scope is not None:
+        command += f" --scope {scope}"
+    if policy is not None:
+        command += f" --policy {policy}"
+    return command
 
 
 def _host_settings(host: str, loc: Locations, installed: dict[str, Path]) -> list[Check]:

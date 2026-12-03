@@ -41,7 +41,7 @@ def put(
         host,
         scope,
         loc=loc,
-        state=loc.home / "state",
+        state=ins.state_dir(),  # where doctor looks (XDG_STATE_HOME is isolated)
         binary=binary,
         out=lambda _: None,
         check_other_routes=False,
@@ -174,17 +174,16 @@ def test_doctor_is_read_only_and_exits_1_on_a_warning(env, tmp_path):
 
 
 def test_doctor_accepts_the_policy_install_was_given_and_no_other(loc):
-    state = loc.home / "state"
     put(loc, "codex", "user", policy="privacy")
-    found = checks(loc, ["codex"], state=state)
+    found = checks(loc, ["codex"])
     assert "codex entries" not in found or found["codex entries"].ok
     path = loc.home / ".codex" / "hooks.json"
     # Every entry changed alike is still an edit: install was given privacy.
     path.write_text(path.read_text().replace("--policy privacy", "--policy audit"))
-    assert not checks(loc, ["codex"], state=state)["codex entries"].ok
+    assert not checks(loc, ["codex"])["codex entries"].ok
     put(loc, "codex", "user")  # reinstall without --policy: the default entries
     assert "--policy" not in path.read_text()
-    found = checks(loc, ["codex"], state=state)
+    found = checks(loc, ["codex"])
     assert "codex entries" not in found or found["codex entries"].ok
 
 
