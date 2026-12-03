@@ -138,9 +138,17 @@ integrator runs the same steps locally and records the result in the gate issue 
 
 ## Wave gates
 
-Each wave has one gate issue with its checklist. The gate job posts the output of
+Each wave has one gate issue with its checklist. The gate job (`readiness gate (wave 1)` in
+`sdk.yml`) scores only the evidence its own run produced and posts the output of
 `python scripts/readiness_score.py --wave <n> --format markdown`. The next wave starts only
 after the owner approves the gate issue in a comment.
+
+Locally, evidence is never committed (`gates/evidence/*.json` is gitignored). Measure fresh on
+the clean commit being judged (`scripts/evidence/code_quality.py`, `scripts/evidence/
+robustness.py`, `sdk/evaluation/readiness_v2/run.py --out gates/evidence/detection.json`),
+then run `readiness_score.py --wave <n>` and record the result and the commit in the gate
+issue. A run that breaks the measurement protocol (deselected or skipped tests, too few
+examples, a dirty tree) writes nothing; a product failure writes honest failing evidence.
 
 ## Test quarantine
 
