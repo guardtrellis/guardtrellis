@@ -14,7 +14,8 @@ Do not open a public issue, pull request or discussion about an undisclosed vuln
 
 If private reporting is not available to you, write to
 **`[security contact address: to be set by the owner]`** with the subject "GuardTrellis
-security", without exploit details, and we will reply with a private channel.
+security", or open an issue asking for a private contact. Leave out every detail of the
+vulnerability; we will reply with a private channel.
 
 Please include:
 
@@ -34,10 +35,15 @@ only on systems you own or may test.
 | Version | Supported |
 | --- | --- |
 | 0.3.x | Yes: fixes ship in the next 0.3 patch release |
-| 0.2.x and earlier | No: upgrade to the latest 0.3 release |
+| 0.2.x | Until 0.3.0 is published on PyPI (fixes in a 0.2 patch release); then upgrade |
+| 0.1.x and earlier | No: upgrade to the latest release |
+
+> **Draft for the owner to confirm:** how long 0.2.x stays supported once 0.3.0 is out.
 
 The binary, the Python package, the VS Code extension and the agent-host plugins share one
-version, so a fix ships in all of them together.
+version, so a fix ships in all of them together. This policy replaces the supported versions
+and reporting route in the SDK's own [sdk/SECURITY.md](sdk/SECURITY.md), which keeps the
+library's trust boundaries.
 
 ## What we aim for
 
