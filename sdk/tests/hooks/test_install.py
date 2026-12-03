@@ -189,6 +189,9 @@ def test_entries_call_the_binary_by_absolute_path_with_the_hosts_fail_closed_set
     assert "onFailure" not in claude["PostToolUseFailure"][0]["hooks"][0]
     codex = json.loads((loc.project / ".codex" / "hooks.json").read_text())["hooks"]
     assert set(codex) == {"UserPromptSubmit", "PreToolUse", "PostToolUse"}
+    # Codex 0.173+ applies the event's blocking behaviour when a hook fails (WS2 review 1, B1).
+    for event, groups in codex.items():
+        assert groups[0]["hooks"][0]["onFailure"] == "block", event
     copilot = json.loads((loc.project / ".github" / "hooks" / "guardtrellis.json").read_text())
     entry = copilot["hooks"]["preToolUse"][0]
     assert copilot["version"] == 1 and entry["timeoutSec"] == 30
