@@ -116,8 +116,11 @@ One JSON object per line, for example:
 | `outcome` | How the check ended (below) |
 
 `outcome` is one of `ok`, `scan_error` (the check could not finish, so GuardTrellis failed
-closed), `timeout`, `error`, `bad_event` (the event could not be read), `too_large`,
-`unknown_host`, `unknown_event`, `unknown_policy`, `unsupported_protocol` or `interrupted`.
+closed, or under `audit` warned), `timeout` (ran out of time: failed closed, or under `audit` warned), `error`, `bad_event` (the event could not be
+read), `too_large`, `unknown_host`, `unknown_event`, `unknown_policy`,
+`unsupported_protocol` or `interrupted`. An event that was too large, not valid JSON or
+nested too deeply also has its code in `codes` (`event_too_large`, `event_invalid_json`,
+`event_too_deep`).
 
 A record never holds the text that was checked, what matched or where it was (positions or
 lengths), file paths, prompts, tool arguments, tool output, command lines, user or machine

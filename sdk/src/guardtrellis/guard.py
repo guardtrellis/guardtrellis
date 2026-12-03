@@ -57,6 +57,41 @@ def capped_findings_enabled() -> bool:
     return _CAPPED_FINDINGS.get()
 
 
+# The masking pass's bound: spans one built-in scanner may list for one window.
+MAX_MASKED_FINDINGS = 16384
+# Past MAX_MASKED_FINDINGS the masking pass gives up with this code (class scan_error).
+MASK_LIMIT_EXCEEDED = "mask_limit_exceeded"
+_UNCAPPED_FINDINGS: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "guardtrellis_uncapped_findings", default=False
+)
+
+
+@contextlib.contextmanager
+def uncapped_findings() -> Iterator[None]:
+    """Within this context a built-in scanner lists the spans of every finding.
+
+    Only for the engine's masking pass: when a window's capped scan says there were more
+    findings than it listed, and the policy would redact them, the engine scans that window
+    again in this context to locate and mask every one. Findings come back as spans merged
+    per code as they are found (adjacent or overlapping findings of one code are one; the
+    invisible scanner matches runs), at most MAX_MASKED_FINDINGS per scan; past that the
+    scan answers ERROR with MASK_LIMIT_EXCEEDED, so the work stays bounded and the engine
+    fails closed. They are used only for masking: the engine still reports at most
+    MAX_FINDINGS. Guard never scans in this context. Only a scanner that sets
+    ``lists_every_finding = True`` (the built-ins) gets this pass; any other has each
+    window past the cap masked whole.
+    """
+    token = _UNCAPPED_FINDINGS.set(True)
+    try:
+        yield
+    finally:
+        _UNCAPPED_FINDINGS.reset(token)
+
+
+def uncapped_findings_enabled() -> bool:
+    return _UNCAPPED_FINDINGS.get()
+
+
 def _is_over_cap_marker(finding: object) -> bool:
     return (
         isinstance(finding, Finding)

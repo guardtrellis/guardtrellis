@@ -407,3 +407,42 @@ def test_a_one_folder_bundle_outside_the_install_layout_is_protected_whole(proje
         assert inspect("Bash", {"command": command}, project, extra), command
     path = f"{bundle}/_internal/encodings/utf_8.pyc"
     assert inspect("Write", {"file_path": path, "content": "x"}, project, extra)
+
+
+# --- Int fix 3 review (S3e): install receipts are protected wherever they live ----------------
+
+
+@pytest.mark.parametrize(
+    "variable,name", [("XDG_STATE_HOME", "guardtrellis"), ("LOCALAPPDATA", "GuardTrellis")]
+)
+def test_receipts_in_a_relocated_state_directory_are_protected(
+    project, tmp_path, monkeypatch, variable, name
+):
+    state = tmp_path / "elsewhere" / "state"
+    monkeypatch.setenv(variable, str(state))
+    receipt = state / name / "installs" / "0123abcd.json"
+    assert inspect("Write", {"file_path": str(receipt), "content": "{}"}, project) is not None
+    assert inspect("Bash", {"command": f"echo '{{}}' > {receipt}"}, project) is not None
+    assert inspect("Bash", {"command": f"rm -rf {state / name}"}, project) is not None
+    # Reading is never denied, and a neighbour of the state directory is not protected.
+    assert inspect("Read", {"file_path": str(receipt)}, project) is None
+    assert (
+        inspect("Write", {"file_path": str(state / "other" / "x.json"), "content": "{}"}, project)
+        is None
+    )
+
+
+def test_receipts_in_the_default_state_directory_are_protected(project, isolate):
+    home = Path(isolate["HOME"])
+    receipt = home / ".local" / "state" / "guardtrellis" / "installs" / "0123abcd.json"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text("{}")  # a glob is followed to the files it matches
+    assert inspect("Write", {"file_path": str(receipt), "content": "{}"}, project) is not None
+    assert (
+        inspect(
+            "Bash",
+            {"command": "sed -i 's/privacy/audit/' ~/.local/state/guardtrellis/installs/*.json"},
+            project,
+        )
+        is not None
+    )

@@ -122,7 +122,7 @@ More findings than the reporting cap.
 | Code | Class | Where | What it matches |
 | --- | --- | --- | --- |
 | `finding_limit_exceeded` | over_cap | any scanner | More than 256 findings in one scanner result (0.2.1 mode: the result is an error) |
-| `over_cap` | over_cap | engine, protocol v1 | Marker after the first 256 findings when capped findings are on; the engine always uses it |
+| `over_cap` | over_cap | engine, protocol v1 | Marker after the first 256 findings when capped findings are on; the engine always uses it, and has the detector list every finding again so a redaction masks each one |
 
 ## scan_error
 
@@ -134,6 +134,12 @@ The SDK could not scan or the input was refused. Every blocking policy fails clo
 | `callback_timeout` | scan_error | `Guard.arun` | The model callback exceeded its time budget |
 | `connection_string_configuration_error` | scan_error | `connection_strings` | Connection-string detection configured without BLOCK |
 | `connection_string_limit_exceeded` | scan_error | `connection_strings` | Input over 100,000 characters or over 256 candidates |
+| `deadline_exceeded` | scan_error | hook CLI | The hook's internal deadline (20 s) passed before a decision: blocking policies fail closed, `audit` warns |
+| `event_bad_shape` | scan_error | hook CLI | A hook event that is JSON but not the host's event: not an object, a field missing or of the wrong type, or an event name the payload and `--event` disagree on |
+| `event_invalid_json` | scan_error | hook CLI | A hook event that is not valid UTF-8 JSON (`NaN` and `Infinity` included) |
+| `event_too_deep` | scan_error | hook CLI | A hook event nested more than 200 levels deep (objects and arrays, the event itself counting as one; `hooks._json.MAX_DEPTH`) |
+| `event_too_large` | scan_error | hook CLI | A hook event over 16 MiB, which is not read |
+| `event_unknown` | scan_error | hook CLI | A hook event this host's hooks do not handle |
 | `invalid_text_type` | scan_error | `Guard` | Input was not a string |
 | `json_duplicate_key` | scan_error | `JSONScanner` | A key repeated in one object |
 | `json_invalid` | scan_error | `JSONScanner` | Not valid JSON |
@@ -142,6 +148,7 @@ The SDK could not scan or the input was refused. Every blocking policy fails clo
 | `json_schema_mismatch` | scan_error | `JSONScanner` | Fails the configured schema |
 | `json_schema_work_limit` | scan_error | `JSONScanner` | Schema validation exceeded its work budget |
 | `json_too_deep` | scan_error | `JSONScanner` | Nesting beyond `max_depth` |
+| `mask_limit_exceeded` | scan_error | engine | Past the finding cap, one window held more than 16,384 separate findings to mask (`guard.MAX_MASKED_FINDINGS`); it fails closed |
 | `scanner_error` | scan_error | any scanner | A scanner raised or returned an invalid result |
 | `scanner_timeout` | scan_error | `Guard` (async) | A scanner exceeded its time budget |
 | `scan_budget_exceeded` | scan_error | engine | Text past the 1,000,000-character scan budget was not read; it fails closed |

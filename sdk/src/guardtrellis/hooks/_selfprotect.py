@@ -188,11 +188,30 @@ _BRACE = re.compile(r"\{([^{}]*,[^{}]*)\}")
 _PATHISH = re.compile(r"[/\\~.]")
 
 
+def _state_roots() -> list[str]:
+    """Folded GuardTrellis state directories (install receipts, the audit log) where the
+    environment moves them away from the default locations ``PROTECTED`` names: under
+    ``$XDG_STATE_HOME`` and ``%LOCALAPPDATA%`` (``cli.install.state_dir``)."""
+    roots: list[str] = []
+    for variable, name in (("XDG_STATE_HOME", "guardtrellis"), ("LOCALAPPDATA", "GuardTrellis")):
+        base = os.environ.get(variable, "")
+        if base and os.path.isabs(base):
+            for form in _paths.forms(os.path.join(base, name), None):
+                if form.count("/") >= 2 and form not in roots:
+                    roots.append(form)
+    return roots
+
+
 def _code(folded: Iterable[str], extra: Sequence[str]) -> str | None:
+    folded = list(folded)
+    state = _state_roots() if folded else []
     for form in folded:
         for code, pattern in _COMPILED:
             if pattern.search(form):
                 return code
+        for root in state:
+            if form == root or form.startswith(root + "/"):
+                return "self_protection_config"
         if _PTH.search(form):
             return BINARY
         for item in extra:

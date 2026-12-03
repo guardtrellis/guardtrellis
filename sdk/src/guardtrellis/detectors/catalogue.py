@@ -43,7 +43,8 @@ _ENCODED_NAMES = (*secrets.CORE, *secrets.PREFIXED, *secrets.CONTEXTUAL, "privat
 _ENCODED_WEAK_NAMES = tuple(secrets.WEAK)
 
 # The SDK could not finish or could not scan: bad input, internal error, a size limit
-# hit, invalid JSON or a disallowed tool. Every blocking policy fails closed on these.
+# hit, invalid JSON, a hook event it could not read or a disallowed tool. Every blocking
+# policy fails closed on these.
 SCAN_ERROR_CODES: Final = (
     "invalid_text_type",
     "text_limit_exceeded",
@@ -63,6 +64,18 @@ SCAN_ERROR_CODES: Final = (
     "json_schema_mismatch",
     "json_schema_work_limit",
     "tool_not_allowed",
+    # A hook event GuardTrellis could not read (over 16 MiB), parse (not valid JSON,
+    # nested deeper than hooks._json.MAX_DEPTH) or take (the wrong shape, an unknown
+    # event): the hook CLI's scan errors.
+    "event_too_large",
+    "event_invalid_json",
+    "event_too_deep",
+    "event_bad_shape",
+    "event_unknown",
+    # The hook's internal deadline passed before a decision (cli/hook.py).
+    "deadline_exceeded",
+    # The engine's masking pass past the finding cap hit its bound (guard.MAX_MASKED_FINDINGS).
+    "mask_limit_exceeded",
 )
 
 

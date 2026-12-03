@@ -11,6 +11,7 @@ from __future__ import annotations
 import functools
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -525,13 +526,315 @@ def test_review_s7_managed_install_needs_admin_owned_unwritable_locations(loc, s
     os.chmod(target.path, 0o644)
 
 
-def test_review_n3_upgrade_keeps_a_policy_set_on_the_entries(loc, state):
-    run("install", "codex", "user", loc, state)
-    path = loc.home / ".codex" / "hooks.json"
-    path.write_text(path.read_text().replace("--protocol 1", "--protocol 1 --policy privacy"))
-    edited = path.read_text()
-    run("install", "codex", "user", loc, state)
-    assert path.read_text() == edited and edited.count("--policy privacy") == 3
+# --- Int fix 3 (A): install writes canonical entries; an edited one never spreads ------------
+
+REINSTALL_CASES = [(host, scope) for host in hc.HOSTS for scope in ("user", "project")]
+
+
+def _config_path(host: str, scope: str, loc: Locations) -> Path:
+    return hc.targets(host, scope, loc)[0].path
+
+
+def _tamper(path: Path, flag: str = "--policy audit") -> None:
+    """Edit the first GuardTrellis command only, as an agent or a person would."""
+    text = path.read_text()
+    assert "--protocol 1" in text
+    path.write_text(text.replace("--protocol 1", f"--protocol 1 {flag}", 1))
+
+
+def _entries_check(host: str, loc: Locations, state: Path) -> doctor.Check | None:
+    found = {c.name: c for c in doctor.run([host], loc=loc, state=state, runner=lambda a: None)[0]}
+    return found.get(f"{host} entries")
+
+
+def _canonical(host: str, text: str, policy: str | None = None) -> bool:
+    """Whether ``text`` holds exactly GuardTrellis's canonical entries for ``host``."""
+    found = ins.our_entries(json.loads(text), host)
+    expected = hc.entries(host, BINARY, "linux", policy)
+    return found == {event: [entry] for event, entry in expected.items()}
+
+
+def _seed_user_hook(host: str, scope: str, loc: Locations) -> bytes | None:
+    """A hook of the user's own beside GuardTrellis's, whose bytes must survive."""
+    if host == "copilot":
+        return None
+    path = _config_path(host, scope, loc)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = OTHER_HOOKS[host]
+    path.write_text(json.dumps(data, indent=2) + "\n")
+    first = json.dumps(data["hooks"], indent=2).splitlines()[1]
+    return first.encode()
+
+
+@pytest.mark.parametrize("host,scope", REINSTALL_CASES)
+def test_reinstall_writes_canonical_entries_and_an_edited_one_never_spreads(
+    loc, state, host, scope
+):
+    kept = _seed_user_hook(host, scope, loc)
+    run("install", host, scope, loc, state)
+    path = _config_path(host, scope, loc)
+    pristine = path.read_bytes()
+    assert _canonical(host, path.read_text())
+    check = _entries_check(host, loc, state)
+    assert check is None or check.ok
+
+    _tamper(path)
+    assert path.read_text().count("--policy audit") == 1
+    check = _entries_check(host, loc, state)
+    assert check is not None and not check.ok, "doctor missed the edited entry"
+    assert check.fix and f"guardtrellis install {host}" in check.fix
+
+    run("install", host, scope, loc, state)
+    assert "--policy" not in path.read_text(), "an edited entry's flag spread on reinstall"
+    assert path.read_bytes() == pristine and _canonical(host, path.read_text())
+    if kept is not None:
+        assert kept in path.read_bytes()
+    check = _entries_check(host, loc, state)
+    assert check is None or check.ok, "doctor's baseline was not restored"
+
+    # Doctor's baseline is the canonical entries, not the edited ones: an edit after the
+    # reinstall is reported again.
+    _tamper(path)
+    check = _entries_check(host, loc, state)
+    assert check is not None and not check.ok
+
+
+@pytest.mark.parametrize("host,scope", REINSTALL_CASES)
+@pytest.mark.parametrize("flag", ["failClosed", "timeout", "binary"])
+def test_reinstall_restores_any_edit_to_an_entry(loc, state, host, scope, flag):
+    run("install", host, scope, loc, state)
+    path = _config_path(host, scope, loc)
+    pristine = path.read_bytes()
+    text = path.read_text()
+    if flag == "binary":
+        edited = text.replace(BINARY[0], "/opt/elsewhere/guardtrellis", 1)
+    elif flag == "failClosed":
+        edited = re.sub(r'("failClosed"\s*:\s*)true', r"\1false", text, count=1)
+        edited = re.sub(r'("onFailure"\s*:\s*)"block"', r'\1"allow"', edited, count=1)
+    else:
+        edited = re.sub(r'("timeout(Sec)?"\s*:\s*)30', r"\g<1>1", text, count=1)
+    if edited == text:
+        # Entries without that setting.
+        assert (host, flag) in {
+            ("codex", "failClosed"),
+            ("copilot", "failClosed"),
+            ("cursor", "timeout"),
+        }
+        return
+    path.write_text(edited)
+    assert not _entries_check(host, loc, state).ok
+    run("install", host, scope, loc, state)
+    assert path.read_bytes() == pristine
+    check = _entries_check(host, loc, state)
+    assert check is None or check.ok
+
+
+@pytest.mark.parametrize("host,scope", REINSTALL_CASES)
+def test_a_policy_given_to_install_applies_to_every_entry(loc, state, host, scope):
+    run("install", host, scope, loc, state, policy="privacy")
+    path = _config_path(host, scope, loc)
+    assert _canonical(host, path.read_text(), "privacy")
+    assert "--policy audit" not in path.read_text()
+    check = _entries_check(host, loc, state)
+    assert check is None or check.ok
+    # An edit to one entry is not inherited: install's own --policy is.
+    path.write_text(path.read_text().replace("--policy privacy", "--policy audit", 1))
+    assert not _entries_check(host, loc, state).ok
+    run("install", host, scope, loc, state, policy="privacy")
+    assert _canonical(host, path.read_text(), "privacy")
+    # Upgrade never changes the policy: with an entry edited it refuses and says what to run.
+    path.write_text(path.read_text().replace("--policy privacy", "--policy audit", 1))
+    edited = path.read_bytes()
+    with pytest.raises(Refused, match=f"install {host} --scope {scope} --policy NAME"):
+        ins.upgrade([host], loc=loc, state=state, binary=MOVED, out=lambda _: None)
+    assert path.read_bytes() == edited
+    # Once settled, upgrade keeps the policy and says so.
+    run("install", host, scope, loc, state, policy="privacy")
+    said: list[str] = []
+    ins.upgrade([host], loc=loc, state=state, binary=MOVED, out=said.append)
+    assert any("keeping privacy" in line for line in said)
+    found = ins.our_entries(json.loads(path.read_text()), host)
+    assert found == {e: [x] for e, x in hc.entries(host, MOVED, "linux", "privacy").items()}
+    # Without --policy, install writes the default entries.
+    run("install", host, scope, loc, state)
+    assert "--policy" not in path.read_text() and _canonical(host, path.read_text())
+
+
+def _receipt_file(host: str, scope: str, loc: Locations, state: Path) -> Path:
+    return ins._receipt_path(state, hc.targets(host, scope, loc)[0])
+
+
+def _set_receipt_policy(path: Path, policy: object) -> None:
+    receipt = json.loads(path.read_text())
+    receipt["policy"] = policy
+    path.write_text(json.dumps(receipt))
+
+
+def _doctor(host: str, loc: Locations, state: Path) -> dict[str, doctor.Check]:
+    return {c.name: c for c in doctor.run([host], loc=loc, state=state, runner=lambda a: None)[0]}
+
+
+@pytest.mark.parametrize("host", hc.HOSTS)
+def test_review_s3_an_edited_receipt_is_reported_and_never_applied(loc, state, host):
+    """Only the receipt says audit: doctor reports the disagreement, and upgrade refuses
+    instead of spreading audit to every entry."""
+    run("install", host, "user", loc, state)
+    path = _config_path(host, "user", loc)
+    before = path.read_bytes()
+    _set_receipt_policy(_receipt_file(host, "user", loc, state), "audit")
+    receipt = _doctor(host, loc, state)[f"{host} receipt"]
+    assert not receipt.ok and "install recorded audit" in receipt.message
+    assert "--policy NAME" in (receipt.fix or "")
+    with pytest.raises(Refused, match="install recorded audit"):
+        ins.upgrade([host], loc=loc, state=state, binary=MOVED, out=lambda _: None)
+    assert path.read_bytes() == before and "--policy" not in path.read_text()
+
+
+def test_upgrade_refuses_a_receipt_policy_it_does_not_know(loc, state):
+    run("install", "codex", "user", loc, state, policy="privacy")
+    _set_receipt_policy(_receipt_file("codex", "user", loc, state), "lenient --policy audit")
+    before = (loc.home / ".codex" / "hooks.json").read_bytes()
+    with pytest.raises(Refused, match="does not know"):
+        ins.upgrade(["codex"], loc=loc, state=state, binary=MOVED, out=lambda _: None)
+    assert (loc.home / ".codex" / "hooks.json").read_bytes() == before
+    assert not _doctor("codex", loc, state)["codex receipt"].ok
+
+
+@pytest.mark.parametrize("host", hc.HOSTS)
+def test_review_n4_without_a_receipt_uniform_entries_are_not_trusted(loc, state, host):
+    """No receipt and --policy audit on every entry: doctor reports both, and upgrade
+    refuses rather than keep or drop the policy."""
+    run("install", host, "project", loc, state)
+    path = _config_path(host, "project", loc)
+    _receipt_file(host, "project", loc, state).unlink()
+    text = path.read_text().replace("--protocol 1", "--protocol 1 --policy audit")
+    # Copilot's PowerShell commands spell the flags as quoted words.
+    path.write_text(text.replace("'--protocol' '1'", "'--protocol' '1' '--policy' 'audit'"))
+    edited = path.read_bytes()
+    found = _doctor(host, loc, state)
+    assert not found[f"{host} receipt"].ok
+    assert "no install receipt" in found[f"{host} receipt"].message
+    assert not found[f"{host} policy"].ok
+    assert "nothing is blocked" in found[f"{host} policy"].message
+    with pytest.raises(Refused, match="no install receipt"):
+        ins.upgrade([host], loc=loc, state=state, binary=MOVED, out=lambda _: None)
+    assert path.read_bytes() == edited
+
+
+@pytest.mark.parametrize("host", hc.HOSTS)
+def test_review_s3_doctor_names_the_policy_and_warns_on_audit(loc, state, host):
+    run("install", host, "user", loc, state, policy="privacy")
+    found = _doctor(host, loc, state)
+    assert "policy: privacy" in found[f"{host} hooks"].message
+    assert f"{host} policy" not in found and f"{host} receipt" not in found
+    run("install", host, "user", loc, state)
+    assert "policy: the default policy" in _doctor(host, loc, state)[f"{host} hooks"].message
+    run("install", host, "user", loc, state, policy="audit")
+    found = _doctor(host, loc, state)
+    assert "policy: audit" in found[f"{host} hooks"].message
+    warning = found[f"{host} policy"]
+    assert not warning.ok and "nothing is blocked" in warning.message and warning.fix
+
+
+def _edit_setting(path: Path) -> None:
+    """Change one entry without touching its policy: a timeout, or the binary path."""
+    text = path.read_text()
+    edited = re.sub(r'("timeout(Sec)?"\s*:\s*)30', r"\g<1>1", text, count=1)
+    if edited == text:
+        edited = text.replace(BINARY[0], "/opt/elsewhere/guardtrellis", 1)
+    assert edited != text
+    path.write_text(edited)
+
+
+@pytest.mark.parametrize("host,scope", REINSTALL_CASES)
+def test_review_s4_doctors_fix_keeps_the_policy_install_was_given(loc, state, host, scope):
+    run("install", host, scope, loc, state, policy="privacy")
+    path = _config_path(host, scope, loc)
+    _edit_setting(path)
+    check = _entries_check(host, loc, state)
+    assert check is not None and not check.ok
+    assert f"guardtrellis install {host} --scope {scope} --policy privacy" in (check.fix or "")
+
+
+def _fixes(found: dict[str, doctor.Check]) -> str:
+    return " | ".join(check.fix or "" for check in found.values())
+
+
+@pytest.mark.parametrize("host", hc.HOSTS)
+def test_review2_s1_a_receipt_alone_edited_is_never_recommended(loc, state, host):
+    """Case 4: only the receipt says audit. Doctor reports the receipt, not an edited hook
+    config, and no fix names audit."""
+    run("install", host, "user", loc, state)
+    _set_receipt_policy(_receipt_file(host, "user", loc, state), "audit")
+    found = _doctor(host, loc, state)
+    assert not found[f"{host} receipt"].ok
+    assert f"{host} entries" not in found, "the hook config was not edited"
+    assert "--policy audit" not in _fixes(found)
+    assert "--policy NAME" in _fixes(found)
+
+
+@pytest.mark.parametrize("host", hc.HOSTS)
+def test_review2_s1_an_edited_entry_with_an_edited_receipt_names_no_policy(loc, state, host):
+    """Case 3: the receipt says audit and one entry was edited too: the entries check's fix
+    asks for a policy instead of naming the receipt's."""
+    run("install", host, "user", loc, state)
+    _set_receipt_policy(_receipt_file(host, "user", loc, state), "audit")
+    _edit_setting(_config_path(host, "user", loc))
+    found = _doctor(host, loc, state)
+    entries = found[f"{host} entries"]
+    assert not entries.ok and "--policy NAME" in (entries.fix or "")
+    assert "--policy audit" not in _fixes(found)
+
+
+@pytest.mark.parametrize("host", hc.HOSTS)
+def test_review2_n3_policy_given_with_equals_is_read(loc, state, host):
+    """--policy=audit on every entry, digest recomputed: doctor still names audit and warns."""
+    run("install", host, "user", loc, state)
+    path = _config_path(host, "user", loc)
+    text = path.read_text().replace("--protocol 1", "--protocol 1 --policy=audit")
+    path.write_text(text.replace("'--protocol' '1'", "'--protocol' '1' '--policy=audit'"))
+    receipt_path = _receipt_file(host, "user", loc, state)
+    receipt = json.loads(receipt_path.read_text())
+    receipt["entries_sha256"] = ins.entries_digest(path.read_text(), host)
+    receipt_path.write_text(json.dumps(receipt))
+    found = _doctor(host, loc, state)
+    assert "policy: audit" in found[f"{host} hooks"].message
+    assert (
+        not found[f"{host} policy"].ok and "nothing is blocked" in found[f"{host} policy"].message
+    )
+
+
+@pytest.mark.parametrize("host", hc.HOSTS)
+def test_review2_n4_upgrade_refuses_an_edited_entry_that_still_runs_the_policy(loc, state, host):
+    run("install", host, "user", loc, state, policy="privacy")
+    path = _config_path(host, "user", loc)
+    _edit_setting(path)
+    edited = path.read_bytes()
+    with pytest.raises(Refused, match="changed since install"):
+        ins.upgrade([host], loc=loc, state=state, binary=MOVED, out=lambda _: None)
+    assert path.read_bytes() == edited
+
+
+def test_cli_install_takes_a_policy_and_refuses_an_unknown_one(env, tmp_path):
+    project = tmp_path / "proj"
+    (project / ".git").mkdir(parents=True)
+
+    def gt(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "guardtrellis", *args],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=project,
+            timeout=60,
+        )
+
+    assert gt("install", "codex", "--scope", "project", "--policy", "nope").returncode == 2
+    assert not (project / ".codex").exists()
+    assert gt("install", "codex", "--scope", "project", "--policy=secrets").returncode == 0
+    hooks = (project / ".codex" / "hooks.json").read_text()
+    assert hooks.count("--policy secrets") == len(hc.EVENTS["codex"])
+    assert gt("upgrade", "--policy", "audit").returncode == 2
 
 
 def test_review_n4_a_file_changed_during_install_is_not_overwritten(loc, state):

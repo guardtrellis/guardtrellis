@@ -359,11 +359,13 @@ def test_the_internal_deadline_answers_with_the_hosts_block(env, tmp_path, host,
 
 def test_nothing_heavy_is_imported_before_the_event_is_parsed(env, tmp_path):
     # Review 1 (N2): checked when the hook answers, before the audit (which may load the
-    # policies once WS1.7 is merged) runs.
+    # policies once WS1.7 is merged) runs. An event that is not JSON is a scan error the
+    # policy decides (int fix 3, C), so the policies and config are read for it; the
+    # engine still is not loaded to fail it closed.
     script = (
         "import sys\n"
         "from guardtrellis.cli import hook\n"
-        "heavy = ('guardtrellis.engine', 'guardtrellis.policies')\n"
+        "heavy = ('guardtrellis.engine', 'guardtrellis.detectors', 'guardtrellis.scanners')\n"
         "seen = []\n"
         "real = hook._Run.audit\n"
         "def audit(self, *a, **k):\n"
