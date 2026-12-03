@@ -59,6 +59,20 @@ names a user path; install and uninstall through each route keep unrelated confi
 byte; every README carries its host's gap rows word for word; and arms hold no Python or
 detection logic (`scripts/check_duplication.py`). CI: `.github/workflows/arms.yml`.
 
+## Real-host checks
+
+`tests/arms/e2e_drivers/` holds drivers for the E2E suite's real-hosts tier (feat/e2e-suite):
+each installs an arm's route in a sandbox and runs the host's own CLI, confined, against a
+loopback model, with a benign control beside every scenario. Results are in
+`tests/arms/evidence/` (3 Dec 2026, Linux x64):
+
+| Host | Route | Checked |
+| --- | --- | --- |
+| Claude Code 2.1.335 | Plugin, and `guardtrellis install claude-code` | Prompt blocked; Bash call with a secret denied; Read and Bash output masked; `.env` read denied. Plugin only: install refuses while it is enabled; with the binary missing, every prompt is blocked |
+| Codex 0.173.0 | `guardtrellis install codex` (trusted for the run) | Prompt blocked; shell call with a secret denied; untrusted hooks do not run |
+| Copilot CLI 1.0.119 | `guardtrellis install copilot`, and the portable repository file | Bash call with a secret denied; Bash output masked; a secret in a prompt reaches the model (the documented gap) |
+| Cursor | | Not run: Cursor's CLI cannot be installed in this environment |
+
 ## Versions
 
 Every plugin and marketplace manifest carries the root `VERSION` (`scripts/check_version.py`).

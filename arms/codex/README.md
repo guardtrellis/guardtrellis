@@ -33,7 +33,9 @@ trust them; in the Codex app use "Review hooks" or Settings > Hooks. Codex recor
 against each hook's hash, so a changed hook needs trusting again. GuardTrellis keeps the
 command the same across upgrades of a binary at the same path, so upgrading the binary
 never asks for trust again; only moving it does. Hooks deployed through `requirements.toml`
-or `/etc/codex/hooks.json` are managed: Codex trusts them by policy, with no review.
+or `/etc/codex/hooks.json` are managed: Codex trusts them by policy, with no review. For
+automation that vets hooks some other way, `codex exec --dangerously-bypass-hook-trust` runs
+them without stored trust for that one run.
 
 Codex runs hooks unless `[features] hooks = false` is set in `config.toml`.
 
