@@ -50,6 +50,7 @@ _OVERVIEW = (
   install      Add GuardTrellis's hooks to a host's config: install HOST [--scope SCOPE]
   uninstall    Remove exactly what install added: uninstall HOST [--scope SCOPE]
   upgrade      Point installed hooks at this binary again
+  self-install Put this standalone binary at the stable path hooks use: self-install --sha256 HEX
   doctor       Read-only checks, one line each with a fix
   version      Show the version; --json for arms
   fingerprint  Print the allowlist fingerprint of a value read from stdin

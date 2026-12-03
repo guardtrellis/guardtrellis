@@ -1,5 +1,5 @@
 """The arms' single door: ``guardtrellis check | hook | install | uninstall | upgrade |
-doctor | version | fingerprint``. The contract is docs/spec/hook-cli.md.
+self-install | doctor | version | fingerprint``. The contract is docs/spec/hook-cli.md.
 
 ``main`` only looks at the first argument and imports the command it names, so the hook
 path loads nothing heavy before it has read its event. ``check`` without ``--protocol`` is
@@ -22,7 +22,16 @@ from typing import NoReturn
 __all__ = ["COMMANDS", "main", "run"]
 
 # Commands other than check; each lives in a module of the same name, imported on use.
-COMMANDS = ("hook", "install", "uninstall", "upgrade", "doctor", "version", "fingerprint")
+COMMANDS = (
+    "hook",
+    "install",
+    "uninstall",
+    "upgrade",
+    "self-install",
+    "doctor",
+    "version",
+    "fingerprint",
+)
 
 
 def _protocol_requested(args: Sequence[str]) -> bool:
@@ -41,6 +50,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from . import install
 
         return install.main(command, args[1:])
+    if command == "self-install":
+        from . import self_install
+
+        return self_install.main(args[1:])
     if command == "doctor":
         from . import doctor
 

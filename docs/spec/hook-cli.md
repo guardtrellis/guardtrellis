@@ -61,7 +61,7 @@ The editor protocol. Without `--protocol`, the 0.2.1 behaviour (one file or stdi
 a policy, text or JSON output) is unchanged. With `--protocol 1`, it reads one request and
 writes one response as defined in `protocol-v1.schema.json`.
 
-## `guardtrellis install <host> [--scope user|project|managed] [--policy NAME] [--dry-run]`
+## `guardtrellis install <host> [--scope user|project|managed] [--policy NAME] [--dry-run] [--portable]`
 
 Writes the host's hook config so it calls this binary by its absolute path (desktop apps do
 not inherit the shell's PATH). It only adds or replaces entries it owns, marked with a
@@ -78,6 +78,19 @@ receipt. `upgrade` keeps the policy the entries run only when every entry is as 
 it and agrees with the receipt. Otherwise, or without a receipt, it refuses and names
 `install --policy NAME`.
 
+`--portable` (only `install copilot --scope project`): the shared `.github/hooks` file runs
+delivery's stable path as each shell expands it
+(`"${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis/bin/guardtrellis"`, and
+`"$env:LOCALAPPDATA\Programs\GuardTrellis\current\guardtrellis.exe"` in PowerShell), so it
+names no user or machine path. Every collaborator, and the cloud agent, needs GuardTrellis
+installed at that default location. Portable entries are canonical too: `upgrade` keeps
+them portable, and `doctor` checks the path they lead to for the user running it.
+
+A standalone binary names its stable path in hooks when the install receipt next to it
+records one that leads to it (`install.sh`, `install.ps1`, `self-install`), never the
+versioned copy behind it, so a later switch of the stable path leaves the hook file, and
+its receipt digest, unchanged.
+
 ## `guardtrellis upgrade [<host>...] [--dry-run]` and `guardtrellis uninstall <host> [--scope ...]`
 
 `upgrade` re-installs every scope where GuardTrellis is installed so its entries call the
@@ -85,6 +98,18 @@ running binary, keeping the policy those entries run (see `install`); it refuses
 writing anything, when any scope's entries and receipt disagree. Run it after the binary
 moves (a new version at a new path); `doctor` says when. `uninstall` removes exactly what
 `install` wrote, leaving the config byte-identical to before.
+
+## `guardtrellis self-install --sha256 HEX [--prefix DIR] [--json]`
+
+For arms that ship the standalone binary inside a versioned folder (the VS Code extension).
+The running binary checks its executable against `--sha256`, copies its one-folder build into
+delivery's layout (`<prefix>/versions/<version>.<random>/` with `install-receipt.json`) and
+switches the stable path once: `<prefix>/bin/guardtrellis`, or `<prefix>\current\guardtrellis.exe`
+through a junction on Windows. The default prefix is install.sh's and install.ps1's. The same
+version and SHA-256 already in place is left unchanged; a newer installed version is kept.
+Anything under the prefix that is not in the layout's own form is refused, never replaced.
+Prints the stable path (or a JSON object with `--json`). Exit 0 done, 1 refused, 2 usage, 3
+I/O error.
 
 ## `guardtrellis doctor [--host HOST] [--json]`
 
