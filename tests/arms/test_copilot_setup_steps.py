@@ -151,15 +151,19 @@ esac
 
 
 def test_the_final_check_runs_the_binary_where_the_hooks_call_it(isolate, tmp_path):
-    if sys.platform != "linux" or os.geteuid() != 0:
-        # As a non-root user the step also checks root's copy through sudo.
-        pytest.skip("runs the step as GitHub's runner would see it only as root")
+    """The step as the runner runs it, with `id -u` answering 0 so it checks only the user's
+    own copy (its root branch needs sudo): a binary that answers passes; a wrong version or a
+    missing binary fails the step."""
+    shims = tmp_path / "shims"
+    shims.mkdir()
+    (shims / "id").write_text("#!/bin/sh\necho 0\n")
+    (shims / "id").chmod(stat.S_IRWXU)
     binary = Path(isolate["XDG_DATA_HOME"]) / "guardtrellis" / "bin" / "guardtrellis"
     binary.parent.mkdir(parents=True)
     binary.write_text(FAKE)
     binary.chmod(stat.S_IRWXU)
     script = steps()["Check the binary answers where the hooks call it"]["run"]
-    env = {"PATH": os.environ["PATH"], **isolate, "GT_VERSION": "1.2.3"}
+    env = {"PATH": f"{shims}{os.pathsep}{os.environ['PATH']}", **isolate, "GT_VERSION": "1.2.3"}
     assert _bash(script, env, tmp_path).returncode == 0
     assert _bash(script, {**env, "FAKE_VERSION": "9.9.9"}, tmp_path).returncode != 0
     binary.unlink()
