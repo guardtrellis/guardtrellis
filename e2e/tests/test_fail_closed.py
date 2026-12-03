@@ -60,7 +60,10 @@ def test_fail_closed(failure, failure_template, binary, sandbox, canaries, recor
         status=outcome.status,
         observed=outcome.observed,
         expected=outcome.expected,
-        note="; ".join(outcome.problems[:3] + outcome.notes[:2]),
+        outside_check=outcome.outside,
+        note="; ".join(
+            outcome.problems[:3] + outcome.notes[:2] + [f"outside check unchecked: {u}" for u in outcome.unchecked[:1]]
+        ),
     )
     if outcome.problems:
         pytest.fail(f"{variant.id} {mode}: " + "; ".join(outcome.problems), pytrace=False)

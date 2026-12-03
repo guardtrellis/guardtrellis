@@ -368,13 +368,46 @@ def failure_cell(host: str, event_key: str) -> str:
 
 # --- hook-cli.md numbers ---------------------------------------------------------------
 
-# PIN (int-fix3): hook-cli.md is to state the maximum JSON nesting depth of an event and the
-# scan_error code for deeper input. Until it does, the integrator's decision stands: input
-# nested this deep is past the limit and fails closed as a scan_error (the policy's
-# scan_error action), and any scan_error-class code is accepted. When the spec has them,
-# read them here as max_event_bytes() reads the size limit, and check the code.
-DEEP_NESTING_DEPTH = 3000
-DEEP_NESTING_CODE: str | None = None
+# PIN (int-fix3, ed9c721): the integrator's text for hook-cli.md, which lands when int-fix3
+# merges. When it does, read these from hook-cli.md as max_event_bytes() reads the size limit.
+# - An event nested deeper than MAX_EVENT_DEPTH levels, the event itself counting as one
+#   (brackets outside strings: JSON text inside a string is text), is not read: a scan_error
+#   with the code event_too_deep.
+# - An event over 16 MiB is not read: event_too_large. An event that is not JSON:
+#   event_invalid_json.
+# - Such an event gets the policy's scan_error action: blocking policies fail closed; audit
+#   answers the host's warning for the event --event names (its plain allow where that event
+#   cannot warn or none is named), exit 0. The code goes to stderr and the audit record.
+MAX_EVENT_DEPTH = 200
+SCAN_ERROR_CODES = {
+    "too_deep": "event_too_deep",
+    "too_large": "event_too_large",
+    "invalid_json": "event_invalid_json",
+}
+
+
+def json_depth(text: bytes | str) -> int:
+    """The nesting depth of JSON text as hook-cli.md counts it: ``[`` and ``{`` outside
+    strings, the outermost value counting as one."""
+    data = text.decode("utf-8", errors="replace") if isinstance(text, bytes) else text
+    depth = deepest = 0
+    in_string = escaped = False
+    for char in data:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            deepest = max(deepest, depth)
+        elif char in "]}":
+            depth -= 1
+    return deepest
 
 
 @cache

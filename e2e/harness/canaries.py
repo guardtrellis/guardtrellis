@@ -174,6 +174,7 @@ class CanaryFactory:
         self.seed = seed
         self._rng = random.Random(seed)
         self._count = 0
+        self.made: list[Canary] = []  # every canary made, for searches outside any scenario
 
     def _r(self, n: int, alphabet: str = AN) -> str:
         return "".join(self._rng.choice(alphabet) for _ in range(n))
@@ -198,7 +199,9 @@ class CanaryFactory:
             token = secrets[0].value
             text = text.replace(token, DISGUISES[form][1](token))
             text = f"value {text} end"
-        return Canary(cid, shape, cls, form, text, tuple(secrets), marker, path)
+        canary = Canary(cid, shape, cls, form, text, tuple(secrets), marker, path)
+        self.made.append(canary)
+        return canary
 
     # --- secret -------------------------------------------------------------------------
 

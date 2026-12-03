@@ -72,7 +72,7 @@ def _run_installer(sandbox, script: Path, release: Path, version: str, digest: s
     prefix = sandbox.xdg("data") / "guardtrellis"
     argv = ["sh", str(script), "--offline", str(release), "--version", version, "--prefix", str(prefix)]
     argv += ["--skip-attestation", "--archive-sha256", digest]
-    return spawn(argv, env=sandbox.env(), cwd=sandbox.root, timeout=300), prefix
+    return spawn(argv, env=sandbox.env(), cwd=sandbox.root, timeout=300, confine_to=sandbox.root), prefix
 
 
 @pytest.fixture
@@ -135,5 +135,5 @@ def test_skipping_attestation_needs_a_pinned_hash(release, sandbox) -> None:
         str(prefix),
         "--skip-attestation",
     ]
-    result = spawn(argv, env=sandbox.env(), cwd=sandbox.root, timeout=300)
+    result = spawn(argv, env=sandbox.env(), cwd=sandbox.root, timeout=300, confine_to=sandbox.root)
     assert result.returncode == 1 and not (prefix / "bin" / "guardtrellis").exists()

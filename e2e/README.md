@@ -22,7 +22,12 @@ python e2e/run.py -k "claude-code and PostToolUse" -- -x   # pytest options afte
 It needs Python 3.11+ and pytest (without pytest it re-runs itself through `uv run --with
 pytest`). With no `--binary` it runs `uv run --frozen --project sdk guardtrellis` (never
 re-locks); a `uv run` command line is resolved once to the console script it runs. Exit
-status is pytest's.
+status is pytest's. Each run gets a fresh HOME and `XDG_*` directories under the temp dir
+(removed at the end; the real home stays known as `GT_E2E_REAL_HOME` for the checks), so
+nothing the suite starts can write the real home through them.
+
+On Linux, run it as root (`sudo`, as CI does): every run of the binary is then confined
+(below). Without root, on macOS or on Windows it runs unconfined, best effort.
 
 | Tier | What | Time |
 | --- | --- | --- |
@@ -32,9 +37,14 @@ status is pytest's.
 
 Environment:
 
+- `GT_E2E_REQUIRE_CONFINE=1` (CI): fail at once if confined runs are not available, and
+  fail any scenario whose outside-write check was incomplete.
+- `GT_E2E_NO_CONFINE=1`: run unconfined (best effort).
 - `GT_E2E_SYSTEM_SCOPE=1`: also run scenarios that write system paths (managed scope,
   managed config floor, Codex managed hooks). Only on a disposable machine whose system
-  paths are root-owned as the product requires; CI does not set it.
+  paths are root-owned as the product requires, and only unconfined (with
+  `GT_E2E_NO_CONFINE=1`): a confined run cannot write root-owned paths, so in confined mode
+  these tests are excluded and the report lists each with that reason. CI does not set it.
 - `GT_E2E_INSTALL_SH=/path/to/install.sh`: test that installer instead of this checkout's.
 - A real GuardTrellis config in this account (`~/.config/guardtrellis/config.toml`, read
   from the account's home, which no sandbox can redirect) stops the run unless you pass
@@ -61,20 +71,39 @@ Environment:
    in part (any 8 consecutive characters of a random part); nothing planted may ever appear
    on the hook's stdout or stderr, in a file the binary wrote or created under the
    scenario's root (the audit log included), or in a file written outside it.
-   **Outside the root** (`harness/outside.py`): on Linux as root (agents here), hook and
-   install runs are confined with `unshare -m`, every mount read-only but the scenario's
-   root, so a write outside fails with "Read-only file system" and fails the scenario.
-   Unconfined (a CI runner's user), the system temp dirs, `/dev/shm`, `/var/log` and the
-   real home are snapshotted (inode, size, times) around each scenario, and every new or
-   changed file, appended ones included, is searched. `GT_E2E_NO_CONFINE=1` turns
-   confinement off.
+   **Outside the root, confined** (`harness/confine.py`, `harness/confine_run.py`; Linux as
+   root, CI's mode and required there): every hook, install, delivery and real-host run
+   happens in fresh mount, PID and IPC namespaces whose whole filesystem view is overlays:
+   every real filesystem is the lower layer of an overlay with a fresh upper layer, `/dev`
+   and `/dev/shm` are fresh tmpfs (anyone may write them, so a write there is captured, not
+   refused), `/proc` is the namespace's own and `/sys` read-only. Only the scenario's root
+   is bound writable. The command runs chrooted there as an unprivileged uid (keeping only
+   `CAP_DAC_READ_SEARCH`, to read the checkout), and the account database names the
+   sandbox's HOME as that uid's home, so a home found through `pwd` is the sandbox's too.
+   When it exits, every process left is killed and the upper layers and `/dev` are listed:
+   every file, link, deletion or new directory there is a write outside the sandbox, which
+   fails the scenario whether or not it holds a canary, and each file is searched for the
+   canaries. Detection never depends on what the command prints or returns, and nothing
+   it writes outside reaches the disk. A run of the binary outside any scenario (an
+   install, a delivery run) that writes outside fails its test.
+   **Unconfined** (non-root Linux, macOS; best effort, never CI): the real home (its
+   top-level files and the `.config`, `.local/state`, `.local/share`, `.cache` and macOS
+   `Library` trees, two levels down), new files under the temp dir, `/dev/shm` and
+   `/var/log` are watched around each scenario, appended files included, and files there
+   holding a canary fail it. Each place has its own budget; a place over budget, or one
+   this user could write but cannot list, marks the scenario's check `unchecked`, and the
+   run summary and the report say the check was partial. Nothing is capped silently.
+   Either way, the run fails if GuardTrellis's own directories in a real home
+   (`~/.local/state/guardtrellis` and the like) appear or change during it.
 6. **Robustness.** Large answers go through a non-blocking stdout pipe read late, with
    `PYTHONUNBUFFERED=1`; hostile tool output (huge numbers, `1e999`) must not turn
-   redaction off; malformed, truncated and oversized events fail closed. JSON nested
-   3,000 deep stays fail-closed: the oracle expects the policy's `scan_error` action
-   (block where the policy blocks, warn under audit) and accepts any scan_error-class code.
-   `harness/spec.py` has one marked place (`PIN (int-fix3)`) to read the exact depth and
-   code from `hook-cli.md` once it states them.
+   redaction off; malformed, truncated and oversized events fail closed. Events nested
+   200 levels deep (accepted and scanned), 201 and 3,000 (not read) are measured as the
+   spec counts (brackets outside strings, the event itself as one). An unread event gets
+   the policy's `scan_error` action (blocked where the policy blocks; under audit the
+   host's warning) and its code in the audit record: `event_too_deep`, `event_too_large`
+   or `event_invalid_json`. These come from int-fix3; `harness/spec.py` pins them in one
+   marked place (`PIN (int-fix3, ed9c721)`) until `hook-cli.md` states them.
 7. **Gaps.** Gaps come only from the spec: decision-table.md's "What the table leaves
    unprotected" (and, when the hook cannot run, host-capabilities.md's "If the hook fails"
    cells). The documented outcome is asserted and the test is reported as `xfail`
@@ -100,7 +129,10 @@ Host rules from the spec that decide outcomes: Copilot `postToolUse` applies a
 `modifiedResult` only with `resultType: "success"` and shows `additionalContext` to the
 model; Cursor `postToolUse` replaces MCP output only and shows `additional_context` for
 every tool. The real-host tests run only when asked for (`--tier real-hosts`,
-`--with-real-hosts`), and a host CLI that is not installed then fails.
+`--with-real-hosts`), and a host CLI that is not installed then fails. The host CLI runs
+confined like the binary (so neither it nor its hooks can write the real home), but its
+own writes outside cannot be told from its hooks', so each real-host result's
+outside-write check is reported as `unchecked`; what reached the model is what it judges.
 
 ## Reports
 
@@ -112,7 +144,8 @@ every tool. The real-host tests run only when asked for (`--tier real-hosts`,
 - `--readiness FILE`: evidence for `scripts/readiness_score.py` (copy it to
   `gates/evidence/enforcement.json`), with a `coverage` section stating, per host and
   channel, the tier and exactly what it rests on. A channel is `contract-tested` when every
-  matrix, fail-closed and robustness result for it passed, none pending, at least one
+  matrix, fail-closed and robustness result for it passed with its outside-write check
+  complete, none pending, at least one
   matrix scenario passed protected, and no `unprotected` or `unenforced` gap row names any
   of the channel's events (Cursor `file_read` and `tool_output`, Copilot `prompt` are
   `none`); `verified` when it also has a passing real-host result with a passing positive
@@ -132,6 +165,8 @@ every tool. The real-host tests run only when asked for (`--tier real-hosts`,
 | `harness/payloads.py` | Host payloads from `tests/fixtures/hosts`, checked against `docs/spec/hosts` |
 | `harness/matrix.py`, `harness/scenario.py` | The scenario matrix and its judgement |
 | `harness/recorder.py`, `harness/realhosts.py` | Loopback model recorder and real-host drivers |
+| `harness/confine.py`, `harness/confine_run.py` | Confined runs and their write capture |
+| `harness/outside.py` | What a scenario's runs wrote outside its root (confined or best effort) |
 | `hosts/` | One emulator per host |
 | `tests/` | The suite; `test_emulators.py` and `test_judge.py` test the harness itself |
 | `evidence/` | Real-host evidence files |
@@ -147,9 +182,11 @@ every tool. The real-host tests run only when asked for (`--tier real-hosts`,
 
 ## Safety
 
-Tests write only inside their sandboxes (the leaky self-test binary also writes files it
-names itself into a directory the self-test creates in the system temp dir, which it
-removes).
+Tests write only inside their sandboxes. The leaky self-test binary's outside writes land
+in confined runs' capture layers, never on disk (its home and `/dev` modes act only when
+confined); unconfined, it never runs the real binary and writes only into a directory the
+self-test creates in the system temp dir, which it removes. Captured copies live under
+pytest's temp dir and are removed when their test ends.
 Every writing install-family command line is dry-run once per run first, and refused if
 the dry run names a real home outside the binary's own path. Links the suite plants are created by the test
 and point inside its sandbox. Hook commands are spawned; tool calls are never executed by

@@ -99,27 +99,49 @@ def test_install_uninstall_round_trip(binary, sandbox, need, record, host: str, 
     _record(record, f"round trip {host} {scope} {'existing' if existing else 'fresh'}", True)
 
 
+def _user_entries(config: object) -> list[object]:
+    """Every hook entry in ``config`` whose command is the user's (``echo user-hook...``)."""
+    found: list[object] = []
+    if isinstance(config, dict):
+        if any(isinstance(v, str) and v.startswith("echo user-hook") for v in config.values()):
+            found.append(config)
+        for value in config.values():
+            found += _user_entries(value)
+    elif isinstance(config, list):
+        for item in config:
+            found += _user_entries(item)
+    return found
+
+
 @pytest.mark.parametrize("host", HOSTS)
 def test_reinstall_replaces_only_guardtrellis_entries(binary, sandbox, need, host: str) -> None:
-    """A changed GuardTrellis entry is put back by install; the user's own entry, changed or
-    not, is left exactly as it is."""
+    """A changed GuardTrellis entry is put back by install; the user's own entry, edited by
+    the user, is kept exactly: byte for byte where it has a file of its own (Copilot's
+    ``mine.json``), entry for entry where it shares the host's config file."""
     need(f"install:{host}")
-    path = _existing_path(host, sandbox, "project")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(EXISTING[host], encoding="utf-8")
+    user_path = _existing_path(host, sandbox, "project")
+    user_path.parent.mkdir(parents=True, exist_ok=True)
+    user_path.write_text(EXISTING[host], encoding="utf-8")
     assert lifecycle.safe_install(binary, sandbox, "install", host, "--scope", "project").returncode == 0
     config_path = reference_path(host, sandbox, "project")
-    pristine = config_path.read_bytes()
-    edited = pristine.decode().replace("--protocol 1", "--protocol 1 --policy audit", 1)
-    edited = edited.replace("echo user-hook", "echo user-hook-edited-by-user")
-    assert edited != pristine.decode()
-    config_path.write_text(edited, encoding="utf-8")
+    # The user edits their own entry, wherever it lives...
+    user_text = user_path.read_text(encoding="utf-8")
+    assert "echo user-hook" in user_text, "install dropped the user's own entry"
+    user_path.write_text(user_text.replace("echo user-hook", "echo user-hook-edited-by-user"), encoding="utf-8")
+    # ...and an edit turns GuardTrellis's own entry to audit.
+    pristine = config_path.read_text(encoding="utf-8")
+    tampered = pristine.replace("--protocol 1", "--protocol 1 --policy audit", 1)
+    assert tampered != pristine
+    config_path.write_text(tampered, encoding="utf-8")
+    user_before = user_path.read_bytes()
+    user_entries = _user_entries(json.loads(user_before))
+    assert user_entries, "the user's edited entry is in the file"
     assert lifecycle.safe_install(binary, sandbox, "install", host, "--scope", "project").returncode == 0
-    after = config_path.read_text(encoding="utf-8") + _existing_path(host, sandbox, "project").read_text(
-        encoding="utf-8"
-    )
-    assert "--policy audit" not in after, "install did not put its own entry back"
-    assert "echo user-hook-edited-by-user" in after, "install changed the user's own entry"
+    assert "--policy audit" not in config_path.read_text(encoding="utf-8"), "install did not put its own entry back"
+    if user_path != config_path:
+        assert user_path.read_bytes() == user_before, "install changed the user's own file"
+    else:
+        assert _user_entries(json.loads(user_path.read_bytes())) == user_entries, "install changed the user's entry"
 
 
 @pytest.mark.parametrize("host", HOSTS)
@@ -218,10 +240,7 @@ def test_doctor_warns_when_hooks_are_removed_behind_its_back(binary, sandbox, ne
     assert result.returncode == 1 and report is not None and report.get("ok") is False
 
 
-@pytest.mark.skipif(
-    os.environ.get("GT_E2E_SYSTEM_SCOPE") != "1",
-    reason="managed scope writes system paths: set GT_E2E_SYSTEM_SCOPE=1 on a disposable machine",
-)
+@pytest.mark.managed_scope
 @pytest.mark.parametrize("host", ("claude-code", "codex", "cursor"))
 def test_managed_scope_round_trip(binary, sandbox, need, host: str) -> None:
     need(f"install:{host}", "uninstall")
@@ -241,10 +260,7 @@ def test_managed_scope_round_trip(binary, sandbox, need, host: str) -> None:
     assert (Path(path).read_bytes() if Path(path).exists() else None) == before
 
 
-@pytest.mark.skipif(
-    os.environ.get("GT_E2E_SYSTEM_SCOPE") != "1",
-    reason="managed scope touches system paths: set GT_E2E_SYSTEM_SCOPE=1 on a disposable machine",
-)
+@pytest.mark.managed_scope
 def test_copilot_managed_scope_writes_nothing_on_a_dry_run(binary, sandbox, need, record) -> None:
     """host-capabilities.md says `install copilot --scope user|managed` targets Copilot's
     policy-managed locations but documents no such location; until it does, only the dry

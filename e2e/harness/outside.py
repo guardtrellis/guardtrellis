@@ -1,22 +1,19 @@
-"""Files the binary may have written outside a scenario's root, for the leak search.
+"""What the binary wrote outside a scenario's root, for the judge.
 
-The binary runs with HOME, ``XDG_*``, APPDATA and TMPDIR inside the scenario's root, and
-everything it writes there is searched. Outside it, two layers:
+**Confined** (Linux as root; CI's mode, required there): each run's own capture
+(``harness.confine``) lists every file it created or changed anywhere outside the
+sandbox. Every such write is a problem, canary or not, and its bytes are searched for the
+canaries. A run that should have been confined and was not, or whose capture could not
+be read in full, leaves the check unchecked.
 
-1. **Prevention** (Linux, as root): hook and install runs are confined
-   (``binary.confine``): every mount but the scenario's root is read-only, so a write
-   outside fails with "Read-only file system", which the judge reports as a failure.
-2. **Search**: after each scenario, files written outside are searched for the canaries.
-   Watched: the system temp dirs (to depth 6), ``/dev/shm`` (4), ``/var/log`` (3) and the
-   real home (2). Unconfined (a CI runner's user), every file there is snapshotted by
-   inode, size and mtime before the scenario and compared after, so a file appended in
-   place counts as well as a new one. Confined, writes there are impossible, so only new
-   files are looked for, through a cheap directory index three levels deep.
-
-Links are never followed, at most ``MAX_READ`` changed files of at most ``MAX_BYTES`` each
-are read, and the suite's own temp tree (where every scenario root lives, searched
-separately) is skipped. Other processes' files cannot hold this run's canaries, so reading
-them never causes a finding.
+**Unconfined** (non-root development machines, macOS; never CI): best effort, in the
+places a user-level binary would write: the real home (top-level files and the
+``.config``, ``.local/state``, ``.local/share``, ``.cache`` and macOS ``Library/Logs`` and
+``Library/Application Support`` trees, two levels down), new files anywhere under the
+temp dir, ``/dev/shm`` and ``/var/log``. Other processes write there too, so only files
+holding a canary are problems. Each place has its own budget; a place over budget, or a
+directory this user could write but cannot list, marks the scenario's check unchecked
+with the reason, and the run summary counts them. Nothing is capped silently.
 """
 
 from __future__ import annotations
@@ -27,201 +24,206 @@ import sys
 import tempfile
 import time
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from pathlib import Path
 
-MAX_READ = 2000
-MAX_BYTES = 2 * 1024 * 1024
-MAX_SNAPSHOT_FILES = 200_000
-# Confined runs cannot write outside at all; the new-file index is a second look, kept shallow.
-NEW_FILE_DEPTH = 3
+MAX_BYTES_READ = 64 * 1024 * 1024
+BUDGET = 20_000  # entries per place per scan
+HOME_TREES = (".config", ".local/state", ".local/share", ".cache", "Library/Logs", "Library/Application Support")
 _Stamp = tuple[int, int, int, int]  # inode, size, mtime_ns, ctime_ns
 
 
-def watched_roots() -> list[tuple[Path, int]]:
-    """(directory, depth) pairs outside any scenario root."""
-    found: list[tuple[Path, int]] = [(Path(tempfile.gettempdir()), 6)]
-    if sys.platform != "win32":
-        found += [(Path("/tmp"), 6), (Path("/var/tmp"), 6), (Path("/dev/shm"), 4), (Path("/var/log"), 3)]
+@dataclass
+class Found:
+    """One write outside: where, what kind, and where its bytes can be read."""
+
+    path: str
+    kind: str
+    read_from: Path | None
+
+    def describe(self) -> str:
+        return f"{self.kind} {self.path}"
+
+
+@dataclass
+class Observation:
+    writes: list[Found] = field(default_factory=list)
+    report_every_write: bool = False  # confined: any write at all is a problem
+    unchecked: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)  # runs that could not be confined: failures
+
+    def problems(self) -> list[str]:
+        found = [f"could not confine {e}" for e in self.errors]
+        if self.report_every_write:
+            found += [f"wrote outside the scenario's root: {w.describe()}" for w in self.writes]
+        return found
+
+    @property
+    def mode(self) -> str:
+        if self.unchecked:
+            return "unchecked"
+        return "confined" if self.report_every_write else "best effort"
+
+
+@dataclass(frozen=True)
+class Place:
+    path: Path
+    depth: int
+    new_only: bool  # the temp dir: new files only (appends there are not looked for)
+
+
+def places() -> list[Place]:
     from .sandbox import real_homes
 
-    found += [(home, 2) for home in real_homes()]
-    unique: dict[Path, int] = {}
-    for path, depth in found:
+    found: list[Place] = []
+    for home in real_homes():
+        found.append(Place(home, 0, False))
+        found += [Place(home / tree, 2, False) for tree in HOME_TREES]
+    found.append(Place(Path(tempfile.gettempdir()), 64, True))
+    if sys.platform != "win32":
+        found += [Place(Path("/dev/shm"), 8, False), Place(Path("/var/log"), 8, False)]
+    unique: dict[Path, Place] = {}
+    for place in found:
         try:
-            resolved = path.resolve()
+            resolved = place.path.resolve()
         except OSError:
             continue
         if resolved.is_dir() and str(resolved) != "/":
-            unique[resolved] = max(depth, unique.get(resolved, 0))
-    return list(unique.items())
+            unique.setdefault(resolved, Place(resolved, place.depth, place.new_only))
+    return list(unique.values())
 
 
-class TempWatch:
-    def __init__(
-        self,
-        exclude: Iterable[Path] = (),
-        roots: Iterable[tuple[Path, int]] | None = None,
-        snapshot: bool | None = None,
-    ):
-        self.roots = list(roots) if roots is not None else watched_roots()
+class Watch:
+    """The unconfined, best-effort watch for one scenario: ``start()``, then ``finish()``."""
+
+    def __init__(self, exclude: Iterable[Path] = (), roots: Iterable[Place] | None = None):
+        self.places = list(roots) if roots is not None else places()
         self.exclude = [Path(p).resolve() for p in exclude]
-        if snapshot is None:
-            from .binary import confinement_available
-
-            snapshot = not confinement_available()
-        self.snapshot_mode = snapshot
-        self._dirs: dict[Path, tuple[int, int]] = {}  # new-file mode: path -> (mtime_ns, depth left)
         self._before: dict[Path, _Stamp] = {}
-        self.partial = False
+        self._since = 0
 
     def _excluded(self, path: Path) -> bool:
+        if path.name.startswith("pytest-of-"):
+            return True  # every user's pytest trees; this session's is searched separately
         return any(path == ex or ex in path.parents for ex in self.exclude)
 
-    # --- snapshot mode: every file's inode, size and times ----------------------------------
-
-    def _snapshot(self) -> dict[Path, _Stamp]:
-        files: dict[Path, _Stamp] = {}
-        for root, depth in self.roots:
-            self._walk_files(root, depth, files)
-        return files
-
-    def _walk_files(self, directory: Path, depth: int, files: dict[Path, _Stamp]) -> None:
-        if self._excluded(directory):
-            return
-        if len(files) >= MAX_SNAPSHOT_FILES:
-            self.partial = True
-            return
-        try:
-            entries = list(os.scandir(directory))
-        except OSError:
-            return
-        for entry in entries:
-            try:
-                if entry.is_symlink():
-                    continue
-                if entry.is_dir(follow_symlinks=False):
-                    if depth > 0:
-                        self._walk_files(Path(entry.path), depth - 1, files)
-                    continue
-                st = entry.stat(follow_symlinks=False)
-            except OSError:
-                continue
-            if stat.S_ISREG(st.st_mode):
-                files[Path(entry.path)] = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-
-    # --- new-file mode: a directory index, for confined runs ---------------------------------
-
-    def _index(self, directory: Path, left: int) -> None:
-        if self._excluded(directory):
-            return
-        try:
-            info = os.lstat(directory)
-            entries = list(os.scandir(directory))
-        except OSError:
-            self._dirs.pop(directory, None)
-            return
-        self._dirs[directory] = (info.st_mtime_ns, left)
-        if left <= 0:
-            return
-        for entry in entries:
-            try:
-                if entry.is_dir(follow_symlinks=False):
-                    child = Path(entry.path)
-                    if child not in self._dirs:
-                        self._index(child, left - 1)
-            except OSError:
-                continue
-
-    # --- the interface -------------------------------------------------------------------------
-
-    def mark(self) -> int:
-        """Record the state before a scenario; returns its start time."""
-        if self.snapshot_mode:
-            self._before = self._snapshot()
-        elif not self._dirs:
-            for root, depth in self.roots:
-                self._index(root, min(depth, NEW_FILE_DEPTH))
-        else:
-            for directory, (mtime, left) in list(self._dirs.items()):
-                try:
-                    if os.lstat(directory).st_mtime_ns != mtime:
-                        self._index(directory, left)
-                except OSError:
-                    self._dirs.pop(directory, None)
-        return time.time_ns() - 2_000_000_000
-
-    def new_files(self, since_ns: int) -> list[Path]:
-        """Files created or changed since ``mark`` (changed in place too, in snapshot mode)."""
-        if self.snapshot_mode:
-            after = self._snapshot()
-            return [p for p, stamp in after.items() if self._before.get(p) != stamp][:MAX_READ]
-        found: list[Path] = []
-        pending = list(self._dirs.items())
-        seen: set[Path] = set()
+    def _walk(self, place: Place, files: dict[Path, _Stamp], gaps: list[str], new_only: bool) -> None:
+        count = 0
+        pending = [(place.path, place.depth)]
         while pending:
-            directory, (_, left) = pending.pop()
-            if directory in seen:
+            directory, depth = pending.pop()
+            if self._excluded(directory):
                 continue
-            seen.add(directory)
-            try:
-                mtime = os.lstat(directory).st_mtime_ns
-            except OSError:
-                self._dirs.pop(directory, None)
-                continue
-            if mtime < since_ns:
-                continue
-            before = set(self._dirs)
-            self._index(directory, left)
-            pending += [(d, self._dirs[d]) for d in set(self._dirs) - before]
             try:
                 entries = list(os.scandir(directory))
+            except PermissionError:
+                if os.access(directory, os.W_OK | os.X_OK):
+                    gaps.append(f"{directory}: writable but not readable")
+                continue
             except OSError:
                 continue
             for entry in entries:
+                count += 1
+                if count > BUDGET:
+                    gaps.append(f"{place.path}: over {BUDGET} entries")
+                    return
                 try:
-                    if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+                    if entry.is_symlink():
                         continue
-                    st = entry.stat(follow_symlinks=False)
+                    if entry.is_dir(follow_symlinks=False):
+                        if depth > 0:
+                            pending.append((Path(entry.path), depth - 1))
+                        continue
+                    info = entry.stat(follow_symlinks=False)
                 except OSError:
                     continue
-                if stat.S_ISREG(st.st_mode) and max(st.st_mtime_ns, st.st_ctime_ns) >= since_ns:
-                    found.append(Path(entry.path))
-                    if len(found) >= MAX_READ:
-                        return found
-        return found
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                if new_only and max(info.st_mtime_ns, info.st_ctime_ns) < self._since:
+                    continue
+                files[Path(entry.path)] = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    def start(self) -> None:
+        self._since = time.time_ns() - 2_000_000_000
+        self._before = {}
+        for place in self.places:
+            if not place.new_only:
+                self._walk(place, self._before, [], False)
+
+    def finish(self) -> Observation:
+        seen = Observation()
+        for place in self.places:
+            files: dict[Path, _Stamp] = {}
+            self._walk(place, files, seen.unchecked, place.new_only)
+            for path, stamp in files.items():
+                if place.new_only:
+                    seen.writes.append(Found(str(path), "new or changed file", path))
+                elif path not in self._before:
+                    seen.writes.append(Found(str(path), "new file", path))
+                elif self._before[path] != stamp:
+                    seen.writes.append(Found(str(path), "changed file", path))
+        seen.unchecked = sorted(set(seen.unchecked))
+        return seen
 
 
-def read_texts(paths: Iterable[Path]) -> list[str]:
+def read_texts(found: Iterable[Found]) -> list[str]:
     texts = []
-    for path in paths:
+    for item in found:
+        if item.read_from is None:
+            continue
         try:
-            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+            fd = os.open(item.read_from, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
             with os.fdopen(fd, "rb") as handle:
-                texts.append(handle.read(MAX_BYTES).decode("utf-8", errors="replace"))
+                texts.append(handle.read(MAX_BYTES_READ).decode("utf-8", errors="replace"))
         except OSError:
             continue
     return texts
 
 
-_WATCH: TempWatch | None = None
+_EXCLUDE: list[Path] = []
+_ROOTS: list[Place] | None = None
 
 
-def configure(exclude: Iterable[Path]) -> TempWatch:
-    """Set up the run's watch, skipping the suite's own temp tree."""
-    global _WATCH
-    _WATCH = TempWatch(exclude=exclude)
-    return _WATCH
+def configure(exclude: Iterable[Path]) -> None:
+    """Skip the suite's own temp tree (searched separately)."""
+    _EXCLUDE[:] = [Path(p) for p in exclude]
 
 
-def watch() -> TempWatch:
-    global _WATCH
-    if _WATCH is None:
-        _WATCH = TempWatch()
-    return _WATCH
-
-
-def use(new: TempWatch | None) -> TempWatch | None:
-    """Swap the run's watch (self-tests); returns the previous one."""
-    global _WATCH
-    previous, _WATCH = _WATCH, new
+def use_places(roots: list[Place] | None) -> list[Place] | None:
+    """Swap the unconfined watch's places (self-tests); returns the previous ones."""
+    global _ROOTS
+    previous, _ROOTS = _ROOTS, roots
     return previous
+
+
+class Session:
+    """``begin()`` before a scenario's runs, ``end(results)`` after: one Observation."""
+
+    def __init__(self) -> None:
+        from . import confine
+
+        self.confined = confine.available()
+        self.watch = None if self.confined else Watch(_EXCLUDE, _ROOTS)
+        if self.watch is not None:
+            self.watch.start()
+
+    def end(self, results: Iterable[object]) -> Observation:
+        if self.watch is not None:
+            return self.watch.finish()
+        seen = Observation(report_every_write=True)
+        for index, result in enumerate(results):
+            capture = getattr(result, "capture", None)
+            if capture is None:
+                seen.unchecked.append(f"run {index} was not confined")
+                continue
+            capture.consumed = True
+            if capture.error:
+                seen.errors.append(f"run {index}: {capture.error}")
+            if not capture.complete:
+                seen.unchecked.append(f"run {index}: " + "; ".join(capture.notes[-3:]))
+            seen.writes += [Found(w.path, w.kind, w.copy) for w in capture.writes]
+        return seen
+
+
+def begin() -> Session:
+    return Session()

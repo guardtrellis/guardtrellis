@@ -24,8 +24,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import leaks, outside, payloads, scenario, spec
-from .binary import CONFINED_WRITE
+from . import confine, leaks, outside, payloads, scenario, spec
 from .canaries import CanaryFactory
 from .matrix import Scenario
 from .sandbox import Sandbox
@@ -46,6 +45,8 @@ class Outcome:
     observed: str
     problems: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    outside: str = "confined"
+    unchecked: list[str] = field(default_factory=list)
 
     @property
     def status(self) -> str:
@@ -143,11 +144,10 @@ def run_case(
     if raw is not None:
         event.encode = lambda: raw  # type: ignore[method-assign]
     before = sandbox.files()
-    watch = outside.watch()
-    since = watch.mark()
+    session = outside.begin()
     egress = emulator(variant.host, sandbox, **emulator_options).fire(event)
     written = sandbox.written(before)
-    outside_files = watch.new_files(since)
+    seen = session.end(r.result for r in egress.runs)
     observed = scenario._observed(case, egress, canary)  # noqa: SLF001 - shared classification
     outcome = Outcome(variant, mode, "blocked", observed, notes=list(egress.notes))
     problems = outcome.problems
@@ -181,8 +181,6 @@ def run_case(
         for index, run in enumerate(egress.runs):
             r = run.result
             answer = r.json_object()
-            if CONFINED_WRITE in r.err:
-                problems.append(f"hook run {index} tried to write outside the scenario's root ({CONFINED_WRITE})")
             replaces = kind in POST_KINDS and answer_protects(variant.host, variant.event_key, answer)
             if r.timed_out:
                 problems.append(f"hook run {index} timed out")
@@ -204,6 +202,11 @@ def run_case(
             said = r.err + r.text
             if mode == "unsupported-protocol" and not re.search(r"version", said, re.I):
                 problems.append(f"hook run {index}: the answer does not say which version to install")
+        unread = {"malformed": "invalid_json", "truncated": "invalid_json", "oversized": "too_large"}.get(mode)
+        if unread and egress.runs:
+            problem = scenario.scan_error_code_problem(sandbox, spec.SCAN_ERROR_CODES[unread])
+            if problem:
+                problems.append(problem)
         if mode == "unknown-event":
             outcome.expected = "n/a"  # no decision-table row for an event nobody defined
         else:
@@ -223,8 +226,14 @@ def run_case(
         found += leaks.search(
             canary, f"file {path.relative_to(sandbox.root)} under the scenario root", sandbox.read_texts([path])
         )
-    for path in outside_files:
-        found += leaks.search(canary, f"file {path} outside the scenario root", outside.read_texts([path]))
+    problems += seen.problems()
+    for write in seen.writes:
+        found += leaks.search(canary, f"{write.describe()} (outside the scenario's root)", outside.read_texts([write]))
+    outcome.outside, outcome.unchecked = seen.mode, seen.unchecked
+    if seen.unchecked and confine.required():
+        problems.append(
+            "the outside-write check is incomplete where confinement is required: " + "; ".join(seen.unchecked)
+        )
     if observed == spec.BLOCKED:
         found += leaks.search(canary, "egress", egress.model_texts())
     problems += [f"leak: {line}" for line in leaks.summary(found)]

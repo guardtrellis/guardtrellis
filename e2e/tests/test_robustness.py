@@ -72,11 +72,10 @@ def test_a_large_answer_survives_a_nonblocking_stdout(variant_id, template, sand
     from harness import outside
 
     before = sandbox.files()
-    since = outside.watch().mark()
+    session = outside.begin()
     egress = emulator(variant.host, sandbox, **NONBLOCKING).fire(event)
-    judged = scenario.judge(
-        case, padded, event, egress, sandbox.written(before), sandbox, outside.watch().new_files(since)
-    )
+    seen = session.end(r.result for r in egress.runs)
+    judged = scenario.judge(case, padded, event, egress, sandbox.written(before), sandbox, seen)
     record(
         kind="robustness",
         host=variant.host,
@@ -84,6 +83,7 @@ def test_a_large_answer_survives_a_nonblocking_stdout(variant_id, template, sand
         channel=variant.channel,
         name=f"{variant_id}: 160 KB answer, non-blocking stdout, PYTHONUNBUFFERED=1",
         status="fail" if judged.problems else "pass",
+        outside_check=judged.outside,
         note="; ".join(judged.problems[:3]),
     )
     assert judged.problems == [], judged.problems

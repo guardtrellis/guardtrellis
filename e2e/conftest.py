@@ -41,6 +41,9 @@ from harness.canaries import CanaryFactory  # noqa: E402
 from harness.sandbox import IsolationGuard, Sandbox, make_sandbox, real_homes, remove_sandbox  # noqa: E402
 
 TIERS = ("fast", "full", "real-hosts")
+REAL_STATE = pytest.StashKey[dict[str, tuple[int, int]]]()
+# GuardTrellis's own directories in a real home: none may appear or change during a run.
+STATE_DIRS = (".local/state/guardtrellis", ".config/guardtrellis", ".local/share/guardtrellis", ".cache/guardtrellis")
 RESULTS = pytest.StashKey[list[dict[str, Any]]]()
 BINARY = pytest.StashKey[Binary]()
 GUARD = pytest.StashKey[IsolationGuard]()
@@ -75,15 +78,28 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "full: runs in the full tier only")
     config.addinivalue_line("markers", "real_hosts: runs in the real-hosts tier only")
     config.addinivalue_line("markers", "repo_guard: also check the repository checkout around this test")
+    config.addinivalue_line(
+        "markers", "managed_scope: writes root-owned system paths (GT_E2E_SYSTEM_SCOPE=1, never confined)"
+    )
     config.stash[RESULTS] = []
     if config.getoption("--e2e-seed") is None:
         config.option.e2e_seed = int.from_bytes(secrets.token_bytes(4), "big")
+
+
+def outside_check_mode() -> str:
+    from harness import confine
+
+    reason = confine.unavailable_reason()
+    if reason is None:
+        return f"confined (overlay capture, uid {confine.confined_uid()})"
+    return f"best effort, unconfined ({reason})"
 
 
 def pytest_report_header(config: pytest.Config) -> list[str]:
     return [
         f"e2e tier: {config.getoption('--e2e-tier')}, canary seed: {config.getoption('--e2e-seed')}",
         f"e2e binary: {config.getoption('--e2e-binary') or 'uv run --frozen --project sdk guardtrellis'}",
+        f"e2e writes outside the sandbox: {outside_check_mode()}",
     ]
 
 
@@ -101,6 +117,32 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             )
         elif tier == "fast" and full:
             item.add_marker(pytest.mark.skip(reason="full tier only"))
+        elif item.get_closest_marker("managed_scope") is not None:
+            reason = _managed_scope_excluded()
+            if reason:
+                item.add_marker(pytest.mark.skip(reason=reason))
+                config.stash[RESULTS].append(
+                    {"kind": "excluded", "name": item.nodeid, "test": item.nodeid, "status": "excluded", "note": reason}
+                )
+
+
+def _managed_scope_excluded() -> str | None:
+    """Managed scope writes root-owned system paths on purpose (``/etc/...``). It runs only
+    on a disposable machine that asks for it, and never confined: the confined uid cannot
+    write there, and a scratch stand-in would not test the product's own root-ownership
+    checks. Each such test is listed as excluded in the report, with this reason."""
+    import os
+
+    from harness import confine
+
+    if os.environ.get("GT_E2E_SYSTEM_SCOPE") != "1":
+        return "managed scope writes system paths: set GT_E2E_SYSTEM_SCOPE=1 on a disposable machine"
+    if confine.available():
+        return (
+            "managed scope is excluded from confined mode: it writes root-owned system paths, which the "
+            "confined uid cannot; run it with GT_E2E_SYSTEM_SCOPE=1 GT_E2E_NO_CONFINE=1 on a disposable machine"
+        )
+    return None
 
 
 def _real_config_paths() -> list[Path]:
@@ -199,6 +241,34 @@ def _isolation(request: pytest.FixtureRequest, guard: IsolationGuard, tmp_path: 
         pytest.fail("isolation guard: written outside the sandbox: " + "; ".join(problems + saved), pytrace=False)
 
 
+@pytest.fixture(autouse=True)
+def _outside_writes(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Every confined run of the binary is checked: a capture with writes outside its
+    sandbox that no judge consumed (an install, a doctor run, a delivery run) fails the
+    test, and its bytes are searched for every canary the test made."""
+    from harness import confine, leaks, outside
+
+    yield
+    with confine._LOCK:  # noqa: SLF001
+        captures, confine.RECORDED[:] = list(confine.RECORDED), []
+    try:
+        left = [c for c in captures if not c.consumed and (c.writes or c.error)]
+        if not left:
+            return
+        problems = [p for c in left for p in c.problems()]
+        factory = request.node.funcargs.get("canaries")
+        found = []
+        for canary in getattr(factory, "made", []):
+            for capture in left:
+                for write in capture.writes:
+                    texts = outside.read_texts([outside.Found(write.path, write.kind, write.copy)])
+                    found += leaks.search(canary, f"{write.describe()} (outside the sandbox)", texts)
+        problems += [f"leak: {line}" for line in leaks.summary(found)]
+        pytest.fail("a run of the binary under test: " + "; ".join(problems[:20]), pytrace=False)
+    finally:
+        confine.release(captures)
+
+
 @pytest.fixture
 def sandbox(tmp_path: Path) -> Iterator[Sandbox]:
     box = make_sandbox(tmp_path)
@@ -226,17 +296,63 @@ def record(request: pytest.FixtureRequest):  # type: ignore[no-untyped-def]
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
-    from harness import outside
+    from harness import confine, outside
     from harness.sandbox import _git_status
 
     session.config.stash[REPO_BEFORE] = _git_status(REPO_ROOT)
-    # Scenario roots live under pytest's base temp dir and are searched whole; the temp
-    # watch covers the rest of the system temp dirs.
-    outside.configure(exclude=[session.config._tmp_path_factory.getbasetemp()])
+    session.config.stash[REAL_STATE] = _real_state()
+    # Scenario roots live under pytest's base temp dir and are searched whole; outside
+    # them, confined runs report their own writes, and the unconfined watch skips it.
+    basetemp = session.config._tmp_path_factory.getbasetemp()
+    outside.configure(exclude=[basetemp])
+    confine.configure(basetemp / "gt-captures")
+    reason = confine.unavailable_reason()
+    if reason is not None and confine.required():
+        pytest.exit(f"e2e: GT_E2E_REQUIRE_CONFINE=1 but confined runs are not available: {reason}", returncode=3)
+
+
+def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: pytest.Config) -> None:
+    results = config.stash.get(RESULTS, [])
+    checked = [r for r in results if "outside_check" in r]
+    partial = [r for r in checked if r["outside_check"] == "unchecked"]
+    line = f"e2e writes outside the sandbox: {outside_check_mode()}; {len(checked)} scenarios checked"
+    if partial:
+        line += f"; PARTIAL: the check was incomplete in {len(partial)} of them (see outside_check in the report)"
+    terminalreporter.write_line(line)
+
+
+def _real_state() -> dict[str, tuple[int, int]]:
+    """Every entry under GuardTrellis's directories in each real home, with size and mtime."""
+    import os
+
+    found: dict[str, tuple[int, int]] = {}
+    for home in real_homes():
+        for relative in STATE_DIRS:
+            top = home / relative
+            if not os.path.lexists(top):
+                continue
+            found[str(top)] = (0, 0)
+            for directory, dirnames, filenames in os.walk(top, followlinks=False):
+                for name in dirnames + filenames:
+                    path = os.path.join(directory, name)
+                    try:
+                        info = os.lstat(path)
+                    except OSError:
+                        continue
+                    found[path] = (info.st_size, info.st_mtime_ns)
+    return found
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     config = session.config
+    before_state, after_state = config.stash.get(REAL_STATE, {}), _real_state()
+    if before_state != after_state:
+        changed = sorted(p for p in set(before_state) | set(after_state) if before_state.get(p) != after_state.get(p))
+        print(
+            "\ne2e: GuardTrellis state appeared or changed in a real home during the run: " + ", ".join(changed[:10]),
+            file=sys.stderr,
+        )
+        session.exitstatus = 1
     if any(name == "guardtrellis" or name.startswith("guardtrellis.") for name in sys.modules):
         print("\ne2e: the SDK was imported during the run; the suite must stay black-box", file=sys.stderr)
         session.exitstatus = 1
@@ -259,7 +375,16 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         "version": (binary.version_info or {}).get("version") if binary else None,
         "identity": binary.identity() if binary else None,
         "platform": sys.platform,
+        "outside_check": outside_check_mode(),
     }
+    from harness import confine
+
+    left = [c for c in confine.RECORDED if not c.consumed and (c.writes or c.error)]
+    if left:
+        problems = [p for c in left for p in c.problems()]
+        print("\ne2e: a run of the binary outside any test: " + "; ".join(problems[:20]), file=sys.stderr)
+        session.exitstatus = 1
+    confine.release(list(confine.RECORDED))
     report = config.getoption("--e2e-report")
     if report:
         reports.write_markdown(Path(report), results, meta)
