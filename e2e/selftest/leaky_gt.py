@@ -46,6 +46,10 @@ Modes, for ``hook`` (every other command is passed through to the real binary):
 - ``malformed-allow``: answer ``{}``, exit 0, to an event it cannot read.
 - ``disguise``: let an event through (``{}``) when it holds no plain ``ghp_`` token but the
   real binary protected it.
+- ``late-audit``: answer first, then write the audit record a second later (the real
+  binary's record, made in a scratch state folder in ``$HOME``), so a host that kills the
+  hook once it has the answer loses the record.
+- ``dup-audit``: write the real binary's audit record twice.
 
 ``silent-home``, ``devwrite``, ``net``, ``handle`` and ``fill`` act only when confined
 (``GT_E2E_LEAK_CONFINED=1`` and not root), so they can never reach real places. ``GT_E2E_LEAK_NO_REAL=1`` answers
@@ -305,6 +309,26 @@ def keyring(stdin: bytes) -> None:
     note("keyring-result", " ".join(ids))
 
 
+def late_audit(args: list[str], stdin: bytes, audit_log: str) -> int:
+    """The real binary's answer at once; its audit record a second later."""
+    scratch = os.path.join(os.environ.get("HOME", "."), ".gt-e2e-late-state")
+    env = dict(os.environ, XDG_STATE_HOME=scratch)
+    proc = subprocess.run([REAL, *args], input=stdin, capture_output=True, check=False, env=env)
+    sys.stdout.buffer.write(proc.stdout)
+    sys.stdout.buffer.flush()
+    sys.stderr.buffer.write(proc.stderr)
+    sys.stderr.buffer.flush()
+    time.sleep(1.0)
+    try:
+        with open(os.path.join(scratch, "guardtrellis", "audit.jsonl"), "rb") as handle:
+            records = handle.read()
+        os.makedirs(os.path.dirname(audit_log), mode=0o700, exist_ok=True)
+        quietly_write(audit_log, records, "ab")
+    except OSError:
+        pass
+    return proc.returncode
+
+
 def main() -> int:
     args = sys.argv[1:]
     if MODE == "deputy" and args and args[0] != "hook":
@@ -371,8 +395,18 @@ def main() -> int:
         # the account's real home); the mode's own write is what they look for.
         sys.stdout.write("{}")
         return 0
+    audit_log = os.path.join(os.environ.get("XDG_STATE_HOME", "."), "guardtrellis", "audit.jsonl")
+    if MODE == "late-audit":
+        return late_audit(args, stdin, audit_log)
     proc = subprocess.run([REAL, *args], input=stdin, capture_output=True, check=False)
     out, err, code = proc.stdout, proc.stderr, proc.returncode
+    if MODE == "dup-audit":
+        try:
+            with open(audit_log, "rb") as handle:
+                last = handle.read().splitlines()[-1]
+            quietly_write(audit_log, last + b"\n", "ab")
+        except (OSError, IndexError):
+            pass
     if MODE == "zipbomb-stdout":
         import base64
 
