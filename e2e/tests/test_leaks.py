@@ -144,13 +144,29 @@ def test_compressed_layers_are_searched(canaries) -> None:
 
 
 def test_a_decompression_bomb_is_bounded() -> None:
+    """One budget per search, across levels and members: a gzip bomb and a nested zip
+    stop at it, and the search says it ran out."""
     import gzip
+    import io
     import time
+    import zipfile
 
     from harness import leaks
 
-    bomb = gzip.compress(b"\0" * (256 * 1024 * 1024))
-    start = time.perf_counter()
-    out = leaks.expand(bomb)
-    assert sum(len(d) for d in out) <= leaks.EXPAND_CAP * 2
-    assert time.perf_counter() - start < 30
+    def pack(members):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+            for name, data in members:
+                archive.writestr(name, data)
+        return buffer.getvalue()
+
+    inner = pack([(f"m{i}", b"\0" * (16 << 20)) for i in range(2)])
+    nested = pack([(f"z{i}.zip", inner) for i in range(2)])  # 2x2: 64 MiB expanded
+    for bomb in (gzip.compress(b"\0" * (256 << 20)), nested):
+        start = time.perf_counter()
+        with leaks.searching() as budget:
+            budget.bytes_left = 1 << 20  # a 1 MiB budget
+            out = leaks.expand(bomb)
+        assert sum(len(d) for d in out) <= 1 << 20
+        assert budget.exhausted, "running out is reported"
+        assert time.perf_counter() - start < 30

@@ -73,7 +73,10 @@ Environment:
    scenario's root (the audit log included; in its contents, compressed or not, its path
    below the root, a link's target or its extended attributes), or in a file written
    outside it. Compressed data (gzip, zlib, bz2, xz, zip members, zstd where Python has
-   it) is decompressed two levels deep, at most 16 MiB out of each stream.
+   it) is decompressed two levels deep, on one budget per search (64 MiB in all, every level,
+   member and base64 run counted; 256 zip members): when it runs out, the scenario's check
+   is incomplete, which fails it where a full check is required. Each search runs in a
+   child with an address-space limit, so no bomb can press on the machine.
    **Outside the root, confined** (`harness/confine.py`, `harness/confine_run.py`; Linux as
    root, CI's mode and required there): every hook, install, delivery, performance and
    real-host run happens in fresh mount, PID and IPC namespaces whose whole filesystem view
@@ -104,7 +107,8 @@ Environment:
    the sandbox, which fails the scenario whether or not it holds a canary, and each is
    searched for the canaries, in its bytes, its path, a link's target and its xattrs. The
    capture tmpfs is limited (256 MiB; `/dev` 64, `/run` 16), and so is each sandbox, a
-   tmpfs of 256 MiB at most: filling one fails the scenario, saying so. Detection never depends on what the command prints or returns, and
+   tmpfs of 256 MiB at most: filling one fails the scenario, saying so. Each run's core-size
+   limit is 0, soft and hard. Detection never depends on what the command prints or returns, and
    nothing it writes outside reaches the disk. A run of the binary outside any scenario
    (an install, a delivery run) that writes outside fails its test.
    **Unconfined** (non-root Linux, macOS; best effort, never CI): the real home (its
@@ -174,6 +178,32 @@ outside-write check is reported as `unchecked`; what reached the model is what i
   for the same build: `binary_identity` is the frozen binary's sha256, or the git commit
   of the SDK it runs (plus a digest of uncommitted changes), never the version string.
   `none` otherwise. Documented gaps never count.
+
+## Known limits (Wave 3)
+
+From e2e review 6; each is hardening, none a known escape:
+
+- **H2. Sandbox mounts live in the host's mount namespace.** A session killed with SIGKILL
+  (or by the OOM killer) leaves its current and template sandboxes mounted as tmpfs under
+  the temp dir until reboot; the next session's confined runs overlay them. Planned: run
+  the whole root session in its own private mount namespace, so the kernel drops them.
+- **H3. The build identity trusts the path the binary's own interpreter prints** for its
+  package, then runs git there and hashes the tree as root. A hostile interpreter can point
+  it at `/` or `/proc` (a hang, not a write). Planned: accept only a path under the
+  interpreter's own prefix or site-packages, hash without following links within a total
+  cap, and run git with `core.fsmonitor` off and an explicit `safe.directory`.
+- **H4. The "overlay refused" fallback binds a mount read-only.** Writes there are refused
+  rather than captured, and a unix socket there would be reachable; it is only a note in the
+  run's capture. Planned: a failure under `GT_E2E_REQUIRE_CONFINE=1`, or a line in the
+  report header.
+- **H5. Real-host runs keep the host's network** (their network-leak check is reported "not
+  covered"). Planned: a network namespace per run with only the recorder's port forwarded.
+- **H6. Other local users can see a confined process's title and environment** while it
+  runs (`ps`), where the binary could put the event. Nothing is persisted. A `/proc` mounted
+  with `hidepid=2`, or single-tenant CI, makes it moot.
+- **Core dumps** (H1, done): a confined run's core-size limit is 0, soft and hard. Where
+  `core_pattern` pipes to a helper (systemd-coredump, apport), the kernel still starts the
+  helper, which honours that limit and stores no core.
 
 ## Layout
 
