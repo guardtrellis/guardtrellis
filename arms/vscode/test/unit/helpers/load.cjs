@@ -74,11 +74,28 @@ function fakeSpawn(t, answer) {
   return { spawn, children };
 }
 
-/** A version --json answer, then protocol answers from `respond(request)`. */
-function binaryAnswers(respond, version = { version: '0.2.1', protocols: [1] }) {
+/** What doctor --json answers when nothing is wrong. */
+const CLEAN_DOCTOR = { ok: true, checks: [{ name: 'version', ok: true, info: false, message: 'guardtrellis 0.2.1', fix: null }] };
+
+/**
+ * A version --json answer, self-install and doctor answers, then protocol answers from
+ * `respond(request)`. `extra(command, args, child)` may answer anything else.
+ */
+function binaryAnswers(respond, version = { version: '0.2.1', protocols: [1] }, extra = undefined) {
   return (command, args, child) => {
+    if (extra && extra(command, args, child) === true) {
+      return;
+    }
     if (args[0] === 'version') {
       child.finish(0, version);
+      return;
+    }
+    if (args[0] === 'self-install') {
+      child.finish(0, { status: 'installed', stable_path: '/fictional/home/.local/share/guardtrellis/bin/guardtrellis', version: '0.2.1', previous_version: null });
+      return;
+    }
+    if (args[0] === 'doctor') {
+      child.finish(0, CLEAN_DOCTOR);
       return;
     }
     if (args[0] === 'check') {
@@ -91,4 +108,4 @@ function binaryAnswers(respond, version = { version: '0.2.1', protocols: [1] }) 
   };
 }
 
-module.exports = { ARM, OUT, load, fakeSpawn, binaryAnswers, createMock };
+module.exports = { ARM, OUT, CLEAN_DOCTOR, load, fakeSpawn, binaryAnswers, createMock };

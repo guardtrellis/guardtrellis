@@ -11,8 +11,6 @@ import { CheckError, decodeUtf8, type ProcessResult } from './process';
 export type { Action, Finding, Request } from './protocol.generated';
 export { CheckError } from './process';
 
-/** The schema's text limit in UTF-8 bytes (stated in its description, not as a keyword). */
-export const MAX_TEXT_BYTES = 400_000;
 export const MAX_REQUEST_BYTES = 3_000_000;
 export const MAX_RESPONSE_BYTES = 1_000_000;
 export const MAX_STDERR_BYTES = 128 * 1024;
@@ -59,16 +57,14 @@ function codePoints(text: string, stopAfter: number): number {
   return count;
 }
 
-/** Text the protocol accepts: valid Unicode, within the character and byte limits. */
+/**
+ * Text that can go on the wire: non-empty, valid Unicode. Its length is the SDK's to judge:
+ * text past the protocol's limit is answered with an error naming the limit, which the
+ * extension shows (the arm neither splits nor trims a document).
+ */
 export function validateText(text: string): void {
-  if (text.length > LIMITS.textMaxLength * 2 || Buffer.byteLength(text, 'utf8') > MAX_TEXT_BYTES) {
-    throw new CheckError('input-too-large');
-  }
   if (text.length === 0 || hasLoneSurrogate(text)) {
     throw new CheckError('invalid-input');
-  }
-  if (codePoints(text, LIMITS.textMaxLength) > LIMITS.textMaxLength) {
-    throw new CheckError('input-too-large');
   }
 }
 

@@ -10,4 +10,6 @@ When you explicitly copy the draft, GuardTrellis writes it to the system clipboa
 
 The extension's checks run offline: neither the extension nor the binary makes a network connection to check text. It has no extension telemetry, draft history, payload files, or content logging. VS Code and other installed software have separate telemetry and data handling.
 
-**GuardTrellis: Set Up GitHub Copilot Hooks** writes `.github/hooks/guardtrellis.json` in the project you choose, after showing you the change. The file names this computer's binary by its absolute path, which can reveal your user name if you commit it.
+On start-up, the extension copies its bundled binary to the stable path the GuardTrellis install scripts use (`~/.local/share/guardtrellis`, or `%LOCALAPPDATA%\Programs\GuardTrellis` on Windows) and runs `guardtrellis doctor`, which reads your agent hosts' hook configuration and GuardTrellis's own files to report problems. Neither sends anything anywhere.
+
+**GuardTrellis: Set Up GitHub Copilot Hooks** writes `~/.copilot/hooks/guardtrellis.json`, after showing you the change. **Set Up Shared GitHub Copilot Hooks for This Repository** writes `.github/hooks/guardtrellis.json` in the repository you choose, which names no user name or path on your computer.

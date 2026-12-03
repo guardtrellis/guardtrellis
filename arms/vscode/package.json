@@ -54,9 +54,24 @@
         "title": "Check Setup"
       },
       {
+        "command": "guardtrellis.showSetupReport",
+        "category": "GuardTrellis",
+        "title": "Show Setup Report"
+      },
+      {
         "command": "guardtrellis.setupCopilot",
         "category": "GuardTrellis",
         "title": "Set Up GitHub Copilot Hooks"
+      },
+      {
+        "command": "guardtrellis.setupCopilotProject",
+        "category": "GuardTrellis",
+        "title": "Set Up Shared GitHub Copilot Hooks for This Repository"
+      },
+      {
+        "command": "guardtrellis.removeHooks",
+        "category": "GuardTrellis",
+        "title": "Remove Hooks"
       },
       {
         "command": "guardtrellis.checkWithPolicy",
@@ -137,6 +152,24 @@
           "scope": "machine",
           "markdownDescription": "Files larger than this many UTF-8 bytes are not checked automatically."
         },
+        "guardtrellis.hooks.policy": {
+          "type": "string",
+          "enum": [
+            "agent-default",
+            "secrets",
+            "privacy",
+            "audit"
+          ],
+          "enumDescriptions": [
+            "Block secrets going out, redact them coming back, warn on weaker evidence (the default).",
+            "Secrets only.",
+            "agent-default, plus personal details: blocked going out, redacted coming back.",
+            "Never blocks; everything is a warning. For trying GuardTrellis out."
+          ],
+          "default": "agent-default",
+          "scope": "machine",
+          "markdownDescription": "Policy the GitHub Copilot hooks set up by this extension run (`--policy`). The extension always passes it explicitly and never takes a policy from an existing hook file."
+        },
         "guardtrellis.jsonSchema": {
           "type": "object",
           "default": {},
@@ -166,18 +199,22 @@
     "LICENSE.txt",
     "NOTICE",
     "PRIVACY.md",
-    "SUPPORT.md"
+    "SUPPORT.md",
+    "ThirdPartyNotices.txt",
+    "guardtrellis-binary.json"
   ],
   "scripts": {
     "generate": "node scripts/generate-protocol-types.cjs",
-    "build": "node scripts/generate-protocol-types.cjs --check && tsc --project tsconfig.json",
+    "build": "node -e \"require('fs').rmSync('out',{recursive:true,force:true})\" && node scripts/generate-protocol-types.cjs --check && tsc --project tsconfig.json",
     "lint": "tsc --project tsconfig.json --noEmit",
     "test": "npm run build && node --test \"test/unit/*.test.cjs\"",
     "test:conformance": "npm run build && node test/run-conformance.cjs",
     "test:host": "npm run build && node scripts/test-host.cjs",
     "test:restricted": "npm run build && node scripts/test-host.cjs --restricted",
     "test:package": "node scripts/test-host.cjs --vsix",
-    "check:inventory": "node scripts/check-inventory.cjs"
+    "check:inventory": "node scripts/check-inventory.cjs",
+    "stage": "node scripts/stage.cjs",
+    "notices": "node scripts/third-party-notices.cjs"
   },
   "devDependencies": {
     "@types/node": "22.20.7",

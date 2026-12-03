@@ -1,30 +1,46 @@
 # GuardTrellis for VS Code
 
-Check a selection or the active file locally before sharing it. GuardTrellis can mask supported personal details, block selected secret signatures, flag invisible characters, and validate JSON or named tool arguments. Prepare a read-only checked draft for review, or run a specific policy and inspect the findings. You choose when to copy a draft and where to share it.
+Keep secrets and personal details out of what you and your AI agents share. GuardTrellis checks your open files as you work and lists what it finds in the Problems panel, prepares checked drafts of a selection or a file for you to review before you share them, and sets up GitHub Copilot hooks that check the agent's tool calls and tool output.
 
-This pre-release runs in **desktop VS Code in a trusted local workspace**. Every check runs on your computer in the `guardtrellis` binary, which the platform-specific extension carries inside it; it needs no account, provider key, Python or network connection. See the [GuardTrellis SDK](https://github.com/guardtrellis/guardtrellis/tree/v0.2.1) for the underlying checks.
+This pre-release runs in **desktop VS Code in a trusted local workspace**. Every check runs on your computer in the `guardtrellis` binary, which the platform-specific extension carries inside it. It needs no account, provider key, Python or network connection.
 
 ## Install
 
-Install the GuardTrellis extension built for your platform (Linux x64 or Arm64, macOS Apple silicon or Intel, Windows x64). It includes the `guardtrellis` binary and works without further setup. Run **GuardTrellis: Check Setup** from the Command Palette: it checks a fixed fictional draft and names the binary and version it used.
+Install the GuardTrellis extension built for your platform (Linux x64 or Arm64, macOS Apple silicon or Intel, Windows x64). It includes the `guardtrellis` binary and checks it against the SHA-256 it was built with before using it.
 
-If your installation has no bundled binary (a build from source, or a platform without a build), install the `guardtrellis` command separately, then set `guardtrellis.binaryPath` in your **User** Settings to the absolute path of the executable, such as `/home/alex/.local/share/guardtrellis/bin/guardtrellis` or `C:\Users\Alex\AppData\Local\Programs\GuardTrellis\current\guardtrellis.exe`. The extension never looks for the binary on `PATH` or in your workspace, and refuses a configured path inside an open workspace folder, so a repository cannot substitute its own program. The binary must speak editor protocol 1: `guardtrellis version --json` lists it under `protocols`.
+When the extension starts (and again after every update), it places a verified copy of that binary at the stable path the GuardTrellis install scripts use, `~/.local/share/guardtrellis/bin/guardtrellis` (or under `$XDG_DATA_HOME`) on macOS and Linux and `%LOCALAPPDATA%\Programs\GuardTrellis\current\guardtrellis.exe` on Windows. Hooks name only that path, so they keep working when the extension updates. If a newer GuardTrellis is already installed there, the extension leaves it in place.
+
+Run **GuardTrellis: Check Setup** to check a fixed fictional draft and see which binary and version it used. **GuardTrellis: Show Setup Report** shows what `guardtrellis doctor` reports. The status bar shows whether GuardTrellis is checking: a missing or broken binary stays shown there, and in the Problems panel, until it is fixed.
+
+A development build of the extension (from source) has no bundled binary. Install the `guardtrellis` command with the GuardTrellis install script, then set `guardtrellis.binaryPath` in your **User** Settings to its absolute path, such as `/home/alex/.local/share/guardtrellis/bin/guardtrellis` or `C:\Users\Alex\AppData\Local\Programs\GuardTrellis\current\guardtrellis.exe`. The setting is used only when there is no bundled binary. The extension never looks for the binary on `PATH` or in your workspace, and refuses a configured path inside an open workspace folder, so a repository cannot substitute its own program. On Windows the path must name the `.exe` itself. The binary must speak editor protocol 1: `guardtrellis version --json` lists it under `protocols`.
 
 ## Automatic checks
 
-While you edit, GuardTrellis checks open files about half a second after you stop typing and when you save. Findings appear in the **Problems** panel by finding code and location, never with the matched text. Automatic checks report supported secrets by default.
+GuardTrellis checks each open file about half a second after you stop typing, and when you save. It sends the whole file to the binary and lists the answer in the **Problems** panel by finding code, at the start of each finding, never with the matched text. Automatic checks report supported secrets by default.
+
+A file GuardTrellis did not check says so in the Problems panel: one larger than the size limit, one the binary could not check (for example, past the binary's own text limit), and every file while the binary is missing.
 
 | User setting | Default | Effect |
 | --- | --- | --- |
 | `guardtrellis.autoCheck.enabled` | `true` | Turn automatic checks on or off. |
 | `guardtrellis.autoCheck.policy` | `secrets` | `privacy` also reports supported personal details. |
-| `guardtrellis.autoCheck.maxFileSize` | `1000000` | Files larger than this many UTF-8 bytes are skipped. |
+| `guardtrellis.autoCheck.maxFileSize` | `1000000` | Files larger than this many UTF-8 bytes are not checked, and say so. |
 
-Only local files and untitled editors are checked. A newer edit cancels a check that is still running, and at most two checks run at once. These settings, like the binary path, are read from User Settings only, so a workspace cannot turn the checks off or point them elsewhere.
+Only local files and untitled editors are checked, and only in a trusted workspace. A newer edit cancels a check that is still running, and at most two checks run at once. These settings, like the binary path, are read from User Settings only, so a workspace cannot turn the checks off or point them elsewhere.
 
-## Set up GitHub Copilot hooks
+## GitHub Copilot hooks
 
-Run **GuardTrellis: Set Up GitHub Copilot Hooks** in a project folder. GuardTrellis first shows what `guardtrellis install copilot --scope project` would write to `.github/hooks/guardtrellis.json`, without other values from your configuration, and applies it only after you confirm. If the project changes between the preview and your confirmation, nothing is written and you can review again. The hook file names this computer's `guardtrellis` binary by its absolute path. With the bundled binary that path includes the extension's version, so run the command again after the extension updates: until then GitHub Copilot cannot start the old binary and denies tool calls. Commit the file only if your collaborators use the same path.
+**GuardTrellis: Set Up GitHub Copilot Hooks** adds GuardTrellis's hooks to your own Copilot configuration (`~/.copilot/hooks/guardtrellis.json`). GuardTrellis first shows the change as a diff, from `guardtrellis install copilot --scope user --dry-run`, and applies it only after you confirm. If the file changes between the preview and your confirmation, nothing is written and you can review again. The hooks run the policy in `guardtrellis.hooks.policy` (`agent-default` unless you choose another), which the extension always passes explicitly; it never keeps a policy from an existing hook file.
+
+**GuardTrellis: Set Up Shared GitHub Copilot Hooks for This Repository** writes `.github/hooks/guardtrellis.json`, a file you commit and that every collaborator and the Copilot cloud agent then load. Use it only when they all have GuardTrellis installed at its default location: otherwise Copilot denies their tool calls. The shared file names the stable path as each person's shell expands it (`${XDG_DATA_HOME:-$HOME/.local/share}/...`, `$env:LOCALAPPDATA\...`), never your user name or a path on your computer. Run it from the repository's root folder.
+
+What Copilot hooks cannot do: they do not check prompts; a hook that times out lets the tool call through; a failed tool's error text reaches the agent unchecked; a replaced tool result is always reported to the agent as a success, and GuardTrellis's warnings reach the agent as added context. Text inside images is not scanned.
+
+**GuardTrellis: Remove Hooks** removes either set, after the same preview and confirmation.
+
+### Uninstalling
+
+Uninstalling the extension leaves the hooks and the stable binary in place and working, so Copilot does not start denying tool calls. To remove them as well, first run **GuardTrellis: Remove Hooks** (or `guardtrellis uninstall copilot --scope user` with the stable binary), and remove the shared file from any repository where you set it up. Then delete the GuardTrellis folder: `~/.local/share/guardtrellis` (or `$XDG_DATA_HOME/guardtrellis`) on macOS and Linux, `%LOCALAPPDATA%\Programs\GuardTrellis` on Windows.
 
 ## Prepare and review a draft
 
@@ -41,15 +57,15 @@ Run **GuardTrellis: Set Up GitHub Copilot Hooks** in a project folder. GuardTrel
 
 | Policy | Behavior |
 | --- | --- |
-| Privacy | Blocks supported secrets, then masks supported ASCII email addresses, international phone numbers, and hyphenated US Social Security number shapes. |
-| Secrets | Blocks supported secret signatures. Text that passes stays unchanged. |
+| Privacy | Blocks supported secrets and masks supported personal details. |
+| Secrets | Blocks supported secrets. Text that passes stays unchanged. |
 | Audit | Checks secrets and reports supported invisible Unicode control and format characters as warnings. Audit leaves the checked text unchanged. |
 | JSON Validation | Checks secrets and validates strict JSON. Set a constrained Draft 2020-12 schema in `guardtrellis.jsonSchema`, or leave it unset for the syntax check. |
 | Tool Validation | Available for the **Tool** stage. Checks the proposed tool name against `guardtrellis.toolName` and validates the selected arguments against `guardtrellis.toolSchema`. Tool execution and authorization take place outside this workflow. |
 
-In **Optional Checks**, **Formatted phone numbers** extends Privacy to supported international numbers such as `+1 (202) 555-0123`. **Connection strings** checks for supported password-bearing PostgreSQL or MongoDB URIs. **Stripe-shaped keys** checks selected Stripe secret or restricted account-key shapes. **Custom blocked literals** takes a JSON array such as `["INTERNAL ONLY", "DRAFT EXAMPLE"]`. Each entry is a case-sensitive substring. Enter up to 128 nonempty strings of at most 1,024 Unicode code points each. These entries apply to the current check.
+In **Optional Checks**, **Formatted phone numbers** extends Privacy to supported formatted numbers such as `+1 (202) 555-0123`. **Connection strings** and **Stripe-shaped keys** add those opt-in detectors. **Custom blocked literals** takes a JSON array such as `["INTERNAL ONLY", "DRAFT EXAMPLE"]`. Each entry is a case-sensitive substring. Enter up to 128 nonempty strings of at most 1,024 Unicode code points each. These entries apply to the current check.
 
-The limit for text checks is 100,000 Unicode code points and 400,000 UTF-8 bytes. Select a smaller passage if a selection or file exceeds either limit. The active-file command checks one open file. Run another check for each file you want to inspect.
+The binary checks up to 100,000 Unicode code points at a time; past that it answers that it could not check the text. Select a smaller passage if a selection or file exceeds the limit.
 
 ### Validate structured text
 
@@ -76,18 +92,29 @@ Set schemas in VS Code **User** Settings. Add these entries to your User Setting
 - **JSON Validation**. Select `{"summary":"The workshop starts Friday."}`, choose the **Output** stage, and run **JSON Validation**. Changing `summary` to a number blocks against the example schema.
 - **Tool Validation**. Select the arguments object `{"topic":"workshop schedule"}`, choose the **Tool** stage, and enter `search_notes` when asked for the proposed tool name. Try a different name to see it blocked even with valid arguments. A wrapper containing `name` and `arguments` fails this example schema.
 
-The SDK accepts local fragment references, such as `#/$defs/summary`, and constrains schema work. Regular-expression keywords `pattern` and `patternProperties` are unsupported. The `format` keyword is an annotation. JSON checks reject duplicate keys, malformed syntax, and surrounding Markdown fences. Use schemas you control. [SDK schema contract](https://github.com/guardtrellis/guardtrellis/blob/v0.2.1/docs/api.md#json-and-tool-calls)
+The SDK accepts local fragment references, such as `#/$defs/summary`, and constrains schema work. Regular-expression keywords `pattern` and `patternProperties` are unsupported. The `format` keyword is an annotation. JSON checks reject duplicate keys, malformed syntax, and surrounding Markdown fences. Use schemas you control. See `sdk/docs/api.md` in the GuardTrellis repository for the schema contract.
 
 ## Coverage and limits
 
-- The default secret checks cover selected GitHub token, AWS access-key ID, and PEM private-key signatures. The connection-URI and Stripe options add specific patterns when enabled. Passwords, generic bearer tokens, and many vendor-specific formats can still pass. Privacy masks supported shapes and can miss names, addresses, obfuscated text, and unsupported phone formats. Secret and literal checks inspect the text as written, including in JSON, so escapes or encodings can hide a match. [SDK limitations](https://github.com/guardtrellis/guardtrellis/blob/v0.2.1/docs/limitations.md)
+- What the bundled binary detects, and what it misses, is described for its version by the GuardTrellis SDK documentation: the detector catalogue (`sdk/docs/detector_catalogue.md`) and limitations (`sdk/docs/limitations.md`) in [the GuardTrellis repository](https://github.com/guardtrellis/guardtrellis/tree/main/sdk/docs) at the matching release. Secret and literal checks inspect the text as written, so escapes or encodings can hide a match.
 - Invisible-character warnings can flag characters needed for legitimate writing or emoji. A schema-valid payload can still contain unsafe values or requests. Review content in context and apply the permissions required by the destination.
-- Automatic checks cover open local files; the draft commands cover the editor text you submit. Chat, completions, attachments, terminal input, and other extensions operate independently unless you set up agent hooks, such as the GitHub Copilot hooks above.
-- The draft and policy commands check up to 100,000 Unicode code points and 400,000 UTF-8 bytes at a time. Automatic checks split larger files, up to their size limit, into overlapping parts.
+- Automatic checks cover open local files; the draft commands cover the editor text you submit. Chat, completions, attachments, terminal input, and other extensions operate independently unless you set up agent hooks, such as the GitHub Copilot hooks above, with the limits listed there.
 - Browser VS Code, Restricted Mode, and remote workspaces such as SSH, WSL, and Dev Containers are outside this release's support.
 
 ## Privacy and support
 
-The checked text, transient literals, and findings stay on your computer: the extension passes them to the local `guardtrellis` binary on standard input and makes no network connection. Other extensions may be able to read a draft while its preview is open. After copying, the draft is subject to your system clipboard history and sync. The extension includes `PRIVACY.md` and `SUPPORT.md` in its installation folder.
+The checked text, transient literals, and findings stay on your computer: the extension passes them to the local `guardtrellis` binary on standard input and makes no network connection. Other extensions may be able to read a draft while its preview is open. After copying, the draft is subject to your system clipboard history and sync. The extension includes `PRIVACY.md`, `SUPPORT.md` and `ThirdPartyNotices.txt` (the licences of everything the bundled binary carries) in its installation folder.
 
-Report problems using a fictional selection and the message from **GuardTrellis: Check Setup** or the failed command. [Email GuardTrellis support](mailto:sahil.mathur2504@gmail.com?subject=GuardTrellis%20for%20VS%20Code%20support)
+Report problems using a fictional selection and the message from **GuardTrellis: Check Setup** or the failed command, on [the GuardTrellis issue tracker](https://github.com/guardtrellis/guardtrellis/issues). Report security issues privately, as the repository's security policy describes.
+
+## Release checklist
+
+Publishing waits for these owner decisions and accounts; nothing here blocks development:
+
+- [ ] **Publisher ID.** Replace the one placeholder, `publisher` in `package.json` (`guardtrellis-publisher-placeholder`), with the Marketplace publisher ID. Sahil holds the publisher accounts.
+- [ ] **Publishing credentials.** A Visual Studio Marketplace token and an Open VSX token, as secrets of a release workflow that does not exist yet.
+- [ ] **Support address.** A project support address for the listing, replacing the personal address the source repository listed.
+- [ ] **Signing.** macOS signing and notarization, and Windows signing, of the bundled binary, so that it runs when started from the extension folder.
+- [ ] **Windows VSIX fix provenance.** Confirm that the kept Windows behaviours (`docs/provenance.md`) are the whole of `fix/windows-vsix-cli-path`.
+- [ ] **Third-party notices.** Review `NOTICE` and the generated `ThirdPartyNotices.txt`.
+- [ ] **Release VSIXs** are built from the attested release archives (`build_platform_vsix.py --release-dir`), never from CI's test builds.

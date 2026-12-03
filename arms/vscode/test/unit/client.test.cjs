@@ -72,3 +72,34 @@ test('run() starts another guardtrellis command in the given folder', async t =>
   assert.equal(Buffer.from(result.stdout).toString(), 'done\n');
   assert.equal(spawn.mock.calls[1].arguments[2].cwd, '/work/project');
 });
+
+test('a bundled binary is checked against its SHA-256 before it runs, once per file', async t => {
+  const file = fakeBinary(t);
+  const digest = require('node:crypto').createHash('sha256').update('fictional\n').digest('hex');
+  const { spawn } = fakeSpawn(t, binaryAnswers(sent => ({ action: 'allow', findings: [], text: sent.text })));
+  const good = new GuardTrellisClient(async () => ({ path: file, source: 'bundled', sha256: digest }));
+  assert.equal((await good.check(request('first'), new AbortController().signal)).action, 'allow');
+  assert.equal((await good.check(request('second'), new AbortController().signal)).action, 'allow');
+  assert.deepEqual(spawn.mock.calls.map(call => call.arguments[1][0]), ['version', 'check', 'check']);
+
+  const bad = new GuardTrellisClient(async () => ({ path: file, source: 'bundled', sha256: 'f'.repeat(64) }));
+  await assert.rejects(bad.check(request('x'), new AbortController().signal),
+    error => error instanceof CheckError && error.code === 'binary-unverified');
+  assert.equal(spawn.mock.callCount(), 3, 'an unverified binary is never started');
+});
+
+test('only run(..., { path: true }) passes PATH, for doctor', async t => {
+  const file = fakeBinary(t);
+  const { spawn } = fakeSpawn(t, (_command, args, child) => {
+    child.finish(0, args[0] === 'version' ? { version: '0.2.1', protocols: [1] } : 'done\n');
+  });
+  const saved = process.env.PATH;
+  process.env.PATH = '/fictional/bin';
+  t.after(() => { process.env.PATH = saved; });
+  const client = new GuardTrellisClient(async () => ({ path: file, source: 'configured' }));
+  const options = { cwd: os.tmpdir(), signal: new AbortController().signal, timeoutMs: 1_000, limits: { stdout: 100, stderr: 100 } };
+  await client.run(['install', 'copilot'], options);
+  await client.run(['doctor', '--json'], { ...options, path: true });
+  const env = spawn.mock.calls.map(call => call.arguments[2].env.PATH);
+  assert.deepEqual(env, [undefined, undefined, '/fictional/bin']);
+});

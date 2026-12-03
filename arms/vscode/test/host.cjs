@@ -221,12 +221,10 @@ async function run() {
       assert.match(String(diagnostic.code), /^[a-z][a-z0-9_]*$/);
     }
     const tokenStart = watched.document.getText().indexOf(token);
-    const located = reported.find(diagnostic => diagnostic.severity === vscode.DiagnosticSeverity.Error);
-    assert.ok(located, 'The credential is reported as an error');
-    assert.deepEqual(
-      [located.range.start.character, located.range.end.character],
-      [tokenStart, tokenStart + token.length],
-    );
+    const located = reported.find(diagnostic => diagnostic.severity === vscode.DiagnosticSeverity.Warning);
+    assert.ok(located, 'The credential is reported as a warning');
+    // At the value's start, zero width: actions on a diagnostic's range never pick the value up.
+    assert.deepEqual([located.range.start.character, located.range.end.character], [tokenStart, tokenStart]);
     assert.equal(await watched.edit(builder => builder.replace(
       new vscode.Range(watched.document.positionAt(tokenStart), watched.document.positionAt(tokenStart + token.length)),
       'redacted',
