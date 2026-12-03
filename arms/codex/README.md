@@ -19,9 +19,9 @@ guardtrellis install codex                  # ~/.codex/hooks.json
 guardtrellis install codex --scope project  # .codex/hooks.json in this repository
 ```
 
-Install adds three entries (`UserPromptSubmit`, `PreToolUse`, `PostToolUse`, each matching
-every tool, 30 s timeout), each calling the binary by its absolute path, and changes nothing
-else in the file; `--dry-run` shows the change first. `--policy NAME` picks the policy
+Install adds three entries (`UserPromptSubmit`, and `PreToolUse` and `PostToolUse` for every
+tool; 30 s timeout), each calling the binary by its absolute path, and changes nothing else
+in the file; `--dry-run` shows the change first. `--policy NAME` picks the policy
 (`agent-default`, `secrets`, `privacy`, or `audit`, which never blocks). Use one scope: install
 refuses a second one, and doctor warns about duplicates. Codex loads project hooks only from
 trusted project layers. Install writes `~/.codex` whatever `CODEX_HOME` says: if you set
