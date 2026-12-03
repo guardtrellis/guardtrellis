@@ -12,8 +12,16 @@ they pin SHA256SUMS' own hash):
         --trusted-root dist/trusted_root.jsonl --out dist/render
     python packaging/render.py install|homebrew|scoop|winget ...   (one kind only)
 
+    python packaging/render.py arms ...           (the arms' release copies; renders the
+                                                   install scripts too, for install.sh's hash)
+
 Outputs under --out:
     install/install.sh, install/install.ps1      pinned to the version and SHA256SUMS
+    arms/copilot-setup-steps.yml                  the Copilot cloud agent's setup steps
+                                                   (arms/copilot), pinned to the version,
+                                                   the rendered install.sh and SHA256SUMS
+    arms/claude-code-managed-settings.plugin.json the managed-plugin snippet
+                                                   (arms/claude-code), at the tag v<version>
     homebrew/guardtrellis.rb                      Formula/ file for the tap repository
     scoop/guardtrellis.json                       bucket manifest
     winget/manifests/g/GuardTrellis/GuardTrellis/<version>/*.yaml   winget-pkgs manifests
@@ -164,6 +172,59 @@ def render_install_scripts(
     return written
 
 
+# --- arms (WS2) -------------------------------------------------------------------------------
+
+SETUP_STEPS = REPO / "arms" / "copilot" / "templates" / ".github" / "workflows"
+SETUP_STEPS = SETUP_STEPS / "copilot-setup-steps.yml"
+MANAGED_PLUGIN = REPO / "arms" / "claude-code" / "managed" / "managed-settings.plugin.json"
+_SETUP_PINS = {
+    "version": re.compile(r'^      GT_VERSION: "" # @rendered version$', re.M),
+    "install-sh": re.compile(r'^      GT_INSTALL_SH_SHA256: "" # @rendered install-sh$', re.M),
+    "sha256sums": re.compile(r'^      GT_SHA256SUMS_SHA256: "" # @rendered sha256sums$', re.M),
+}
+_UNRENDERED_PIN = re.compile(r'^.*:\s*""\s*# @rendered .*$', re.M)
+
+
+def unrendered_pins(text: str) -> list[str]:
+    """The pin lines of a workflow template still empty: a release copy has none."""
+    return _UNRENDERED_PIN.findall(text)
+
+
+def pin_setup_steps(text: str, version: str, install_sh_sha256: str, sums_sha256: str) -> str:
+    """Pin the Copilot setup steps to one release: its version, its rendered install.sh and
+    its SHA256SUMS. Refused unless each pin is there exactly once, unrendered, and none is
+    left empty after."""
+    pins = (("version", version), ("install-sh", install_sh_sha256), ("sha256sums", sums_sha256))
+    for key, value in pins:
+        matches = _SETUP_PINS[key].findall(text)
+        if len(matches) != 1:
+            raise ReleaseError(
+                f"copilot-setup-steps.yml: expected one unrendered {key} pin, found {len(matches)}"
+            )
+        text = text.replace(matches[0], matches[0].replace('""', f'"{value}"', 1), 1)
+    left = unrendered_pins(text)
+    if left:
+        raise ReleaseError(f"copilot-setup-steps.yml: a pin is still empty: {left[0].strip()}")
+    return text
+
+
+def render_arms(release: Release, install_sh: Path, out: Path) -> list[Path]:
+    """The arms' release copies: the Copilot setup steps, pinned, and the Claude Code
+    managed-plugin snippet at the release's tag."""
+    steps = pin_setup_steps(
+        SETUP_STEPS.read_text(encoding="utf-8"),
+        release.version,
+        gt_targets.sha256_file(install_sh),
+        release.sums_sha256,
+    )
+    managed = _fill(MANAGED_PLUGIN.read_text(encoding="utf-8"), {"VERSION": release.version})
+    json.loads(managed)
+    return [
+        _write(out, out / "arms" / "copilot-setup-steps.yml", steps),
+        _write(out, out / "arms" / "claude-code-managed-settings.plugin.json", managed),
+    ]
+
+
 # --- Homebrew --------------------------------------------------------------------------------
 
 
@@ -281,7 +342,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("kind", choices=["all", "install", "homebrew", "scoop", "winget"])
+    parser.add_argument("kind", choices=["all", "install", "arms", "homebrew", "scoop", "winget"])
     parser.add_argument("--version", required=True)
     parser.add_argument("--sha256sums", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
@@ -298,12 +359,14 @@ def main(argv: list[str] | None = None) -> int:
         release = Release(args.version, args.sha256sums, base_url=args.base_url)
         gt_targets.ensure_dir(args.out)
         written: list[Path] = []
-        if args.kind in ("all", "install"):
+        if args.kind in ("all", "install", "arms"):
             if args.trusted_root is None:
                 raise ReleaseError("--trusted-root is needed to render the install scripts")
             written += render_install_scripts(
                 args.version, args.sha256sums, args.out / "install", args.trusted_root
             )
+        if args.kind in ("all", "arms"):
+            written += render_arms(release, args.out / "install" / "install.sh", args.out)
         if args.kind in ("all", "homebrew"):
             written.append(render_homebrew(release, args.out))
         if args.kind in ("all", "scoop"):
