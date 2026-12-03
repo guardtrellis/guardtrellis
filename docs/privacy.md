@@ -26,10 +26,13 @@ Two tests in `sdk/tests/test_privacy.py` check it on every build:
   - those names, and the modules above, when written as strings and looked up through
     `getattr` or `sys.modules`.
 
-  The one allowed use is listed in the test with its reason. On Windows, the configuration
+  The allowed uses are listed in the test with their reasons. On Windows, the configuration
   loader uses `ctypes` to ask the operating system for known-folder paths and for a managed
   config file's owner and permissions, so a file an ordinary user planted cannot loosen
-  policy. It makes no network or process calls.
+  policy. `guardtrellis self-install`, which the VS Code extension runs to place its
+  bundled binary at the stable path, starts the copy it made once (`version --json`) to
+  check it, and on Windows uses `ctypes` and `_winapi` to create and retarget a directory
+  junction, as install.ps1 does. None of these makes a network call.
 - **A run-time test** runs, under Python's audit hooks, the engine on every host event and
   policy, the audit log, the JSON check, the editor protocol, the `check` command, and the
   library's `Guard` and `ToolGuard`, both synchronous and asynchronous. It fails if any of
