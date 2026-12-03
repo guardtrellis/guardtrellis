@@ -8,7 +8,7 @@ and a ``guardtrellis hook`` process, started once per agent event, never loads
 import typing as _typing
 from importlib import import_module as _import_module
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
 
 __all__ = [
     "Action",

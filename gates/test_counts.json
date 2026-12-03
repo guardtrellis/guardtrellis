@@ -2,19 +2,19 @@
   "description": "Collected tests per suite, and how many are skipped or xfailed at collection (scripts/check_test_counts.py). Both must match exactly: raise them when tests are added. Lowering count, raising skipped, or listing a test under varies needs a new `reason` for that suite in the same change. `varies` lists tests whose skip depends on the machine (root, a local corpus, an environment variable): they count in count, not in skipped. Protected path. Measured on Linux, Python 3.12, all extras.",
   "suites": {
     "sdk": {
-      "count": 5230,
+      "count": 6294,
       "skipped": 0,
       "varies": {
         "tests/test_config_files.py::test_an_unreadable_managed_config_fails_closed": "skipped as root (root reads anything); runs on GitHub's non-root runners",
         "tests/test_protocol.py::test_byte_for_byte_parity_with_the_vscode_bridge": "runs only with GT_VSCODE_RUNTIME pointing at the VS Code runtime",
         "tests/test_readiness_v2.py::test_non_blocking_findings_on_the_pinned_corpus_stay_under_their_ceilings": "runs only with the pinned real-file corpus cached (GT_READINESS_CACHE or GT_READINESS_FETCH=1)"
       },
-      "reason": "Wave 1 integration (feat/ws1-int): WS1.1, 1.2, 1.3, 1.4b, 1.5, 1.6 and 1.7 add 2403 tests, and the 23 contract xfails pass now that WS1.3 implements hook and version. Three tests skip or run depending on the machine and are listed under varies."
+      "reason": "Wave 1 integration through int-fix4 (feat/ws1-int): int-fix1 (git-accurate self-protection, index reader, option grammar), int-fix3/3b (canonical install, masking past the cap, unscannable events, glued keys) and int-fix4 (keys scanned like values) add 1064 tests."
     },
     "platform": {
-      "count": 55,
+      "count": 59,
       "skipped": 0,
-      "reason": "Wave 1 integration: WS1.4b adds 9 latency harness tests (tests/platform/test_measure_latency.py)."
+      "reason": "Wave 1 integration: WS1.4b's latency harness tests plus int-fix1's measure_latency checks (temporary home, cache dir)."
     },
     "structure": {
       "count": 210,
