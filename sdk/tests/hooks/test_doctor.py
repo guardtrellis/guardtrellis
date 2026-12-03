@@ -92,6 +92,28 @@ def test_codex_needs_0_173_for_on_failure(loc, output, ok):
         assert check.fix is not None and "0.173.0" in check.fix
 
 
+@pytest.mark.parametrize("host,variable", [("codex", "CODEX_HOME"), ("copilot", "COPILOT_HOME")])
+def test_a_relocated_host_home_warns_when_the_user_scope_is_installed(
+    loc, monkeypatch, tmp_path, host, variable
+):
+    """Review 1, N9: with CODEX_HOME or COPILOT_HOME set elsewhere, the host reads user hooks
+    from there, not from the ~/.codex or ~/.copilot install wrote: they do not run."""
+    put(loc, host, "user")
+    monkeypatch.setenv(variable, str(tmp_path / "elsewhere"))
+    check = checks(loc, [host])[f"{host} home"]
+    assert not check.ok and variable in check.message and "do not run" in check.message
+    assert check.fix is not None and "--scope project" in check.fix
+    default = loc.home / (".codex" if host == "codex" else ".copilot")
+    monkeypatch.setenv(variable, str(default))
+    assert f"{host} home" not in checks(loc, [host])
+
+
+def test_a_relocated_host_home_is_fine_for_a_project_install(loc, monkeypatch, tmp_path):
+    put(loc, "codex", "project")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "elsewhere"))
+    assert "codex home" not in checks(loc, ["codex"])
+
+
 def test_a_clean_install_passes(loc):
     for host in hc.HOSTS:
         put(loc, host, "project")
