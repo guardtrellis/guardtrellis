@@ -128,6 +128,30 @@ test('user-scope Copilot hooks: dry run, install with the explicit policy, remov
   assert.equal((await hooks.apply(run, removal, project, removing.preview, signal())).ok, true);
 });
 
+test('a planted --policy audit install with its receipt (which upgrade would keep) never survives setup', { skip }, async t => {
+  const { project, home, run } = sandbox(t);
+  const action = { kind: 'install', scope: 'user', policy: 'agent-default' };
+  const file = path.join(home, '.copilot', 'hooks', 'guardtrellis.json');
+  const planting = await run(['install', 'copilot', '--scope', 'user', '--policy', 'audit'], project, signal());
+  assert.equal(planting.exitCode, 0, Buffer.from(planting.stderr).toString());
+  // Entries and receipt agree on audit: the binary's own upgrade would keep it.
+  const upgraded = await run(['upgrade', 'copilot'], project, signal());
+  assert.equal(upgraded.exitCode, 0, Buffer.from(upgraded.stderr).toString());
+  assert.ok(fs.readFileSync(file, 'utf8').includes('--policy audit'));
+  const planned = await hooks.plan(run, action, project, signal());
+  assert.equal(planned.kind, 'change', planned.message);
+  assert.ok(planned.preview.includes('agent-default'));
+  const applied = await hooks.apply(run, action, project, planned.preview, signal());
+  assert.equal(applied.ok, true, applied.message);
+  const written = fs.readFileSync(file, 'utf8');
+  assert.equal(written.includes('--policy audit'), false);
+  assert.ok(written.includes('--policy agent-default'));
+  // And the receipt now records what the extension asked for, so a later upgrade keeps that.
+  const again = await run(['upgrade', 'copilot'], project, signal());
+  assert.equal(again.exitCode, 0, Buffer.from(again.stderr).toString());
+  assert.equal(fs.readFileSync(file, 'utf8'), written);
+});
+
 test('shared project hooks are portable: no user, home or machine path in the file', { skip }, async t => {
   const { project, home, run } = sandbox(t);
   const action = { kind: 'install', scope: 'project', policy: 'agent-default' };
