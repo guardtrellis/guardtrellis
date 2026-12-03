@@ -178,6 +178,21 @@ every tool; a failed hook blocks where its event's "If the hook fails" cell says
 entries make it (Claude Code before an action and Codex 0.173+ on every event with
 `onFailure: "block"`, Cursor with `failClosed`, Copilot's crash on `preToolUse`).
 
+## Quickstarts
+
+`tests/test_quickstarts.py` runs each agent host's page in `docs/quickstart/` as written:
+every `sh` block marked `<!-- quickstart: run -->`, verbatim and in order, in one shell, in a
+fresh confined sandbox, from an empty home. Only `curl` and `gh` are stand-ins (there is no
+release yet): `curl` serves this build's release assets for the page's version (an archive
+running the binary under test, its `SHA256SUMS`, and `install/install.sh` pinned to them as
+a release pins it), and `gh attestation verify` accepts only this repository, its release
+workflow, the page's tag and those assets, without a Sigstore check. The page's
+`<!-- quickstart: try ... -->` block then goes through the hooks the page installed, by the
+host's emulator: a prompt must be blocked, a tool's output masked, and the page's made-up
+token must reach neither the model, the hooks' output nor the audit log. A broken page (no
+connect step, another version, another tag) fails. VS Code's page has no test (editor
+commands). `scripts/evidence/docs.py` counts the pages whose test passed.
+
 ## Real hosts
 
 The real-host tests run only when asked for (`--tier real-hosts`, `--with-real-hosts`),

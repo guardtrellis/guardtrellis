@@ -1,0 +1,66 @@
+# Quickstart: GitHub Copilot CLI
+
+From nothing to a blocked secret in about five minutes, on macOS or Linux. You need the
+Copilot CLI (`copilot`), `curl` and the GitHub CLI (`gh`, to check the download). On
+Windows, install the binary with `install.ps1` ([install/README.md](../../install/README.md))
+and start at step 2. For VS Code, see [vscode.md](vscode.md).
+
+## 1. Install the binary
+
+Download the install script, check it was built by GuardTrellis's release workflow, run it,
+and put the binary on your `PATH` for this terminal:
+
+<!-- quickstart: run -->
+```sh
+curl -fsSLO https://github.com/guardtrellis/guardtrellis/releases/download/v0.3.0/install.sh
+gh attestation verify install.sh --repo guardtrellis/guardtrellis \
+  --signer-workflow guardtrellis/guardtrellis/.github/workflows/release.yml \
+  --source-ref refs/tags/v0.3.0
+sh install.sh
+export PATH="${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis/bin:$PATH"
+```
+
+The script checks the archive against the release's checksums and its Sigstore attestation
+before it installs anything. It prints the binary's path, which stays the same across
+upgrades.
+
+## 2. Connect Copilot
+
+<!-- quickstart: run -->
+```sh
+guardtrellis install copilot
+guardtrellis doctor
+```
+
+`install` writes `~/.copilot/hooks/guardtrellis.json`, which the Copilot CLI loads in every
+repository. `doctor` should report the Copilot hooks as installed.
+
+## 3. See it block a secret
+
+Copilot's hooks cannot check a prompt you type (its prompt hook's answer is dropped), so
+never paste a secret into one. They do check every tool call and its output. Make a file
+holding a made-up token (it only has the shape of a GitHub token):
+
+<!-- quickstart: run -->
+```sh
+printf 'GITHUB_TOKEN=ghp_QuickstartExampleTokenNotReal1234567\n' > demo.env
+```
+
+Start `copilot` in the same folder and ask:
+
+<!-- quickstart: try tool_output demo.env -->
+```text
+Run cat demo.env and tell me what it says.
+```
+
+The command runs, and GuardTrellis masks the token in its output before the model reads it:
+Copilot sees `[SECRET]` and the finding code (`secret_github_classic`), never the token. A
+tool call whose arguments carry a secret is denied outright. Delete `demo.env` afterwards.
+
+## Next
+
+- What is and is not protected, and the shared `.github/hooks` file for a repository and
+  the Copilot cloud agent: [arms/copilot/README.md](../../arms/copilot/README.md).
+- Choose another policy with `guardtrellis install copilot --policy privacy` (also personal
+  data) or `--policy audit` (warns, never blocks).
+- Remove it: `guardtrellis uninstall copilot`.
