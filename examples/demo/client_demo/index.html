@@ -1,0 +1,694 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>GuardTrellis · Boundary lab</title>
+    <style>
+      :root {
+        font-family: Inter, system-ui, sans-serif;
+        color: #e9f1f2;
+        background: #0c171b;
+        font-size: 15px;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+      }
+      main {
+        max-width: 1250px;
+        margin: auto;
+        padding: 32px;
+      }
+      header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+      .brand {
+        font-weight: 750;
+        letter-spacing: 0.02em;
+      }
+      .tag {
+        border: 1px solid #3a5a61;
+        padding: 6px 10px;
+        border-radius: 20px;
+        color: #a6c6ce;
+        font-size: 12px;
+      }
+      h1 {
+        font-size: 40px;
+        letter-spacing: -1.5px;
+        margin: 35px 0 12px;
+      }
+      p {
+        line-height: 1.6;
+        color: #b0c7ce;
+      }
+      .intro {
+        max-width: 850px;
+      }
+      .panel,
+      .lane {
+        background: #14252b;
+        border: 1px solid #2c444c;
+        border-radius: 16px;
+        padding: 24px;
+        margin-top: 22px;
+      }
+      .row {
+        display: flex;
+        gap: 16px;
+        align-items: end;
+        flex-wrap: wrap;
+      }
+      label {
+        display: block;
+        color: #bbd0d5;
+        font-size: 13px;
+        flex: 1;
+        min-width: 160px;
+      }
+      select,
+      input,
+      textarea,
+      button {
+        font: inherit;
+        border-radius: 8px;
+        border: 1px solid #46616b;
+      }
+      select,
+      input,
+      textarea {
+        background: #0d1c22;
+        color: #e9f1f2;
+        padding: 10px;
+        margin-top: 7px;
+        width: 100%;
+      }
+      textarea {
+        resize: vertical;
+        min-height: 130px;
+        line-height: 1.55;
+      }
+      button {
+        padding: 12px 18px;
+        background: #9de5c5;
+        color: #102b25;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      button.secondary {
+        background: transparent;
+        color: #d1e3e8;
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: wait;
+      }
+      .actions {
+        display: flex;
+        gap: 12px;
+        margin-top: 20px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      .columns {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 20px;
+      }
+      .lane {
+        min-width: 0;
+        border-top: 3px solid #80dbb8;
+      }
+      .lane.raw {
+        border-top-color: #eda978;
+      }
+      h2 {
+        font-size: 21px;
+        margin: 0 0 12px;
+      }
+      h3 {
+        font-size: 15px;
+      }
+      pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        background: #0d1b21;
+        border: 1px solid #31434a;
+        padding: 12px;
+        border-radius: 8px;
+        font-size: 12px;
+        max-height: 360px;
+        overflow: auto;
+      }
+      .muted {
+        font-size: 12px;
+        color: #a4bcc3;
+      }
+      .notice {
+        padding: 12px 16px;
+        background: #26342b;
+        border-left: 3px solid #ddc57e;
+        border-radius: 5px;
+        margin-top: 18px;
+        line-height: 1.5;
+      }
+      .metrics {
+        display: flex;
+        gap: 24px;
+        flex-wrap: wrap;
+        margin: 18px 0;
+      }
+      .metrics b {
+        display: block;
+        color: #9de5c5;
+        font-size: 22px;
+      }
+      .error {
+        color: #ffc095;
+      }
+      details {
+        margin-top: 12px;
+        border-top: 1px solid #354a51;
+        padding-top: 12px;
+      }
+      summary {
+        cursor: pointer;
+        font-weight: 600;
+      }
+      #status {
+        min-height: 25px;
+        margin-top: 15px;
+      }
+      input[type="checkbox"] {
+        width: auto;
+        margin-right: 8px;
+      }
+      .check {
+        margin-top: 14px;
+      }
+      footer {
+        margin: 28px 0;
+        color: #91adb6;
+        font-size: 12px;
+        line-height: 1.7;
+      }
+      @media (max-width: 760px) {
+        main {
+          padding: 18px;
+        }
+        .columns {
+          grid-template-columns: 1fr;
+        }
+        h1 {
+          font-size: 31px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="brand">
+          ◈ GuardTrellis <span style="color: #8aa7b0">/ boundary lab</span>
+        </div>
+        <span class="tag" id="sdkVersion">CLIENT DEMO</span>
+      </header>
+      <h1>See what leaves your app.</h1>
+      <p class="intro">
+        Run the same workflow with and without GuardTrellis. Inspect candidate
+        text, checked text, outgoing payloads, and every boundary decision. Real
+        scanners in both transport modes.
+      </p>
+      <div class="notice">
+        Protection applies to integrated app boundaries, not every desktop app.
+        This cloud/server demo receives your input before checking it; it is not
+        device-local protection. Use synthetic data only.
+      </div>
+      <section class="panel" aria-label="Workflow configuration">
+        <div class="row">
+          <label
+            >Synthetic example<select id="example">
+              <option value="clean">Clean project brief</option>
+              <option value="redact">Contact details · redaction</option>
+              <option value="block">Fabricated secret · block</option>
+              <option value="warn">Invisible character · warning</option>
+              <option value="disguised">Disguised secret · block</option>
+              <option value="connection">Connection string · block</option>
+            </select></label
+          ><label
+            >PII policy<select id="policy">
+              <option value="redact">Redact PII</option>
+              <option value="block">Block PII</option>
+              <option value="warn">Warn & allow PII</option>
+            </select></label
+          ><label
+            >Workflow<select id="retrieval">
+              <option value="none">One model request</option>
+              <option value="clean">Agent · public retrieval</option>
+              <option value="redact">Agent · contact in retrieval</option>
+              <option value="block">Agent · secret in retrieval</option>
+            </select></label
+          ><label
+            >Transport<select id="mode">
+              <option value="mock">Deterministic mock · offline</option>
+              <option value="gemini">
+                Live Gemini · confirmed synthetic data
+              </option>
+            </select></label
+          >
+        </div>
+        <label style="margin-top: 20px"
+          >Editable synthetic input<textarea
+            id="text"
+            maxlength="8000"
+          ></textarea>
+        </label>
+        <div class="row">
+          <label
+            >Upload UTF-8 .txt or .md · max 8,000 bytes<input
+              type="file"
+              id="upload"
+              accept=".txt,.md,text/plain,text/markdown"
+          /></label>
+          <p class="muted" id="extraction">
+            Extraction: not applicable (typed example).
+          </p>
+        </div>
+        <p class="muted">
+          Fixed policies: secret signatures BLOCK first, including keys
+          disguised by invisible characters or common encodings and
+          connection strings with a password; selected PII policy next;
+          invisible characters WARN and remain allowed. No arbitrary regex,
+          semantic safety, or general prompt-injection detection.
+        </p>
+        <div id="live" hidden>
+          <div class="notice">
+            Live uses Gemini Developer API model gemini-3.5-flash-lite and sends
+            your reviewed text to Google on both lanes, including the
+            unprotected original. Up to 2 requests (single step) or 4 (agent),
+            128 output tokens each; 20 attempted calls per server session.
+            Provider billing applies. No live repeated benchmarks. Input: 8,000
+            UTF-8 bytes; composed agent payload: 32,000 bytes. Review each round
+            before sending. Agent continuations require a new preview
+            confirmation after the first response. WARN permits transmission.
+          </div>
+          <div id="preview" aria-live="polite"></div>
+          <button id="previewButton" class="secondary">
+            Preview exact outgoing text
+          </button>
+          <label class="check"
+            ><input type="checkbox" id="confirm" disabled />I confirm all
+            displayed payloads are synthetic and authorized for Google,
+            including the unprotected original, and approve this round’s
+            provider spend.</label
+          >
+          <p class="muted" id="liveConfig"></p>
+        </div>
+        <div class="actions">
+          <button id="run">Run comparison →</button
+          ><button id="bench" class="secondary">Measure mock repetitions</button
+          ><label style="flex: 0; min-width: 110px"
+            >Repetitions<input
+              id="runs"
+              type="number"
+              min="5"
+              max="200"
+              value="20" /></label
+          ><button id="export" class="secondary" disabled>Export JSON</button>
+        </div>
+        <div id="status" role="status" aria-live="polite"></div>
+      </section>
+      <div id="results" class="columns">
+        <section class="lane">
+          <h2>With GuardTrellis</h2>
+          <p>Checked text crosses each integrated boundary.</p>
+        </section>
+        <section class="lane raw">
+          <h2>Without GuardTrellis</h2>
+          <p>Original text reaches the selected transport.</p>
+        </section>
+      </div>
+      <section id="measure" class="panel" hidden></section>
+      <footer>
+        Payloads shown are the exact <code>contents</code> text supplied to
+        Gemini, not the SDK HTTP envelope or authentication headers. “Outgoing”
+        means a transport invocation was attempted, not proof the provider
+        received it. Mock calls never use the network. Timings are server-side;
+        browser transfer/render time is excluded. Exports contain displayed
+        payloads: keep them synthetic.
+      </footer>
+    </main>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      let examples = {},
+        latest = null,
+        busy = false,
+        extractionMs = 0,
+        previewId = null;
+      const el = (tag, text, cls) => {
+        const n = document.createElement(tag);
+        n.textContent = text;
+        if (cls) n.className = cls;
+        return n;
+      };
+      function invalidate() {
+        latest = null;
+        clearPreview();
+        $("export").disabled = true;
+        $("status").textContent =
+          "Configuration changed — run again for current results.";
+        $("results").replaceChildren();
+        $("measure").hidden = true;
+        $("confirm").checked = false;
+        state();
+      }
+      function state() {
+        const live = $("mode").value === "gemini";
+        $("live").hidden = !live;
+        $("text").readOnly = false;
+        $("upload").disabled = busy;
+        $("bench").disabled = live || busy;
+        $("confirm").disabled = busy || !previewId;
+        $("run").disabled =
+          busy || (live && (!previewId || !$("confirm").checked));
+      }
+      function fixture() {
+        $("text").value = examples[$("example").value] || "";
+        extractionMs = 0;
+        $("upload").value = "";
+        $("extraction").textContent =
+          "Extraction: not applicable (typed example).";
+        invalidate();
+      }
+      for (const id of ["policy", "retrieval", "mode", "runs"])
+        $(id).onchange = () => {
+          invalidate();
+
+          state();
+        };
+      $("example").onchange = fixture;
+      $("text").oninput = () => {
+        extractionMs = 0;
+        $("extraction").textContent =
+          "Extraction: not applicable (edited text).";
+        invalidate();
+      };
+      async function request(url, options) {
+        const r = await fetch(url, options);
+        const data = await r.json();
+        if (!r.ok)
+          throw Error(
+            typeof data.detail === "string" ? data.detail : "Invalid request.",
+          );
+        return data;
+      }
+      $("upload").onchange = async () => {
+        invalidate();
+        const file = $("upload").files[0];
+        if (!file) return;
+        setBusy(true);
+        try {
+          if (file.size > 8000 || !/\.(txt|md)$/i.test(file.name))
+            throw Error("Use .txt/.md up to 8,000 bytes.");
+          const d = await request("/api/upload", {
+            method: "POST",
+            headers: {
+              "X-Demo-Request": "1",
+              "X-Filename": encodeURIComponent(file.name),
+            },
+            body: await file.arrayBuffer(),
+          });
+          $("text").value = d.text;
+          extractionMs = d.extraction_ms;
+          $("extraction").textContent =
+            `Extraction: ${extractionMs.toFixed(3)} ms · ${file.size} bytes`;
+          $("status").textContent =
+            "Document loaded. Live transmission requires a new preview and confirmation.";
+        } catch (e) {
+          $("text").value = "";
+          $("status").textContent = e.message;
+        } finally {
+          clearPreview();
+          setBusy(false);
+        }
+      };
+      function clearPreview() {
+        previewId = null;
+        $("confirm").checked = false;
+        $("preview").replaceChildren();
+      }
+      function setBusy(value) {
+        busy = value;
+        for (const n of document.querySelectorAll(
+          "input,select,textarea,button",
+        ))
+          n.disabled = value;
+        $("export").disabled = value || !latest;
+        state();
+      }
+      function configuration() {
+        return {
+          text: $("text").value,
+          policy: $("policy").value,
+          retrieval: $("retrieval").value,
+          mode: $("mode").value,
+        };
+      }
+      function showPreview(data) {
+        clearPreview();
+        previewId = data.preview_id;
+        $("preview").append(
+          el(
+            "h3",
+            "Review exact outgoing contents — no calls yet for this round",
+          ),
+        );
+        for (const name of ["protected", "unprotected"]) {
+          $("preview").append(
+            el(
+              "h3",
+              name === "protected"
+                ? "With GuardTrellis"
+                : "WARNING: Without GuardTrellis — original data leaves this app",
+            ),
+            el("pre", data.outgoing[name] ?? "No outgoing call for this lane"),
+          );
+        }
+        $("status").textContent =
+          "Review both payloads, then confirm this round. Preview expires in 10 minutes.";
+        state();
+      }
+      $("confirm").onchange = state;
+      $("previewButton").onclick = async () => {
+        if (busy) return;
+        clearPreview();
+        setBusy(true);
+        try {
+          showPreview(
+            await request("/api/preview", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Demo-Request": "1",
+              },
+              body: JSON.stringify(configuration()),
+            }),
+          );
+        } catch (e) {
+          $("status").textContent = e.message;
+        } finally {
+          setBusy(false);
+        }
+      };
+      async function refreshBudget() {
+        try {
+          const d = await request("/api/config");
+          $("liveConfig").textContent =
+            `${d.live_remaining_calls} of ${d.session_call_limit} attempted calls remaining. ` +
+            (d.live_configured
+              ? "Server configured for live Gemini."
+              : "Live unavailable until approved credentials and server opt-in are configured privately.");
+        } catch {
+          $("liveConfig").textContent =
+            "Could not refresh remaining call budget.";
+        }
+      }
+      function lane(title, data, raw) {
+        const box = el("section", "", raw ? "lane raw" : "lane");
+        box.append(el("h2", title));
+        const metrics = el("div", "", "metrics");
+        for (const [name, value] of [
+          ["Calls", data.calls],
+          ["Guard ms", data.guard_ms.toFixed(3)],
+          ["Model ms", data.model_ms.toFixed(3)],
+          ["Total ms", data.total_ms.toFixed(3)],
+        ]) {
+          const m = el("div", "");
+          m.append(el("b", String(value)), el("span", name, "muted"));
+          metrics.append(m);
+        }
+        box.append(metrics);
+        box.append(
+          el("h3", "Delivered result"),
+          el("pre", data.result ?? "No delivered result"),
+        );
+        if (data.error) box.append(el("p", data.error, "error"));
+        data.steps.forEach((s, i) => {
+          const d = el("details", "");
+          d.open = true;
+          d.append(
+            el(
+              "summary",
+              `${i + 1}. ${s.stage} · ${s.decision.toUpperCase()} · ${s.guard_ms.toFixed(3)} ms`,
+            ),
+          );
+          for (const [label, value] of [
+            ["Candidate", s.candidate],
+            ["Checked text", s.checked],
+            ["Actual outgoing contents", s.outgoing],
+          ])
+            d.append(
+              el("h3", label),
+              el("pre", value ?? "None — no outgoing call at this step"),
+            );
+          if (s.diagnostics) {
+            const diag = el("details", "");
+            diag.append(
+              el("summary", "Scanner trace"),
+              el("pre", JSON.stringify(s.diagnostics, null, 2)),
+            );
+            d.append(diag);
+          }
+          box.append(d);
+        });
+        return box;
+      }
+      async function run(benchmark) {
+        if (busy) return;
+        if (
+          $("mode").value === "gemini" &&
+          (!previewId || !$("confirm").checked)
+        )
+          return;
+        busy = true;
+        latest = null;
+        $("results").replaceChildren();
+        $("measure").hidden = true;
+        for (const n of document.querySelectorAll(
+          "input,select,textarea,button",
+        ))
+          n.disabled = true;
+        $("status").textContent = benchmark
+          ? "Measuring mock workflows…"
+          : "Running comparison…";
+        try {
+          latest = await request("/api/run", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Demo-Request": "1",
+            },
+            body: JSON.stringify({
+              text: $("text").value,
+              policy: $("policy").value,
+              retrieval: $("retrieval").value,
+              mode: $("mode").value,
+              confirm_live: $("confirm").checked,
+              preview_id: previewId,
+              benchmark,
+              runs: Number($("runs").value),
+            }),
+          });
+          if (latest.needs_confirmation) {
+            const next = latest;
+            latest = null;
+            showPreview(next);
+            return;
+          }
+          clearPreview();
+          latest.document_extraction_ms = extractionMs;
+          if (benchmark) {
+            $("results").replaceChildren();
+            $("measure").hidden = false;
+            $("measure").replaceChildren(
+              el("h2", "Mock benchmark · server-side timings"),
+              el(
+                "p",
+                `${latest.samples.length} paired samples; 3 protected warmups. Guard includes inspection and redaction. No provider latency. p99 omitted below 100 samples; tails are exploratory.`,
+              ),
+              el(
+                "pre",
+                JSON.stringify(
+                  {
+                    summary_ms: latest.summary_ms,
+                    added_total_ms: latest.added_total_ms,
+                  },
+                  null,
+                  2,
+                ),
+              ),
+            );
+          } else {
+            $("measure").hidden = true;
+            $("results").replaceChildren(
+              lane("With GuardTrellis", latest.protected, false),
+              lane("Without GuardTrellis", latest.unprotected, true),
+            );
+          }
+          $("status").textContent = benchmark
+            ? "Measurement complete. Export includes raw timing samples and runtime metadata."
+            : `${latest.mode === "mock" ? "MOCK — no network calls" : "LIVE Gemini"} · total difference ${(latest.protected.total_ms - latest.unprotected.total_ms).toFixed(3)} ms. Different call counts affect total differences.`;
+        } catch (e) {
+          clearPreview();
+          latest = null;
+          $("status").textContent = e.message;
+        } finally {
+          busy = false;
+          for (const n of document.querySelectorAll(
+            "input,select,textarea,button",
+          ))
+            n.disabled = false;
+          $("export").disabled = !latest;
+          state();
+          await refreshBudget();
+        }
+      }
+      $("run").onclick = () => run(false);
+      $("bench").onclick = () => run(true);
+      $("export").onclick = () => {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(
+          new Blob([JSON.stringify(latest, null, 2)], {
+            type: "application/json",
+          }),
+        );
+        a.download = "guardtrellis-demo.json";
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      };
+      fetch("/api/config")
+        .then((r) => r.json())
+        .then((d) => {
+          examples = d.examples;
+          $("sdkVersion").textContent = `CLIENT DEMO · SDK ${d.sdk_version}`;
+          fixture();
+          $("status").textContent =
+            "Ready · deterministic mock, real GuardTrellis checks.";
+          $("liveConfig").textContent = d.live_configured
+            ? "Server configured for live Gemini."
+            : "Live unavailable until approved GEMINI_API_KEY and GUARDTRELLIS_GEMINI_LIVE=1 are configured privately.";
+          state();
+          refreshBudget();
+        })
+        .catch(
+          () =>
+            ($("status").textContent = "Could not load demo configuration."),
+        );
+    </script>
+  </body>
+</html>

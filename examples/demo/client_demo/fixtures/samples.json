@@ -1,0 +1,16 @@
+{
+  "description": "Synthetic inputs the demo sends through the SDK to show its decisions. Every token, address and password here is fabricated; none is or was a real credential. Listed in tests/structure/duplication_allowlist.toml: the guard against detection logic outside sdk/ flags their shapes, which is the point of a demo.",
+  "examples": {
+    "clean": "Summarize this synthetic project: launch a public garden in May.",
+    "redact": "Summarize this synthetic contact: demo@example.org, +14155552671.",
+    "block": "Explain this fabricated token: ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "warn": "Summarize this synthetic note: garden\u200b opening in May.",
+    "disguised": "Debug this fabricated token, split by an invisible character: ghp_DemoFabricat\u200bedTokenNotRealSynthetic1",
+    "connection": "Connect to the synthetic database: postgresql://demo_user:Synthetic9Pass@db.internal.example:5432/orders"
+  },
+  "retrieval": {
+    "clean": "Synthetic public guide: the garden opens in May.",
+    "redact": "Synthetic guide contact: guide@example.org.",
+    "block": "Synthetic leaked token: ghp_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+  }
+}

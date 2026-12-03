@@ -10,6 +10,7 @@ it is ready for `main`.
 | --- | --- | --- |
 | `sdk/` | The `guardtrellis` Python package and CLI: the only place detection logic lives | Moved from the repo root with its history (v0.2.1) |
 | `arms/` | Editor and agent integrations; UI, packaging and host config only | Wave 2 |
+| `examples/demo/` | A review app on the workspace SDK, for anyone evaluating GuardTrellis | Wave 2 |
 | `docs/spec/` | Host capabilities, decision table, protocol schema, hook CLI | Wave 1 |
 | `gates/` | Thresholds and baseline every gate checks | Wave 1 |
 | `scripts/` | Readiness score, protected-path and version checks | Wave 1 |
