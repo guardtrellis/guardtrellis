@@ -92,9 +92,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The build Python, named exactly on every target (review N2): the same patch release as
+      # build-manylinux.sh's python_version, the newest 3.12 the pinned uv 0.8.17 knows.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: "3.12.11"
       - name: Install uv (pinned, with hashes)
         run: |
           python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
@@ -118,7 +120,8 @@ jobs:
             aarch64) name=MANYLINUX2014_AARCH64_DIGEST digest="${MANYLINUX2014_AARCH64_DIGEST:-}" ;;
             *) echo "::error::no manylinux2014 digest for arch '$ARCH'"; exit 1 ;;
           esac
-          if ! printf '%s' "$digest" | grep -Eqx 'sha256:[0-9a-f]{64}'; then
+          # One whole-string match: grep -x matched line by line (review N1).
+          if ! [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
             echo "::error::$name is not set to sha256:<64 hex digits>; see PIN REQUIRED in binaries.yml"
             exit 1
           fi
@@ -145,8 +148,8 @@ jobs:
         run: |
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           export SOURCE_DATE_EPOCH
-          uv sync --frozen --no-default-groups --group binary --python 3.12
-          uv run --frozen --no-default-groups --group binary \
+          uv sync --frozen --no-default-groups --group binary --python 3.12.11
+          uv run --frozen --no-default-groups --group binary --python 3.12.11 \
             python ../packaging/binary/build.py --target "$TARGET"
       - name: Hook round trip within the latency budget
         env:
