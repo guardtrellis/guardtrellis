@@ -214,6 +214,8 @@ def test_on_windows_only_exe_and_cmd_in_absolute_entries_count(tmp_path, monkeyp
     seen: list[str] = []
     monkeypatch.setattr(doctor.sys, "platform", "win32")
     monkeypatch.setattr(doctor.os.path, "isfile", lambda path: seen.append(path) or False)
-    monkeypatch.setenv("PATH", os.pathsep.join(["C:\\\\Tools", "relative", ".", ""]))
+    # Joined as Windows joins PATH (review N7, M11): with ":" the patched win32 saw a single
+    # entry, and a doctor that counted every entry as absolute still passed.
+    monkeypatch.setenv("PATH", ";".join(["C:\\\\Tools", "relative", ".", "", "D:y"]))
     assert doctor.find_executable("claude") is None
     assert [os.path.basename(p.replace("\\\\", "/")) for p in seen] == ["claude.exe", "claude.cmd"]
