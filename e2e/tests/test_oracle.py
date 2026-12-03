@@ -77,10 +77,12 @@ def test_every_documented_gap_row_matches_one_rule_and_every_rule_a_row() -> Non
 
 def test_a_new_gap_row_breaks_the_oracle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     planted = tmp_path / "decision-table.md"
-    text = spec.TABLE_DOC.read_text(encoding="utf-8")
+    text = spec.TABLE_DOC.read_text(encoding="utf-8")  # fs-ok: a copy of a spec document under tmp_path
     marker = "| Cursor | A denied file read may still happen |"
     assert marker in text
-    planted.write_text(text.replace(marker, "| Cursor | Something new and unprotected | Reasons |\n" + marker))
+    planted.write_text(
+        text.replace(marker, "| Cursor | Something new and unprotected | Reasons |\n" + marker)
+    )  # fs-ok: a copy of a spec document under tmp_path
     monkeypatch.setattr(spec, "TABLE_DOC", planted)
     spec.gap_rows.cache_clear()
     spec.gaps.cache_clear()
@@ -114,7 +116,7 @@ def test_numbers_read_from_the_spec() -> None:
 
 
 def test_every_host_event_is_named_in_its_hosts_capability_section() -> None:
-    text = spec.CAPABILITIES_DOC.read_text(encoding="utf-8")
+    text = spec.CAPABILITIES_DOC.read_text(encoding="utf-8")  # fs-ok: a copy of a spec document under tmp_path
     for host in spec.hosts():
         for event in spec.host_events(host):
             assert f"`{event.split(':')[0]}`" in text, (host, event)

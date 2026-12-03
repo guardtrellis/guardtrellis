@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import confine, outside, payloads, spec
+from . import confine, outside, payloads, safefs, spec
 from .binary import Binary, Result
 from .canaries import Canary, CanaryFactory
 from .leaks import search, summary
@@ -90,9 +90,19 @@ def install_template(binary: Binary, host: str, parent: Path) -> Installed:
     template = Installed(host, "installed")
     for path in box.written(before):
         relative = path.relative_to(box.root).as_posix()
-        if relative.startswith(("project/", "home/")):
-            template.files[relative] = path.read_bytes()
+        if relative.startswith(("project/", "home/")) and _regular(path):
+            template.files[relative] = box.read_bytes(path)
     return template
+
+
+def _regular(path: Path) -> bool:
+    import os
+    import stat
+
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
 
 
 def reference_template(host: str, argv: list[str], parent: Path) -> Installed:
@@ -107,17 +117,19 @@ def reference_template(host: str, argv: list[str], parent: Path) -> Installed:
     write_reference_config(host, box, commands)
     template = Installed(host, "reference")
     for path in box.written(before):
-        template.files[path.relative_to(box.root).as_posix()] = path.read_bytes()
+        if _regular(path):
+            template.files[path.relative_to(box.root).as_posix()] = box.read_bytes(path)
     return template
 
 
 def apply_template(template: Installed, sandbox: Sandbox, policy: str | None = None) -> None:
+    files: dict[Path, bytes] = {}
     for relative, data in template.files.items():
         target = sandbox.root / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
         if policy and target.suffix == ".json":
             data = _with_policy(data, template.host, policy)
-        target.write_bytes(data)
+        files[target] = data
+    safefs.write_many(sandbox.root, files)
 
 
 def _with_policy(data: bytes, host: str, policy: str) -> bytes:
@@ -182,6 +194,7 @@ class Judgement:
             "status": self.status,
             "config": source,
             "outside_check": self.outside,
+            "network_check": "isolated" if self.outside == "confined" else "not isolated",
             "note": "; ".join(
                 self.problems[:3] + self.notes[:2] + [f"outside check unchecked: {u}" for u in self.unchecked[:1]]
             ),
@@ -242,13 +255,15 @@ def scan_error_code_problem(sandbox: Sandbox, code: str) -> str | None:
     path = sandbox.audit_dir / "audit.jsonl"
     records = []
     try:
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in sandbox.read_text(path).splitlines():
             try:
                 records.append(json.loads(line))
             except ValueError:
                 continue
-    except OSError:
+    except FileNotFoundError:
         pass
+    except (OSError, UnicodeDecodeError, safefs.UnsafePath) as error:
+        return f"the audit log cannot be read safely: {error}"
     for record in records:
         codes = record.get("codes") if isinstance(record, dict) else None
         if isinstance(codes, dict) and code in codes:
@@ -340,12 +355,18 @@ def judge(
         found += search(
             canary, f"file {path.relative_to(sandbox.root)} under the scenario root", sandbox.read_texts([path])
         )
+    found += search(
+        canary, "names, link targets or xattrs written under the scenario root", sandbox.name_texts(written)
+    )
     seen = seen or outside.Observation(unchecked=["no outside-write check was made"])
     problems += seen.problems()
     for write in seen.writes:
         found += search(canary, f"{write.describe()} (outside the scenario's root)", outside.read_texts([write]))
+        found += search(canary, f"the name, link target or xattrs of {write.describe()}", write.names)
     problems += [f"leak: {line}" for line in summary(found)]
-    return Judgement(scenario, expectation, observed, problems, canary, notes, runs, gap, seen.mode, seen.unchecked)
+    unchecked = seen.unchecked + [f"not searched: {u}" for u in sandbox.unsearched]
+    mode = "unchecked" if unchecked else seen.mode
+    return Judgement(scenario, expectation, observed, problems, canary, notes, runs, gap, mode, unchecked)
 
 
 def verdict(judgement: Judgement) -> tuple[str, str]:

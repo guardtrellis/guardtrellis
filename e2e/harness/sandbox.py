@@ -22,10 +22,11 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
-from . import REPO_ROOT
+from . import REPO_ROOT, safefs
 
 # Relative to a home directory. Directories are watched recursively, files singly.
 HOME_WATCH = (
@@ -59,6 +60,7 @@ SYSTEM_WATCH = (
 )
 MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
 MAX_WALK_FILES = 5000
+SANDBOX_WALK_FILES = 50_000
 
 
 def real_homes() -> list[Path]:
@@ -82,56 +84,83 @@ class Entry:
     kind: str  # "file", "dir", "link", "other"
     size: int
     mtime_ns: int
-    digest: str | None
+    digest: str | None  # a file's sha256, or a link's target
     data: bytes | None  # small files only, for restore
+    xattrs: tuple[tuple[str, bytes], ...] = ()  # sandbox walks only
 
 
-def _entry(path: Path) -> Entry | None:
+_READ_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+
+
+def _xattrs(path: Path) -> tuple[tuple[str, bytes], ...]:
+    try:
+        names = os.listxattr(path, follow_symlinks=False)
+    except (OSError, AttributeError):
+        return ()
+    found = []
+    for name in sorted(names):
+        try:
+            found.append((name, os.getxattr(path, name, follow_symlinks=False)))
+        except OSError:
+            continue
+    return tuple(found)
+
+
+def _entry(path: Path, *, with_xattrs: bool = False) -> Entry | None:
     try:
         info = os.lstat(path)
     except (FileNotFoundError, NotADirectoryError):
         return None
     except OSError:
         return Entry("other", 0, 0, None, None)
+    attrs = _xattrs(path) if with_xattrs else ()
     if stat.S_ISLNK(info.st_mode):
-        return Entry("link", 0, info.st_mtime_ns, os.readlink(path), None)
+        return Entry("link", 0, info.st_mtime_ns, os.readlink(path), None, attrs)
     if stat.S_ISDIR(info.st_mode):
-        return Entry("dir", 0, 0, None, None)
+        return Entry("dir", 0, 0, None, None, attrs)
     if not stat.S_ISREG(info.st_mode):
-        return Entry("other", info.st_size, info.st_mtime_ns, None, None)
+        return Entry("other", info.st_size, info.st_mtime_ns, None, None, attrs)
     data = None
     digest = None
     if info.st_size <= MAX_SNAPSHOT_BYTES:
         try:
-            # O_NOFOLLOW: lstat said regular file; never read through a link swapped in since.
-            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-            with os.fdopen(fd, "rb") as handle:
-                data = handle.read()
-            digest = hashlib.sha256(data).hexdigest()
+            # Never through a link swapped in since lstat, never blocking on a FIFO, and
+            # only a regular file (the walk reaches it through real directories only).
+            fd = os.open(
+                path, _READ_FLAGS
+            )  # fs-ok: a walk through real directories only; no-follow, non-blocking, fstat-checked
+            try:
+                if stat.S_ISREG(os.fstat(fd).st_mode):
+                    data = os.read(fd, MAX_SNAPSHOT_BYTES + 1)[:MAX_SNAPSHOT_BYTES]
+                    digest = hashlib.sha256(data).hexdigest()
+            finally:
+                os.close(fd)
         except OSError:
             pass
-    return Entry("file", info.st_size, info.st_mtime_ns, digest, data)
+    return Entry("file", info.st_size, info.st_mtime_ns, digest, data, attrs)
 
 
-def _walk(root: Path) -> dict[Path, Entry]:
+def _walk(root: Path, *, with_xattrs: bool = False, limit: int | None = None) -> tuple[dict[Path, Entry], bool]:
+    """Every entry under ``root`` (links not followed) and whether the walk was complete."""
+    limit = MAX_WALK_FILES if limit is None else limit
     found: dict[Path, Entry] = {}
-    top = _entry(root)
+    top = _entry(root, with_xattrs=with_xattrs)
     if top is None:
-        return found
+        return found, True
     found[root] = top
     if top.kind != "dir":
-        return found
+        return found, True
     count = 0
     for directory, dirnames, filenames in os.walk(root, followlinks=False):
         for name in dirnames + filenames:
             path = Path(directory) / name
-            entry = _entry(path)
+            entry = _entry(path, with_xattrs=with_xattrs)
             if entry is not None:
                 found[path] = entry
             count += 1
-            if count > MAX_WALK_FILES:
-                return found
-    return found
+            if count > limit:
+                return found, False
+    return found, True
 
 
 def _git_status(root: Path) -> str:
@@ -172,7 +201,7 @@ class IsolationGuard:
     def snapshot(self, with_repo: bool = True) -> Snapshot:
         entries: dict[Path, Entry] = {}
         for path in self.watched:
-            entries.update(_walk(path))
+            entries.update(_walk(path)[0])
         status = self._repo_status() if (with_repo and self.repo) else None
         return Snapshot(entries, status)
 
@@ -207,8 +236,10 @@ class IsolationGuard:
             if old.kind != "file" or old.data is None or after.entries.get(path) == old:
                 continue
             target = dest / hashlib.sha256(str(path).encode()).hexdigest()[:16]
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(old.data)
+            target.parent.mkdir(
+                parents=True, exist_ok=True
+            )  # fs-ok: restoring a real path the isolation guard saved, never a sandbox
+            target.write_bytes(old.data)  # fs-ok: restoring a real path the isolation guard saved, never a sandbox
             saved.append(f"original of {path} saved as {target}")
         return saved
 
@@ -219,6 +250,7 @@ class IsolationGuard:
 @dataclass
 class Sandbox:
     root: Path
+    unsearched: list[str] = field(default_factory=list, compare=False)  # what could not be searched
 
     @property
     def home(self) -> Path:
@@ -271,45 +303,95 @@ class Sandbox:
         return env
 
     def files(self) -> dict[Path, Entry]:
-        """Every file under the sandbox root (for 'what did the binary write')."""
-        return {p: e for p, e in _walk(self.root).items() if e.kind == "file" and ".git" not in p.parts}
+        """Every entry under the sandbox root, ``.git`` included, with links' targets and
+        extended attributes (for 'what did the binary write'). Over ``MAX_WALK_FILES``
+        entries the walk stops and says so (``unsearched``), never silently."""
+        found, complete = _walk(self.root, with_xattrs=True, limit=SANDBOX_WALK_FILES)
+        if not complete:
+            self.unsearched.append(f"over {SANDBOX_WALK_FILES} entries under the scenario root")
+        return found
 
     def written(self, before: Mapping[Path, Entry]) -> list[Path]:
+        """Entries new or changed since ``before``: files, directories, links, others."""
         after = self.files()
-        return sorted(p for p, e in after.items() if before.get(p) != e)
+        return sorted(p for p, e in after.items() if before.get(p) != e and p != self.root)
 
     def read_texts(self, paths: Iterable[Path]) -> list[str]:
+        """The contents of the regular files among ``paths`` (``safefs`` reads); a file
+        that cannot be read safely in full is listed in ``unsearched``."""
         texts = []
         for path in paths:
             try:
-                fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-                with os.fdopen(fd, "rb") as handle:
-                    texts.append(handle.read().decode("utf-8", errors="replace"))
-            except OSError:
+                if not stat.S_ISREG(os.lstat(path).st_mode):
+                    continue
+                texts.append(safefs.read_bytes(self.root, path).decode("utf-8", errors="replace"))
+            except FileNotFoundError:
                 continue
+            except (OSError, safefs.UnsafePath) as error:
+                self.unsearched.append(f"{path}: {error}")
         return texts
+
+    def name_texts(self, paths: Iterable[Path]) -> list[str]:
+        """What ``paths`` carry besides contents: each path below the root (every name),
+        a link's target, extended attributes' names and values (e2e review 4, S4)."""
+        texts = []
+        for path in paths:
+            try:
+                texts.append(path.relative_to(self.root).as_posix())
+            except ValueError:
+                texts.append(str(path))
+            try:
+                if os.path.islink(path):
+                    texts.append(os.readlink(path))
+            except OSError:
+                pass
+            for name, value in _xattrs(path):
+                texts += [name, value.decode("utf-8", errors="replace")]
+        return texts
+
+    # The approved helpers for every other file access in the sandbox (``safefs``).
+    def write(self, path: Path, content: str | bytes, mode: int = 0o644) -> Path:
+        data = content.encode() if isinstance(content, str) else content
+        safefs.write_bytes(self.root, path, data, mode)
+        return path
+
+    def read_bytes(self, path: Path, **options: Any) -> bytes:
+        return safefs.read_bytes(self.root, path, **options)
+
+    def read_text(self, path: Path, **options: Any) -> str:
+        return safefs.read_text(self.root, path, **options)
+
+    def remove(self, path: Path) -> None:
+        safefs.remove(self.root, path)
+
+    def symlink(self, path: Path, target: str | Path) -> None:
+        safefs.symlink(self.root, path, target)
+
+    def mkdir(self, path: Path) -> Path:
+        safefs.mkdirs(self.root, path)
+        return path
+
+    def exists(self, path: Path) -> bool:
+        return safefs.exists(self.root, path)
+
+    def is_link(self, path: Path) -> bool:
+        return safefs.is_link(self.root, path)
 
     def plant(self, relative: str, content: str | bytes, *, under: str = "project") -> Path:
         """Write a file the scenario needs, inside the sandbox only."""
         base = self.project if under == "project" else self.home
-        path = (base / relative).resolve()
-        if self.root.resolve() not in path.parents:
-            raise ValueError("plant() writes inside the sandbox only")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        data = content.encode() if isinstance(content, str) else content
-        path.write_bytes(data)
-        return path
+        return self.write(base / relative, content)
 
 
 def make_sandbox(parent: Path, *, git: bool = True) -> Sandbox:
     """A fresh sandbox under ``parent`` (a pytest tmp_path)."""
-    parent.mkdir(parents=True, exist_ok=True)
+    parent.mkdir(parents=True, exist_ok=True)  # fs-ok: a new sandbox's parent, before any run
     root = Path(tempfile.mkdtemp(prefix="gt-e2e-", dir=parent)).resolve()
     sandbox = Sandbox(root)
     for directory in (sandbox.home, sandbox.project, sandbox.tmp):
-        directory.mkdir(parents=True)
+        directory.mkdir(parents=True)  # fs-ok: a new sandbox's directories, before any run
     for name in ("config", "data", "state", "cache", "runtime"):
-        sandbox.xdg(name).mkdir(parents=True, mode=0o700)
+        sandbox.xdg(name).mkdir(parents=True, mode=0o700)  # fs-ok: a new sandbox's directories, before any run
     if git:
         env = sandbox.env()
         for args in (
@@ -326,4 +408,6 @@ def remove_sandbox(sandbox: Sandbox) -> None:
     root = sandbox.root
     if not root.name.startswith("gt-e2e-") or root.is_symlink():
         raise ValueError("not an e2e sandbox")
-    shutil.rmtree(root, ignore_errors=sys.platform == "win32")
+    shutil.rmtree(
+        root, ignore_errors=sys.platform == "win32"
+    )  # fs-ok: removing a sandbox the suite made; rmtree never follows links

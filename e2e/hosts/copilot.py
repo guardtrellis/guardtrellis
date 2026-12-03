@@ -52,7 +52,7 @@ class Copilot(Emulator):
         powershell = sys.platform == "win32"
         found: list[Handler] = []
         for path in self.config_files():
-            config = load_json(path)
+            config = load_json(path, self.sandbox.root)
             if not config or config.get("version") != 1 or not isinstance(config.get("hooks"), dict):
                 continue
             for entry in config["hooks"].get(name, []) or []:

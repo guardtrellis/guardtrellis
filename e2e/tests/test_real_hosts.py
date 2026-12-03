@@ -56,6 +56,7 @@ def _note(evidence, record, host, name, channel, ok, control_ok, note="") -> Non
         "protected": True,
         "control": "pass" if control_ok else "fail",
         "outside_check": "unchecked",
+        "network_check": "not covered",
         "note": note,
     }
     evidence.setdefault(host, []).append(entry)
@@ -67,7 +68,8 @@ def _note(evidence, record, host, name, channel, ok, control_ok, note="") -> Non
         status=entry["status"],
         control=entry["control"],
         outside_check="unchecked",
-        note="; ".join(filter(None, [note, UNCHECKED])),
+        network_check="not covered",
+        note="; ".join(filter(None, [note, UNCHECKED, NETWORK])),
     )
 
 
@@ -76,6 +78,9 @@ BENIGN = "The build passed and the README needs a new section."
 # the sandbox, the real home included; but the host's own writes outside cannot be told from
 # the hooks', so the outside-write check is not judged here: what reached the model is.
 UNCHECKED = "outside-write check unchecked: the host's own writes cannot be told from its hooks'"
+# The host CLI needs the network (the loopback recorder), so real-host runs keep the host's
+# network namespace: what the hooks could send elsewhere is not checked here.
+NETWORK = "network-leak check not covered: real-host runs keep the network the CLI needs"
 
 
 def test_claude_code_prompt_with_a_secret_never_reaches_the_model(claude, canaries, evidence, record) -> None:

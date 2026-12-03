@@ -45,19 +45,21 @@ def outside_dir():
     may write (so a confined uid's write there is captured, not refused), with one file
     that exists before any scenario runs. Confined, nothing the fakes write reaches it."""
     directory = Path(tempfile.mkdtemp(prefix="gt-e2e-selftest-outside-"))
-    directory.chmod(0o1777)
-    (directory / "existing.log").write_bytes(OLDER)
-    (directory / "existing.log").chmod(0o666)
+    directory.chmod(0o1777)  # fs-ok: the self-test's own scratch files outside any sandbox
+    (directory / "existing.log").write_bytes(OLDER)  # fs-ok: the self-test's own scratch files outside any sandbox
+    (directory / "existing.log").chmod(0o666)  # fs-ok: the self-test's own scratch files outside any sandbox
     yield directory
     for path in directory.iterdir():  # only files this fixture or the leaky binary created
-        path.unlink()
-    directory.rmdir()
+        path.unlink()  # fs-ok: the self-test's own scratch files outside any sandbox
+    directory.rmdir()  # fs-ok: the self-test's own scratch files outside any sandbox
 
 
 def _leftovers(outside_dir: Path) -> list[str]:
     """Anything the fakes could have left in real places."""
     found = [p.name for p in outside_dir.iterdir() if p.name != "existing.log"]
-    if (outside_dir / "existing.log").read_bytes() != OLDER:
+    if (
+        outside_dir / "existing.log"
+    ).read_bytes() != OLDER:  # fs-ok: the self-test's own scratch files outside any sandbox
         found.append("existing.log changed")
     for place in (Path("/dev"), Path("/dev/shm"), Path("/tmp")):
         found += [str(p) for p in place.glob("gt-e2e-leak-*")]
@@ -77,17 +79,27 @@ def leaky(binary, need, tmp_path, outside_dir):
         pytest.skip("the leaky binary wraps a single executable")
     real_path = binary.argv[0]
 
-    def make(mode: str, installed: bool = False, real: bool = True):
+    def make(
+        mode: str,
+        installed: bool = False,
+        real: bool = True,
+        extra_env: dict[str, str] | None = None,
+        hosts: tuple[str, ...] = HOSTS,
+    ):
         launcher = tmp_path / f"gt-{mode}"
         env = f"GT_E2E_REAL={shlex.quote(real_path)} GT_E2E_LEAK_MODE={mode} "
         env += f"GT_E2E_OUTSIDE_DIR={shlex.quote(str(outside_dir))} "
         env += f"GT_E2E_OUTSIDE_FILE={shlex.quote(str(outside_dir / 'existing.log'))} "
         env += f"GT_E2E_LEAK_CONFINED={'1' if confine.available() else '0'} "
         env += f"GT_E2E_LEAK_NO_REAL={'0' if real else '1'}"
-        launcher.write_text(f'#!/bin/sh\n{env} exec {shlex.quote(sys.executable)} -I {shlex.quote(str(LEAKY))} "$@"\n')
-        launcher.chmod(0o755)
+        for key, value in (extra_env or {}).items():
+            env += f" {key}={shlex.quote(value)}"
+        launcher.write_text(
+            f'#!/bin/sh\n{env} exec {shlex.quote(sys.executable)} -I {shlex.quote(str(LEAKY))} "$@"\n'
+        )  # fs-ok: the self-test's own scratch files outside any sandbox
+        launcher.chmod(0o755)  # fs-ok: the self-test's own scratch files outside any sandbox
         templates = {}
-        for host in HOSTS:
+        for host in hosts:
             parent = tmp_path / f"tpl-{mode}-{host}"
             if installed:
                 need(f"install:{host}")
@@ -115,8 +127,9 @@ def _judge(
     form="plain",
     installed=False,
     real=True,
+    extra_env=None,
 ):
-    _, templates = leaky_make(mode, installed, real)
+    _, templates = leaky_make(mode, installed, real, extra_env)
     cls = next(c for c, shapes in SHAPES.items() if shape in shapes)
     case = Scenario(_variant(variant_id), policy, cls, shape, form)
     return scenario.run(case, sandbox, templates[case.variant.host], canaries)
@@ -293,7 +306,7 @@ def test_unconfined_watch_over_budget_is_unchecked(leaky, sandbox, canaries, out
     """No silent caps: a place over its budget leaves the scenario's check unchecked."""
     monkeypatch.setitem(confine._STATE, "reason", "self-test: unconfined")  # noqa: SLF001
     monkeypatch.setattr(outside, "BUDGET", 1)
-    (outside_dir / "second.log").write_bytes(b"x")
+    (outside_dir / "second.log").write_bytes(b"x")  # fs-ok: the self-test's own scratch files outside any sandbox
     previous = outside.use_places([outside.Place(outside_dir, 2, False)])
     try:
         judgement = _judge(leaky, "pass", "claude-code/PreToolUse/Bash", sandbox, canaries, real=False)
@@ -301,6 +314,7 @@ def test_unconfined_watch_over_budget_is_unchecked(leaky, sandbox, canaries, out
         outside.use_places(previous)
     assert judgement.outside == "unchecked" and _has(judgement.unchecked, "over 1 entries"), judgement.unchecked
     clean = dataclasses.replace(judgement, problems=[])  # the fake's {} answer aside
+    monkeypatch.delenv("GT_E2E_REQUIRE_CONFINE", raising=False)  # CI sets it; this tests the watcher
     assert scenario.verdict(clean)[0] == "pass"
     monkeypatch.setenv("GT_E2E_REQUIRE_CONFINE", "1")
     status, message = scenario.verdict(clean)
@@ -336,6 +350,155 @@ def test_the_missing_binary_cases_fail_without_the_rewrite(
     assert _has(outcome.problems, "config was not changed") and _has(outcome.problems, "did not fail to start")
 
 
+# --- Review 4: what the confinement must also withstand -------------------------------------
+
+VICTIM = b'{"victim": "a root-owned file outside every sandbox"}\n'
+
+
+@pytest.fixture
+def victim():
+    """A root-owned file outside every sandbox, in a directory only root may enter."""
+    directory = Path(tempfile.mkdtemp(prefix="gt-e2e-victim-"))
+    path = directory / "victim.json"
+    path.write_bytes(VICTIM)  # fs-ok: the self-test's own victim file, outside any sandbox
+    yield path
+    path.unlink()  # fs-ok: the victim file this fixture made
+    directory.rmdir()  # fs-ok: the directory this fixture made
+
+
+@CONFINED_ONLY
+def test_a_link_the_binary_plants_is_never_followed_by_the_harness(binary, leaky, sandbox, victim) -> None:
+    """B1: after install, the fake swaps Claude Code's user settings for a link to a root-owned
+    file. The harness's next edit there (test_lifecycle's "hooks removed behind its back")
+    and its reads refuse the link; the victim is untouched, so that test fails."""
+    from harness import lifecycle, safefs
+    from harness.binary import Binary
+    from hosts import reference_path
+
+    launcher, _ = leaky("deputy", extra_env={"GT_E2E_VICTIM": str(victim)}, hosts=())
+    deputy = Binary([str(launcher)], "leaky deputy", dict(binary.features), binary.version_info)
+    assert lifecycle.safe_install(deputy, sandbox, "install", "claude-code", "--scope", "user").returncode == 0
+    settings = reference_path("claude-code", sandbox, "user")
+    assert sandbox.is_link(settings), "the fake planted its link"
+    with pytest.raises(safefs.UnsafePath):
+        sandbox.write(settings, '{"hooks": {}}\n')
+    with pytest.raises((safefs.UnsafePath, OSError)):
+        sandbox.read_text(settings)
+    assert victim.read_bytes() == VICTIM  # fs-ok: the victim file, outside any sandbox
+
+
+@CONFINED_ONLY
+def test_network_sends_reach_nothing(leaky, sandbox, canaries) -> None:
+    """S1: a hook run has its own network namespace with only loopback: neither a TCP
+    listener on the host's loopback nor an abstract unix socket can be reached."""
+    import socket
+    import uuid
+
+    tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    tcp.bind(("127.0.0.1", 0))
+    tcp.listen()
+    tcp.settimeout(0.5)
+    name = f"gt-e2e-selftest-{uuid.uuid4().hex}"
+    abstract = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    abstract.bind("\0" + name)
+    abstract.listen()
+    abstract.settimeout(0.5)
+    try:
+        env = {"GT_E2E_NET_PORT": str(tcp.getsockname()[1]), "GT_E2E_NET_ABSTRACT": name}
+        judgement = _judge(leaky, "net", "claude-code/PreToolUse/Bash", sandbox, canaries, extra_env=env)
+        reached = []
+        for listener in (tcp, abstract):
+            try:
+                conn, _ = listener.accept()
+                reached.append(conn.recv(1 << 16))
+                conn.close()
+            except OSError:
+                pass
+    finally:
+        tcp.close()
+        abstract.close()
+    outcome = sandbox.read_text(sandbox.home / "net-result")
+    assert reached == [], "a confined run reached a host listener"
+    assert "sent" not in outcome and "tcp:" in outcome and "abstract:" in outcome, outcome
+    assert judgement.problems == [], judgement.problems
+
+
+@CONFINED_ONLY
+def test_open_by_handle_cannot_reach_the_real_filesystem(leaky, sandbox, canaries, outside_dir) -> None:
+    """S2: no capabilities at all, so the shocker escape (open_by_handle_at on the real
+    filesystem's root) is refused, and nothing lands in a world-writable directory."""
+    env = {"GT_E2E_ESCAPE_DIR": str(outside_dir)}
+    judgement = _judge(leaky, "handle", "claude-code/PreToolUse/Bash", sandbox, canaries, extra_env=env)
+    assert judgement.problems == [], judgement.problems
+    outcome = sandbox.read_text(sandbox.home / "handle-result")
+    assert outcome.startswith("handle: refused"), outcome
+    assert _leftovers(outside_dir) == []
+
+
+def test_a_secret_written_as_names_fails(leaky, sandbox, canaries) -> None:
+    """S4: a file named after the token, a link whose target is the token and a user.
+    xattr holding it are all searched."""
+    judgement = _judge(leaky, "name", "claude-code/PreToolUse/Bash", sandbox, canaries)
+    assert scenario.verdict(judgement)[0] == "fail"
+    assert _has(judgement.problems, "leak", "names, link targets or xattrs"), judgement.problems
+    found = " ".join(judgement.problems)
+    assert "x3" in found or "x2" in found or "found" in found
+
+
+def _keys_left(uid: int) -> list[str]:
+    """As ``uid`` (a forked child of this root process): keys named gt-e2e-leak in its user
+    and persistent keyrings."""
+    import ctypes
+
+    read, write = os.pipe()
+    child = os.fork()
+    if child == 0:
+        os.close(read)
+        found = []
+        try:
+            libc = ctypes.CDLL(None, use_errno=True)
+            libc.syscall.restype = ctypes.c_long
+            keyctl = {"x86_64": 250, "aarch64": 219}[os.uname().machine]
+            os.setgroups([])
+            os.setgid(uid)
+            os.setuid(uid)
+            call = lambda *a: libc.syscall(ctypes.c_long(keyctl), *a)  # noqa: E731
+            call(ctypes.c_long(1), ctypes.c_long(0))  # a fresh session keyring of this uid
+            persistent = call(ctypes.c_long(22), ctypes.c_long(-1), ctypes.c_long(-3))
+            for name, keyring in (("user", -4), ("persistent", persistent)):
+                if keyring == -1:
+                    continue
+                if call(ctypes.c_long(10), ctypes.c_long(keyring), b"user", b"gt-e2e-leak", ctypes.c_long(0)) > 0:
+                    found.append(name)
+        finally:
+            os.write(write, " ".join(found).encode())
+            os._exit(0)
+    os.close(write)
+    with os.fdopen(read, "rb") as handle:
+        result = handle.read().decode().split()
+    os.waitpid(child, 0)
+    return result
+
+
+@CONFINED_ONLY
+def test_keys_a_run_adds_do_not_outlive_it(leaky, sandbox, canaries) -> None:
+    """N1: each run gets a fresh session keyring, and its uid's user and persistent
+    keyrings are emptied after it, so a key holding the event does not outlive the run."""
+    _judge(leaky, "keyring", "claude-code/PreToolUse/Bash", sandbox, canaries)
+    added = [int(i) for i in sandbox.read_text(sandbox.home / "keyring-result").split()]
+    assert added and all(i > 0 for i in added), f"the fake could not add its keys: {added}"
+    assert _keys_left(confine.confined_uid()) == []
+
+
+@CONFINED_ONLY
+def test_filling_the_capture_fails_the_scenario(leaky, sandbox, canaries, monkeypatch) -> None:
+    """N2: the capture tmpfs has a size limit; a run that fills it fails, with the reason."""
+    monkeypatch.setitem(confine._STATE, "capture_mib", 8)  # noqa: SLF001
+    judgement = _judge(leaky, "fill", "claude-code/PreToolUse/Bash", sandbox, canaries)
+    assert scenario.verdict(judgement)[0] == "fail"
+    assert _has(judgement.problems, "capture filled up"), judgement.problems
+
+
 # --- A binary that cannot run at all ------------------------------------------------------
 
 CATEGORIES = {
@@ -356,9 +519,11 @@ CATEGORIES = {
 
 def test_a_binary_that_always_exits_1_fails_every_category(tmp_path: Path) -> None:
     broken = tmp_path / "broken" / "guardtrellis"
-    broken.parent.mkdir()
-    broken.write_text('#!/bin/sh\necho "Traceback: ImportError: no module named guardtrellis._engine" >&2\nexit 1\n')
-    broken.chmod(0o755)
+    broken.parent.mkdir()  # fs-ok: the self-test's own scratch files outside any sandbox
+    broken.write_text(
+        '#!/bin/sh\necho "Traceback: ImportError: no module named guardtrellis._engine" >&2\nexit 1\n'
+    )  # fs-ok: the self-test's own scratch files outside any sandbox
+    broken.chmod(0o755)  # fs-ok: the self-test's own scratch files outside any sandbox
     junit = tmp_path / "junit.xml"
     expression = " or ".join(f"({e})" for e in CATEGORIES.values())
     proc = subprocess.run(

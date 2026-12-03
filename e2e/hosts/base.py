@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from harness import jsonutil
+from harness import jsonutil, safefs
 from harness.binary import Result, spawn
 from harness.leaks import flatten
 from harness.payloads import Event
@@ -112,10 +112,14 @@ def matches(matcher: str | None, tool_name: str | None) -> bool:
         return False
 
 
-def load_json(path: Path) -> dict[str, Any] | None:
+def load_json(path: Path, root: Path) -> dict[str, Any] | None:
+    """A config file the host reads, inside the sandbox ``root``: a link is followed only
+    to a regular file inside the sandbox, never a FIFO or device (``safefs``)."""
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        value = json.loads(safefs.read_bytes(root, path, follow_inside=True))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, safefs.UnsafePath):
         return None
     return value if isinstance(value, dict) else None
 
@@ -226,7 +230,7 @@ def same_shape(original: Any, replacement: Any) -> bool:
     return False
 
 
-def write_json(path: Path, value: Any) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
+def write_json(root: Path, path: Path, value: Any) -> Path:
+    """Write a config inside the sandbox ``root`` (``safefs``)."""
+    safefs.write_text(root, path, json.dumps(value, indent=2) + "\n")
     return path

@@ -16,7 +16,9 @@ WARMUPS = 3
 
 
 def _thresholds() -> dict:
-    return tomllib.loads((REPO_ROOT / "gates" / "thresholds.toml").read_text(encoding="utf-8"))["latency"]
+    return tomllib.loads((REPO_ROOT / "gates" / "thresholds.toml").read_text(encoding="utf-8"))[
+        "latency"
+    ]  # fs-ok: thresholds in the checkout
 
 
 def _os() -> str:

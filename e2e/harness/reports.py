@@ -26,7 +26,9 @@ EVIDENCE_DIR = E2E_ROOT / "evidence"
 
 
 def _thresholds() -> dict[str, Any]:
-    return tomllib.loads((REPO_ROOT / "gates" / "thresholds.toml").read_text(encoding="utf-8"))
+    return tomllib.loads(
+        (REPO_ROOT / "gates" / "thresholds.toml").read_text(encoding="utf-8")
+    )  # fs-ok: a report or evidence file the user named
 
 
 def _commit() -> str:
@@ -59,6 +61,17 @@ def cell(rows: list[dict[str, Any]]) -> str:
     return shown if first.get("cls") == "secret" else f"{shown} ({first.get('cls')})"
 
 
+def _network_line(results: list[dict[str, Any]]) -> str:
+    """Hook, install, delivery and performance runs get their own network namespace with
+    only loopback; real-host runs keep the network their CLI needs."""
+    open_runs = [r for r in results if r.get("network_check") == "not covered"]
+    isolated = [r for r in results if r.get("network_check") == "isolated"]
+    line = f"Network: {len(isolated)} scenarios ran with loopback only (nothing else to reach)"
+    if open_runs:
+        line += f"; NOT COVERED in {len(open_runs)} real-host results (the CLI needs the network)"
+    return line + "."
+
+
 def _partial_line(results: list[dict[str, Any]]) -> str:
     checked = [r for r in results if "outside_check" in r]
     partial = [r for r in checked if r["outside_check"] == "unchecked"]
@@ -79,6 +92,8 @@ def render_markdown(results: list[dict[str, Any]], meta: dict[str, Any]) -> str:
         f"seed {meta.get('seed')}, {meta.get('platform')}, {meta.get('date')}.",
         "",
         f"Writes outside the sandbox: {meta.get('outside_check', 'not recorded')}; " + _partial_line(results),
+        "",
+        _network_line(results),
         "",
         "Outcome of a planted secret per host event and policy: blocked, redacted, warned, "
         "allowed, gap (the host cannot protect it; decision-table.md says so) or FAIL. "
@@ -107,13 +122,15 @@ def render_markdown(results: list[dict[str, Any]], meta: dict[str, Any]) -> str:
 
 
 def write_markdown(path: Path, results: list[dict[str, Any]], meta: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render_markdown(results, meta), encoding="utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)  # fs-ok: a report or evidence file the user named
+    path.write_text(render_markdown(results, meta), encoding="utf-8")  # fs-ok: a report or evidence file the user named
 
 
 def write_results_json(path: Path, results: list[dict[str, Any]], meta: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"meta": meta, "results": results}, indent=1, default=str), encoding="utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)  # fs-ok: a report or evidence file the user named
+    path.write_text(
+        json.dumps({"meta": meta, "results": results}, indent=1, default=str), encoding="utf-8"
+    )  # fs-ok: a report or evidence file the user named
 
 
 def _real_host_evidence(
@@ -131,7 +148,7 @@ def _real_host_evidence(
     sources: list[tuple[str, str, list[dict[str, Any]]]] = []
     for path in sorted(directory.glob("*.json")) if directory.is_dir() else []:
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8"))  # fs-ok: a report or evidence file the user named
             measured = dt.date.fromisoformat(str(data["date"])[:10])
         except (OSError, ValueError, KeyError, TypeError):
             continue
@@ -270,5 +287,7 @@ def write_readiness(
             "fresh e2e/evidence file for the same build (binary_identity: the file's sha256 or the git commit)."
         ),
     }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)  # fs-ok: a report or evidence file the user named
+    path.write_text(
+        json.dumps(payload, indent=2) + "\n", encoding="utf-8"
+    )  # fs-ok: a report or evidence file the user named

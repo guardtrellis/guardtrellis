@@ -70,23 +70,21 @@ def _record(record, name: str, ok: bool, note: str = "") -> None:
 def test_install_uninstall_round_trip(binary, sandbox, need, record, host: str, scope: str, existing: bool) -> None:
     need(f"install:{host}", "uninstall")
     if existing:
-        path = _existing_path(host, sandbox, scope)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(EXISTING[host], encoding="utf-8")
+        sandbox.write(_existing_path(host, sandbox, scope), EXISTING[host])
     if host == "cursor" and scope == "project" and existing:
-        (sandbox.project / ".cursorignore").write_text("# mine\nbuild/\n", encoding="utf-8")
+        sandbox.write(sandbox.project / ".cursorignore", "# mine\nbuild/\n")
     before = lifecycle.tree(sandbox)
 
     installed = lifecycle.safe_install(binary, sandbox, "install", host, "--scope", scope)
     assert installed.returncode == 0, installed.err[-400:]
     after_install = lifecycle.tree(sandbox)
     config_path = reference_path(host, sandbox, scope)
-    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config = json.loads(sandbox.read_text(config_path))
     ours = [c for c in _commands(config) if f"hook {host}" in c]
     assert ours, "install wrote no GuardTrellis hook command"
     assert all(os.path.isabs(c.split()[0].strip("'\"")) for c in ours), "commands call the binary by absolute path"
     if existing:
-        kept = _existing_path(host, sandbox, scope).read_text(encoding="utf-8")
+        kept = sandbox.read_text(_existing_path(host, sandbox, scope))
         assert "echo user-hook" in kept, "the user's own hook entry is gone"
 
     again = lifecycle.safe_install(binary, sandbox, "install", host, "--scope", scope)
@@ -120,28 +118,29 @@ def test_reinstall_replaces_only_guardtrellis_entries(binary, sandbox, need, hos
     ``mine.json``), entry for entry where it shares the host's config file."""
     need(f"install:{host}")
     user_path = _existing_path(host, sandbox, "project")
-    user_path.parent.mkdir(parents=True, exist_ok=True)
-    user_path.write_text(EXISTING[host], encoding="utf-8")
+    sandbox.write(user_path, EXISTING[host])
     assert lifecycle.safe_install(binary, sandbox, "install", host, "--scope", "project").returncode == 0
     config_path = reference_path(host, sandbox, "project")
     # The user edits their own entry, wherever it lives...
-    user_text = user_path.read_text(encoding="utf-8")
+    user_text = sandbox.read_text(user_path)
     assert "echo user-hook" in user_text, "install dropped the user's own entry"
-    user_path.write_text(user_text.replace("echo user-hook", "echo user-hook-edited-by-user"), encoding="utf-8")
+    sandbox.write(user_path, user_text.replace("echo user-hook", "echo user-hook-edited-by-user"))
     # ...and an edit turns GuardTrellis's own entry to audit.
-    pristine = config_path.read_text(encoding="utf-8")
+    pristine = sandbox.read_text(config_path)
     tampered = pristine.replace("--protocol 1", "--protocol 1 --policy audit", 1)
     assert tampered != pristine
-    config_path.write_text(tampered, encoding="utf-8")
-    user_before = user_path.read_bytes()
+    sandbox.write(config_path, tampered)
+    user_before = sandbox.read_bytes(user_path)
     user_entries = _user_entries(json.loads(user_before))
     assert user_entries, "the user's edited entry is in the file"
     assert lifecycle.safe_install(binary, sandbox, "install", host, "--scope", "project").returncode == 0
-    assert "--policy audit" not in config_path.read_text(encoding="utf-8"), "install did not put its own entry back"
+    assert "--policy audit" not in sandbox.read_text(config_path), "install did not put its own entry back"
     if user_path != config_path:
-        assert user_path.read_bytes() == user_before, "install changed the user's own file"
+        assert sandbox.read_bytes(user_path) == user_before, "install changed the user's own file"
     else:
-        assert _user_entries(json.loads(user_path.read_bytes())) == user_entries, "install changed the user's entry"
+        assert _user_entries(json.loads(sandbox.read_bytes(user_path))) == user_entries, (
+            "install changed the user's entry"
+        )
 
 
 @pytest.mark.parametrize("host", HOSTS)
@@ -160,11 +159,10 @@ def test_dry_run_writes_nothing(binary, sandbox, need, host: str) -> None:
 def test_install_refuses_a_config_it_cannot_parse(binary, sandbox, need, host: str) -> None:
     need(f"install:{host}")
     path = reference_path(host, sandbox, "project")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b'{"hooks": {"broken": [}\n')
+    sandbox.write(path, b'{"hooks": {"broken": [}\n')
     result = lifecycle.safe_install(binary, sandbox, "install", host, "--scope", "project")
     assert result.returncode not in (0, None), "install refuses a config it cannot parse"
-    assert path.read_bytes() == b'{"hooks": {"broken": [}\n'
+    assert sandbox.read_bytes(path) == b'{"hooks": {"broken": [}\n'
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
@@ -173,13 +171,12 @@ def test_install_refuses_a_symlinked_config(binary, sandbox, need, host: str) ->
     need(f"install:{host}")
     # Both the link and its target are created here, inside the sandbox.
     target = sandbox.root / "elsewhere.json"
-    target.write_text('{"hooks": {}}\n')
+    sandbox.write(target, '{"hooks": {}}\n')
     path = reference_path(host, sandbox, "project")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.symlink_to(target)
+    sandbox.symlink(path, target)
     result = lifecycle.safe_install(binary, sandbox, "install", host, "--scope", "project")
     assert result.returncode not in (0, None), "install refuses to write through a link"
-    assert path.is_symlink() and target.read_text() == '{"hooks": {}}\n'
+    assert sandbox.is_link(path) and sandbox.read_text(target) == '{"hooks": {}}\n'
 
 
 @pytest.mark.parametrize("host", HOSTS)
@@ -202,13 +199,22 @@ def _doctor(binary, sandbox, host: str):
     return result, result.json_object()
 
 
+def remove_hooks(host: str, sandbox) -> None:
+    """Remove the user-scope hooks behind install's back (an edit after a run: confined)."""
+    path = reference_path(host, sandbox, "user")
+    if host == "copilot":
+        sandbox.remove(path)
+    else:
+        sandbox.write(path, '{"hooks": {}}\n' if host != "cursor" else '{"version": 1, "hooks": {}}\n')
+
+
 def _tamper(host: str, sandbox) -> None:
     path = reference_path(host, sandbox, "user")
-    config = json.loads(path.read_text(encoding="utf-8"))
+    config = json.loads(sandbox.read_text(path))
     text = json.dumps(config)
     # Point GuardTrellis's prompt or first entry at a different policy: an edit after install.
     text = text.replace("--protocol 1", "--protocol 1 --policy audit", 1)
-    path.write_text(text, encoding="utf-8")
+    sandbox.write(path, text)
 
 
 @pytest.mark.parametrize("host", HOSTS)
@@ -231,11 +237,7 @@ def test_doctor_passes_after_install_and_warns_after_tampering(binary, sandbox, 
 def test_doctor_warns_when_hooks_are_removed_behind_its_back(binary, sandbox, need, host: str) -> None:
     need(f"install:{host}", "doctor")
     assert lifecycle.safe_install(binary, sandbox, "install", host, "--scope", "user").returncode == 0
-    path = reference_path(host, sandbox, "user")
-    if host == "copilot":
-        path.unlink()
-    else:
-        path.write_text('{"hooks": {}}\n' if host != "cursor" else '{"version": 1, "hooks": {}}\n')
+    remove_hooks(host, sandbox)
     result, report = _doctor(binary, sandbox, host)
     assert result.returncode == 1 and report is not None and report.get("ok") is False
 
@@ -253,11 +255,12 @@ def test_managed_scope_round_trip(binary, sandbox, need, host: str) -> None:
         pytest.skip("managed paths are checked on Linux runners")
     from pathlib import Path
 
-    before = Path(path).read_bytes() if Path(path).exists() else None
+    managed = Path(path)  # a system path, on a disposable machine, unconfined only
+    before = managed.read_bytes() if managed.exists() else None  # fs-ok: managed scope, never a sandbox
     assert lifecycle.safe_install(binary, sandbox, "install", host, "--scope", "managed").returncode == 0
-    assert Path(path).exists()
+    assert managed.exists()
     assert lifecycle.safe_install(binary, sandbox, "uninstall", host, "--scope", "managed").returncode == 0
-    assert (Path(path).read_bytes() if Path(path).exists() else None) == before
+    assert (managed.read_bytes() if managed.exists() else None) == before  # fs-ok: managed scope
 
 
 @pytest.mark.managed_scope

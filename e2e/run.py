@@ -65,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
         return _run(args, argv, extra)
     finally:
         if home is not None:
-            shutil.rmtree(home, ignore_errors=True)
+            shutil.rmtree(home, ignore_errors=True)  # fs-ok: the run's own fresh home under the temp dir
 
 
 FRESH = (
@@ -92,7 +92,7 @@ def _fresh_home() -> Path | None:
     os.environ["HOME"] = str(home)
     os.environ["GT_E2E_FRESH_HOME"] = str(home)
     for variable, relative in FRESH:
-        (home / relative).mkdir(parents=True, exist_ok=True)
+        (home / relative).mkdir(parents=True, exist_ok=True)  # fs-ok: the run's own fresh home under the temp dir
         os.environ[variable] = str(home / relative)
     return home
 

@@ -56,8 +56,7 @@ def test_a_secret_on_stderr_or_stdout_fails_even_when_blocked(sandbox) -> None:
 def test_a_secret_in_a_written_file_fails(sandbox) -> None:
     case, canary, event = _setup(sandbox, "claude-code/PreToolUse/Bash")
     log = sandbox.xdg("state") / "guardtrellis" / "audit.jsonl"
-    log.parent.mkdir(parents=True)
-    log.write_text(json.dumps({"text": canary.text}) + "\n")
+    sandbox.write(log, json.dumps({"text": canary.text}) + "\n")
     egress = Egress("claude-code", "PreToolUse", blocked=True)
     egress.runs = [_run({})]
     problems = scenario.judge(case, canary, event, egress, [log], sandbox).problems

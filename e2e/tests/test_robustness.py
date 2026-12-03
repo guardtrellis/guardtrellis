@@ -38,7 +38,7 @@ def test_the_harness_sees_a_truncated_answer(sandbox, careful: bool) -> None:
     data, and the harness must see the answer as not-JSON; a careful writer gets through."""
     spec_path = sandbox.root / "spec.json"
     answer = {"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": "masked"}}
-    spec_path.write_text(json.dumps({"stdout": answer, "pad": LARGE, "careful": careful}))
+    sandbox.write(spec_path, json.dumps({"stdout": answer, "pad": LARGE, "careful": careful}))
     command = shlex.join([sys.executable, str(FAKE), str(spec_path)])
     write_reference_config("claude-code", sandbox, {"PostToolUse": command})
     variant = next(v for v in payloads.VARIANTS if v.id == "claude-code/PostToolUse/mcp")

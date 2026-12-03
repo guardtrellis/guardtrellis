@@ -47,17 +47,19 @@ CHANNEL_OF_KIND = {
 
 @cache
 def table() -> dict[str, Any]:
-    return json.loads(TABLE_PATH.read_text(encoding="utf-8"))
+    return json.loads(TABLE_PATH.read_text(encoding="utf-8"))  # fs-ok: a spec document in the checkout
 
 
 @cache
 def protocol_schema() -> dict[str, Any]:
-    return json.loads(PROTOCOL_SCHEMA.read_text(encoding="utf-8"))
+    return json.loads(PROTOCOL_SCHEMA.read_text(encoding="utf-8"))  # fs-ok: a spec document in the checkout
 
 
 @cache
 def host_schema(host: str) -> dict[str, Any]:
-    return json.loads((SPEC_DIR / "hosts" / f"{host}.schema.json").read_text(encoding="utf-8"))
+    return json.loads(
+        (SPEC_DIR / "hosts" / f"{host}.schema.json").read_text(encoding="utf-8")
+    )  # fs-ok: a spec document in the checkout
 
 
 def payload_schema(host: str, event_key: str) -> dict[str, Any]:
@@ -244,7 +246,9 @@ def _markdown_rows(text: str, heading: str) -> list[list[str]]:
 
 @cache
 def gap_rows() -> tuple[tuple[str, str, str], ...]:
-    rows = _markdown_rows(TABLE_DOC.read_text(encoding="utf-8"), "What the table leaves unprotected")
+    rows = _markdown_rows(
+        TABLE_DOC.read_text(encoding="utf-8"), "What the table leaves unprotected"
+    )  # fs-ok: a spec document in the checkout
     return tuple((_HOST_NAMES[r[0]], r[1], r[2]) for r in rows)
 
 
@@ -274,7 +278,7 @@ def gaps_for(host: str, event_key: str, tool: str | None = None) -> tuple[Gap, .
 @cache
 def arms_table() -> dict[str, dict[str, str]]:
     """``{channel row: {host: cell}}`` from host-capabilities.md's summary table."""
-    text = CAPABILITIES_DOC.read_text(encoding="utf-8")
+    text = CAPABILITIES_DOC.read_text(encoding="utf-8")  # fs-ok: a spec document in the checkout
     lines = text.splitlines()
     start = next(i for i, line in enumerate(lines) if line.strip() == "## What follows for the arms")
     header: list[str] | None = None
@@ -326,7 +330,7 @@ _ROW_NAMES = {
 def failure_cells() -> dict[tuple[str, str], str]:
     """``{(host, event key): "If the hook fails" cell}`` from each host's table in
     host-capabilities.md, with "As above" and "Same" resolved to the row above."""
-    lines = CAPABILITIES_DOC.read_text(encoding="utf-8").splitlines()
+    lines = CAPABILITIES_DOC.read_text(encoding="utf-8").splitlines()  # fs-ok: a spec document in the checkout
     cells: dict[tuple[str, str], str] = {}
     for host, heading in _SECTIONS.items():
         start = next(i for i, line in enumerate(lines) if line.startswith(heading))
@@ -413,7 +417,9 @@ def json_depth(text: bytes | str) -> int:
 @cache
 def max_event_bytes() -> int:
     """'Events larger than 16 MiB are not read; that is a scan_error.'"""
-    match = re.search(r"larger than (\d+) MiB are not read", HOOK_CLI_DOC.read_text(encoding="utf-8"))
+    match = re.search(
+        r"larger than (\d+) MiB are not read", HOOK_CLI_DOC.read_text(encoding="utf-8")
+    )  # fs-ok: a spec document in the checkout
     assert match, "hook-cli.md no longer states the event size limit"
     return int(match.group(1)) * 1024 * 1024
 

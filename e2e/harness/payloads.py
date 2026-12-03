@@ -94,7 +94,9 @@ def variants(host: str | None = None, event_key: str | None = None) -> list[Vari
 @cache
 def fixture(host: str, event_key: str, suffix: str = "") -> dict[str, Any]:
     name = event_key.replace(":", "__") + suffix + ".json"
-    return json.loads((FIXTURES_DIR / host / name).read_text(encoding="utf-8"))["payload"]
+    return json.loads((FIXTURES_DIR / host / name).read_text(encoding="utf-8"))[
+        "payload"
+    ]  # fs-ok: a fixture in the checkout
 
 
 @dataclass

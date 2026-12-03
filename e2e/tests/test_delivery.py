@@ -52,19 +52,21 @@ def _target() -> str:
 
 def _release(sandbox, binary, version: str, target: str) -> tuple[Path, str]:
     directory = sandbox.root / "release"
-    directory.mkdir()
+    sandbox.mkdir(directory)
     root = f"guardtrellis-{version}-{target}"
     shim = f'#!/bin/sh\nexec {shlex.join(binary.argv)} "$@"\n'.encode()
     archive = directory / f"{root}.tar.gz"
-    with tarfile.open(archive, "w:gz") as tar:
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w:gz") as tar:  # fs-ok: an in-memory archive
         folder = tarfile.TarInfo(root)
         folder.type, folder.mode = tarfile.DIRTYPE, 0o755
         tar.addfile(folder)
         member = tarfile.TarInfo(f"{root}/guardtrellis")
         member.size, member.mode = len(shim), 0o755
         tar.addfile(member, io.BytesIO(shim))
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    (directory / "SHA256SUMS").write_text(f"{digest}  {archive.name}\n")
+    sandbox.write(archive, packed.getvalue())
+    digest = hashlib.sha256(packed.getvalue()).hexdigest()
+    sandbox.write(directory / "SHA256SUMS", f"{digest}  {archive.name}\n")
     return directory, digest
 
 
@@ -90,9 +92,9 @@ def test_offline_install_then_a_hook_through_the_installed_binary(release, sandb
     result, prefix = _run_installer(sandbox, script, directory, version, digest)
     assert result.returncode == 0, result.err[-600:]
     stable = Path(result.text.strip())
-    assert stable == prefix / "bin" / "guardtrellis" and stable.exists()
+    assert stable == prefix / "bin" / "guardtrellis" and sandbox.exists(stable)
     receipt = next((prefix / "versions").glob(f"{version}.*/install-receipt.json"))
-    assert json.loads(receipt.read_text())["archive_sha256"] == digest
+    assert json.loads(sandbox.read_text(receipt))["archive_sha256"] == digest
     command = shlex.join([str(stable), "hook", "claude-code", "--protocol", "1", "--event", "UserPromptSubmit"])
     write_reference_config("claude-code", sandbox, {"UserPromptSubmit": command}, scope="user")
     canary = canaries.make("github_classic")
@@ -112,7 +114,7 @@ def test_a_tampered_archive_is_refused(release, sandbox, record, tamper: str) ->
     script, directory, version, digest = release
     if tamper == "archive":
         archive = next(directory.glob("*.tar.gz"))
-        archive.write_bytes(archive.read_bytes() + b"\0")
+        sandbox.write(archive, sandbox.read_bytes(archive) + b"\0")
     else:
         digest = "0" * 64
     result, prefix = _run_installer(sandbox, script, directory, version, digest)

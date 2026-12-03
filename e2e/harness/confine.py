@@ -1,11 +1,15 @@
-"""Confined runs: every hook, install and delivery run of the binary under test, on Linux
-as root (CI runs the suite under sudo), goes through ``confine_run.py``, which captures
-every write outside the scenario's root in overlay upper layers (see its docstring).
+"""Confined runs: every hook, install, delivery and performance run of the binary under
+test, and every real-host CLI run, on Linux as root (CI runs the suite under sudo), goes
+through ``confine_run.py``, which captures every write outside the scenario's root in
+overlay upper layers (see its docstring). Hook, install, delivery and performance runs
+also get their own network namespace with only loopback; real-host CLIs keep the host's
+network (they need the recorder), so their network-leak check is "not covered".
 
 ``wrap`` turns a command into its confined form; ``collect`` reads what the run wrote
 outside. Each capture is also kept in ``RECORDED`` until the test that made it ends:
 the judge consumes the captures of the runs it judges, and conftest fails any test that
 leaves a capture with writes in it unconsumed, so no run of the binary goes unchecked.
+``taint`` marks a sandbox a run has touched: from then on ``safefs`` edits it confined.
 
 ``GT_E2E_REQUIRE_CONFINE=1`` (CI) makes the session fail when confinement is not
 available; ``GT_E2E_NO_CONFINE=1`` turns it off (for managed-scope runs on a disposable
@@ -16,7 +20,10 @@ from __future__ import annotations
 
 import atexit
 import json
+import marshal
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -27,6 +34,7 @@ from pathlib import Path
 
 WRAPPER = Path(__file__).with_name("confine_run.py")
 FIRST_UID = 61234
+CAPTURE_MIB = 256  # the capture layers' tmpfs; filling it fails the run
 
 
 @dataclass
@@ -34,9 +42,15 @@ class OutsideWrite:
     path: str
     kind: str  # "new file", "changed file", "deleted", "new directory", "link", ...
     copy: Path | None = None  # the file's bytes, copied out of the capture layer
+    target: str | None = None  # a link's target
+    xattrs: dict[str, str] = field(default_factory=dict)
 
     def describe(self) -> str:
         return f"{self.kind} {self.path}"
+
+    def names(self) -> list[str]:
+        """Text the write carries besides its bytes: its path, a link's target, xattrs."""
+        return [self.path, *([self.target] if self.target else []), *self.xattrs, *self.xattrs.values()]
 
 
 @dataclass
@@ -48,18 +62,33 @@ class Capture:
     notes: list[str] = field(default_factory=list)
     error: str | None = None  # confinement could not be set up; the command did not run
     complete: bool = True  # False when the capture layers could not be read in full
+    full: list[str] = field(default_factory=list)  # capture tmpfs that filled up
+    network: bool = False  # True: the run kept the host's network (real-host CLIs)
     consumed: bool = False
+    manifest: dict = field(default_factory=dict, repr=False)
 
     def problems(self) -> list[str]:
         found = [f"wrote outside the sandbox: {w.describe()}" for w in self.writes]
         if self.error:
             found.append(f"could not confine the run: {self.error}")
+        found += [f"the capture filled up ({name}): writes outside the sandbox were cut short" for name in self.full]
         return found
 
 
 RECORDED: list[Capture] = []
 _LOCK = threading.Lock()
 _STATE: dict[str, object] = {}
+_TAINTED: set[str] = set()
+
+
+def taint(root: Path) -> None:
+    """A run of something the suite does not trust happened in ``root``: from now on the
+    harness edits it only confined (``safefs``)."""
+    _TAINTED.add(os.path.abspath(root))
+
+
+def tainted(root: Path) -> bool:
+    return os.path.abspath(root) in _TAINTED
 
 
 def disabled() -> bool:
@@ -70,9 +99,8 @@ def required() -> bool:
     return os.environ.get("GT_E2E_REQUIRE_CONFINE") == "1"
 
 
-def tools() -> tuple[str, str] | None:
-    unshare, setpriv = shutil.which("unshare"), shutil.which("setpriv")
-    return (unshare, setpriv) if unshare and setpriv else None
+def tools() -> str | None:
+    return shutil.which("unshare")
 
 
 def capture_root() -> Path:
@@ -86,7 +114,7 @@ def capture_root() -> Path:
 
 def configure(root: Path) -> None:
     """Keep captures under the suite's own temp tree (conftest: the pytest basetemp)."""
-    root.mkdir(parents=True, exist_ok=True)
+    root.mkdir(parents=True, exist_ok=True)  # fs-ok: the suite's own capture directory
     _STATE["root"] = root
 
 
@@ -123,6 +151,12 @@ def available() -> bool:
     return unavailable_reason() is None
 
 
+PROBE = (
+    'echo ok > "$0/home/ok"; echo out > /tmp/gt-e2e-confine-probe; '
+    'grep ^Cap /proc/self/status > "$0/home/caps"; cat /proc/net/dev > "$0/home/net"; true'
+)
+
+
 def _probe() -> str | None:
     if disabled():
         return "GT_E2E_NO_CONFINE=1"
@@ -131,49 +165,63 @@ def _probe() -> str | None:
     if os.geteuid() != 0:
         return "not root (run the suite under sudo; CI does)"
     if tools() is None:
-        return "unshare and setpriv (util-linux) are needed"
+        return "unshare (util-linux) is needed"
     try:
-        with open("/proc/filesystems", encoding="utf-8") as handle:
+        with open("/proc/filesystems", encoding="utf-8") as handle:  # fs-ok: a kernel file
             if "overlay" not in handle.read().split():
                 return "the kernel has no overlay filesystem"
     except OSError as error:
         return f"cannot read /proc/filesystems: {error}"
     sandbox = Path(tempfile.mkdtemp(prefix="gt-e2e-confine-probe-"))
+    home = sandbox / "home"
     try:
-        (sandbox / "home").mkdir()
-        script = 'echo ok > "$0/home/ok"; echo out > /tmp/gt-e2e-confine-probe; true'
-        argv, capture = wrap(
-            ["/bin/sh", "-c", script, str(sandbox)], sandbox, {"HOME": str(sandbox / "home")}, sandbox, 60
-        )
+        home.mkdir()  # fs-ok: the probe's own new directory
+        argv, capture = wrap(["/bin/sh", "-c", PROBE, str(sandbox)], sandbox, {"HOME": str(home)}, sandbox, 60)
         proc = subprocess.run(argv, capture_output=True, timeout=120, check=False, env={"PATH": "/usr/bin:/bin"})
         found = collect(capture, record=False)
         if found.error:
             return f"confinement failed: {found.error}"
-        if proc.returncode != 0 or not (sandbox / "home" / "ok").exists():
-            return f"a confined probe did not run (exit {proc.returncode})"
+        if proc.returncode != 0 or not (home / "ok").exists():
+            return f"a confined probe did not run (exit {proc.returncode}): {proc.stderr[-300:]!r}"
         if [w.path for w in found.writes] != ["/tmp/gt-e2e-confine-probe"]:
             return f"a confined probe's write outside was not captured: {[w.describe() for w in found.writes]}"
         if os.path.lexists("/tmp/gt-e2e-confine-probe"):
             return "a confined probe wrote to the real /tmp"
-        shutil.rmtree(capture, ignore_errors=True)
+        from . import safefs
+
+        caps = safefs.read_text(sandbox, home / "caps")
+        if any(line.split()[1].strip("0") for line in caps.splitlines()):
+            return f"a confined probe kept capabilities: {caps!r}"
+        net = safefs.read_text(sandbox, home / "net").splitlines()[2:]
+        devices = [line.split(":")[0].strip() for line in net]
+        if devices != ["lo"]:
+            return f"a confined probe saw network devices besides lo: {devices}"
+        shutil.rmtree(capture, ignore_errors=True)  # fs-ok: the probe's capture directory
         return None
-    except (OSError, subprocess.SubprocessError) as error:
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
         return f"a confined probe failed: {error}"
     finally:
-        shutil.rmtree(sandbox, ignore_errors=True)
+        shutil.rmtree(sandbox, ignore_errors=True)  # fs-ok: the probe's own sandbox
 
 
 def wrap(
-    argv: list[str], sandbox: Path, env: dict[str, str] | object, cwd: Path, timeout: float
+    argv: list[str],
+    sandbox: Path,
+    env: dict[str, str] | object,
+    cwd: Path,
+    timeout: float,
+    *,
+    network: bool = False,
 ) -> tuple[list[str], Path]:
-    """The confined command line for ``argv`` and the capture directory it reports into."""
-    found = tools()
-    assert found is not None
-    unshare, setpriv = found
+    """The confined command line for ``argv`` and the capture directory it reports into.
+    ``network``: keep the host's network (real-host CLIs, which need the recorder);
+    otherwise the run gets its own network namespace with only loopback."""
+    unshare = tools()
+    assert unshare is not None
     with _LOCK:
         _STATE["seq"] = int(_STATE.get("seq", 0)) + 1  # type: ignore[call-overload]
         capture = capture_root() / f"{_STATE['seq']}-{os.getpid()}"
-    (capture / "ns").mkdir(parents=True)
+    (capture / "ns").mkdir(parents=True)  # fs-ok: a capture directory the suite makes
     home = str(env.get("HOME", sandbox)) if isinstance(env, dict) else str(sandbox)  # type: ignore[union-attr]
     spec = {
         "capture": str(capture),
@@ -182,13 +230,86 @@ def wrap(
         "uid": confined_uid(),
         "timeout": float(timeout),
         "cwd": str(cwd),
-        "setpriv": setpriv,
+        "network": network,
+        "traverse": traverse(argv),
+        "capture_mib": int(_STATE.get("capture_mib", CAPTURE_MIB)),  # type: ignore[call-overload]
     }
+    namespaces = ["--mount", "--pid", "--ipc"] + ([] if network else ["--net"])
     command = [
-        unshare, "--mount", "--pid", "--ipc", "--fork", "--kill-child", "--propagation", "private", "--",
-        sys.executable, "-I", "-S", str(WRAPPER), json.dumps(spec), "--", *argv,
+        unshare, *namespaces, "--fork", "--kill-child", "--propagation", "private", "--",
+        sys.executable, "-I", "-S", str(WRAPPER), marshal.dumps(spec).hex(), "--", *argv,
     ]  # fmt: skip
     return command, capture
+
+
+# --- What the confined uid must be able to reach -------------------------------------------
+# With no capabilities, the uid traverses only directories searchable by others. The
+# wrapper makes the directories above everything a run needs searchable, in the overlay
+# only: the paths in its command line, scripts' interpreters and the absolute paths in
+# their text, and each Python interpreter's own prefixes and import path.
+
+_PATH_TOKEN = re.compile(r"(/[A-Za-z0-9._@+%-][^\s'\"`;|&<>(){}=,]*)")
+_TRAVERSE: dict[tuple[str, ...], list[str]] = {}
+_PYTHON_PATHS: dict[str, list[str]] = {}
+
+
+def _python_paths(interpreter: str) -> list[str]:
+    real = os.path.realpath(interpreter)
+    if real not in _PYTHON_PATHS:
+        code = "import sys, json; print(json.dumps([sys.prefix, sys.base_prefix, sys.exec_prefix] + sys.path))"
+        try:
+            out = subprocess.run(
+                [interpreter, "-I", "-c", code], capture_output=True, text=True, timeout=60, check=False
+            ).stdout
+            _PYTHON_PATHS[real] = [p for p in json.loads(out) if isinstance(p, str) and p]
+        except (OSError, subprocess.SubprocessError, ValueError):
+            _PYTHON_PATHS[real] = []
+    return _PYTHON_PATHS[real]
+
+
+def traverse(argv: list[str]) -> list[str]:
+    key = tuple(argv)
+    if key in _TRAVERSE:
+        return _TRAVERSE[key]
+    found: set[str] = {os.path.dirname(os.path.realpath(sys.executable)), sys.base_prefix, sys.prefix}
+    found.update(_python_paths(sys.executable))
+    pending: list[tuple[str, int]] = []
+    for element in argv:
+        try:
+            tokens = shlex.split(element)
+        except ValueError:
+            tokens = element.split()
+        pending += [(m, 0) for t in tokens for m in _PATH_TOKEN.findall(t)]
+    seen: set[str] = set()
+    while pending:
+        path, depth = pending.pop()
+        if path in seen or depth > 3:
+            continue
+        seen.add(path)
+        real = os.path.realpath(path)
+        for candidate in (path, real):
+            if os.path.isdir(candidate):
+                found.add(candidate)
+            elif os.path.lexists(candidate):
+                found.add(os.path.dirname(candidate))
+        if not os.path.isfile(real):
+            continue
+        try:
+            with open(real, "rb") as handle:  # fs-ok: scripts the suite runs, read before any run
+                head = handle.read(64 * 1024)
+        except OSError:
+            continue
+        if not head.startswith(b"#!"):
+            continue
+        text = head.decode("utf-8", errors="replace")
+        interpreter = text[2:].splitlines()[0].split() if text[2:].strip() else []
+        pending += [(m, depth + 1) for m in _PATH_TOKEN.findall(text)]
+        for program in (interpreter[0] if interpreter else "", real):
+            if program and os.path.basename(program).startswith("python") and os.path.exists(program):
+                found.update(_python_paths(program))
+    result = sorted(p for p in found if p.startswith("/"))
+    _TRAVERSE[key] = result
+    return result
 
 
 def collect(capture: Path, *, record: bool = True) -> Capture:
@@ -196,21 +317,34 @@ def collect(capture: Path, *, record: bool = True) -> Capture:
     one with writes keeps its copies until its test ends (``release``)."""
     found = Capture(capture)
     try:
-        manifest = json.loads((capture / "manifest.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
+        raw = (capture / "manifest").read_bytes()  # fs-ok: the wrapper's report in a capture directory
+        manifest = marshal.loads(raw)
+        if not isinstance(manifest, dict):
+            raise ValueError("not a manifest")
+    except (OSError, ValueError, EOFError, TypeError) as error:
         manifest = {"error": f"the confined run left no report ({type(error).__name__})"}
+    found.manifest = manifest
     found.error = manifest.get("error")
     found.notes = list(manifest.get("notes", []))
+    found.full = list(manifest.get("full", []))
+    found.network = bool(manifest.get("network", False))
     errors = list(manifest.get("errors", []))
     if errors:
         found.complete = False
         found.notes += errors
     for item in manifest.get("writes", []):
         copy = item.get("copy")
-        found.writes.append(OutsideWrite(str(item["path"]), str(item["kind"]), Path(copy) if copy else None))
-    found.manifest = manifest  # type: ignore[attr-defined]
+        found.writes.append(
+            OutsideWrite(
+                str(item["path"]),
+                str(item["kind"]),
+                Path(copy) if copy else None,
+                item.get("target"),
+                dict(item.get("xattrs", {})),
+            )
+        )
     if not found.writes:
-        shutil.rmtree(capture, ignore_errors=True)
+        shutil.rmtree(capture, ignore_errors=True)  # fs-ok: a capture directory the suite made
     if record:
         with _LOCK:
             RECORDED.append(found)
@@ -219,4 +353,4 @@ def collect(capture: Path, *, record: bool = True) -> Capture:
 
 def release(captures: list[Capture]) -> None:
     for capture in captures:
-        shutil.rmtree(capture.directory, ignore_errors=True)
+        shutil.rmtree(capture.directory, ignore_errors=True)  # fs-ok: capture directories the suite made
