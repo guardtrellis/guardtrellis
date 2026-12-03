@@ -15,6 +15,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from release_fakes import needs
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -92,7 +93,7 @@ def test_format_sums_refuses_a_name_sha256sum_cannot_list():
 
 
 def _one_folder(base: Path, root_name: str) -> tuple[Path, bytes]:
-    from guardtrellis import delivery
+    delivery = needs("guardtrellis.delivery")
 
     folder = base / root_name
     (folder / "_internal").mkdir(parents=True)
@@ -112,7 +113,7 @@ def _tar(folder: Path, out: Path) -> Path:
 
 
 def _archive_report(tmp_path: Path, archive: Path, asset: Path | None, root: str):
-    from guardtrellis import delivery
+    delivery = needs("guardtrellis.delivery")
 
     return rc.archive_problems(
         archive,

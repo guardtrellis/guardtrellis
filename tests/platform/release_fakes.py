@@ -5,7 +5,9 @@ to `dry_run.py --prebuilt`. Written only where the caller says (a ``tmp_path``).
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
+import os
 import shutil
 import struct
 import sys
@@ -18,8 +20,25 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "packaging"))
 
 import gt_targets  # noqa: E402
+import pytest  # noqa: E402
 
 VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+
+
+def needs(module: str, *, required: bool = True):
+    """``module``. The SDK's own modules come from sdk/src when this interpreter does not
+    have the SDK installed. Anything else missing skips the test, or fails it under
+    GT_REQUIRE_SPEC (CI) when ``required``."""
+    try:
+        return importlib.import_module(module)
+    except ImportError:
+        if module.split(".")[0] == "guardtrellis":
+            sys.path.insert(0, str(ROOT / "sdk" / "src"))
+            return importlib.import_module(module)
+        reason = f"{module} is not installed here; run with `uv run --frozen --project sdk`"
+        if required and os.environ.get("GT_REQUIRE_SPEC"):
+            pytest.fail(f"{reason} (GT_REQUIRE_SPEC is set)")
+        pytest.skip(reason)
 
 
 def make_xar(path: Path, members: dict[str, bytes], *, gzip: bool = False) -> Path:
@@ -60,7 +79,7 @@ def distribution(identifier: str, version: str, arch: str) -> bytes:
 def fake_prebuilt(directory: Path, targets=None, *, tamper: str | None = None) -> Path:
     """Release archives, build manifests and SBOMs for ``targets`` (default: all) in the
     layout packaging/targets.toml names, as binaries.yml would hand them over."""
-    from guardtrellis import delivery
+    delivery = needs("guardtrellis.delivery")
 
     config = gt_targets.load(ROOT / "packaging" / "targets.toml")
     directory.mkdir(parents=True, exist_ok=True)

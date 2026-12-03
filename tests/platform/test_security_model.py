@@ -10,6 +10,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from release_fakes import needs
 
 ROOT = Path(__file__).resolve().parents[2]
 PAGE = ROOT / "docs" / "security-model.md"
@@ -151,7 +152,7 @@ def test_a_changed_capability_is_caught(page, capabilities):
 
 
 def test_the_page_lists_exactly_the_sdks_scan_error_codes(page):
-    from guardtrellis.detectors import catalogue
+    catalogue = needs("guardtrellis.detectors.catalogue")
 
     assert page_scan_error_codes(page) == set(catalogue.SCAN_ERROR_CODES)
     planted = page.replace("`scanner_timeout`, ", "")
@@ -176,7 +177,7 @@ def test_the_latency_budget_and_deadline_match_their_sources(page):
         in text
     )
     assert f"a {thresholds['event_bytes'] // 1024} KB event" in text
-    from guardtrellis.cli import hook
+    hook = needs("guardtrellis.cli.hook")
 
     assert f"after {hook.DEADLINE_SECONDS:g} seconds" in text
     assert f"bounds what it reads ({hook.MAX_EVENT_BYTES // (1024 * 1024)} MiB" in text
