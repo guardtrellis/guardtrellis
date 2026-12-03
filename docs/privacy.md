@@ -63,8 +63,9 @@ Outside GuardTrellis, the network is still involved:
 
 ## What GuardTrellis stores on your machine
 
-The audit log, and nothing else. One line is added for each event a hook checks, so you can
-see what GuardTrellis did.
+The audit log, the install receipts, and the installed program itself; nothing else. None of
+them holds the text GuardTrellis checked. One line is added to the audit log for each event a
+hook checks, so you can see what GuardTrellis did.
 
 | File | What it is |
 | --- | --- |
@@ -74,7 +75,20 @@ see what GuardTrellis did.
 
 `guardtrellis install` also adds its hook entries (the path of the `guardtrellis` command and
 its arguments) to the host's own hook config file, and `guardtrellis uninstall` removes
-exactly those entries.
+exactly those entries. For each config file it edits, install keeps a small receipt so that
+`uninstall`, `upgrade` and `doctor` know what it wrote: whether the file existed, the
+containers and folders install created, the policy given with `--policy` and a digest of the
+entries. Receipts are named by a hash of the config file's path and kept in an `installs`
+folder beside the audit log's (`~/.local/state/guardtrellis/installs/`, or under
+`$XDG_STATE_HOME`; on Windows `%LOCALAPPDATA%\GuardTrellis\installs`).
+
+The install scripts (`install/install.sh`, `install/install.ps1`) and `guardtrellis
+self-install` (used by the VS Code extension) put the program in
+`~/.local/share/guardtrellis` (or `$XDG_DATA_HOME/guardtrellis`; on Windows
+`%LOCALAPPDATA%\Programs\GuardTrellis`): one folder per version, each with an
+`install-receipt.json` (version, source, SHA-256 of the program's build manifest, the stable
+path), a stable `bin/guardtrellis` that points at the current version, and an empty
+`.self-install.lock` that lets one install run at a time.
 
 ### Where
 
