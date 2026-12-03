@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from itertools import chain
 from typing import Any, Literal
 
@@ -499,6 +499,30 @@ class SecretScanner:
             return Check(Action.ERROR, (Finding("scanner_error"),))
 
 
+def _flagged(text: str) -> set[str]:
+    """The characters InvisibleScanner flags in ``text``: Unicode Cc and Cf but tab, CR
+    and LF."""
+    return {
+        char
+        for char in set(text)
+        if char not in "\t\r\n" and unicodedata.category(char) in ("Cc", "Cf")
+    }
+
+
+def _run_pattern(flagged: set[str]) -> re.Pattern[str]:
+    return re.compile("[" + "".join(f"\\U{ord(char):08x}" for char in flagged) + "]+")
+
+
+def invisible_runs(text: str, start: int, end: int) -> Iterator[tuple[int, int]]:
+    """The runs of characters InvisibleScanner flags in ``text[start:end]``, in order, as
+    spans of ``text``: for the engine to remove them all from a window past the masking
+    pass's bound, without a span list."""
+    flagged = _flagged(text[start:end])
+    if flagged:
+        for match in _run_pattern(flagged).finditer(text, start, end):
+            yield match.span()
+
+
 class InvisibleScanner:
     """Flag Unicode Cc/Cf except tab, CR, and LF; warning is the non-destructive default."""
 
@@ -513,15 +537,11 @@ class InvisibleScanner:
 
     def scan(self, text: str, *, stage: Stage) -> Check:
         # Classify each distinct character once; most text has none to flag.
-        flagged = {
-            char
-            for char in set(text)
-            if char not in "\t\r\n" and unicodedata.category(char) in ("Cc", "Cf")
-        }
+        flagged = _flagged(text)
         if flagged and uncapped_findings_enabled():
             # The engine's masking pass: one span per run of flagged characters, found by a
             # regular expression, so a million of them are a few spans, not a million.
-            run = re.compile("[" + "".join(f"\\U{ord(char):08x}" for char in flagged) + "]+")
+            run = _run_pattern(flagged)
             runs = (Finding("invisible_control", m.start(), m.end()) for m in run.finditer(text))
             return _decision(runs, self.action, "")
         findings = (

@@ -8,9 +8,10 @@ How ``decide`` works:
    form is ASCII replaced by it) when it differs from the text, so a token split by a
    zero-width space or written in fullwidth letters is still found. Removing invisible
    characters can also glue a token to the word next to it, so where a self-delimiting
-   token can start in a run that held removed characters, each removal is also tried as
-   its end, in candidates scanned apart (``_glued``; past a budget, a scan error). Spans
-   always point back to the original text.
+   token or a connection string can really start, each removal in its run is also tried
+   as its end, and a token that starts at a removal is read to the next space, in
+   candidates scanned apart (``_glued``; past a budget, a scan error). Spans always point
+   back to the original text.
 2. **Scan in chunks.** Each view is read in windows of CHUNK_CHARS (100,000, the private
    budget of the URI and Stripe detectors) that overlap by OVERLAP_CHARS; neither is a
    public argument. A finding counts only where its window shows a character on each side
@@ -32,7 +33,8 @@ How ``decide`` works:
    window again for masking only (``guard.uncapped_findings``: spans merged per code, at
    most ``guard.MAX_MASKED_FINDINGS``), so each finding is masked and the text between
    them stays. Past that bound the window is a ``mask_limit_exceeded`` scan error (fails
-   closed). A second answer that does not hold every finding of the first and more (a
+   closed), except for invisible characters, which are removed one run at a time however
+   dense. A second answer that does not hold every finding of the first and more (a
    custom detector that ignores the context or answers differently) is not trusted: the
    whole window is masked. Under ``audit`` no such pass runs.
 5. **Decide.** Each finding gets its class by code (``guardtrellis.detectors.catalogue``),
@@ -83,7 +85,7 @@ from .guard import (
     uncapped_findings,
 )
 from .models import Action, Check, Decision, DecisionAction, Finding, Stage
-from .scanners import InvisibleScanner, PIIScanner, SecretScanner
+from .scanners import InvisibleScanner, PIIScanner, SecretScanner, invisible_runs
 
 if TYPE_CHECKING:
     from os import PathLike
@@ -580,6 +582,9 @@ class Found:
     # Where a match cut by the scan budget began; the text's length when none was.
     stopped: int = 0
     masks: _Masks = field(default_factory=_Masks)
+    # Windows (original positions) whose invisible characters are past the masking pass's
+    # bound: every one of them is removed, run by run, when the text is masked.
+    strips: list[tuple[int, int]] = field(default_factory=list)
     capped: bool = False
 
 
@@ -722,6 +727,11 @@ def _mask_window(
     if full is None or full.action == Action.ERROR:
         for item in full.findings if full is not None else ():
             if item.code == MASK_LIMIT_EXCEEDED:
+                if isinstance(scanner, InvisibleScanner):
+                    # Invisible characters are masked by removal, which needs no spans:
+                    # remove every one in the window, however dense (review 3, N5).
+                    found.strips.append(to_original(window_start, window_end))
+                    return True
                 found.hits.append(Hit(Finding(item.code), detector, failed=True))
                 return True
         return False
@@ -929,8 +939,13 @@ def find(text: str, detectors: Sequence[Detector], *, stage: Stage = Stage.INPUT
 _TOKEN_CHAR = re.compile(r"[A-Za-z0-9_\-]")
 # Where a token that may hold ".", ":", "+", "/" or "=" ends for sure.
 _TOKEN_END = re.compile(r"[^A-Za-z0-9_\-.:+/=]")
+# Where a connection string ends for sure.
+_URI_END = re.compile(r"[\s\"'`<>]")
+# Where anything a detector matches from a token start ends, in the view. Vertical tab,
+# form feed and NEL are not here: the view removes them, as other invisible characters.
+_SPACE = re.compile(r"[ \t\r\n]")
 MIN_GLUED_CHARS = 16  # the shortest token worth a candidate
-MAX_GLUED_CHARS = 512  # the longest token a candidate is cut for
+MAX_GLUED_CHARS = MAX_MATCH_CHARS  # the longest span a candidate covers
 
 
 def _removals(view: NormalizedText) -> list[int]:
@@ -949,16 +964,19 @@ def _removals(view: NormalizedText) -> list[int]:
 def _glued(view: NormalizedText, budget: int) -> tuple[str, list[tuple[int, int, int]]] | None:
     """Candidates for tokens the view glued to their neighbours, as one text, and where
     each candidate's token part is in it and in the view: (offset, view start, view end).
-    None when they would pass ``budget`` characters.
+    None when they would pass ``budget`` characters (adversarial input only: ordinary text
+    gives few or none).
 
     Removing invisible characters can join a token to the word before or after it (a key
     with one inside and another after it: in the view the key runs into the next word and
     has no end boundary; in the text it is split). So wherever a token can start
-    (``detectors.secrets.TOKEN_START``, at a removal or a token boundary) in a run of token
-    characters that holds a removal, each removal inside that run is tried as its end, and
-    so is the run's end when the token starts at a removal: the candidate is the token
-    part between line breaks, after up to CONTEXT_BEFORE characters of the view before it
-    for keyword-anchored formats."""
+    (``detectors.secrets.TOKEN_START``: a real prefix, at a removal or a token boundary):
+    - each removal inside the token's run (``_TOKEN_END``, or ``_URI_END`` for a
+      connection string) is tried as its end;
+    - when it starts at a removal, the view from there to the next space or line break is
+      tried too, so the detector finds the token's own end however long it is.
+    Each candidate is the token part between line breaks; a keyword-anchored format gets
+    up to CONTEXT_BEFORE characters of the view before it."""
     points = _removals(view)
     if not points:
         return "", []
@@ -972,15 +990,22 @@ def _glued(view: NormalizedText, budget: int) -> tuple[str, list[tuple[int, int,
         glued_start = start in at
         if not glued_start and start > 0 and _TOKEN_CHAR.match(text, start - 1):
             continue  # inside a longer identifier, as in the view
-        natural = _TOKEN_END.search(text, start, start + MAX_GLUED_CHARS)
-        run_end = natural.start() if natural else min(len(text), start + MAX_GLUED_CHARS)
+        limit = min(len(text), start + MAX_GLUED_CHARS)
+        stop = (_URI_END if match.lastgroup == "uri" else _TOKEN_END).search(text, start, limit)
+        run_end = stop.start() if stop else limit
         first = bisect.bisect_right(points, start + MIN_GLUED_CHARS - 1)
-        last = bisect.bisect_left(points, run_end)
-        ends = points[first:last]
-        if glued_start and run_end - start >= MIN_GLUED_CHARS:
-            ends.append(run_end)
+        ends = points[first : bisect.bisect_left(points, run_end)]
+        if glued_start:
+            space = _SPACE.search(text, start, limit)
+            line_end = space.start() if space else limit
+            if line_end - start >= MIN_GLUED_CHARS and line_end not in ends:
+                ends.append(line_end)
+        if not ends:
+            continue
+        context = (
+            text[max(0, start - CONTEXT_BEFORE) : start] if match.lastgroup == "context" else ""
+        )
         for end in ends:
-            context = text[max(0, start - CONTEXT_BEFORE) : start]
             piece = f"{context}\n{text[start:end]}\n"
             if size + len(piece) > budget:
                 return None
@@ -1402,6 +1427,12 @@ def _decide(
                 return _RANK.get(cls, 1) if rules.wanted(kind, cls) in ("redact", "block") else None
 
             runs = found.masks.ranked(rank)
+            removal = rank("invisible_control")
+            for start, end in found.strips:
+                if removal is not None:
+                    runs.append(
+                        (low, high, removal) for low, high in invisible_runs(text, start, end)
+                    )
         spans.sort(key=lambda span: span[0])
         masked = _mask(text, heapq.merge(spans, *runs, key=lambda span: span[0]))
     if final in (DecisionAction.ALLOW, DecisionAction.LOG, DecisionAction.WARN):
