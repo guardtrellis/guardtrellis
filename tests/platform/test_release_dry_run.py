@@ -838,3 +838,91 @@ def test_security_md_placeholders_are_owner_items(tmp_path):
     security = (ROOT / "SECURITY.md").read_text()
     open_items = any(item in security for item in dr.SECURITY_PLACEHOLDERS)
     assert open_items == any("SECURITY.md" in blocker for blocker in manifest["blockers"])
+
+
+# --- review 2: the trusted root, using lines, inherited failures, local builds ------------------
+
+SIGSTORE_ROOT = '{"mediaType": "application/vnd.dev.sigstore.trustedroot+json;version=0.1"}\n'
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"guardtrellis_dry_run": "STAND-IN: not a Sigstore trusted root"}\n',
+        '{"mediaType": "application/vnd.dev.sigstore.trustedroot+json", "note": "stand-in"}\n',
+        '{"mediaType": "application/json"}\n',
+        SIGSTORE_ROOT + "{}\n",
+    ],
+    ids=["the-dry-runs-own-stand-in", "stand-in-text", "another-media-type", "one-bad-line"],
+)
+def test_a_trusted_root_that_is_not_sigstores_is_refused_never_published(
+    tmp_path, monkeypatch, content
+):
+    passing_conformance(monkeypatch)
+    prebuilt = fake_prebuilt(tmp_path / "prebuilt")
+    root_file = tmp_path / "trusted_root.jsonl"
+    root_file.write_text(content)
+    code, manifest = run(
+        tmp_path / "out", *ALL_BUT_RENDER, "--prebuilt", str(prebuilt), "--trusted-root",
+        str(root_file),
+    )  # fmt: skip
+    items = by_name(manifest)
+    root = items["trusted_root.jsonl"]
+    assert validator(root, "trusted-root")["result"] == "failed" and root["result"] == "failed"
+    assert not (tmp_path / "out" / "assets" / "trusted_root.jsonl").exists()
+    install = items["install.sh"]
+    assert install["result"] == "stand-in"
+    text = (tmp_path / "out" / install["path"]).read_text()
+    assert "'STAND-IN:trusted_root.jsonl' # @rendered trusted-root" in text
+    assert dr.checks.sha256_file(root_file) not in text
+    assert code == 1
+
+
+def test_a_stand_in_trusted_root_from_prebuilt_is_refused_too(tmp_path, monkeypatch):
+    passing_conformance(monkeypatch)
+    prebuilt = fake_prebuilt(tmp_path / "prebuilt")
+    first, _ = run(tmp_path / "first", *ALL_BUT_RENDER)
+    shutil.copy2(
+        tmp_path / "first" / "work" / "trusted_root.jsonl.stand-in", prebuilt / "trusted_root.jsonl"
+    )
+    code, manifest = run(tmp_path / "out", *ALL_BUT_RENDER, "--prebuilt", str(prebuilt))
+    root = by_name(manifest)["trusted_root.jsonl"]
+    assert root["result"] == "failed" and root["origin"] == "prebuilt"
+    assert code == 1
+
+
+def test_a_using_module_line_is_refused_before_pwsh_parses_anything(tmp_path):
+    script = tmp_path / "x.ps1"
+    script.write_text("using module ./evil.psm1\nWrite-Output hi\n")
+    dry = dr.DryRun(dr.Options(out=dr.prepare_out(tmp_path / "out")))
+    item = dr.Artifact(script.name, "install-script", ("github-release",), built=True)
+    dry.parse_ps1(item, script)
+    check = validator(item.as_json(), "syntax")
+    assert check["result"] == "failed" and "using module" in check["detail"]
+    clean = tmp_path / "y.ps1"
+    clean.write_text('$code = @"\nusing System;\n"@\nWrite-Output hi\n')
+    assert not dr._PS_LOADS.search(clean.read_text())
+
+
+def test_a_vsix_is_no_better_than_the_archive_it_bundles():
+    archive = dr.Artifact("a.tar.gz", "binary-archive", ("github-release",), built=True)
+    archive.check("version", "passed")
+    archive.check("build-manifest", "passed")
+    archive.check("glibc-floor", "failed", "needs GLIBC_2.35")
+    vsix = dr.Artifact("a.vsix", "vsix", ("open-vsx",), built=True)
+    dr.DryRun.inherit_archive(vsix, archive)
+    assert vsix.result == "failed" and "glibc-floor" in vsix.checks[-1].detail
+    archive.checks[-1] = dr.Check("glibc-floor", "not run", "local build")
+    vsix = dr.Artifact("a.vsix", "vsix", ("open-vsx",), built=True)
+    dr.DryRun.inherit_archive(vsix, archive)
+    assert vsix.result == "not run"
+
+
+def test_a_local_build_never_lets_the_run_pass(tmp_path):
+    dry = dr.DryRun(dr.Options(out=dr.prepare_out(tmp_path / "out")))
+    item = dr.Artifact("a.tar.gz", "binary-archive", ("github-release",), built=True)
+    item.origin = dr.LOCAL_BUILD
+    item.check("version", "passed")
+    dry.add(item)
+    manifest = dry.manifest()
+    assert item.result == "passed" and manifest["result"] == "incomplete"

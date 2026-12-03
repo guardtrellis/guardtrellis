@@ -585,6 +585,36 @@ def package_hash_problems(kind: str, text: str, expected: Mapping[str, str]) -> 
     return problems
 
 
+# --- the release's Sigstore trusted root ----------------------------------------------------------
+
+SIGSTORE_TRUSTED_ROOT = "application/vnd.dev.sigstore.trustedroot+json"
+
+
+def trusted_root_problems(path: Path) -> list[str]:
+    """A Sigstore trusted root as `gh attestation trusted-root` writes it: JSON lines, every
+    one a trusted root by its mediaType. Stand-in text anywhere is refused."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        return [f"cannot read it: {error}"]
+    if "STAND-IN" in text.upper():
+        return ["it holds stand-in text, so it is not the release's trusted root"]
+    lines = [line for line in text.splitlines() if line.strip()]
+    if not lines:
+        return ["it is empty"]
+    problems = []
+    for number, line in enumerate(lines, start=1):
+        try:
+            data = json.loads(line)
+        except json.JSONDecodeError:
+            problems.append(f"line {number} is not JSON")
+            continue
+        media = data.get("mediaType") if isinstance(data, dict) else None
+        if not isinstance(media, str) or not media.startswith(SIGSTORE_TRUSTED_ROOT):
+            problems.append(f"line {number} is not a Sigstore trusted root (its mediaType)")
+    return problems
+
+
 # --- glibc floor of Linux executables (a small ELF reader) ----------------------------------------
 
 _SHT_GNU_VERNEED = 0x6FFFFFFE
