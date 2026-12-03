@@ -37,7 +37,7 @@ class Handler:
     cwd: Path | None = None
     env: dict[str, str] = field(default_factory=dict)
     matcher: str | None = None
-    on_failure_block: bool = False  # Claude Code ``onFailure: "block"``
+    on_failure_block: bool = False  # Claude Code (2.1.295+) and Codex (0.173+) ``onFailure: "block"``
     fail_closed: bool = False  # Cursor ``failClosed: true``
     shell: str = "sh"  # "sh", "bash" or "powershell"
 

@@ -232,12 +232,40 @@ def test_codex_ignores_ask(sandbox) -> None:
     assert not egress.blocked and egress.executed is not None
 
 
-@pytest.mark.parametrize(
-    "event,variant", [("UserPromptSubmit", "codex/UserPromptSubmit/prompt"), ("PreToolUse", "codex/PreToolUse/Bash")]
-)
-def test_codex_failures_proceed(sandbox, event: str, variant: str) -> None:
-    configure("codex", sandbox, event, exit=1)
-    assert not fire("codex", sandbox, variant)[0].blocked
+CODEX_EVENTS = [
+    ("UserPromptSubmit", "codex/UserPromptSubmit/prompt"),
+    ("PreToolUse", "codex/PreToolUse/Bash"),
+    ("PostToolUse", "codex/PostToolUse/Bash"),
+]
+
+
+def _codex_failing(sandbox, event: str, on_failure: bool) -> None:
+    path = configure("codex", sandbox, event, exit=1)
+    config = json.loads(sandbox.safe_read_text(path))
+    handler = config["hooks"][event][0]["hooks"][0]
+    if not on_failure:
+        handler.pop("onFailure", None)
+    assert ("onFailure" in handler) is on_failure
+    sandbox.write(path, json.dumps(config))
+
+
+@pytest.mark.parametrize("event,variant", CODEX_EVENTS)
+def test_codex_failures_proceed_without_on_failure(sandbox, event: str, variant: str) -> None:
+    _codex_failing(sandbox, event, on_failure=False)
+    egress, _ = fire("codex", sandbox, variant, text="the original result")
+    assert not egress.blocked and not egress.replaced
+
+
+@pytest.mark.parametrize("event,variant", CODEX_EVENTS)
+def test_codex_on_failure_block_blocks_every_event(sandbox, event: str, variant: str) -> None:
+    """host-capabilities.md (Codex 0.173+): "Proceeds, unless the handler sets onFailure:
+    block", on every event; after a tool ran, the result is withheld."""
+    _codex_failing(sandbox, event, on_failure=True)
+    egress, _ = fire("codex", sandbox, variant, text="the original result")
+    if event == "PostToolUse":
+        assert egress.replaced and "the original result" not in json.dumps(egress.output)
+    else:
+        assert egress.blocked
 
 
 def test_codex_exit_2_blocks_a_prompt(sandbox) -> None:

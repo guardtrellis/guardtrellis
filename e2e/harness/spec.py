@@ -171,7 +171,8 @@ class Gap:
     # "unprotected": the host cannot protect the event; "unenforced": the host may not
     # enforce a block it is given; "limit": protection holds only under a stated condition
     # the emulator checks (an output shape, a path-only event); "failure": only when the
-    # hook fails; "unhooked": no event at all.
+    # hook fails; "unhooked": no event at all; "self-protection": a command self-protection
+    # lets through (no channel's protection rests on it).
     kind: str
     # Tools the row is about: "" for every tool, "builtin" for a host's own tools only (the
     # Claude Code shape row: host-capabilities.md says "MCP output is not schema-checked";
@@ -215,6 +216,9 @@ GAP_RULES: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
     ("cursor", "denied file read may still happen", ("beforeReadFile",), "unenforced"),
     ("cursor", "edit hook config with Cursor's own edit tool", (), "unhooked"),
     ("*", "Text inside images is not scanned", (), "unhooked"),
+    # Self-protection, not a channel: it excuses no matrix scenario. test_self_protection's
+    # git scenarios use it for the commands hook-cli.md allows and leaves to doctor.
+    ("*", "host config can be reverted by a branch or commit switch", (), "self-protection"),
 )
 # Rules whose rows may be absent from an older decision-table.md (none at present).
 PENDING_GAP_RULES: frozenset[str] = frozenset()
@@ -370,24 +374,90 @@ def failure_cell(host: str, event_key: str) -> str:
         raise AssertionError(f"host-capabilities.md has no failure cell for {host} {event_key}") from None
 
 
+def failure_blocks(host: str, event_key: str) -> bool:
+    """Whether a hook that cannot run (missing, not executable) ends this event blocked, from
+    its own "If the hook fails" cell, read with the summary row:
+
+    - "Proceeds, unless the handler sets `onFailure: "block"`" (Claude Code before an action,
+      Codex on every event) or "Proceeds unless `failClosed: true`" (Cursor): blocked when the
+      summary row says the arm's entries block that way ("Blocks with onFailure",
+      "Blocks with failClosed"); the emulator then also needs the installed entry to set it.
+    - "A crash or non-zero exit denies the call" (Copilot ``preToolUse``): blocked.
+    - Anything else ("Proceeds", "Exit 2 only shows stderr to the model, since the tool
+      already ran", "—"): not blocked, a documented gap citing the cell."""
+    cell = failure_cell(host, event_key).lower()
+    if cell.startswith(("proceeds, unless the handler sets", "proceeds unless")):
+        return hook_failure_blocks(host) == "blocks"
+    return cell.startswith("a crash or non-zero exit denies")
+
+
 # --- hook-cli.md numbers ---------------------------------------------------------------
 
-# PIN (int-fix3, ed9c721): the integrator's text for hook-cli.md, which lands when int-fix3
-# merges. When it does, read these from hook-cli.md as max_event_bytes() reads the size limit.
-# - An event nested deeper than MAX_EVENT_DEPTH levels, the event itself counting as one
-#   (brackets outside strings: JSON text inside a string is text), is not read: a scan_error
-#   with the code event_too_deep.
-# - An event over 16 MiB is not read: event_too_large. An event that is not JSON:
-#   event_invalid_json.
-# - Such an event gets the policy's scan_error action: blocking policies fail closed; audit
-#   answers the host's warning for the event --event names (its plain allow where that event
-#   cannot warn or none is named), exit 0. The code goes to stderr and the audit record.
-MAX_EVENT_DEPTH = 200
-SCAN_ERROR_CODES = {
-    "too_deep": "event_too_deep",
-    "too_large": "event_too_large",
-    "invalid_json": "event_invalid_json",
-}
+
+@cache
+def _hook_cli_text() -> str:
+    """hook-cli.md with every run of white space made one space, so a phrase can be found
+    whatever the line breaks."""
+    return re.sub(r"\s+", " ", HOOK_CLI_DOC.read_text(encoding="utf-8"))  # fs-ok: a spec document in the checkout
+
+
+def _phrase(pattern: str, what: str) -> tuple[str, ...]:
+    match = re.search(pattern, _hook_cli_text())
+    assert match, f"hook-cli.md no longer states {what}"
+    return match.groups()
+
+
+@cache
+def max_event_depth() -> int:
+    """'... nests objects and arrays more than 200 levels deep with the event itself counting
+    as one (`event_too_deep`), is not parsed.' Brackets outside strings: JSON text inside a
+    string is text."""
+    return int(_phrase(r"more than (\d+) levels deep with the event itself counting as one", "the depth limit")[0])
+
+
+@cache
+def scan_error_codes() -> dict[str, str]:
+    """The scan_error code of each event hook-cli.md's "Events it cannot scan" names, and of
+    the deadline and an internal error ("Deadline and internal errors"). Each goes to stderr
+    and the audit record; the policy's scan_error action decides the answer (audit warns, or
+    plain allow where the event cannot warn, and exits 0; every other policy fails closed)."""
+    return {
+        "too_large": _phrase(r"An event over \d+ MiB is not read \(`(\w+)`\)", "the too-large code")[0],
+        "invalid_json": _phrase(r"not valid JSON \(`(\w+)`\)", "the invalid-JSON code")[0],
+        "too_deep": _phrase(r"counting as one \(`(\w+)`\)", "the too-deep code")[0],
+        "bad_shape": _phrase(r"contradicting `--event`\) is `(\w+)`", "the bad-shape code")[0],
+        "unknown": _phrase(r"an event the hooks do not handle is `(\w+)`", "the unknown-event code")[0],
+        "deadline": _phrase(r"the code `(\w+)` goes to stderr and the audit log", "the deadline code")[0],
+        "internal": _phrase(r"An internal error is a scan error with the code `(\w+)`", "the internal-error code")[0],
+    }
+
+
+@cache
+def audit_lock() -> tuple[float, str]:
+    """'The hook waits at most 50 ms for the audit log's lock; past that the answer goes out
+    without the record and `lock_timeout` goes to stderr.' (seconds, the stderr code)"""
+    ms, code = _phrase(
+        r"waits at most (\d+) ms for the audit log's lock; past that the answer goes out without the record"
+        r" and `(\w+)` goes to stderr",
+        "the audit lock wait",
+    )
+    return int(ms) / 1000, code
+
+
+def audit_before_answer() -> bool:
+    """'The audit record is written before the answer, so a host that kills the hook after
+    reading the answer does not lose it.'"""
+    return "The audit record is written before the answer" in _hook_cli_text()
+
+
+def unsupported_protocol_says() -> tuple[str, ...]:
+    """What a binary that does not speak the requested protocol must say (hook-cli.md,
+    Protocol): which protocol it speaks, that a version speaking the requested one must be
+    installed, and that `guardtrellis install <host>` rewrites the hook. Returned as the
+    phrases the suite looks for, each checked to be in the spec."""
+    _phrase(r"(cannot decide) \(see Exit codes\), under every policy including `audit`", "the protocol rule")
+    _phrase(r"(`guardtrellis install <host>`) rewrites the hook for the running version", "the protocol fix")
+    return ("protocol", "guardtrellis install {host}")
 
 
 def json_depth(text: bytes | str) -> int:
@@ -416,15 +486,75 @@ def json_depth(text: bytes | str) -> int:
 
 @cache
 def max_event_bytes() -> int:
-    """'Events larger than 16 MiB are not read; that is a scan_error.'"""
-    match = re.search(
-        r"larger than (\d+) MiB are not read", HOOK_CLI_DOC.read_text(encoding="utf-8")
-    )  # fs-ok: a spec document in the checkout
-    assert match, "hook-cli.md no longer states the event size limit"
-    return int(match.group(1)) * 1024 * 1024
+    """'An event over 16 MiB is not read (`event_too_large`).'"""
+    return int(_phrase(r"An event over (\d+) MiB is not read", "the event size limit")[0]) * 1024 * 1024
 
 
 @cache
 def finding_cap() -> int:
     """The reporting cap: the protocol response's ``findings.maxItems``."""
     return int(protocol_schema()["$defs"]["response"]["properties"]["findings"]["maxItems"])
+
+
+# --- The editor protocol (hook-cli.md "check --protocol 1", protocol-v1.schema.json) -------
+
+
+def _request_property(name: str) -> dict[str, Any]:
+    return dict(protocol_schema()["$defs"]["request"]["properties"][name])
+
+
+@cache
+def protocol_kinds() -> dict[str, str]:
+    """``{stage: event kind}`` and ``{"automatic": kind}`` from the schema's descriptions:
+    a draft (stage input) is judged like tool output; output, retrieval and tool, and every
+    automatic check, as a file read's content."""
+    stage = re.sub(r"\s+", " ", _request_property("stage")["description"])
+    automatic = re.sub(r"\s+", " ", _request_property("automatic")["description"])
+    draft = re.search(r"judged like tool output \(event kind (\w+)\)", stage)
+    others = re.search(r"output, retrieval and tool: decided as a file read's content \((\w+)\)", stage)
+    assert draft and others, "protocol-v1.schema.json no longer says how each stage is decided"
+    assert "always decided as a file read's content" in automatic, "the automatic flag's kind is no longer stated"
+    kinds = {"input": draft.group(1), "automatic": others.group(1)}
+    kinds.update({s: others.group(1) for s in ("output", "retrieval", "tool")})
+    assert set(kinds) - {"automatic"} == set(_request_property("stage")["enum"]), "a stage the oracle cannot place"
+    return kinds
+
+
+@cache
+def protocol_policies() -> dict[str, str]:
+    """``{profile: decision-table policy}``: privacy, secrets and audit as named; json and
+    tool are secrets plus their validation."""
+    text = re.sub(r"\s+", " ", _request_property("profile")["description"])
+    named = re.search(
+        r"The decision-table policy: (\w+), (\w+) and (\w+) as named; (\w+) and (\w+) are (\w+) plus", text
+    )
+    assert named, "protocol-v1.schema.json no longer says which policy each profile is"
+    *same, json_profile, tool_profile, base = named.groups()
+    found = {p: p for p in same} | {json_profile: base, tool_profile: base}
+    assert set(found) == set(_request_property("profile")["enum"]), "a profile the oracle cannot place"
+    assert set(found.values()) <= set(policies())
+    return found
+
+
+def protocol_expect(stage: str, profile: str, classes: tuple[str, ...] | list[str], *, automatic: bool = False) -> str:
+    """The response action for a check: the engine decides as the hooks do, for the stage's
+    event kind and the profile's policy; the editor takes the most severe action wanted (the
+    protocol has no host to fit to). No class that applies means allow."""
+    kind = protocol_kinds()["automatic" if automatic else stage]
+    policy = protocol_policies()[profile]
+    wanted = [wanted_action(policy, kind, cls) for cls in classes]
+    action = max((w for w in wanted if w), key=severity, default="allow")
+    return "allow" if action == "log" else action
+
+
+@cache
+def protocol_budget() -> tuple[int, int, str]:
+    """(characters scanned whole, request bytes at most, the finding code past the budget)
+    from hook-cli.md's check section; past the budget the answer is block (warn under
+    audit), never allow."""
+    chars, request, code = _phrase(
+        r"The text is checked whole up to ([\d,]+) characters \(a request is at most ([\d,]+) bytes\); past that,"
+        r" the rest is a `(\w+)` finding",
+        "the protocol's scan budget",
+    )
+    return int(chars.replace(",", "")), int(request.replace(",", "")), code

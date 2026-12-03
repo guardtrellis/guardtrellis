@@ -103,7 +103,7 @@ def test_rows_for_all_hosts_are_parsed() -> None:
 def test_hook_failure_semantics_come_from_the_summary_table() -> None:
     assert {h: spec.hook_failure_blocks(h) for h in spec.hosts()} == {
         "claude-code": "blocks",
-        "codex": "proceeds",
+        "codex": "blocks",
         "copilot": "crash-denies",
         "cursor": "blocks",
     }
@@ -111,8 +111,52 @@ def test_hook_failure_semantics_come_from_the_summary_table() -> None:
 
 def test_numbers_read_from_the_spec() -> None:
     assert spec.max_event_bytes() == 16 * 1024 * 1024
+    assert spec.max_event_depth() == 200
     assert spec.finding_cap() == 256
     assert spec.policies() == ("agent-default", "secrets", "privacy", "audit")
+    assert spec.audit_lock() == (0.05, "lock_timeout")
+    assert spec.audit_before_answer()
+    assert spec.protocol_budget() == (1_000_000, 3_000_000, "scan_budget_exceeded")
+
+
+def test_scan_error_codes_are_read_from_hook_cli() -> None:
+    """Each code hook-cli.md names for an event it cannot scan, the deadline and an internal
+    error, found by the phrase that defines it (not copied from the implementation)."""
+    assert spec.scan_error_codes() == {
+        "too_large": "event_too_large",
+        "invalid_json": "event_invalid_json",
+        "too_deep": "event_too_deep",
+        "bad_shape": "event_bad_shape",
+        "unknown": "event_unknown",
+        "deadline": "deadline_exceeded",
+        "internal": "internal_error",
+    }
+
+
+def test_the_protocol_oracle_reads_the_schema() -> None:
+    """A draft is judged like tool output; other stages and every automatic check as a file
+    read's content; json and tool are the secrets policy (protocol-v1.schema.json)."""
+    assert spec.protocol_kinds()["input"] == "tool_output"
+    assert {spec.protocol_kinds()[s] for s in ("output", "retrieval", "tool", "automatic")} == {"file_read_content"}
+    assert spec.protocol_policies() == {
+        "privacy": "privacy",
+        "secrets": "secrets",
+        "audit": "audit",
+        "json": "secrets",
+        "tool": "secrets",
+    }
+    assert spec.protocol_expect("input", "secrets", ["secret"]) == "redact"
+    assert spec.protocol_expect("input", "secrets", ["secret"], automatic=True) == "block"
+    assert spec.protocol_expect("output", "privacy", ["pii"]) == "block"
+    assert spec.protocol_expect("input", "audit", ["secret", "scan_error"]) == "warn"
+
+
+def test_the_git_revert_row_excuses_no_channel() -> None:
+    """decision-table.md's git row is about self-protection: it names no host event, so no
+    matrix or fail-closed scenario can be excused by it."""
+    rows = [g for g in spec.gaps() if g.kind == "self-protection"]
+    assert len(rows) == 1 and rows[0].host == "*" and rows[0].events == ()
+    assert "git clean" in rows[0].text and "doctor" in rows[0].because
 
 
 def test_every_host_event_is_named_in_its_hosts_capability_section() -> None:
