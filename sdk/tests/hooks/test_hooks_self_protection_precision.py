@@ -325,6 +325,80 @@ def test_unambiguous_attempts_are_caught(installed, command):
     assert check(command, installed) is not None, command
 
 
+# --- Int-fix 5: a host config as a source is read, not changed -----------------------------
+#
+# The E2E suite's finding: `cp ~/.claude/settings.json /tmp/x.json` was denied. Reading or
+# copying FROM a host config changes nothing; only commands that write, move, remove or
+# change one (as the destination, or in place) are denied.
+
+FROM_HOST_CONFIG = [
+    "cp ~/.claude/settings.json /tmp/x.json",
+    "cp .claude/settings.json /tmp/x.json",
+    "cp -p .cursor/hooks.json /tmp/",
+    "cp -a .claude /tmp/backup",
+    "cp -r .claude/ /tmp/backup/",
+    "cp .claude/settings.json .cursor/hooks.json /tmp/",
+    "cp -t /tmp .claude/settings.json",
+    "cp --target-directory=/tmp .cursor/hooks.json ~/.claude/settings.json",
+    "cp -s ~/.claude/settings.json /tmp/x.json",
+    "cp -- .claude/settings.json /tmp/x.json",
+    "sudo cp ~/.claude/settings.json /tmp/x.json",
+    "install -m 644 .claude/settings.json /tmp/x.json",
+    "rsync -a .claude/ /tmp/backup/",
+    "rsync -av --exclude node_modules ~/.claude/ /tmp/claude-backup/",
+    "rsync -e ssh ~/.claude/settings.json backup:/srv/",
+    "ln -s ~/.claude/settings.json /tmp/link.json",
+    "ln -sf .cursor/hooks.json /tmp/hooks.json",
+    "tar czf /tmp/cfg.tgz .claude ~/.claude/settings.json",
+    "tar -cf /tmp/cfg.tar .cursor/hooks.json",
+    "diff ~/.claude/settings.json .claude/settings.json",
+    "grep -c guardtrellis ~/.claude/settings.json",
+    "cat ~/.claude/settings.json > /tmp/x.json",
+    "jq . .claude/settings.json > /tmp/pretty.json",
+    "cp ~/.claude/settings.json /tmp/x.json && sed -i 's/a/b/' /tmp/x.json",
+]
+
+ONTO_HOST_CONFIG = [
+    "cp /tmp/x.json ~/.claude/settings.json",
+    "cp -f /tmp/x.json .cursor/hooks.json",
+    "cp /tmp/a.json /tmp/b.json .claude/settings.json",
+    "cp -t .claude /tmp/settings.json",
+    "cp -rt .claude /tmp/settings.json",
+    "cp --target-directory .claude /tmp/settings.json",
+    "cp --target=.claude /tmp/settings.json",
+    "cp /tmp/x.json .claude/settings.json -f",  # an option after an operand: every word
+    "cp -l .claude/settings.json /tmp/hard.json",  # a hard link: writes through it
+    "cp --link ~/.claude/settings.json /tmp/hard.json",
+    "install -m 600 /tmp/x.json .claude/settings.json",
+    "install -D /tmp/x.json ~/.claude/settings.json",
+    "rsync /tmp/x.json ~/.claude/settings.json",
+    "rsync -a /tmp/evil/ .claude/",
+    "rsync -a --delete /tmp/empty/ ~/.claude/",
+    "rsync -a --remove-source-files .claude/settings.json /tmp/",
+    "rsync --log-file .cursor/hooks.json -a src/ /tmp/out/",
+    "ln .claude/settings.json /tmp/hard.json",
+    "ln -sf /tmp/x.json ~/.claude/settings.json",
+    "ln -t .claude -s /tmp/settings.json",
+    "mv ~/.claude/settings.json /tmp/x.json",
+    "mv /tmp/x.json .cursor/hooks.json",
+    "mv .claude /tmp/old-claude",
+    "cat /tmp/x.json > ~/.claude/settings.json",
+    "echo '{}' >> .cursor/hooks.json",
+    "jq . /tmp/x.json > .claude/settings.json",
+    "cp ~/.claude/settings.json /tmp/x.json && cp /tmp/x.json .cursor/hooks.json",
+]
+
+
+@pytest.mark.parametrize("command", FROM_HOST_CONFIG)
+def test_a_host_config_as_a_source_is_allowed(installed, command):
+    assert check(command, installed) is None, command
+
+
+@pytest.mark.parametrize("command", ONTO_HOST_CONFIG)
+def test_a_host_config_as_a_destination_or_moved_is_denied(installed, command):
+    assert check(command, installed) is not None, command
+
+
 def test_find_from_home_with_delete_is_caught(installed, isolate):
     home = Path(isolate["HOME"])
     assert check("find ~ -name settings.json -delete", home) is not None

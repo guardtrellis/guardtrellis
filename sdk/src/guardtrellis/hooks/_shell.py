@@ -7,8 +7,12 @@ variables (``D=.claude; … $D``) are substituted, and an unknown ``$X`` inside 
 read as a wildcard. Then:
 
 - **Writes** are what writers name: redirection targets; every argument of a writer
-  (``rm``, ``mv``, ``cp``, ``ln``, ``tee``, ``dd of=``, editors, any program not known to
-  only read); ``sed -i`` and sed's ``w``; awk with ``system`` or output redirection;
+  (``rm``, ``mv``, ``tee``, ``dd of=``, editors, any program not known to only read); the
+  destination of ``cp``, ``install``, ``ln`` and ``rsync`` (the last operand, or ``-t``'s
+  directory), whose sources are only read unless the copy hard-links them (``ln`` without
+  ``-s``, ``cp -l``, ``rsync --link-dest``) or removes them (``rsync
+  --remove-source-files``), and every word when an option follows an operand; ``sed -i``
+  and sed's ``w``; awk with ``system`` or output redirection;
   inline code (``python -c``, ``perl -e``…); ``sort -o``; ``git … --output``; and every
   word of a pipeline that feeds ``xargs`` or a shell. A destination directory counts as
   the file copied into it. A target is protected when it is, or resolves to, a protected
@@ -359,12 +363,153 @@ def _code_words(code: str) -> list[str]:
     return [part for part in _SPLIT_CODE.split(code) if part]
 
 
+@dataclass
+class _Copy:
+    """A copier's operands: what it reads, where it writes, and other words it writes."""
+
+    sources: list[str]
+    destination: str | None  # the last operand, or -t's directory
+    into: bool  # -t: the destination is a directory the sources go into
+    written: list[str]  # option values it writes; sources it links to or removes
+
+
+# Copiers whose sources are only read (int-fix 5): reading or copying FROM a host config
+# changes nothing. A source still counts as written where it is: a hard link to it (ln
+# without -s, cp -l, rsync --link-dest) lets a later write through the link change it
+# unseen, rsync --remove-source-files removes it, and install -d creates every operand.
+# mv and the other copiers move or are not read this closely: every word counts.
+_READ_SOURCES = frozenset({"cp", "install", "ln", "rsync"})
+# Options that take the next word as their value (GNU and BSD spellings); a long option is
+# also matched by an abbreviation, as getopt does.
+_COPY_VALUED_SHORT = {"cp": "tS", "ln": "tS", "install": "tSgmo", "rsync": "eTBfM"}
+_COPY_VALUED_LONG = {
+    "cp": ("--target-directory", "--suffix"),
+    "ln": ("--target-directory", "--suffix"),
+    "install": (
+        "--target-directory", "--suffix", "--group", "--mode", "--owner", "--strip-program",
+    ),
+    "rsync": (
+        "--rsh", "--rsync-path", "--exclude", "--include", "--filter", "--files-from",
+        "--exclude-from", "--include-from", "--chmod", "--chown", "--bwlimit", "--timeout",
+        "--contimeout", "--port", "--link-dest", "--compare-dest", "--copy-dest", "--max-size",
+        "--min-size", "--out-format", "--log-file", "--log-file-format", "--info", "--debug",
+        "--suffix", "--backup-dir", "--temp-dir", "--partial-dir", "--write-batch",
+        "--only-write-batch", "--read-batch", "--password-file", "--usermap", "--groupmap",
+        "--iconv", "--modify-window", "--block-size", "--max-delete", "--address",
+        "--sockopts", "--skip-compress", "--checksum-choice", "--compress-choice",
+        "--compress-level", "--remote-option", "--protocol", "--stop-after", "--stop-at",
+    ),
+}  # fmt: skip
+# rsync option values it writes or hard-links from, and options whose value is a command.
+_RSYNC_WRITES = frozenset(
+    {"--log-file", "--write-batch", "--only-write-batch", "--backup-dir", "--temp-dir",
+     "--partial-dir", "--link-dest", "-T"}
+)  # fmt: skip
+_RSYNC_RUNS = frozenset({"--rsh", "--rsync-path", "-e"})
+
+
+def _long_option(verb: str, name: str) -> str | None:
+    """The valued long option ``name`` stands for (itself or an abbreviation), if any."""
+    for option in _COPY_VALUED_LONG[verb]:
+        if option == name or (len(name) > 3 and option.startswith(name)):
+            return option
+    return None
+
+
+def _copy(verb: str, args: list[str]) -> _Copy | None:
+    """Split a copier's words, or None when that cannot be done for certain: an option
+    after an operand (GNU reorders them, and an option's value would be read as the
+    destination), so every word counts as written, as for any other program."""
+    if verb not in _READ_SOURCES:
+        return None
+    operands: list[str] = []
+    written: list[str] = []
+    target: str | None = None
+    hard = verb == "ln"
+    remove = make_dirs = False
+    index, ended = 0, False
+    while index < len(args):
+        word = args[index]
+        index += 1
+        if ended or word == "-" or not word.startswith("-"):
+            operands.append(word)
+            continue
+        if word == "--":
+            ended = True
+            continue
+        if operands:
+            return None
+        values: list[tuple[str, str]] = []  # (option, value)
+        if word.startswith("--"):
+            name, eq, value = word.partition("=")
+            if name in ("--symbolic", "--symbolic-link") or (
+                len(name) > 3 and "--symbolic".startswith(name)
+            ):
+                hard = False if verb == "ln" else hard
+            if verb == "cp" and len(name) > 3 and "--link".startswith(name):
+                hard = True
+            if verb == "rsync" and name.startswith("--remove-s"):
+                remove = True  # --remove-source-files, and the older --remove-sent-files
+            if verb == "install" and len(name) > 3 and "--directory".startswith(name):
+                make_dirs = True
+            option = _long_option(verb, name)
+            if option is not None and not eq and index < len(args):
+                value, eq = args[index], "="
+                index += 1
+            if eq:
+                values.append((option or name, value))
+        else:
+            letters = word[1:]
+            for position, letter in enumerate(letters):
+                if letter == "s" and verb in ("ln", "cp"):
+                    hard = False if verb == "ln" else hard
+                elif letter == "l" and verb == "cp":
+                    hard = True
+                elif letter == "d" and verb == "install":
+                    make_dirs = True
+                if letter in _COPY_VALUED_SHORT[verb]:
+                    rest = letters[position + 1 :]
+                    if not rest and index < len(args):
+                        rest = args[index]
+                        index += 1
+                    values.append((f"-{letter}", rest))
+                    break
+        for option, value in values:
+            if option in ("--target-directory", "-t") and verb != "rsync":
+                target = value
+            elif verb == "rsync" and option in _RSYNC_RUNS:
+                written.extend(_code_words(value))
+            elif verb == "rsync" and option in _RSYNC_WRITES:
+                written.append(value)
+            elif option.startswith("--") and option not in _COPY_VALUED_LONG[verb]:
+                written.append(value)  # an unknown --name=value: as for any program
+    if make_dirs:
+        return _Copy([], None, False, [*operands, *written])
+    sources: list[str]
+    destination: str | None
+    if target is not None:
+        sources, destination = operands, target
+    elif len(operands) >= 2:
+        sources, destination = operands[:-1], operands[-1]
+    elif verb == "ln" and operands:
+        # ln TARGET: a link named after TARGET in the current directory.
+        sources, destination = operands, _basename(operands[0].rstrip("/")) or None
+    else:
+        sources, destination = [], operands[0] if operands else None
+    if hard or remove:
+        written.extend(sources)
+    return _Copy(sources, destination, target is not None, written)
+
+
 def _targets(verb: str, words: list[str], ctx: Context) -> list[str]:
     """What a stage could write, by its program."""
     args = words[1:]
     options, plain = _options_and_args(args)
     if verb in READERS:
         return []
+    copy = _copy(verb, args)
+    if copy is not None:
+        return [*([copy.destination] if copy.destination else []), *copy.written]
     if verb == "sed":
         in_place = any(
             o.startswith("--in-place") or (not o.startswith("--") and "i" in o) for o in options
@@ -423,17 +568,23 @@ def _targets(verb: str, words: list[str], ctx: Context) -> list[str]:
 
 
 def _copy_destinations(verb: str, words: list[str], cwd: str) -> list[str]:
-    """``cp a b dir/`` also writes ``dir/a`` and ``dir/b``."""
+    """``cp a b dir/`` (or ``cp -t dir a b``) also writes ``dir/a`` and ``dir/b``."""
     if verb not in _COPIERS:
         return []
-    _, plain = _options_and_args(words[1:])
-    if len(plain) < 2:
-        return []
-    destination = plain[-1]
+    copy = _copy(verb, words[1:])
+    if copy is not None:
+        if copy.destination is None or not copy.sources:
+            return []
+        sources, destination, into = copy.sources, copy.destination, copy.into
+    else:
+        _, plain = _options_and_args(words[1:])
+        if len(plain) < 2:
+            return []
+        sources, destination, into = plain[:-1], plain[-1], False
     full = _absolute(destination, cwd)
-    if not (os.path.isdir(full) or destination.endswith("/")):
+    if not (into or os.path.isdir(full) or destination.endswith("/")):
         return []
-    return [os.path.join(full, os.path.basename(source.rstrip("/"))) for source in plain[:-1]]
+    return [os.path.join(full, os.path.basename(source.rstrip("/"))) for source in sources]
 
 
 def _remover(verb: str, words: list[str], cwd: str, ctx: Context) -> str | None:
@@ -441,6 +592,11 @@ def _remover(verb: str, words: list[str], cwd: str, ctx: Context) -> str | None:
     if verb not in REMOVERS:
         return None
     _, plain = _options_and_args(words[1:])
+    copy = _copy(verb, words[1:])
+    if copy is not None:
+        # rsync: its destination (which --delete may empty), and its sources only when
+        # it removes them; reading a directory that holds a host config changes nothing.
+        plain = [*([copy.destination] if copy.destination else []), *copy.written]
     for word in plain:
         for item in _matches(word, cwd, ctx):
             if _WILD in item:
