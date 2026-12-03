@@ -311,14 +311,29 @@ def copilot_document(
     return {"version": 1, "hooks": {event: [entry] for event, entry in found.items()}}
 
 
+def _command_policy(text: str) -> str | None:
+    """The ``--policy`` in one command, in either form the hook accepts (``--policy NAME``
+    or ``--policy=NAME``), quoted or not."""
+    words = [word.strip("'\"") for word in _tokens(text.replace("\\", "/"))]
+    for index, word in enumerate(words):
+        name, separator, value = word.partition("=")
+        if name != "--policy":
+            continue
+        if separator:
+            return value
+        if index + 1 < len(words):
+            return words[index + 1]
+    return None
+
+
+def policies_of(handler: object) -> set[str | None]:
+    """The ``--policy`` of each command of a hook entry (None for a command without one)."""
+    return {_command_policy(text) for text in handler_commands(handler) if isinstance(text, str)}
+
+
 def policy_of(handler: object) -> str | None:
     """The ``--policy`` a GuardTrellis hook entry was given, if any."""
-    for text in handler_commands(handler):
-        if isinstance(text, str):
-            words = _tokens(text.replace("\\", "/"))
-            if "--policy" in words and words.index("--policy") + 1 < len(words):
-                return words[words.index("--policy") + 1].strip("'\"")
-    return None
+    return next((item for item in policies_of(handler) if item is not None), None)
 
 
 def _tokens(text: str) -> list[str]:

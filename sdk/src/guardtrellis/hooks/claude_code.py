@@ -34,6 +34,7 @@ from ._base import (
     reason,
     redaction_note,
     require,
+    unchecked_warning,
     warning,
 )
 
@@ -171,3 +172,21 @@ def fail_closed(
     if event == "PostToolUseFailure":
         return _warn(event, message)
     return {"decision": "block", "reason": message}
+
+
+_SUBJECTS = {
+    "UserPromptSubmit": "this prompt",
+    "PreToolUse": "this tool call",
+    READ_EVENT: "this file read",
+    "PostToolUse": "this tool output",
+    "PostToolUseFailure": "this tool's error text",
+}
+
+
+def unchecked(event: str | None, verdict: Verdict) -> dict[str, Any]:
+    """Claude Code's answer for an event that could not be read or parsed and that the
+    policy does not block (``audit``): the warning for a named event, else nothing."""
+    if verdict.action != "warn" or event not in _SUBJECTS:
+        return {}
+    name = "PreToolUse" if event == READ_EVENT else event
+    return _warn(name, unchecked_warning(verdict, _SUBJECTS[event]))

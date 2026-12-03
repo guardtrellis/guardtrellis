@@ -126,6 +126,19 @@ sorts and applies them from right to left; invalid responses yield ERROR. Built-
 merge overlapping matches into one replacement while retaining all findings. Empty
 replacement strings delete characters. No original matched strings are kept in result objects.
 
+In the hook engine (`engine.decide(detectors=...)`), a scanner returns at most 256 findings
+and then an `over_cap` marker, inside `guard.capped_findings()`. Where the policy redacts past
+the cap, the engine masks each window that went over it whole, unless the scanner sets
+`lists_every_finding = True`. That attribute is a promise: inside `guard.uncapped_findings()`
+the scanner returns every finding (spans of one code may be merged into one), at most
+`guard.MAX_MASKED_FINDINGS` of them, and past that an ERROR with `mask_limit_exceeded`. The
+engine then scans the window again and masks each finding, keeping the text between them.
+A second answer that does not hold every finding of the first, each inside a span of the same
+code, and cover more of the window, is not trusted, and the window is masked whole; but a
+scanner that keeps that promise only in part (lists more than it did, not everything) leaks
+the rest, so set it only when the scanner really lists everything. The built-in scanners set
+it.
+
 A finding's offsets reference that scanner's **input revision**, starting at revision 0.
 Every REDACT step increments the revision, including length-preserving edits. A trace entry
 records before/after revisions and the scanner's zero-based position within the stage. A

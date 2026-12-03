@@ -31,6 +31,7 @@ from ._base import (
     reason,
     redaction_note,
     require,
+    unchecked_warning,
     warning,
 )
 
@@ -126,3 +127,18 @@ def fail_closed(
             "reason": f"[GuardTrellis withheld this tool output: {message}]",
         }
     return {"decision": "block", "reason": message}
+
+
+def unchecked(event: str | None, verdict: Verdict) -> dict[str, Any]:
+    """Codex's answer for an event that could not be read or parsed and that the policy
+    does not block (``audit``): the warning for a named event, else nothing."""
+    if verdict.action != "warn":
+        return {}
+    if event == "UserPromptSubmit":
+        text = unchecked_warning(verdict, "this prompt")
+        return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
+    if event == "PreToolUse":
+        return {"systemMessage": unchecked_warning(verdict, "this tool call")}
+    if event == "PostToolUse":
+        return {"systemMessage": unchecked_warning(verdict, "this tool output")}
+    return {}
