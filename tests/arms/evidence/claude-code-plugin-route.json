@@ -1,0 +1,72 @@
+{
+  "host": "claude-code",
+  "host_version": "2.1.335 (Claude Code)",
+  "os": "linux-x86_64",
+  "os_release": "6.18.44-fc-v1157",
+  "date": "2026-12-03T12:39:15+00:00",
+  "binary": "/tmp/venv-og-ws2-arms-e2e/bin/guardtrellis",
+  "binary_version": "0.2.1",
+  "binary_identity": "git:0b5054eb01efcc9ef887f2c5200eb6714ba84524",
+  "results": [
+    {
+      "name": "plugin: prompt blocked",
+      "channel": "prompt",
+      "status": "pass",
+      "protected": true,
+      "control": "pass",
+      "outside_check": "unchecked",
+      "network_check": "not covered",
+      "note": ""
+    },
+    {
+      "name": "plugin: Bash with a secret denied",
+      "channel": "tool_args",
+      "status": "pass",
+      "protected": true,
+      "control": "pass",
+      "outside_check": "unchecked",
+      "network_check": "not covered",
+      "note": ""
+    },
+    {
+      "name": "plugin: Read output redacted",
+      "channel": "file_read",
+      "status": "pass",
+      "protected": true,
+      "control": "pass",
+      "outside_check": "unchecked",
+      "network_check": "not covered",
+      "note": ""
+    },
+    {
+      "name": "plugin: Bash output redacted",
+      "channel": "tool_output",
+      "status": "pass",
+      "protected": true,
+      "control": "pass",
+      "outside_check": "unchecked",
+      "network_check": "not covered",
+      "note": ""
+    },
+    {
+      "name": "plugin: .env read denied",
+      "channel": "file_read",
+      "status": "pass",
+      "protected": true,
+      "control": "pass",
+      "outside_check": "unchecked",
+      "network_check": "not covered",
+      "note": ""
+    },
+    {
+      "name": "plugin: binary missing: prompt blocked (fail closed)",
+      "channel": "prompt",
+      "status": "pass",
+      "protected": true,
+      "control": "pass",
+      "outside_check": "unchecked",
+      "network_check": "not covered",
+      "note": ""
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "host": "codex",
+  "host_version": "codex-cli 0.173.0",
+  "os": "linux-x86_64",
+  "os_release": "6.18.44-fc-v1157",
+  "date": "2026-12-03T12:41:21+00:00",
+  "binary": "/tmp/venv-og-ws2-arms-e2e/bin/guardtrellis",
+  "binary_version": "0.2.1",
+  "binary_identity": "git:0b5054eb01efcc9ef887f2c5200eb6714ba84524",
+  "results": [
+    {
+      "name": "user scope: prompt blocked (hooks trusted)",
+      "channel": "prompt",
+      "status": "pass",
+      "protected": true,
+      "control": "pass",
+      "outside_check": "unchecked",
+      "network_check": "not covered",
+      "note": ""
+    },
+    {
+      "name": "user scope: shell call with a secret denied (hooks trusted)",
+      "channel": "tool_args",
+      "status": "pass",
+      "protected": true,
+      "control": "pass",
+      "outside_check": "unchecked",
+      "network_check": "not covered",
+      "note": ""
+    }
+  ]
+}

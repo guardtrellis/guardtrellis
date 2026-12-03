@@ -28,6 +28,9 @@ sys.path.insert(0, str(HERE))
 
 import gt_arms  # noqa: E402
 
+# E2E suite drivers, kept here until feat/e2e-suite meets this branch; they need its harness.
+collect_ignore = ["e2e_drivers"]
+
 REQUIRED = bool(os.environ.get("GT_REQUIRE_SPEC"))
 REAL_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
 # Read before any test points HOME elsewhere.

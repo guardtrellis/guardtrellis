@@ -1,0 +1,52 @@
+{
+  "host": "copilot",
+  "host_version": "GitHub Copilot CLI 1.0.119.",
+  "os": "linux-x86_64",
+  "os_release": "6.18.44-fc-v1157",
+  "date": "2026-12-03T12:48:08+00:00",
+  "binary": "/tmp/venv-og-ws2-arms-e2e/bin/guardtrellis",
+  "binary_version": "0.2.1",
+  "binary_identity": "git:0b5054eb01efcc9ef887f2c5200eb6714ba84524",
+  "results": [
+    {
+      "name": "user scope: bash with a secret denied",
+      "channel": "tool_args",
+      "status": "pass",
+      "protected": true,
+      "control": "pass",
+      "outside_check": "unchecked",
+      "network_check": "not covered",
+      "note": ""
+    },
+    {
+      "name": "portable repository file: bash with a secret denied",
+      "channel": "tool_args",
+      "status": "pass",
+      "protected": true,
+      "control": "pass",
+      "outside_check": "unchecked",
+      "network_check": "not covered",
+      "note": ""
+    },
+    {
+      "name": "user scope: bash output redacted",
+      "channel": "tool_output",
+      "status": "pass",
+      "protected": true,
+      "control": "pass",
+      "outside_check": "unchecked",
+      "network_check": "not covered",
+      "note": ""
+    },
+    {
+      "name": "portable repository file: bash output redacted",
+      "channel": "tool_output",
+      "status": "pass",
+      "protected": true,
+      "control": "pass",
+      "outside_check": "unchecked",
+      "network_check": "not covered",
+      "note": ""
+    }
+  ]
+}
