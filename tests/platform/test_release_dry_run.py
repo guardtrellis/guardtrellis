@@ -370,7 +370,12 @@ def test_copies_made_from_stand_ins_say_so_and_are_never_passed(tmp_path):
     assert any("stand-in" in blocker for blocker in manifest["blockers"])
     assert any("trusted root" in blocker for blocker in manifest["blockers"])
     assert "install.sh" in manifest["destinations"]["not publishable"]
-    assert manifest["counts"]["stand-in"] == 6  # every copy with a hash, and the root
+    stand_ins = {item["artifact"] for item in manifest["artifacts"] if item["result"] == "stand-in"}
+    with_hashes = {"install.sh", "install.ps1", "guardtrellis.rb", "guardtrellis.json"}
+    with_hashes |= {"GuardTrellis.GuardTrellis.installer.yaml", "trusted_root.jsonl"}
+    if (ROOT / "arms" / "copilot").is_dir():
+        with_hashes.add("copilot-setup-steps.yml")  # it pins install.sh and SHA256SUMS
+    assert stand_ins == with_hashes
     assert manifest["result"] == "incomplete" and code == 0
 
 
@@ -780,10 +785,12 @@ def test_with_real_pwsh_a_script_is_parsed_and_never_run(tmp_path):
 
 
 def plain_root(tmp_path: Path, *, zero_homebrew: bool = False) -> Path:
-    """A repository with what the render stage reads, and no arms."""
+    """A repository with what the render stage reads."""
     root = tmp_path / "plain"
-    for part in ("packaging", "install"):
-        shutil.copytree(ROOT / part, root / part, ignore=shutil.ignore_patterns("__pycache__"))
+    for part in ("packaging", "install", "arms"):  # render.py renders the arms' templates too
+        if (ROOT / part).is_dir():
+            ignore = shutil.ignore_patterns("__pycache__", "node_modules", "out")
+            shutil.copytree(ROOT / part, root / part, ignore=ignore)
     (root / "scripts").mkdir()
     shutil.copy2(ROOT / "scripts" / "check_version.py", root / "scripts" / "check_version.py")
     shutil.copy2(ROOT / "VERSION", root / "VERSION")
