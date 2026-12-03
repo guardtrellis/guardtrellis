@@ -34,7 +34,7 @@ def baseline(**suites: tuple) -> str:
     return json.dumps({"description": "test", "suites": entries}, indent=2)
 
 
-ALL = {"sdk": (100, 3), "platform": (10, 0), "structure": (5, 0)}
+ALL = {"sdk": (100, 3), "platform": (10, 0), "structure": (5, 0), "arms": (2, 0)}
 COUNTS = {name: {"count": c, "skipped": s} for name, (c, s) in ALL.items()}
 
 
@@ -289,8 +289,12 @@ def write_suite(directory: Path, tests: int, body: str = "") -> None:
     (directory / "test_planted.py").write_text(body + "\n".join(lines))
 
 
-def planted_repo(tmp_path: Path, sdk: int = 4, platform: int = 2, structure: int = 3, skipped=0):
-    counts_text = baseline(sdk=(sdk, skipped), platform=(platform, 0), structure=(structure, 0))
+def planted_repo(
+    tmp_path: Path, sdk: int = 4, platform: int = 2, structure: int = 3, skipped=0, arms: int = 2
+):
+    counts_text = baseline(
+        sdk=(sdk, skipped), platform=(platform, 0), structure=(structure, 0), arms=(arms, 0)
+    )
     root = git_tree(tmp_path, counts_text)
     (root / "sdk").mkdir()
     (root / "sdk" / "pyproject.toml").write_text(
@@ -299,6 +303,7 @@ def planted_repo(tmp_path: Path, sdk: int = 4, platform: int = 2, structure: int
     write_suite(root / "sdk" / "tests", sdk)
     write_suite(root / "tests" / "platform", platform)
     write_suite(root / "tests" / "structure", structure)
+    write_suite(root / "tests" / "arms", arms)
     return root
 
 
@@ -390,6 +395,7 @@ def varies_repo(tmp_path: Path, entry: dict, base_entry: dict | None = None) -> 
     def text(sdk_entry: dict) -> str:
         suites = {"sdk": sdk_entry, "platform": {"count": 1, "skipped": 0}}
         suites["structure"] = {"count": 1, "skipped": 0}
+        suites["arms"] = {"count": 1, "skipped": 0}
         return json.dumps({"suites": suites})
 
     root = git_tree(tmp_path, text(base_entry or {"count": 2, "skipped": 0}))
@@ -406,6 +412,7 @@ def varies_repo(tmp_path: Path, entry: dict, base_entry: dict | None = None) -> 
     )
     write_suite(root / "tests" / "platform", 1)
     write_suite(root / "tests" / "structure", 1)
+    write_suite(root / "tests" / "arms", 1)
     (root / "gates" / "test_counts.json").write_text(text(entry))
     return root
 
