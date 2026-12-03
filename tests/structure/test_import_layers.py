@@ -83,7 +83,9 @@ def test_the_contracts_read_the_copy_not_the_installed_package(tmp_path):
         # Indirect chains count: scanners -> models -> policies -> hooks.
         ({"policies.py": "from . import hooks"}, {LAYERS, SCANNERS, CORE}),
         ({"_stripe_keys.py": "from . import guard"}, {LAYERS}),
-        ({"_connection_strings.py": "from .protocol import Request"}, {LAYERS}),
+        # protocol -> engine (the protocol decides with the engine) makes the three plants
+        # into protocol reach the scanners contract too.
+        ({"_connection_strings.py": "from .protocol import Request"}, {LAYERS, SCANNERS}),
         ({"scanners.py": "from . import engine"}, {LAYERS, SCANNERS}),
         # ... and engine -> scanners -> hooks.
         ({"scanners.py": "from .hooks import anything"}, {LAYERS, SCANNERS, CORE}),
@@ -94,8 +96,8 @@ def test_the_contracts_read_the_copy_not_the_installed_package(tmp_path):
         ({"_secret_formats.py": "from . import engine"}, {LAYERS, SCANNERS}),
         ({"unclassified.py": "X = 1"}, {LAYERS}),
         # Upward imports between the upper layers (review 1, S3).
-        ({"guard.py": "from . import protocol"}, {LAYERS}),
-        ({"scanners.py": "from . import protocol"}, {LAYERS}),
+        ({"guard.py": "from . import protocol"}, {LAYERS, SCANNERS}),
+        ({"scanners.py": "from . import protocol"}, {LAYERS, SCANNERS}),
         ({"json_check.py": "from . import engine"}, {LAYERS}),
         # engine -> config (WS1.6) makes this reach the engine's contract too.
         ({"config/__init__.py": "from .. import cli"}, {LAYERS, CORE}),

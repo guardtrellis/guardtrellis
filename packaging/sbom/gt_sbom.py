@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """CycloneDX 1.5 JSON SBOMs for GuardTrellis release artifacts (WS1.5). Standard library only.
 
-    # A binary archive: the locked runtime dependencies for that target, plus CPython and
-    # the PyInstaller bootloader that the frozen build bundles.
+    # A binary archive: the locked runtime dependencies for that target, plus CPython, the
+    # PyInstaller bootloader and the native libraries the frozen build bundles (NATIVE:
+    # those CPython links into its extension modules always, and with --build, every one
+    # found next to CPython in the one-folder build; one not in NATIVE fails the run).
     python packaging/sbom/gt_sbom.py binary --lock sdk/uv.lock --target linux-x64 \\
-        --python 3.12.8 --version 0.3.0 --artifact dist/guardtrellis-0.3.0-linux-x64.tar.gz
+        --python 3.12.8 --version 0.3.0 --artifact dist/guardtrellis-0.3.0-linux-x64.tar.gz \\
+        [--build dist/guardtrellis]
 
     # The wheel or sdist: the same runtime dependencies, for any platform (markers kept).
     python packaging/sbom/gt_sbom.py python --lock sdk/uv.lock --version 0.3.0 \\
@@ -38,7 +41,7 @@ import re
 import sys
 import tomllib
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -436,9 +439,11 @@ def python_sbom(
     python: str = "3.12",
     pyinstaller: bool = False,
     extras: Iterable[str] = (),
+    build: Path | None = None,
 ) -> dict[str, Any]:
     """SBOM for a binary archive (target given, pyinstaller=True) or the wheel/sdist, with
-    the root package's `extras` when the artifact bundles them."""
+    the root package's `extras` when the artifact bundles them. ``build`` is the one-folder
+    build, whose native libraries are listed (native_libraries)."""
     gt_targets.check_version(version)
     config = gt_targets.load()
     project = config.section("project")
@@ -488,7 +493,92 @@ def python_sbom(
             {"ref": runtime["bom-ref"], "dependsOn": []},
             {"ref": bootloader["bom-ref"], "dependsOn": []},
         ]
+        bundled = native_libraries(build) if build is not None else {}
+        for native in NATIVE:
+            if native.in_cpython or native.name in bundled:
+                item = _native_component(native, bundled.get(native.name, []))
+                components.append(item)
+                dependencies[0]["dependsOn"].append(item["bom-ref"])
+                dependencies.append({"ref": item["bom-ref"], "dependsOn": []})
     return _document(main, components, dependencies, f"{artifact.name}:{artifact_sha}")
+
+
+@dataclass(frozen=True)
+class Native:
+    """A native library a frozen build can carry. Its licence text is
+    packaging/sbom/licenses/<name>.txt, which the third-party notices include."""
+
+    name: str
+    license: str  # an SPDX expression
+    prefixes: tuple[str, ...]  # file names it ships as start with one of these (any case)
+    in_cpython: bool  # linked into CPython's own extension modules in common builds
+
+
+NATIVE: tuple[Native, ...] = (
+    Native("openssl", "Apache-2.0", ("libssl", "libcrypto"), True),
+    Native("libffi", "MIT", ("libffi",), True),
+    Native("zlib", "Zlib", ("libz.", "zlib"), True),
+    Native("expat", "MIT", ("libexpat",), True),
+    Native("mpdecimal", "BSD-2-Clause", ("libmpdec",), True),
+    Native("bzip2", "bzip2-1.0.6", ("libbz2",), True),
+    Native("xz", "0BSD", ("liblzma",), True),
+    Native("libgcc", "GPL-3.0-or-later WITH GCC-exception-3.1", ("libgcc_s",), False),
+    Native("sqlite", "blessing", ("libsqlite3", "sqlite3.dll"), False),
+    Native(
+        "msvc-runtime",
+        "LicenseRef-Microsoft-Visual-Studio-Distributable-Code",
+        ("vcruntime", "msvcp", "concrt"),
+        False,
+    ),
+)
+_NATIVE_FILE = re.compile(r"\.(so(\.[0-9]+)*|dylib|dll|pyd)$", re.IGNORECASE)
+_CPYTHON_FILE = re.compile(r"^(libpython3.*|python3[0-9]*\.dll|python)$", re.IGNORECASE)
+
+
+def native_libraries(build: Path) -> dict[str, list[str]]:
+    """Native library name -> its files (relative to _internal/) in a one-folder build.
+
+    CPython's own files (libpython, pythonXY.dll, the standard library's extension modules
+    in lib-dynload/ or at the top level as .pyd) are CPython's component, and a library
+    inside a package's folder is that package's. Any other native file must match NATIVE,
+    or the run fails: a build never ships a library without its notice."""
+    internal = build / "_internal" if (build / "_internal").is_dir() else build
+    found: dict[str, list[str]] = {}
+    for path in sorted(internal.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        relative = path.relative_to(internal)
+        name = relative.name
+        if not (_NATIVE_FILE.search(name) or _CPYTHON_FILE.match(name)):
+            continue
+        if len(relative.parts) > 1:
+            continue  # lib-dynload/ (CPython's) or a package's own folder
+        if _CPYTHON_FILE.match(name) or name.lower().endswith(".pyd"):
+            continue
+        match = next((item for item in NATIVE if name.lower().startswith(item.prefixes)), None)
+        if match is None:
+            raise ReleaseError(
+                f"{relative.as_posix()}: a native library with no licence entry; add it to "
+                "gt_sbom.NATIVE with its text in packaging/sbom/licenses/"
+            )
+        found.setdefault(match.name, []).append(relative.as_posix())
+    return found
+
+
+def _native_component(native: Native, files: Sequence[str]) -> dict[str, Any]:
+    role = (
+        "native library bundled next to CPython"
+        if files
+        else "native library linked into CPython's extension modules"
+    )
+    return {
+        "type": "library",
+        "bom-ref": f"pkg:generic/{native.name}",
+        "name": native.name,
+        "purl": f"pkg:generic/{native.name}",
+        "licenses": [{"expression": native.license}],
+        "properties": _props(role=role, files=",".join(files) or None),
+    }
 
 
 def _locked_packages(lock: Path) -> list[dict[str, Any]]:
@@ -581,6 +671,10 @@ def main(argv: list[str] | None = None) -> int:
             )
         if kind in ("binary", "vsix"):
             p.add_argument("--target", required=True)
+        if kind == "binary":
+            p.add_argument(
+                "--build", type=Path, help="the one-folder build, for its native libraries"
+            )
         if kind == "vsix":
             p.add_argument("--npm-sbom", type=Path, required=True)
             p.add_argument("--binary-sha256", required=True)
@@ -597,6 +691,7 @@ def main(argv: list[str] | None = None) -> int:
                 python=args.python,
                 pyinstaller=True,
                 extras=args.extra,
+                build=args.build,
             )
         elif args.kind == "python":
             doc = python_sbom(

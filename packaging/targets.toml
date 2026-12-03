@@ -28,10 +28,18 @@ root = "guardtrellis-{version}-{target}"
 checksums = "SHA256SUMS"
 # CycloneDX JSON SBOM published next to each artifact: <artifact><sbom_suffix>.
 sbom_suffix = ".cdx.json"
+# The build manifest (guardtrellis.delivery.build_manifest): every file of the one-folder
+# build with its SHA-256, written by packaging/binary/build.py next to the executable, so
+# inside every archive. Its own SHA-256 is the build's identity: the release publishes a copy
+# as <manifest_asset>, listed in SHA256SUMS and attested like the archives, and the editor
+# extension carries it. self-install and doctor check every file against it.
+manifest = "guardtrellis-manifest.json"
+manifest_asset = "guardtrellis-{version}-{target}.manifest.json"
 
 [attestation]
-# Every artifact, every executable inside an archive, and SHA256SUMS are attested by the
-# release workflow. Files named <file><suffix> sit next to what they cover: as release assets
+# Every artifact, every executable inside an archive, the build manifest (inside each
+# archive and as its own release asset), and SHA256SUMS are attested by the release
+# workflow. Files named <file><suffix> sit next to what they cover: as release assets
 # for archives, and inside the archive next to the executable for the executable itself.
 repo = "guardtrellis/guardtrellis"
 signer_workflow = "guardtrellis/guardtrellis/.github/workflows/release.yml"

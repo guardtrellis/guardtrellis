@@ -1,19 +1,50 @@
 """Editor protocol v1, served by `guardtrellis check --protocol 1`. The wire format is
 docs/spec/protocol-v1.schema.json; arms must tolerate finding codes they do not know.
 
-One JSON request in, one JSON response out, exactly as the VS Code arm's runtime bridge
-(runtime/policy.py, SDK 0.2.1) speaks it: the same profiles, limits, finding offsets in
-UTF-16 code units and compact serialisation, so ``JSON.stringify(JSON.parse(line)) + "\\n"``
-reproduces the line. Differences from that bridge, all deliberate:
+One JSON request in, one JSON response out, with finding offsets in UTF-16 code units and
+compact serialisation, so ``JSON.stringify(JSON.parse(line)) + "\\n"`` reproduces the line.
 
+**What decides.** The engine, on the hooks' decision path: ``engine.decide`` with the
+built-in detectors and the engine's scan budget. Past ``engine.MAX_SCAN_CHARS`` characters
+the rest of the text is a ``scan_budget_exceeded`` finding (class scan_error), so such text
+is blocked (under ``audit``, reported), never allowed; the protocol has no text limit of its
+own beyond the request's 3,000,000 bytes.
+
+- The event kind: a draft a person is about to send (stage ``input``) is judged like
+  ``tool_output``: the text is masked before it leaves the editor (secrets under every
+  blocking policy, personal details under ``privacy``; ``audit`` only warns). Any other stage
+  is a ``file_read_content``. An automatic check (``automatic: true``, the editor checking an
+  open file unasked) is always a ``file_read_content``.
+- The origin: ``editor`` for a check a person asked for. An automatic check is decided
+  like an agent's event (origin ``hook``, no file path), so inline suppression markers in
+  the text never hide its findings; the allowlist still applies.
+- The profile names the decision-table policy: ``privacy``, ``secrets`` and ``audit`` the
+  policies of those names; ``json`` and ``tool``: ``secrets``, plus validation of the
+  whole text as JSON (and, for ``tool``, of the tool name and that it is an object), whose
+  codes are class scan_error, so they block.
+- When the decision is ``redact``, the response's text is the engine's masked text.
+
+The engine always runs its URI and Stripe detectors, as for the hooks, so
+``connectionStrings`` and ``stripeKeys`` are accepted but no longer turn them off.
+``formattedPhones`` uses the formatted phone pattern; ``literals`` are one more detector
+(``literal_match``, class secret, case-sensitive). Given ``load_config`` (a policy name to
+an effective config, ``config.load_effective``), the config's managed floors, allowlist and
+inline suppressions apply as for a hook; the CLI loads it for its working directory.
+
+Differences from the VS Code arm's 0.2.1 bridge (runtime/policy.py), all deliberate:
+
+- The decision is the engine's (above), not the 0.2.1 scanner's: personal details under
+  ``privacy`` block instead of being masked, and text up to the scan budget is checked
+  whole instead of being refused past 100,000 characters.
 - A request that is valid apart from unknown keys gets an error response naming each key
   (``unknown_request_key_<name>``) instead of no output, so the arm can say what to update.
 - Finding codes are passed through when they fit the schema's pattern, instead of being
   replaced by ``runtime_error`` when the bridge did not list them.
-- Past 256 findings the response lists the first 255 and an ``over_cap`` marker.
+- Past 256 findings the response lists the first 255 (the first of every scan_error code
+  among them) and an ``over_cap`` marker.
 
-``serve`` is the whole command; WS1.3 wires it to the CLI. ``parse_response`` is the
-tolerant client side, for Python arms and conformance tests.
+``serve`` is the whole command (``cli/check.py``). ``parse_response`` is the tolerant
+client side, for Python arms and conformance tests.
 """
 
 from __future__ import annotations
@@ -21,24 +52,26 @@ from __future__ import annotations
 import bisect
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, BinaryIO, Literal, cast
+from typing import TYPE_CHECKING, Any, BinaryIO
 
-from .guard import OVER_CAP, Guard, Scanner
-from .json_check import JSONScanner
-from .models import Finding, Result, Stage
-from .scanners import InvisibleScanner, LiteralScanner, PIIScanner, SecretScanner
-from .tools import ToolGuard
+from .guard import OVER_CAP
+from .models import Action, Finding, Stage
+
+if TYPE_CHECKING:
+    from .config import EffectiveConfig
 
 __all__ = [
     "MAX_REQUEST_BYTES",
     "MAX_RESPONSE_BYTES",
     "MAX_RESPONSE_FINDINGS",
-    "MAX_TEXT_BYTES",
-    "MAX_TEXT_CHARS",
     "PROFILES",
     "PROTOCOL_VERSION",
+    "EVENT_KIND",
+    "KIND_BY_STAGE",
+    "Outcome",
+    "POLICY_BY_PROFILE",
     "ProtocolError",
     "Request",
     "UnknownRequestKeys",
@@ -54,12 +87,34 @@ __all__ = [
 
 PROTOCOL_VERSION = 1
 MAX_REQUEST_BYTES = 3_000_000
-MAX_RESPONSE_BYTES = 1_000_000
-MAX_TEXT_CHARS = 100_000
-MAX_TEXT_BYTES = 400_000
+# The text comes back whole for allow and warn, so a response may be as large as the
+# request, plus the header and up to 256 findings.
+MAX_RESPONSE_BYTES = MAX_REQUEST_BYTES + 100_000
 MAX_RESPONSE_FINDINGS = 256
 MAX_LITERALS = 128
 PROFILES = ("privacy", "secrets", "audit", "json", "tool")
+# The decision-table policy each profile names; json and tool add their validation.
+POLICY_BY_PROFILE = {
+    "privacy": "privacy",
+    "secrets": "secrets",
+    "audit": "audit",
+    "json": "secrets",
+    "tool": "secrets",
+}
+# What an editor check is to the engine: a draft about to be sent is judged like tool output
+# (masked before it leaves the editor); other text a person checks, and every automatic
+# check, is a file's content.
+EVENT_KIND = "file_read_content"
+KIND_BY_STAGE = {
+    "input": "tool_output",
+    "output": EVENT_KIND,
+    "retrieval": EVENT_KIND,
+    "tool": EVENT_KIND,
+}
+ORIGIN = "editor"
+# An automatic check is not asked for: decided like an agent's event, without a file path,
+# so no inline marker in the text can hide a finding.
+AUTOMATIC_ORIGIN = "hook"
 ACTIONS = ("allow", "warn", "redact", "block", "error")
 REQUIRED_KEYS = (
     "text",
@@ -88,7 +143,7 @@ class UnknownRequestKeys(ProtocolError):
         self.codes = codes
 
 
-OPTIONAL_KEYS = ("schema", "toolName", "allowedToolName")
+OPTIONAL_KEYS = ("schema", "toolName", "allowedToolName", "automatic")
 _KEY_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]{0,39}")
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 UNKNOWN_KEY = "unknown_request_key"
@@ -115,6 +170,7 @@ class Request:
     schema: dict[str, Any] | None = field(default=None, repr=False)
     tool_name: str | None = field(default=None, repr=False)
     allowed_tool_name: str | None = field(default=None, repr=False)
+    automatic: bool = False
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -153,7 +209,7 @@ def _load(raw: bytes | str, limit: int) -> Any:
 
 
 def parse_request(raw: bytes | str) -> Request:
-    """Validate one protocol v1 request against the schema and the 400,000-byte text limit.
+    """Validate one protocol v1 request against the schema and the 3,000,000-byte limit.
 
     A malformed request raises ProtocolError. A request that is valid apart from keys the
     schema does not define raises UnknownRequestKeys, which ``handle`` answers with an
@@ -163,10 +219,9 @@ def parse_request(raw: bytes | str) -> Request:
     if not isinstance(value, dict) or not set(REQUIRED_KEYS) <= value.keys():
         raise ProtocolError("Request must be an object with every required key")
     text = value["text"]
-    if not isinstance(text, str) or len(text) > MAX_TEXT_CHARS:
+    if not isinstance(text, str):
         raise ProtocolError("Invalid text")
-    if _utf8_size(text) > MAX_TEXT_BYTES:
-        raise ProtocolError("Invalid text")
+    _utf8_size(text)
     stage = value["stage"]
     if not isinstance(stage, str) or stage not in {item.value for item in Stage}:
         raise ProtocolError("Invalid stage")
@@ -203,6 +258,9 @@ def parse_request(raw: bytes | str) -> Request:
         ):
             raise ProtocolError("Invalid tool name")
         names[key] = name
+    automatic = value.get("automatic", False)
+    if type(automatic) is not bool:
+        raise ProtocolError("Invalid flag")
     unknown = set(value) - set(REQUIRED_KEYS) - set(OPTIONAL_KEYS)
     if unknown:
         codes = sorted({_unknown_key_code(key) for key in unknown})
@@ -218,40 +276,104 @@ def parse_request(raw: bytes | str) -> Request:
         schema,
         names["toolName"],
         names["allowedToolName"],
+        automatic,
     )
 
 
-def _scan(request: Request) -> Result:
-    scanners: list[Scanner] = [
-        SecretScanner(
-            connection_strings=request.connection_strings, stripe_keys=request.stripe_keys
-        )
-    ]
+LoadConfig = Callable[[str], "EffectiveConfig | None"]
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """What one request decided: a protocol action (``allow``, ``warn``, ``redact`` or
+    ``block``), the findings in original-text positions, and the text that may go back."""
+
+    action: str
+    findings: Sequence[Finding]
+    text: str | None = field(default=None, repr=False)
+
+
+def _detectors(request: Request) -> tuple[Any, ...]:
+    """The engine's built-in detectors, with formatted phones and the request's literals."""
+    from . import engine
+    from .detectors import catalogue
+    from .scanners import LiteralScanner, PIIScanner
+
+    detectors = list(engine.default_detectors())
+    if request.formatted_phones:
+        detectors = [
+            engine.Detector(
+                item.name,
+                item.classes,
+                lambda: PIIScanner(action=Action.BLOCK, phone_mode="formatted"),
+                item.normalized,
+                item.window_chars,
+            )
+            if item.name == "pii"
+            else item
+            for item in detectors
+        ]
     if request.literals:
-        scanners.append(LiteralScanner(request.literals))
+        literals = request.literals
+        detectors.append(
+            engine.Detector(
+                "literals",
+                frozenset({catalogue.finding_class("literal_match")}),
+                lambda: LiteralScanner(literals, action=Action.BLOCK),
+            )
+        )
+    return tuple(detectors)
+
+
+def _validate(request: Request) -> tuple[Finding, ...]:
+    """The json and tool profiles' checks of the whole text: codes only, no spans. A bad
+    schema or missing tool setting raises ValueError (``invalid_policy``)."""
+    from .json_check import JSONScanner
+
     if request.profile == "tool":
         if request.tool_name is None or request.allowed_tool_name is None:
             raise ValueError("The tool profile needs both tool names")
         if request.schema is None:
             raise ValueError("The tool profile needs a schema")
-        tool = ToolGuard({request.allowed_tool_name: request.schema}, argument_scanners=scanners)
-        return tool.validate(request.tool_name, request.text).validation
-    if request.profile == "json":
-        scanners.append(JSONScanner(request.schema))
-    elif request.profile == "audit":
-        scanners.append(InvisibleScanner())
-    elif request.profile == "privacy":
-        mode = "formatted" if request.formatted_phones else "contiguous"
-        scanners.append(PIIScanner(phone_mode=cast(Literal["contiguous", "formatted"], mode)))
-    # Only the requested stage is configured, so every check runs on the local draft.
-    chosen = {stage: scanners if stage == request.stage else [] for stage in Stage}
-    guard = Guard(
-        input_scanners=chosen[Stage.INPUT],
-        output_scanners=chosen[Stage.OUTPUT],
-        retrieval_scanners=chosen[Stage.RETRIEVAL],
-        tool_scanners=chosen[Stage.TOOL],
+        scanner = JSONScanner(request.schema, require_object=True)
+        if request.tool_name != request.allowed_tool_name:
+            return (Finding("tool_not_allowed"),)
+    elif request.profile == "json":
+        scanner = JSONScanner(request.schema)
+    else:
+        return ()
+    # JSONScanner reports codes without spans; the engine's findings carry the positions.
+    return scanner.scan(request.text, stage=Stage.TOOL).findings
+
+
+def _scan(request: Request, load_config: LoadConfig | None = None) -> Outcome:
+    from . import engine
+    from .detectors import catalogue
+
+    policy = POLICY_BY_PROFILE[request.profile]
+    kind = EVENT_KIND if request.automatic else KIND_BY_STAGE[request.stage.value]
+    validation = _validate(request)
+    config = load_config(policy) if load_config is not None else None
+    rules: dict[str, Any] = {"config": config} if config is not None else {"policy": policy}
+    decision = engine.decide(
+        request.text,
+        kind=kind,
+        origin=AUTOMATIC_ORIGIN if request.automatic else ORIGIN,
+        detectors=_detectors(request),
+        **rules,
     )
-    return guard.scan(request.text, stage=request.stage)
+    classes = [cls for cls, _ in decision.classes]
+    classes += [catalogue.finding_class(item.code) for item in validation]
+    # The engine's own resolution over every class, so validation weighs in exactly as a
+    # finding of its class would.
+    action = engine.resolve_action(classes=classes, kind=kind, **rules).value
+    findings = [*validation, *decision.findings]
+    if action in ("allow", "log", "warn"):
+        # No editor event logs; were a policy to ask for it, the person still sees why.
+        return Outcome("warn" if action == "log" else action, findings, request.text)
+    if action == "redact" and decision.action.value == "redact":
+        return Outcome(action, findings, decision.text)
+    return Outcome("block", findings)
 
 
 def _sdk_version() -> str:
@@ -279,11 +401,31 @@ class _Utf16:
         return index + bisect.bisect_left(self.astral, index)
 
 
-def _response(request: Request, result: Result) -> dict[str, Any]:
-    findings = list(result.findings)
-    if len(findings) > MAX_RESPONSE_FINDINGS:
-        kept = [item for item in findings if item.code != OVER_CAP]
-        findings = [*kept[: MAX_RESPONSE_FINDINGS - 1], Finding(OVER_CAP)]
+def _listed(findings: Sequence[Finding]) -> list[Finding]:
+    """At most MAX_RESPONSE_FINDINGS: past it the first ones, with the first finding of
+    every scan_error code among them, and an ``over_cap`` marker last."""
+    from .detectors import catalogue
+
+    marked = any(item.code == OVER_CAP for item in findings)
+    kept = [item for item in findings if item.code != OVER_CAP]
+    if not marked and len(kept) <= MAX_RESPONSE_FINDINGS:
+        return kept
+    limit = MAX_RESPONSE_FINDINGS - 1
+    keep: set[int] = set()
+    seen: set[str] = set()
+    for index, item in enumerate(kept):
+        if item.code not in seen and catalogue.finding_class(item.code) == "scan_error":
+            seen.add(item.code)
+            keep.add(index)
+    for index in range(len(kept)):
+        if len(keep) >= limit:
+            break
+        keep.add(index)
+    return [*(kept[index] for index in sorted(keep)[:limit]), Finding(OVER_CAP)]
+
+
+def _response(request: Request, outcome: Outcome) -> dict[str, Any]:
+    findings = _listed(outcome.findings)
     utf16 = _Utf16(request.text) if any(item.start is not None for item in findings) else None
     listed = []
     for item in findings:
@@ -295,23 +437,23 @@ def _response(request: Request, result: Result) -> dict[str, Any]:
     response: dict[str, Any] = {
         "version": PROTOCOL_VERSION,
         "sdkVersion": _sdk_version(),
-        "action": result.action.value,
+        "action": outcome.action,
         "findings": listed,
     }
-    if result.accepted:
-        checked = result.require_text()
-        if len(checked) > MAX_TEXT_CHARS or _utf8_size(checked) > MAX_TEXT_BYTES:
-            return _failure("output_limit_exceeded")
-        response["text"] = checked
+    if outcome.action in ("allow", "warn", "redact"):
+        if outcome.text is None:
+            raise RuntimeError("An accepted outcome carries its text")
+        response["text"] = outcome.text
     return response
 
 
-def check(request: Request) -> dict[str, Any]:
+def check(request: Request, *, load_config: LoadConfig | None = None) -> dict[str, Any]:
     """The response object for a valid request. Never raises for policy or scan problems:
-    a bad schema or tool configuration is ``invalid_policy``, anything else ``runtime_error``.
+    a bad schema or tool configuration is ``invalid_policy``, anything else (a config that
+    cannot be loaded included) ``runtime_error``.
     """
     try:
-        return _response(request, _scan(request))
+        return _response(request, _scan(request, load_config))
     except ValueError:
         return _failure("invalid_policy")
     except Exception:
@@ -324,24 +466,24 @@ def encode(response: Mapping[str, Any]) -> bytes:
     return (line + "\n").encode("utf-8")
 
 
-def handle(raw: bytes | str) -> bytes:
+def handle(raw: bytes | str, *, load_config: LoadConfig | None = None) -> bytes:
     """Answer one request. Raises ProtocolError for a malformed request (no output); a
     request with unknown keys gets an error response that names them."""
     try:
         request = parse_request(raw)
     except UnknownRequestKeys as unknown:
         return encode(_failure(*unknown.codes))
-    serialized = encode(check(request))
+    serialized = encode(check(request, load_config=load_config))
     if len(serialized) > MAX_RESPONSE_BYTES:
         serialized = encode(_failure("output_limit_exceeded"))
     return serialized
 
 
-def serve(stdin: BinaryIO, stdout: BinaryIO) -> int:
+def serve(stdin: BinaryIO, stdout: BinaryIO, *, load_config: LoadConfig | None = None) -> int:
     """Read one request and write one response. Exit status: 0 when a response was
     written, 2 for a malformed request (nothing written), 3 when writing failed."""
     try:
-        serialized = handle(stdin.read(MAX_REQUEST_BYTES + 1))
+        serialized = handle(stdin.read(MAX_REQUEST_BYTES + 1), load_config=load_config)
     except (ProtocolError, OSError):
         return 2
     try:

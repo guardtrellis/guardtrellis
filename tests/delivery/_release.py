@@ -125,6 +125,8 @@ def _one_folder(staging: Path, version: str, target: str, binary: str | bytes | 
     root = staging / CONFIG.archive_root(version, target)
     (root / "_internal").mkdir(parents=True)
     (root / "_internal" / "base_library.zip").write_bytes(b"not really a zip")
+    # The build manifest (packaging/binary/build.py); install scripts record its SHA-256.
+    (root / str(CONFIG.section("archive")["manifest"])).write_bytes(b'{"schema": 1}\n')
     exe = root / t.executable
     if isinstance(binary, Path):
         shutil.copyfile(binary, exe)

@@ -23,11 +23,13 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Literal
 
 REPO = "guardtrellis/guardtrellis"
@@ -39,6 +41,11 @@ SOURCE_REF = "refs/tags/v{version}"
 ATTESTATION_SUFFIX = ".intoto.jsonl"
 SIGNATURE_SUFFIX = ".sigstore.json"
 RECEIPT_NAME = "install-receipt.json"
+# Written by the build next to the executable: every file of the one-folder build with its
+# SHA-256. Its own SHA-256 is what SHA256SUMS, the release attestation and the editor
+# extension name, so one digest covers the code that decides, not just the bootloader.
+MANIFEST_NAME = "guardtrellis-manifest.json"
+MANIFEST_SCHEMA = 1
 # The doctor flag that asks for the live check; named in reasons so users know what to run.
 VERIFY_FLAG = "--verify-attestation"
 
@@ -106,6 +113,9 @@ class Receipt:
     attestation_method: str
     installed_at: str
     stable_path: str | None
+    # The build manifest's SHA-256, when the installer recorded it.
+    manifest_sha256: str | None = None
+    source: str | None = None
 
 
 @dataclass(frozen=True)
@@ -121,6 +131,10 @@ class BinaryInfo:
     attestation: Attestation
     # Set when the binary or its receipt could not be read; never holds file contents.
     problem: str | None = None
+    # The build manifest's SHA-256 (frozen builds), and why the build's files do not match
+    # it, or None when every file does.
+    manifest_sha256: str | None = None
+    files_problem: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -151,6 +165,191 @@ def sha256_file(path: Path) -> str:
         for block in iter(lambda: handle.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+# --- the build manifest ------------------------------------------------------------------
+
+_MANIFEST_MAX_BYTES = 16 * 1024 * 1024
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+_PROBLEMS_SHOWN = 3
+
+
+class ManifestError(ValueError):
+    """A build whose files do not match its manifest, or a manifest that cannot be used.
+    The message names the manifest and at most a few relative paths, never contents."""
+
+
+@dataclass(frozen=True)
+class Manifest:
+    """A build manifest: relative POSIX path to SHA-256 for every file, and the text of
+    every symbolic link, as the build wrote them; ``digest`` is the manifest file's own
+    SHA-256."""
+
+    version: str
+    target: str | None
+    files: Mapping[str, str]
+    links: Mapping[str, str]
+    digest: str
+
+
+def _walk_build(root: Path, skip: frozenset[str]) -> tuple[dict[str, str], dict[str, str]]:
+    """Every regular file (with its SHA-256) and link (with its text) under ``root``,
+    without following links. Names in ``skip`` are left out at the top level only."""
+    files: dict[str, str] = {}
+    links: dict[str, str] = {}
+    for directory, dirs, names in os.walk(root):
+        base = Path(directory)
+        for name in [*dirs, *names]:
+            path = base / name
+            relative = path.relative_to(root).as_posix()
+            if base == root and name in skip:
+                continue
+            info = os.lstat(path)
+            if stat.S_ISLNK(info.st_mode):
+                links[relative] = os.readlink(path)
+            elif getattr(info, "st_file_attributes", 0) & getattr(
+                stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0
+            ):
+                raise ManifestError(f"{relative} is a junction or reparse point")
+            elif stat.S_ISREG(info.st_mode):
+                files[relative] = sha256_file(path)
+            elif not stat.S_ISDIR(info.st_mode):
+                raise ManifestError(f"{relative} is not a file, directory or link")
+    return files, links
+
+
+def build_manifest(root: Path, *, version: str, target: str | None) -> bytes:
+    """The manifest of the one-folder build at ``root``, as bytes to write to
+    ``root/MANIFEST_NAME``: every file's relative path and SHA-256 and every link's text,
+    sorted by path. The same tree always gives the same bytes."""
+    if os.path.lexists(root / RECEIPT_NAME):
+        raise ManifestError(f"{root} holds {RECEIPT_NAME}: an installed copy, not a build")
+    files, links = _walk_build(root, frozenset({MANIFEST_NAME}))
+    body = {
+        "schema": MANIFEST_SCHEMA,
+        "version": version,
+        "target": target,
+        "files": [{"path": path, "sha256": files[path]} for path in sorted(files)],
+        "links": [{"path": path, "target": links[path]} for path in sorted(links)],
+    }
+    return (json.dumps(body, indent=1) + "\n").encode("ascii")
+
+
+def _relative(path: object) -> str:
+    if (
+        not isinstance(path, str)
+        or not path
+        or path.startswith("/")
+        or "\\" in path
+        or ":" in path
+        or any(part in ("", ".", "..") for part in path.split("/"))
+    ):
+        raise ManifestError(f"{MANIFEST_NAME} lists a path outside the build")
+    return path
+
+
+def read_manifest(root: Path) -> Manifest:
+    """Parse ``root/MANIFEST_NAME``, which must be a regular file (never a link)."""
+    path = root / MANIFEST_NAME
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        raise ManifestError(f"the build has no {MANIFEST_NAME}") from None
+    except OSError as error:
+        raise ManifestError(f"cannot read {MANIFEST_NAME}: {error.strerror}") from None
+    if not stat.S_ISREG(info.st_mode):
+        raise ManifestError(f"{MANIFEST_NAME} is not a regular file")
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(_MANIFEST_MAX_BYTES + 1)
+    except OSError as error:
+        raise ManifestError(f"cannot read {MANIFEST_NAME}: {error.strerror}") from None
+    if len(raw) > _MANIFEST_MAX_BYTES:
+        raise ManifestError(f"{MANIFEST_NAME} is too large")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+        if data["schema"] != MANIFEST_SCHEMA:
+            raise ManifestError(f"{MANIFEST_NAME} has an unknown schema")
+        version, target = data["version"], data["target"]
+        if not isinstance(version, str) or not (target is None or isinstance(target, str)):
+            raise ManifestError(f"{MANIFEST_NAME} is malformed")
+        files: dict[str, str] = {}
+        links: dict[str, str] = {}
+        for item in data["files"]:
+            name, digest = _relative(item["path"]), item["sha256"]
+            if not isinstance(digest, str) or not _HEX64.fullmatch(digest) or name in files:
+                raise ManifestError(f"{MANIFEST_NAME} is malformed")
+            files[name] = digest
+        for item in data["links"]:
+            name, text = _relative(item["path"]), item["target"]
+            if not isinstance(text, str) or name in links or name in files:
+                raise ManifestError(f"{MANIFEST_NAME} is malformed")
+            links[name] = text
+    except ManifestError:
+        raise
+    except (ValueError, KeyError, TypeError):
+        raise ManifestError(f"{MANIFEST_NAME} is malformed") from None
+    digest = hashlib.sha256(raw).hexdigest()
+    return Manifest(version, target, MappingProxyType(files), MappingProxyType(links), digest)
+
+
+def _added_after_build(root: Path, manifest: Manifest) -> frozenset[str]:
+    """Top-level names an install or release may add next to the build: the receipt, and
+    attestation bundles of the manifest and of the build's top-level files."""
+    covered = [MANIFEST_NAME, *(name for name in manifest.files if "/" not in name)]
+    bundles = {
+        f"{name}{suffix}" for name in covered for suffix in (ATTESTATION_SUFFIX, SIGNATURE_SUFFIX)
+    }
+    return frozenset({MANIFEST_NAME, RECEIPT_NAME, *bundles})
+
+
+def verify_build(root: Path, expected_digest: str | None) -> Manifest:
+    """Check every file and link under ``root`` against its manifest, and the manifest
+    against ``expected_digest`` (None: the manifest is taken as it is, for a record of
+    what changed). ManifestError names what differs."""
+    if expected_digest is not None and not _HEX64.fullmatch(expected_digest):
+        raise ManifestError(f"the expected {MANIFEST_NAME} digest is not 64 hex digits")
+    manifest = read_manifest(root)
+    if expected_digest is not None and manifest.digest != expected_digest:
+        raise ManifestError(f"{MANIFEST_NAME} is not the one this build was made with")
+    skip = _added_after_build(root, manifest)
+    for name in (MANIFEST_NAME, RECEIPT_NAME):
+        if os.path.islink(root / name):
+            raise ManifestError(f"{name} is a link")
+    try:
+        files, links = _walk_build(root, skip)
+    except OSError as error:
+        raise ManifestError(f"cannot read the build: {error.strerror}") from None
+    changed = sorted(
+        name for name in files.keys() & manifest.files if files[name] != manifest.files[name]
+    )
+    missing = sorted(manifest.files.keys() - files.keys())
+    added = sorted(files.keys() - manifest.files.keys())
+    relinked = sorted(
+        name
+        for name in links.keys() | manifest.links.keys()
+        if links.get(name) != manifest.links.get(name)
+    )
+    problems = [
+        (what, names)
+        for what, names in (
+            ("changed", changed),
+            ("missing", missing),
+            ("not in it", added),
+            ("links differ", relinked),
+        )
+        if names
+    ]
+    if problems:
+        parts = []
+        for what, names in problems:
+            shown = ", ".join(names[:_PROBLEMS_SHOWN])
+            more = (
+                f" and {len(names) - _PROBLEMS_SHOWN} more" if len(names) > _PROBLEMS_SHOWN else ""
+            )
+            parts.append(f"{what}: {shown}{more}")
+        raise ManifestError(f"the build does not match {MANIFEST_NAME} ({'; '.join(parts)})")
+    return manifest
 
 
 def _clean(text: str) -> str:
@@ -187,6 +386,12 @@ def read_receipt(directory: Path) -> tuple[Receipt | None, str | None]:
             attestation_method=str(attestation["method"]),
             installed_at=str(data["installed_at"]),
             stable_path=None if data.get("stable_path") is None else str(data["stable_path"]),
+            manifest_sha256=(
+                None
+                if data.get("manifest_sha256") is None
+                else str(data["manifest_sha256"]).lower()
+            ),
+            source=None if data.get("source") is None else str(data["source"]),
         )
     except (ValueError, KeyError, TypeError, AttributeError):
         return None, f"{RECEIPT_NAME} is malformed"
@@ -369,12 +574,28 @@ def binary_info(
             problem = f"cannot read {path}: {error.strerror or type(error).__name__}"
 
     receipt: Receipt | None = None
+    manifest_sha256: str | None = None
+    files_problem: str | None = None
     if is_frozen and path is not None:
         receipt, receipt_problem = read_receipt(path.parent)
         problem = problem or receipt_problem
+        try:
+            manifest_sha256 = read_manifest(path.parent).digest
+            verify_build(path.parent, manifest_sha256)
+        except ManifestError as error:
+            files_problem = str(error)
 
     attestation = _attestation(
-        is_frozen, path, sha256, receipt, verify_attestation, timeout, which, run, __version__
+        is_frozen,
+        path,
+        sha256,
+        receipt,
+        verify_attestation,
+        timeout,
+        which,
+        run,
+        __version__,
+        manifest_sha256,
     )
     return BinaryInfo(
         frozen=is_frozen,
@@ -385,6 +606,8 @@ def binary_info(
         receipt=receipt,
         attestation=attestation,
         problem=problem,
+        manifest_sha256=manifest_sha256,
+        files_problem=files_problem,
     )
 
 
@@ -398,6 +621,7 @@ def _attestation(
     which: Which,
     run: Runner,
     version: str,
+    manifest_sha256: str | None = None,
 ) -> Attestation:
     if not is_frozen:
         return Attestation(
@@ -408,16 +632,39 @@ def _attestation(
     if path is None or sha256 is None:
         return Attestation("unknown", "the binary could not be read, so it cannot be checked")
     changed = receipt is not None and receipt.binary_sha256 != sha256
+    manifest_changed = (
+        receipt is not None
+        and receipt.manifest_sha256 is not None
+        and receipt.manifest_sha256 != manifest_sha256
+    )
     if verify:
-        live = verify_attestation(path, version=version, timeout=timeout, which=which, run=run)
-        if changed:
-            note = f"; the binary differs from the one recorded in {RECEIPT_NAME} at install"
+        # The manifest names every file of the build, so attesting it covers them all (with
+        # the files line, which checks them against it); the executable alone does not.
+        subject = path.parent / MANIFEST_NAME if manifest_sha256 is not None else path
+        live = verify_attestation(subject, version=version, timeout=timeout, which=which, run=run)
+        if changed or manifest_changed:
+            note = f"; the build differs from the one recorded in {RECEIPT_NAME} at install"
             return Attestation(live.state, live.reason + note, live.method, live.checked)
         return live
     if changed:
         return Attestation(
             "unverified",
             f"the binary changed since install: its SHA-256 differs from {RECEIPT_NAME}",
+        )
+    if manifest_changed:
+        return Attestation(
+            "unverified",
+            f"the build changed since install: its {MANIFEST_NAME} differs from the one "
+            f"recorded in {RECEIPT_NAME}",
+        )
+    if receipt is not None and receipt.attestation_state == "editor-package":
+        # guardtrellis self-install: an editor extension placed the build it carries, after
+        # checking every file against the manifest it was built with.
+        return Attestation(
+            "unknown",
+            f"placed by {receipt.tool} from the editor extension that carries it, which "
+            f"checked every file against its {MANIFEST_NAME} ({receipt.installed_at}); not "
+            f"checked against the release attestation; run doctor {VERIFY_FLAG} to check it now",
         )
     if receipt is not None and receipt.attestation_state != "verified":
         return Attestation(
@@ -475,4 +722,24 @@ def doctor_checks(info: BinaryInfo) -> list[DoctorCheck]:
             f"the network, then run doctor {VERIFY_FLAG}"
         )
     checks.append(DoctorCheck("attestation", not failed, f"{att.state}: {att.reason}", fix))
+    if info.frozen:
+        if info.files_problem is None and info.manifest_sha256 is not None:
+            checks.append(
+                DoctorCheck(
+                    "files",
+                    True,
+                    f"every file of the build matches {MANIFEST_NAME} "
+                    f"(sha256 {info.manifest_sha256})",
+                )
+            )
+        else:
+            checks.append(
+                DoctorCheck(
+                    "files",
+                    False,
+                    info.files_problem or f"the build has no {MANIFEST_NAME}",
+                    "reinstall GuardTrellis with install.sh, install.ps1, your package manager "
+                    "or the editor extension; a build whose files changed must not run hooks",
+                )
+            )
     return checks

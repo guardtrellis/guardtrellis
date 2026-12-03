@@ -94,6 +94,7 @@ $GtAttestationSuffix = '.intoto.jsonl'
 $GtSignatureSuffix = '.sigstore.json'
 $GtTrustedRoot = 'trusted_root.jsonl'
 $GtReceipt = 'install-receipt.json'
+$GtManifest = 'guardtrellis-manifest.json'
 $GtVersionPattern = '^[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z][0-9A-Za-z.-]*)?$'
 
 # Target name -> archive extension and executable, as in packaging/targets.toml.
@@ -770,6 +771,14 @@ function Install-GuardTrellis {
             Stop-Gt "the unpacked binary does not report version $ver; refusing to install"
         }
         $binaryHash = Get-GtSha256 $exePath
+        # The build manifest lists every file of the build; doctor checks them against it,
+        # and against this record of the manifest installed.
+        $manifestHash = $null
+        $manifestItem = Get-GtItem (Join-Path $installDir $GtManifest)
+        if ($null -ne $manifestItem -and -not $manifestItem.PSIsContainer -and
+            -not ($manifestItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+            $manifestHash = Get-GtSha256 $manifestItem.FullName
+        }
 
         # --- install ---
         if ($onWindows) {
@@ -785,6 +794,7 @@ function Install-GuardTrellis {
             archive           = $archive
             archive_sha256    = $actual
             binary_sha256     = $binaryHash
+            manifest_sha256   = $manifestHash
             sha256sums_pinned = [bool]$pinnedSums
             attestation       = [ordered]@{ state = $attState; method = $attMethod }
             source            = $sourceKind

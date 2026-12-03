@@ -15,6 +15,12 @@ to trust the hook again. Uninstall removes exactly what install added, leaving t
 byte-identical to before, or removing it and the directories install created when there
 was none.
 
+``install copilot --scope project --portable`` writes commands that run delivery's stable
+path (``${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis/bin/guardtrellis``, and
+``$env:LOCALAPPDATA\\Programs\\GuardTrellis\\current\\guardtrellis.exe`` for PowerShell) as
+each collaborator's shell expands it, so the shared file names no user or machine path.
+Upgrade keeps such entries portable.
+
 That works without copying the config anywhere (settings files can hold credentials):
 edits are made in the file's own text (``_jsonedit``), and a small receipt in the user's
 state directory records only whether the file existed and which containers and directories
@@ -50,7 +56,7 @@ from ._hostconfig import Locations, Refused, Target
 RECEIPT_SCHEMA = 1
 _USAGE = (
     "usage: guardtrellis install HOST [--scope user|project|managed] [--policy NAME] "
-    "[--dry-run]\n"
+    "[--dry-run] [--portable]\n"
     "       guardtrellis uninstall HOST [--scope user|project|managed] [--dry-run]\n"
     "       guardtrellis upgrade [HOST] [--dry-run]\n"
 )
@@ -472,6 +478,7 @@ def plan_install(
     loc: Locations,
     state: Path,
     policy: str | None = None,
+    portable: bool = False,
 ) -> Change:
     """Install's change to one file: GuardTrellis's entries in their canonical form for
     ``binary`` and ``policy``, whatever the file held before (int fix 3, A)."""
@@ -485,7 +492,7 @@ def plan_install(
                 raise Refused(
                     f"{target.path} exists and is not GuardTrellis's; refusing to overwrite it"
                 )
-        document = hc.copilot_document(binary, loc.platform, policy)
+        document = hc.copilot_document(binary, loc.platform, policy, portable)
         new = json.dumps(document, indent=2) + "\n"
         existed = old["existed"] if old and text is not None else text is not None
         receipt: dict[str, Any] = {"existed": existed, "created": []}
@@ -525,6 +532,8 @@ def plan_install(
         created_dirs=old_dirs,
         entries_sha256=entries_digest(new, target.host) if target.kind != "ignore" else None,
     )
+    if portable:
+        receipt["portable"] = True
     return Change(target, before, new.encode("utf-8"), receipt)
 
 
@@ -903,17 +912,21 @@ def install(
     out: Out = print,
     check_other_routes: bool = True,
     policy: str | None = None,
+    portable: bool = False,
 ) -> list[Change]:
     """Install ``host``'s hooks in ``scope``, every entry in its canonical form for
     ``binary`` and ``policy`` (None: no ``--policy``, the default). Refused when it cannot
-    do so safely."""
+    do so safely. ``portable`` (Copilot, project scope only) writes commands that run
+    delivery's stable path as each collaborator's shell expands it."""
+    if portable and (host, scope) != ("copilot", "project"):
+        raise Refused("--portable is for copilot --scope project, a file collaborators share")
     selected = hc.targets(host, scope, loc)
     if check_other_routes:
         preflight(host, scope, loc)
     for target in selected:
         check_owner(target, loc)
         check_managed(target, loc)
-    changes = [plan_install(target, binary, loc, state, policy) for target in selected]
+    changes = [plan_install(target, binary, loc, state, policy, portable) for target in selected]
     for change in changes:
         if dry_run:
             out(change.describe(installing=True))
@@ -990,11 +1003,28 @@ def upgrade(
             out=out,
             check_other_routes=False,
             policy=policy,
+            portable=_portable_installed(host, scope, loc),
         )
         done += 1
     if not done:
         out("GuardTrellis is not installed for " + ", ".join(hosts))
     return done
+
+
+def _portable_installed(host: str, scope: str, loc: Locations) -> bool:
+    """Whether GuardTrellis's entries in ``scope`` run the portable command, which upgrade
+    keeps: a shared project file never gains this machine's path."""
+    if (host, scope) != ("copilot", "project"):
+        return False
+    for target in hc.targets(host, scope, loc):
+        try:
+            data = json.loads(target.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        found = our_entries(data, host).values()
+        if any(hc.is_portable(item) for items in found for item in items):
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -1003,12 +1033,13 @@ class _Args:
     scope: str
     dry_run: bool
     policy: str | None
+    portable: bool = False
 
 
 def _parse(args: Sequence[str], need_host: bool, takes_policy: bool) -> _Args:
     host: str | None = None
     scope = "user"
-    dry_run = False
+    dry_run = portable = False
     policy: str | None = None
     index = 0
     while index < len(args):
@@ -1016,6 +1047,8 @@ def _parse(args: Sequence[str], need_host: bool, takes_policy: bool) -> _Args:
         name, separator, value = item.partition("=")
         if item == "--dry-run":
             dry_run = True
+        elif item == "--portable":
+            portable = True
         elif name in ("--scope", "--policy") and (separator or index + 1 < len(args)):
             if not separator:
                 index += 1
@@ -1033,7 +1066,7 @@ def _parse(args: Sequence[str], need_host: bool, takes_policy: bool) -> _Args:
         index += 1
     if need_host and host is None:
         raise ValueError("host")
-    return _Args(host, scope, dry_run, policy)
+    return _Args(host, scope, dry_run, policy, portable)
 
 
 def _say(text: str) -> None:
@@ -1050,6 +1083,8 @@ def main(command: str, args: Sequence[str]) -> int:
         parsed = _parse(args, command != "upgrade", takes_policy=command == "install")
         if command == "upgrade" and "--scope" in " ".join(args):
             raise ValueError("--scope")
+        if parsed.portable and command != "install":
+            raise ValueError("--portable")
         if parsed.policy is not None and parsed.policy not in policies.policy_names():
             sys.stderr.write(
                 f"guardtrellis {command}: unknown policy; policies: "
@@ -1075,6 +1110,7 @@ def main(command: str, args: Sequence[str]) -> int:
                 dry_run=dry_run,
                 out=_say,
                 policy=parsed.policy,
+                portable=parsed.portable,
             )
         elif command == "uninstall":
             assert host is not None

@@ -13,7 +13,8 @@ What it checks, each as a named case:
 - ``exit``: the exit-code rules of ``hook`` (0 whenever a decision was written; 2 with the
   host's block when none could be made) and of ``check`` (0 accepted, 1 blocked, 2 invalid);
 - ``protocol``: ``check --protocol 1`` requests and responses
-  (docs/spec/protocol-v1.schema.json), offsets in UTF-16 code units, unknown keys, malformed
+  (docs/spec/protocol-v1.schema.json), decided as the hooks decide a file read's content,
+  the engine's scan budget, offsets in UTF-16 code units, unknown keys, malformed
   requests and an unsupported protocol;
 - ``hook``: every host event fixture (tests/fixtures/hosts, shapes in docs/spec/hosts) gets
   exactly one JSON object on stdout; with a credential planted where the event carries
@@ -573,7 +574,9 @@ def define(suite: Suite) -> None:  # noqa: C901 - one flat list of cases reads b
         if run.exit != 0:
             raise Failure(f"exit {run.exit}, expected 0")
         suite.valid("protocol-v1.schema.json", "response", response)
-        if not run.stdout.decode().rstrip("\n") == json.dumps(response, separators=(",", ":")):
+        # What JSON.stringify writes: compact, non-ASCII characters as they are.
+        line = json.dumps(response, separators=(",", ":"), ensure_ascii=False)
+        if not run.stdout.decode().rstrip("\n") == line:
             raise Failure("the response line is not compact JSON")
         return dict(response)
 
@@ -591,7 +594,7 @@ def define(suite: Suite) -> None:  # noqa: C901 - one flat list of cases reads b
     def _() -> None:
         # An astral character first: offsets count UTF-16 code units, as VS Code ranges do.
         text = chr(0x1F600) + " key " + s
-        response = answered(*exchange(request(text=text)))
+        response = answered(*exchange(request(text=text, stage="retrieval")))
         findings = response["findings"]
         if response["action"] != "block" or "text" in response:
             raise Failure("expected block without text")
@@ -599,11 +602,33 @@ def define(suite: Suite) -> None:  # noqa: C901 - one flat list of cases reads b
         if spans != [(7, 7 + len(s))]:
             raise Failure("the finding is not at its UTF-16 offsets")
 
-    @suite.case("protocol", "privacy-redacts-and-masks")
+    @suite.case("protocol", "privacy-blocks-personal-details")
     def _() -> None:
-        response = answered(*exchange(request(text="mail mira@example.org", profile="privacy")))
-        if response["action"] != "redact" or "mira@example.org" in response.get("text", "@"):
+        # Decided as the hooks decide a file read's content: privacy blocks personal details.
+        text = "mail mira@example.org"
+        response = answered(*exchange(request(text=text, profile="privacy", stage="retrieval")))
+        codes = [(f["code"], f["start"], f["end"]) for f in response["findings"]]
+        if response["action"] != "block" or "text" in response:
+            raise Failure("expected block without text")
+        if codes != [("pii_email", 5, 21)]:
+            raise Failure("expected one pii_email finding at its offsets")
+
+    @suite.case("protocol", "a-draft-is-masked")
+    def _() -> None:
+        # Stage input is a draft about to be sent: judged like tool output, so it comes back
+        # masked, the address replaced, before it leaves the editor.
+        text = "mail mira@example.org"
+        response = answered(*exchange(request(text=text, profile="privacy", stage="input")))
+        if response["action"] != "redact" or response.get("text") != "mail [PII]":
             raise Failure("expected redact with the address masked")
+
+    @suite.case("protocol", "text-past-the-scan-budget-is-blocked")
+    def _() -> None:
+        # The engine scans 1,000,000 characters; the rest is a scan error, never allowed.
+        response = answered(*exchange(request(text="fictional line\n" * 70_000)))
+        codes = [f["code"] for f in response["findings"]]
+        if response["action"] != "block" or "scan_budget_exceeded" not in codes:
+            raise Failure("expected block with scan_budget_exceeded")
 
     @suite.case("protocol", "unknown-key-is-named")
     def _() -> None:
