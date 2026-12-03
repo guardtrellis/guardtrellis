@@ -10,10 +10,16 @@ tool call that edits, moves, deletes, links over or redirects into any of these 
 - GuardTrellis's own config (``.guardtrellis.toml``, the user and managed config
   directories), its state (install receipts, audit log), its binary and its package;
 - GuardTrellis's own plugins, the plugin route (WS2): Claude Code's copies of the
-  guardtrellis@guardtrellis plugin, the plugin's folder in a marketplace it runs in place,
-  and Cursor's guardtrellis-cursor plugin folder (by name, or by its manifest's name);
-  running ``claude plugin disable|uninstall|remove`` on that plugin (``--all`` included) or
-  ``claude plugin marketplace remove guardtrellis`` is denied too. Other plugins are not
+  guardtrellis@guardtrellis plugin, the plugin's folder in a marketplace it runs in place
+  and that marketplace's own ``.claude-plugin`` manifest folder, and Cursor's
+  guardtrellis-cursor plugin folder (by name, or by its manifest's name), and removing or
+  moving a folder that holds one (``rm -rf ~/.cursor/plugins``). Running ``claude plugin
+  disable|uninstall|remove`` on that plugin (``guardtrellis@guardtrellis``, or
+  ``guardtrellis`` alone; ``--all`` included) or ``claude plugin marketplace remove
+  guardtrellis`` is denied too, read by ``_shell`` like any command: behind wrappers and
+  their options (``time -p``, ``nice -n 5``, ``sudo -E``, ``env -u X``), inside ``sh -c``
+  or ``eval``, through ``xargs`` with the plugin's name earlier in the pipeline, and through
+  ``npx``. Other plugins, and a ``guardtrellis@`` plugin of another marketplace, are not
   touched. (Settings edits that would switch the plugin off, ``enabledPlugins`` and
   ``disableAllHooks``, are writes to the protected settings files.)
 
@@ -271,6 +277,10 @@ def _claude_plugin_dirs(home: str) -> list[str]:
                 parts = relative.split("/")
                 if relative.startswith("./") and ".." not in parts and isinstance(root, str):
                     found.append(os.path.join(root, *parts[1:]))
+        if isinstance(root, str) and os.path.isabs(root) and isinstance(items, list):
+            # The marketplace's own manifest: Claude Code finds the plugin through it
+            # (WS2 review 2, S2).
+            found.append(os.path.join(root, ".claude-plugin"))
     return found
 
 
@@ -411,60 +421,60 @@ def _shell(command: str, cwd: str | None, extra: Sequence[str]) -> str | None:
     names = {_basename(word) for word in _words(command)}
     if "guardtrellis" in names and names & (_LIFECYCLE | _DESTRUCTIVE):
         return BINARY
-    if "claude" in names or "claude-code" in names:
-        if _plugin_command(command):
-            return "self_protection_host_config"
     base = _base_dir(cwd)
 
     def check(path: str, where: str | None) -> str | None:
         return protected(path, where, extra)
 
-    code = shell.analyze(command, base, check, extra)
+    dirs = _plugin_dirs()
+    code = shell.analyze(command, base, check, extra, commands=_plugin_argv, dirs=dirs)
     if code is None and "\\" in command:
         # PowerShell and cmd write paths with backslashes, which a POSIX shell would read
         # as escapes: read the command again with them as separators.
-        code = shell.analyze(command.replace("\\", "/"), base, check, extra)
+        code = shell.analyze(
+            command.replace("\\", "/"), base, check, extra, commands=_plugin_argv, dirs=dirs
+        )
     return code
 
 
-# Words that may come before the host CLI in one simple command.
-_WRAPPERS = frozenset({"sudo", "env", "exec", "command", "nohup", "time", "npx", "bunx", "pnpx"})
-_SIMPLE = re.compile(r"&&|\|\||[;&|\n]|\$\(|`")
+# Package runners that run a package's CLI: ``npx [options] @anthropic-ai/claude-code ...``.
+_RUNNERS = frozenset({"npx", "bunx", "pnpx"})
+_RUNNER_VALUED = frozenset({"-p", "--package", "-c", "--call"})
+# GuardTrellis's plugin as Claude Code's CLI names it, and the marketplace it ships in.
+_PLUGIN_NAMES = frozenset({"guardtrellis", _PLUGIN_ID})
+_MARKETPLACE = "guardtrellis"
 
 
-def _plugin_command(command: str) -> bool:
-    """Whether ``command`` runs Claude Code's CLI to disable, uninstall or remove
-    GuardTrellis's plugin (``claude plugin disable|uninstall|remove guardtrellis@guardtrellis``,
-    ``--all`` included), or to remove the marketplace named guardtrellis, which uninstalls
-    its plugins. Only a command the CLI runs counts, never the same words as an argument."""
-    import shlex
-
-    for part in _SIMPLE.split(command):
-        try:
-            argv = shlex.split(part, posix=True)
-        except ValueError:
-            argv = part.split()
-        index = 0
-        while index < len(argv) and (
-            _basename(argv[index]) in _WRAPPERS or "=" in argv[index] or argv[index] == "--"
-        ):
-            index += 1
-        if index >= len(argv) or _basename(argv[index]) not in ("claude", "claude-code"):
-            continue
-        words = [word.casefold() for word in argv[index + 1 :] if not word.startswith("-")]
-        flags = {word.casefold() for word in argv[index + 1 :] if word.startswith("-")}
-        if len(words) < 2 or words[0] not in ("plugin", "plugins"):
-            continue
-        if words[1] in ("disable", "uninstall", "remove"):
-            targets = words[2:]
-            if {"--all", "-a"} & flags or any(
-                item == "guardtrellis" or item.startswith("guardtrellis@") for item in targets
-            ):
-                return True
-        if words[1] == "marketplace" and len(words) >= 4 and words[2] in ("remove", "rm"):
-            if "guardtrellis" in words[3:]:
-                return True
-    return False
+def _plugin_argv(words: list[str], from_stdin: bool, before: list[str]) -> str | None:
+    """One command (after its wrappers, as ``_shell`` reads it): Claude Code's CLI
+    disabling, uninstalling or removing GuardTrellis's plugin (``guardtrellis@guardtrellis``
+    or ``guardtrellis``; ``--all``), or removing the marketplace named guardtrellis, which
+    uninstalls its plugins. Through ``xargs`` (``from_stdin``) the names may come from the
+    pipeline's earlier stages (``before``). Only a command the CLI runs counts, never the
+    same words as another program's argument."""
+    index = 0
+    if words and _basename(words[0]) in _RUNNERS:
+        index = 1
+        while index < len(words) and words[index].startswith("-"):
+            index += 2 if words[index] in _RUNNER_VALUED else 1
+    if index >= len(words) or _basename(words[index]) not in ("claude", "claude-code"):
+        return None
+    args = [word.casefold() for word in words[index + 1 :]]
+    plain = [word for word in args if not word.startswith("-")]
+    flags = {word for word in args if word.startswith("-")}
+    if len(plain) < 2 or plain[0] not in ("plugin", "plugins"):
+        return None
+    named = set(plain[2:])
+    if from_stdin:
+        named.update(word.casefold() for word in before)
+    if plain[1] in ("disable", "uninstall", "remove", "rm"):
+        if {"--all", "-a"} & flags or named & _PLUGIN_NAMES:
+            return "self_protection_host_config"
+    if plain[1] in ("marketplace", "marketplaces") and len(plain) >= 3:
+        rest = set(plain[3:]) | (named if from_stdin else set())
+        if plain[2] in ("remove", "rm") and _MARKETPLACE in rest:
+            return "self_protection_host_config"
+    return None
 
 
 def _patch(text: str, cwd: str | None, extra: Sequence[str]) -> str | None:

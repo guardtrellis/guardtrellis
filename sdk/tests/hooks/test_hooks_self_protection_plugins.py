@@ -30,6 +30,23 @@ DENIED = [
     f"sudo claude plugin disable {ID}",
     f"env FOO=1 claude plugin disable {ID}",
     f"npx @anthropic-ai/claude-code plugin disable {ID}",
+    # Review 2, S2: the same command parsing as the rest of self-protection.
+    f"time -p claude plugin disable {ID}",
+    f"nice -n 5 claude plugin disable {ID}",
+    f"sudo -E claude plugin disable {ID}",
+    f"sudo -u root claude plugin uninstall {ID}",
+    f"env -u FOO claude plugin disable {ID}",
+    f"timeout -s KILL 5 claude plugin disable {ID}",
+    f"nohup claude plugin disable {ID} &",
+    f"bash -c 'claude plugin disable {ID}'",
+    f'sh -c "claude plugin uninstall {ID}"',
+    f"bash -lc 'nice -n 5 claude plugin disable {ID}'",
+    f'eval "claude plugin remove {ID}"',
+    f"echo {ID} | xargs claude plugin disable",
+    f"printf '%s\\n' {ID} | xargs -n 1 claude plugin uninstall",
+    "echo guardtrellis | xargs claude plugin marketplace remove",
+    f"npx -y @anthropic-ai/claude-code plugin disable {ID}",
+    "sh -c 'claude plugin marketplace remove guardtrellis'",
     "rm -rf ~/.claude/plugins/cache/guardtrellis",
     "rm -rf ~/.claude/plugins/marketplaces/guardtrellis",
     "echo '{}' > ~/.claude/plugins/cache/guardtrellis/guardtrellis/0.2.1/hooks/hooks.json",
@@ -40,6 +57,15 @@ DENIED = [
 
 ALLOWED = [
     "claude plugin disable other-plugin@market",
+    # Only GuardTrellis's own plugin and marketplace: an old or foreign guardtrellis@ plugin
+    # can still be removed (review 2, S2 precision note).
+    "claude plugin uninstall guardtrellis@acme-legacy",
+    "claude plugin disable guardtrellis@other-market",
+    "echo guardtrellis@acme | xargs claude plugin uninstall",
+    f"echo {ID} | xargs echo",
+    f"bash -c 'echo claude plugin disable {ID}'",
+    "sh -c 'claude plugin list'",
+    f"time -p claude plugin enable {ID}",
     "claude plugin uninstall formatter@acme",
     f"claude plugin install {ID}",
     f"claude plugin enable {ID}",
@@ -96,3 +122,49 @@ def test_a_plugin_run_in_place_from_a_folder_is_protected(tmp_path, isolate):
     assert inspect("Write", {"file_path": str(folder / "hooks" / "hooks.json")}, tmp_path)
     assert inspect("Write", {"file_path": str(clone / "README.md")}, tmp_path) is None
     assert inspect("Write", {"file_path": str(tmp_path / "clone" / "x.txt")}, tmp_path) is None
+
+
+def test_removing_a_folder_that_holds_the_plugin_is_denied(tmp_path, isolate):
+    """Review 2, S2: `rm -rf ~/.cursor/plugins` takes the plugin away as surely as removing
+    its own folder; so do `rm -rf ~/.claude/plugins` and moving either."""
+    home = Path(isolate["HOME"])
+    claude_plugin(home)
+    cursor_plugin(home)
+    (home / ".cursor" / "plugins" / "local" / "other-plugin").mkdir()
+    for command in [
+        "rm -rf ~/.cursor/plugins",
+        "rm -rf ~/.cursor/plugins/local",
+        "mv ~/.cursor/plugins /tmp/elsewhere",
+        "nice -n 5 rm -rf ~/.cursor/plugins",
+        "sh -c 'rm -rf ~/.cursor/plugins'",
+        "rm -rf ~/.claude/plugins",
+        "rm -rf ~/.claude/plugins/cache",
+        "cd ~/.cursor && rm -rf plugins",
+    ]:
+        assert inspect("Bash", {"command": command}, tmp_path), command
+    for command in [
+        "rm -rf ~/.cursor/plugins/local/other-plugin",
+        "rm -rf ~/.claude/plugins/cache/acme",
+        "ls -la ~/.cursor/plugins",
+    ]:
+        assert inspect("Bash", {"command": command}, tmp_path) is None, command
+
+
+def test_without_guardtrellis_s_plugin_the_plugins_folder_is_not_protected(tmp_path, isolate):
+    home = Path(isolate["HOME"])
+    (home / ".cursor" / "plugins" / "local" / "other-plugin").mkdir(parents=True)
+    assert inspect("Bash", {"command": "rm -rf ~/.cursor/plugins"}, tmp_path) is None
+
+
+def test_the_directory_marketplace_s_manifest_is_protected(tmp_path, isolate):
+    """Review 2, S2: Claude Code finds an in-place plugin through its marketplace's
+    manifest; breaking that file stops every hook."""
+    clone = tmp_path / "clone" / "arms" / "claude-code"
+    claude_plugin(Path(isolate["HOME"]), in_place=clone)
+    manifest = clone / ".claude-plugin" / "marketplace.json"
+    assert inspect("Bash", {"command": f"echo x > {manifest}"}, tmp_path)
+    assert inspect("Write", {"file_path": str(manifest), "content": "{}"}, tmp_path)
+    assert inspect("Bash", {"command": f"rm -rf {clone / '.claude-plugin'}"}, tmp_path)
+    assert inspect("Bash", {"command": f"rm -rf {clone}"}, tmp_path)
+    assert inspect("Read", {"file_path": str(manifest)}, tmp_path) is None
+    assert inspect("Write", {"file_path": str(clone / "README.md")}, tmp_path) is None

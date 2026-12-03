@@ -26,6 +26,9 @@ read as a wildcard. Then:
   the patch touches it.
 - **Extraction** (tar, unzip, patch…) is denied when it targets a protected directory or
   when the archive or patch, read here, would write a protected path.
+- **Caller rules**: a caller may judge every stage's command itself (``commands``), after
+  the same unwrapping (wrappers with their options, ``sh -c``, ``eval``, ``xargs``), and
+  name more directories that a remover may not take away (``dirs``).
 """
 
 from __future__ import annotations
@@ -46,6 +49,10 @@ if TYPE_CHECKING:
     from . import _gitargs
 
 Check = Callable[[str, str | None], str | None]
+# A caller's rule for whole commands (self-protection's plugin commands): one stage's words
+# after its wrappers, whether it reads its arguments from stdin (xargs), and the words of the
+# pipeline's earlier stages. Returns a code to deny, or None.
+Commands = Callable[[list[str], bool, list[str]], str | None]
 
 # Programs that only read (or only change the shell's state); naming a protected file
 # with them is fine. Anything else is treated as able to write its arguments.
@@ -146,6 +153,8 @@ class Context:
     command: str = ""  # the whole command line, for a here-doc's text
     stdin: list[str] = field(default_factory=list)  # the stage's input redirections
     before: list[str] = field(default_factory=list)  # words of the pipeline's earlier stages
+    commands: Commands | None = None  # the caller's rule for whole commands
+    dirs: Sequence[str] = ()  # more protected directories, for removers
 
 
 # --- Tokens -------------------------------------------------------------------------------
@@ -320,6 +329,7 @@ def _candidates(start: str, ctx: Context) -> list[str]:
                 found.append(path)
         found.extend(globbing.glob(os.path.join(base, ".github", "hooks", "*.json")))
     found.extend(ctx.extra)
+    found.extend(ctx.dirs)
     begin = _paths.fold(os.path.abspath(start)).rstrip("/") + "/"
     return [path for path in found if (_paths.fold(path) + "/").startswith(begin)]
 
@@ -599,7 +609,15 @@ def _git(words: list[str], cwd: str, ctx: Context, depth: int = 0) -> str | None
         if _PROGRAM_KEYS.match(key):
             if value is None:
                 return deny  # a program to run, from a variable the command did not set
-            code = analyze(value.lstrip("!"), directory, ctx.check, ctx.extra, depth + 1)
+            code = analyze(
+                value.lstrip("!"),
+                directory,
+                ctx.check,
+                ctx.extra,
+                depth + 1,
+                commands=ctx.commands,
+                dirs=ctx.dirs,
+            )
             if code:
                 return code
     if sub.lower() in aliases:
@@ -608,7 +626,15 @@ def _git(words: list[str], cwd: str, ctx: Context, depth: int = 0) -> str | None
             return deny  # what it runs is not in the command, or aliases nest too deep
         tail = " ".join(shlex.quote(word) for word in rest)
         if body.startswith("!"):
-            return analyze(f"{body[1:]} {tail}", directory, ctx.check, ctx.extra, depth + 1)
+            return analyze(
+                f"{body[1:]} {tail}",
+                directory,
+                ctx.check,
+                ctx.extra,
+                depth + 1,
+                commands=ctx.commands,
+                dirs=ctx.dirs,
+            )
         try:
             expanded = shlex.split(body)
         except ValueError:
@@ -1148,11 +1174,19 @@ def _shell_command(words: list[str]) -> str | None:
 
 
 def analyze(
-    command: str, cwd: str, check: Check, extra: Sequence[str], depth: int = 0
+    command: str,
+    cwd: str,
+    check: Check,
+    extra: Sequence[str],
+    depth: int = 0,
+    *,
+    commands: Commands | None = None,
+    dirs: Sequence[str] = (),
 ) -> str | None:
-    """The self-protection code for a shell command, or None."""
+    """The self-protection code for a shell command, or None. ``commands`` and ``dirs``:
+    the caller's rules (see the module's docstring)."""
     home = _paths.expand("~")
-    ctx = Context(cwd=cwd, check=check, extra=extra, home=home)
+    ctx = Context(cwd=cwd, check=check, extra=extra, home=home, commands=commands, dirs=dirs)
     if re.search(r"\bshopt\s+-s\s+(?:\w+\s+)*dotglob\b", command):
         ctx.dotglob = True
     for pipeline in _pipelines(command):
@@ -1177,6 +1211,12 @@ def analyze(
             if verb in ("cd", "pushd"):
                 ctx.cwd = home if len(words) == 1 else ctx.cwd
                 continue
+            if commands is not None:
+                code = commands(
+                    words, from_stdin, everything[: len(everything) - len(words) - len(writes)]
+                )
+                if code:
+                    return code
             inner = _shell_command(words) if verb in SHELLS else None
             if verb == "eval":
                 inner = " ".join(words[1:])
@@ -1191,7 +1231,9 @@ def analyze(
                             if code:
                                 return code
                     continue
-                code = analyze(inner, ctx.cwd, check, extra, depth + 1)
+                code = analyze(
+                    inner, ctx.cwd, check, extra, depth + 1, commands=commands, dirs=dirs
+                )
                 if code:
                     return code
                 continue
