@@ -273,6 +273,7 @@ def _finding(code: str) -> Any:
         "event_bad_shape": Finding("event_bad_shape"),
         "event_unknown": Finding("event_unknown"),
         "deadline_exceeded": Finding("deadline_exceeded"),
+        "internal_error": Finding("internal_error"),
     }
     return findings[code]
 
@@ -289,6 +290,14 @@ def _sniff(head: bytes) -> dict[str, Any]:
     for match in _FIELD.finditer(head.decode("utf-8", "replace")):
         found.setdefault(match.group(1), match.group(2))
     return found
+
+
+def _process_cwd() -> str | None:
+    """The directory the host started the hook in."""
+    try:
+        return os.getcwd()
+    except OSError:
+        return None
 
 
 def _cwd(payload: Mapping[str, Any] | None) -> str | None:
@@ -331,6 +340,21 @@ class _Run:
         self.audit_enabled = True
         self.last: Mapping[str, Any] = {}
         self.parsed = False
+        # The settings last loaded (always in the main thread): those of the directory the
+        # host started the hook in, read before the deadline is armed, then the payload's
+        # project's. The deadline timer only reads this, so it never does I/O (review 3,
+        # N4).
+        self.settings: Any = None
+
+    def settings_for(self, cwd: str | None) -> Any:
+        """The settings for ``cwd``'s project, reusing those already loaded for it.
+        ValueError for an unknown --policy, as ``_config.load``."""
+        from . import _config
+
+        if self.settings is not None and self.settings.project_root == _config.project_root(cwd):
+            return self.settings
+        self.settings = _config.load(cwd, self.args.policy)
+        return self.settings
 
     def elapsed_ms(self) -> float:
         return (time.perf_counter() - self.started) * 1000.0
@@ -449,14 +473,15 @@ class _Run:
             response = self.module.unchecked(self.known(), verdict)
         except Exception:
             return self.fail(failure)
-        _stderr(f"scan_error {code}; the {self.policy} policy does not block it")
+        outcome = "error" if failure.outcome == "error" else "scan_error"
+        _stderr(f"{outcome} {code}; the {self.policy} policy does not block it")
         written, fallback = self.answer(response)
         if written is None:
             return self.unwritten(written)  # The deadline answered first.
         if fallback:
             self.audit(None, "error", "block")
             return self.status(self.last) if written else self.unwritten(written)
-        self.audit(self.unread_decision(code, action), "scan_error", None)
+        self.audit(self.unread_decision(code, action), outcome, None)
         if not written:
             _stderr("output_io_error")
             return 2
@@ -470,21 +495,26 @@ class _Run:
         one) with the managed, user and project config; the project is the payload's cwd
         as for any event, or for a payload that was not read the directory the host
         started the hook in."""
+        host = self.args.host
+        assert host is not None
+        try:
+            if self.parsed:
+                settings = self.settings_for(_cwd(self.payload))
+            elif self.settings is not None:
+                settings = self.settings  # the hook's directory: read before the deadline
+            else:
+                settings = self.settings_for(_process_cwd())
+            return self.action_for(settings)
+        except Exception:
+            return None
+
+    def action_for(self, settings: Any) -> str | None:
+        """``unread_action`` for loaded ``settings``: the decision table only, no I/O."""
         from .. import policies
-        from . import _config
 
         host = self.args.host
         assert host is not None
         try:
-            cwd: str | None
-            if self.parsed:
-                cwd = _cwd(self.payload)
-            else:
-                try:
-                    cwd = os.getcwd()
-                except OSError:
-                    cwd = None
-            settings = _config.load(cwd, self.args.policy)
             self.policy = settings.policy
             self.audit_enabled = settings.audit_enabled
             rules = (
@@ -606,7 +636,8 @@ def _expire_unblocked(run: _Run, exit: Callable[[int], Any]) -> bool:
     on stderr and in the audit log. False, to fail closed as usual, under any other
     policy or when that cannot be told quickly (no engine call is made here)."""
     try:
-        action = run.unread_action()
+        # Only settings already in memory: the timer does no I/O (review 3, N4).
+        action = None if run.settings is None else run.action_for(run.settings)
         if action is None or action in ("block", "redact") or run.module is None:
             return False
         from ..hooks._base import Verdict
@@ -637,7 +668,12 @@ def main(args: Sequence[str]) -> int:
     except KeyboardInterrupt:
         return run.fail(_Failure("interrupted"))
     except Exception:
-        return run.fail(_Failure("error"))
+        # An internal error is a scan error too: blocking policies fail closed, audit
+        # warns (review 3, N3).
+        try:
+            return run.scan_error(_Failure("error", code="internal_error"))
+        except Exception:
+            return run.fail(_Failure("error"))
 
 
 def _main(run: _Run) -> int:
@@ -669,6 +705,13 @@ def _main(run: _Run) -> int:
 
         if args.policy not in policies.policy_names():
             return run.fail(_Failure("unknown_policy", "GuardTrellis does not know this policy"))
+    from . import _config
+
+    try:
+        # Read before the deadline is armed, so its timer never does I/O (review 3, N4).
+        run.settings = _config.load(_process_cwd(), args.policy)
+    except Exception:
+        run.settings = None
     timer = _deadline(run, DEADLINE_SECONDS, os._exit)
     try:
         return _decide(run)
@@ -692,10 +735,8 @@ def _decide(run: _Run) -> int:
             return run.scan_error(failure)
         return run.fail(failure)
 
-    from . import _config
-
     try:
-        settings = _config.load(_cwd(run.payload), run.args.policy)
+        settings = run.settings_for(_cwd(run.payload))
     except ValueError:
         return run.fail(_Failure("unknown_policy", "GuardTrellis does not know this policy"))
     run.policy = settings.policy

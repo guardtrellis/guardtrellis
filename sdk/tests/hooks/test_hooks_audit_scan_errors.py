@@ -466,3 +466,81 @@ def test_review2_n5_a_blocking_policy_still_blocks_at_the_deadline(env, isolate,
     assert proc.returncode == 2 and _blocks(out)
     record = _last_record()
     assert record["action"] == "block" and record["codes"] == {"deadline_exceeded": 1}
+
+
+_RAISES = (
+    "import sys\n"
+    "from guardtrellis.hooks import claude_code, codex, copilot, cursor\n"
+    "def broken(*a, **k):\n"
+    "    raise RuntimeError('a bug')\n"
+    "for module in (claude_code, codex, copilot, cursor):\n"
+    "    module.handle = broken\n"
+    "from guardtrellis.cli import hook\n"
+    "sys.exit(hook.main(sys.argv[1:]))\n"
+)
+
+
+@pytest.mark.parametrize("host,event", ROWS)
+def test_review3_n3_an_internal_error_under_audit_warns(env, isolate, tmp_path, host, event):
+    payload = _payload(host, event)
+    argv = [host, "--protocol", "1", "--policy", "audit", "--event", _flag(event)]
+    proc = subprocess.run(
+        [sys.executable, "-c", _RAISES, *argv],
+        input=json.dumps(payload).encode(),
+        capture_output=True,
+        env=env,
+        cwd=tmp_path,
+        timeout=60,
+    )
+    out = _answer(proc)
+    assert proc.returncode == 0 and not _blocks(out), (host, event, out)
+    assert EVENTS[host][event][1](out), (host, event, out)
+    assert b"internal_error" in proc.stderr and b"Traceback" not in proc.stderr
+    record = _last_record()
+    assert record["outcome"] == "error" and record["codes"] == {"internal_error": 1}
+    assert record["action"] in ("warn", "log")
+
+
+def test_review3_n3_an_internal_error_under_a_blocking_policy_blocks(env, isolate, tmp_path):
+    payload = _payload("claude-code", "PreToolUse")
+    proc = subprocess.run(
+        [sys.executable, "-c", _RAISES, "claude-code", "--protocol", "1", "--event", "PreToolUse"],
+        input=json.dumps(payload).encode(),
+        capture_output=True,
+        env=env,
+        cwd=tmp_path,
+        timeout=60,
+    )
+    out = _answer(proc)
+    assert proc.returncode == 2 and _blocks(out)
+    assert _last_record()["codes"] == {"internal_error": 1}
+
+
+def test_review3_n4_the_deadline_timer_reads_no_config(env, isolate, tmp_path):
+    """Config is read before the deadline is armed; loading it from the timer thread fails
+    here, so a warning under audit proves the timer used what was already in memory."""
+    script = _SLOW.replace(
+        "sys.exit(hook.main(sys.argv[1:]))\n",
+        "import threading\n"
+        "from guardtrellis.cli import _config\n"
+        "real = _config.load\n"
+        "def load(*a, **k):\n"
+        "    if threading.current_thread() is not threading.main_thread():\n"
+        "        raise OSError('the timer must not read config')\n"
+        "    return real(*a, **k)\n"
+        "_config.load = load\n"
+        "sys.exit(hook.main(sys.argv[1:]))\n",
+    )
+    payload = _payload("claude-code", "PreToolUse")
+    proc = subprocess.run(
+        [sys.executable, "-c", script, "claude-code", "--protocol", "1", "--policy", "audit"]
+        + ["--event", "PreToolUse"],
+        input=json.dumps(payload).encode(),
+        capture_output=True,
+        env=env,
+        cwd=tmp_path,
+        timeout=60,
+    )
+    out = _answer(proc)
+    assert proc.returncode == 0 and not _blocks(out), out
+    assert b"deadline_exceeded" in proc.stderr
