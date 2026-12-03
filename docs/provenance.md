@@ -48,10 +48,22 @@ source commit, so no private history becomes public; nothing is pushed back to a
   `packaging/vsix/build_platform_vsix.py`; and `.github/workflows/checks.yml`, replaced by the
   root `.github/workflows/vscode.yml` (GitHub runs only root workflows).
 
+## `examples/demo/`: guardtrellis-demo, imported squashed
+
+- **Source:** guardtrellis/guardtrellis-demo (private), `main` at
+  `9492c882dc1b7ec39d3a7084240309e9574a1f12`. **Licence:** Apache-2.0, the same as this repo;
+  no NOTICE.
+- **Import:** commit "Import guardtrellis-demo at 9492c88 (squashed)" copies that commit's tree
+  unchanged; only `.git` was left out. Its history stays in the source repo; the clone used
+  was shallow.
+- **Changes after the import** (WS2.6) are listed in `examples/demo/README.md` under "Origin":
+  a flat layout, the workspace SDK as an editable path dependency instead of the PyPI 0.1.4
+  pin, the SDK's own Gemini adapter, sample inputs in a fixtures file, offline tests, and the
+  private repo's organisation-migration runbook left out.
+
 ## Pending imports
 
 | Path | Source | Blocked on | Wave |
 | --- | --- | --- | --- |
 | `arms/cursor/` | guardtrellis-cursor (public, Apache-2.0) | Pin commit | 2 |
 | `arms/claude-code/`, `arms/codex/` | guardtrellis-agent-plugins (private, "All rights reserved") | Sahil's relicensing comment | 2 |
-| `examples/demo/` | guardtrellis-demo (private, Apache-2.0) | Pin commit | 2 |
