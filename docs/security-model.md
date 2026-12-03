@@ -1,22 +1,28 @@
 # Security model
 
 For anyone deciding whether to trust GuardTrellis: what it protects, what it does not, what
-it assumes, and how it fails. Where this page repeats a spec, a test
-(`tests/platform/test_security_model.py`) keeps the two word for word the same.
+it assumes, and how it fails. The tables and the quoted passages on this page are copied
+from the specs in [spec/](spec/); `tests/platform/test_security_model.py` fails when one
+differs from its source, is missing, or appears twice. The policy actions, scan error codes
+and limits named in the text are checked against the decision table and the code that
+defines them.
 
 **In short.** GuardTrellis checks, on your machine, the text an AI coding agent's host hands
 to its hooks: prompts, file reads, tool arguments and tool output. It blocks, masks or warns
-about secrets and personal data as a policy says, and blocks when it cannot check. It is not
-a sandbox. It sees only what the host passes to a hook, and it does not stop an agent that
-runs commands from doing what your user account can do.
+about secrets and personal data as a policy says and, where the host lets a hook block,
+blocks when it cannot check. It is not a sandbox. It sees only what the host passes to a
+hook, a host setting can switch hooks off, and it does not stop an agent that runs commands
+from doing what your user account can do.
 
 ## What it protects
 
 Each hook event starts the `guardtrellis` binary, which decides from the policy and the
 [decision table](spec/decision-table.md). The default policy, `agent-default`, blocks
-secrets going out, masks them in what comes back, warns on weaker evidence (such as JWTs and
-keyword-anchored assignments) and on personal data in prompts. `privacy` also blocks
-personal data going out and masks it coming back.
+secrets in prompts, file reads and tool arguments and masks them in tool output and error
+text. It warns on weaker evidence (such as JWTs and keyword-anchored assignments) going out
+and masks it coming back, and warns on personal data in prompts. `privacy` also blocks
+personal data in file reads and tool arguments and masks it in tool output and error text;
+on prompts it only warns. `audit` never blocks.
 
 What each host lets a hook see and do is in [host capabilities](spec/host-capabilities.md).
 What that means for each channel:
@@ -60,12 +66,31 @@ The decision table leaves these open, because of what each host lets a hook do:
 | All hosts | In a git repository, a GuardTrellis host config can be reverted by a branch or commit switch, `merge`, `pull`, `rebase`, `cherry-pick`, `revert`, `sparse-checkout`, `stash apply`/`pop`/`branch`, a discarding command after the change was staged, or by aliases, hooks, filters and programs set in a git config file, through `GIT_CONFIG_*` or with `-c` settings beyond the aliases and program settings it reads, or by an `ext::`/`fd::` transport; an untracked one can be removed by `git clean` or `git stash -u` when its ignore rules cannot be read. git run under another name, through an interpreter, or by a shell reading stdin is not followed. | Self-protection is best effort and precision first; `guardtrellis doctor` detects the change |
 | All hosts | Text inside images is not scanned | Image pixel data is passed through unread (no OCR) |
 
+Each host can also switch hooks off or let them fail open:
+
+- **Claude Code.** `disableAllHooks: true` in any settings file, a repository's
+  `.claude/settings.json` included, turns every hook off, GuardTrellis's too, and
+  `claude --bare` skips hooks from settings and plugins. Before 2.1.295 a hook that fails
+  lets the action through (`onFailure` needs 2.1.295). A blocked prompt is shown in Claude
+  Code's block message, and the transcript can still hold it.
+- **Codex.** Hooks do not run until you trust them, and a changed hook needs trusting again.
+  A hook that fails lets the action through: Codex 0.173 added `onFailure: "block"`, which
+  the table below does not show yet, and earlier versions always proceed.
+- **Copilot.** `disableAllHooks` turns hooks off, and every collaborator and the cloud agent
+  load the hook files a repository holds under `.github/hooks/`. A post-tool hook that
+  cannot run shows the tool's output unchecked.
+- **Cursor.** A hook proceeds when it fails unless it sets `failClosed: true`, which
+  GuardTrellis's entries do; a post-tool hook that fails lets the output through.
+
+`guardtrellis doctor` checks each host's version against the minimum GuardTrellis needs.
+
 And on every host:
 
 - **Formats it does not know.** Detection matches known formats. A secret in a format the
   catalogue does not list, or encoded in a way the scanner does not decode, gets through.
-- **Weaker evidence is not blocked by default.** JWTs, Google API keys and keyword-anchored
-  assignments only warn under `agent-default`; a policy or config can raise them.
+- **Weaker evidence going out is not blocked by default.** JWTs, Google API keys and
+  keyword-anchored assignments only warn under `agent-default` in prompts, file reads and
+  tool arguments; a policy or config can raise them.
 - **Intent.** GuardTrellis does not detect prompt injection or judge what a command will
   do; it flags invisible characters that can hide instructions, nothing more.
 - **Anything that does not pass a hook,** such as what you paste into a chat window outside
@@ -74,19 +99,24 @@ And on every host:
 ## Trust boundaries and assumptions
 
 - **Local only.** The SDK and the binary make no network connections: no telemetry, no
-  update checks. Tests enforce it ([privacy](privacy.md)). Your agent host and its model
-  provider receive whatever GuardTrellis lets through, under their own terms.
+  update checks. Tests enforce it ([privacy](privacy.md)). The one exception is
+  `guardtrellis doctor --verify-attestation`, which runs `gh` or `cosign`, and they may use
+  the network. Your agent host and its model provider receive whatever GuardTrellis lets
+  through, under their own terms.
 - **The agent is not trusted.** Its tool calls, the files it reads and the output it gets
   back may be written by an attacker (a cloned repository, a web page, an issue).
-  GuardTrellis reads them as data, never runs them, and bounds what it reads (16 MiB and 200
-  levels of nesting per event).
+  GuardTrellis reads them as data, never runs them, and bounds what it reads: an event over
+  16 MiB, or nested more than 200 levels deep, is a scan error.
 - **You and your machine are trusted.** Your user and managed configuration, the binary at
   the stable path, the host's own settings and your operating-system account. Whoever
   controls your account controls GuardTrellis.
-- **A repository is not trusted.** A project's `.guardtrellis.toml` can only make checks
-  stricter. Its excludes are ignored, its allowlist entries match nothing without this
-  install's salt, and a project file another user owns is ignored. A managed config that
-  someone other than an administrator could have written only tightens.
+- **A repository is not trusted, and it is not powerless.** Its `.guardtrellis.toml` can
+  only make GuardTrellis's checks stricter: its excludes are ignored, its allowlist entries
+  match nothing without this install's salt, and a project file another user owns is
+  ignored. But a repository's settings for the host itself can switch hooks off or add its
+  own (Claude Code's `.claude/settings.json`, Copilot's `.github/hooks/`). The backstops are
+  managed settings, which an administrator deploys and a repository cannot override (for
+  example Claude Code's `allowManagedHooksOnly`), and `guardtrellis doctor`.
 - **What an agent with shell access can still do.** GuardTrellis judges the text of a
   command, not what it does when it runs, and the command runs as you. So the agent can:
   - send a file somewhere without its contents ever being text GuardTrellis sees, for
@@ -101,25 +131,57 @@ And on every host:
 
 ## How it fails
 
-- **Closed.** Every policy but `audit` blocks when GuardTrellis cannot decide: a scan
-  error is a finding of its own (`scan_error`), and the policy blocks on it. `audit` never
-  blocks; it warns and lets everything through, and `guardtrellis doctor` warns while hooks
-  run it. A deny or block reason names finding codes and counts, never the matched text.
-- **The deadline.** A hook gives up after 20 seconds with `deadline_exceeded` and blocks.
-  That is shorter than every timeout `guardtrellis install` writes, so a slow check blocks
-  instead of reaching a host timeout that would let the call through (Copilot).
-- **A hook that cannot run at all** (the binary missing or crashing) is up to the host, as
-  the "Hook failure" row above says. Where the host blocks, a missing binary blocks every
-  action until it is fixed.
-- **Latency budget.** A hook round trip for a 10 KB event must stay within 150 ms (p95) on
-  Linux and macOS and 300 ms on Windows (`gates/thresholds.toml`). Every binary build is
+- **Closed, where the host can block.** Every policy but `audit` answers block when
+  GuardTrellis cannot decide: a scan error is a finding of its own (`scan_error`), and the
+  policy blocks on it. That stops the action only where the host event can block. Where it
+  cannot (Copilot's prompts, every host's tool error text, Cursor's output from tools other
+  than MCP), the channel table above says what is left. `audit` never blocks, not even at
+  the deadline. A deny or block reason names finding codes and counts, never the matched
+  text.
+- **The deadline.** A hook gives up after 20 seconds with `deadline_exceeded`, which the
+  policy decides like any scan error. That is shorter than every timeout
+  `guardtrellis install` writes, so a slow check is decided by GuardTrellis instead of
+  reaching a host timeout that would let the call through (Copilot).
+- **The latency budget.** A hook round trip for a 10 KB event must stay within 150 ms (p95)
+  on Linux and macOS and 300 ms on Windows (`gates/thresholds.toml`). Every binary build is
   timed against it; the measurements are in [latency](spec/latency.md).
 - **The audit log** never weakens enforcement: a record that cannot be written is skipped
   and the failure named on stderr; the decision stands.
 
+### When a hook cannot run
+
+A missing, crashing or timed-out `guardtrellis` is up to the host. What each host does,
+event by event, from [host capabilities](spec/host-capabilities.md):
+
+| Host | Event | If the hook fails |
+| --- | --- | --- |
+| Claude Code | `UserPromptSubmit` | Proceeds, unless the handler sets `onFailure: "block"` (2.1.295+) |
+| Claude Code | `PreToolUse` on `Read` | As above |
+| Claude Code | `PreToolUse` on `Bash`, `WebFetch`, MCP | As above; a timed-out `PreToolUse` hook does not block unless `onFailure: "block"` |
+| Claude Code | `PostToolUse` | Exit 2 only shows stderr to the model, since the tool already ran |
+| Claude Code | `PostToolUseFailure` | Same |
+| Codex | `UserPromptSubmit` | Proceeds |
+| Codex | `PreToolUse` | Proceeds |
+| Codex | `PostToolUse` | Proceeds |
+| GitHub Copilot | `userPromptSubmitted` | Proceeds |
+| GitHub Copilot | `preToolUse` | A crash or non-zero exit denies the call; a timeout lets it through |
+| GitHub Copilot | `postToolUse` | Proceeds |
+| Cursor | `beforeSubmitPrompt` | Proceeds unless `failClosed: true` |
+| Cursor | `beforeReadFile` | Proceeds unless `failClosed: true` |
+| Cursor | `beforeTabFileRead` | As above |
+| Cursor | `beforeShellExecution` | As above |
+| Cursor | `beforeMCPExecution` | As above |
+| Cursor | `postToolUse` | Proceeds |
+| Cursor | `afterShellExecution` | — |
+| Cursor | Agent edits with Cursor's own edit tool | — |
+
+So on every host, a hook that fails after a tool ran lets that tool's output through
+unchecked; before an action, it blocks only where the row says so.
+
 ### Scan error codes
 
-Each of these is a `scan_error` finding, so every blocking policy blocks on it:
+Each of these is a `scan_error` finding, which every blocking policy blocks on where the
+host event can block:
 
 - the event cannot be read: `event_too_large`, `event_invalid_json`, `event_too_deep`,
   `event_bad_shape`, `event_unknown`;
@@ -127,24 +189,46 @@ Each of these is a `scan_error` finding, so every blocking policy blocks on it:
   `scan_budget_exceeded`, `text_limit_exceeded`, `mask_limit_exceeded`, `scanner_error`,
   `scanner_timeout`, `connection_string_limit_exceeded`, `stripe_key_limit_exceeded`;
 - library and editor checks, where the input is not text or a validation the caller asked
-  for failed or could not run: `invalid_text_type`, `json_invalid`, `json_duplicate_key`, `json_non_finite`, `json_object_required`,
-  `json_too_deep`, `json_schema_mismatch`, `json_schema_work_limit`, `tool_not_allowed`,
-  `callback_error`, `callback_timeout`, `connection_string_configuration_error`.
+  for failed or could not run: `invalid_text_type`, `json_invalid`, `json_duplicate_key`,
+  `json_non_finite`, `json_object_required`, `json_too_deep`, `json_schema_mismatch`,
+  `json_schema_work_limit`, `tool_not_allowed`, `callback_error`, `callback_timeout`,
+  `connection_string_configuration_error`.
 
 Two more classes say a check was incomplete without failing it: `coverage_partial` (a
-decoding pass ran out of budget, so something may have been missed; a warning) and
-`over_cap` (more findings than the reporting cap; blocked under the blocking policies).
+decoding pass ran out of budget, so something may have been missed; a warning), and
+`over_cap` (more findings than the reporting cap: under the blocking policies, blocked in
+prompts, file reads and tool arguments, and masked in tool output and error text).
 
 ## Self-protection
 
-An agent may try to switch GuardTrellis off. Self-protection is **best effort, precision
-first**: GuardTrellis denies commands that would change its own hook entries, host config
-files, config or binary when it can tell from the command's text, and lets ordinary work
-through rather than guess. Shell commands are parsed, never run; wrappers such as `sudo`
-and `env` are followed, and so are `sh -c` strings, four levels deep; git commands that
-would revert or delete a host config are denied. It does not follow interpreters (`python3 -c`), commands fed to a shell
-on stdin, words built at run time, or the git operations in the table above. The rules are
-in the [hook command spec](spec/hook-cli.md).
+An agent may try to switch GuardTrellis off. What the hooks do about it, from the
+[hook command spec](spec/hook-cli.md):
+
+> **Self-protection is best effort, precision first.** Commands that would change
+> GuardTrellis's own hook entries, host config files, config or binary are denied;
+> `guardtrellis doctor` detects GuardTrellis entries changed or removed since install, and
+> host-side managed hook settings are the backstop.
+
+> **Shell.** Commands are parsed, never run. Wrappers and their options are followed
+> (`sudo`, `doas`, `env`, `nice`, `ionice`, `timeout`, `nohup`, `stdbuf`, `time`, `xargs`),
+> and the string given to `env -S`/`--split-string` is split and read as the command. A
+> shell's `-c` string is followed (`sh`, `bash`, `zsh`, `dash`, `ksh`, `tcsh`, `csh`, `mksh`,
+> `yash`, `rbash`, `fish --command`, `eval`), four levels deep. Not followed: shell
+> functions, `case` bodies, backticks and `$(…)` inside arguments, a command fed to a shell
+> on stdin (`echo … | bash`, `bash <<<`), interpreters (`python3 -c`, `perl -e`, `awk`),
+> words built at run time, git run under another name (a copy or a link), other wrappers
+> (`setsid`, `flock`, `script`, `unshare`…), and a script written with a file tool and then
+> run.
+
+In a git repository whose work tree holds a GuardTrellis host config, some git commands that
+would change or remove it are denied; the spec lists exactly which. These are not:
+
+> **Allowed, and left to doctor:** branch and commit switches, `merge`, `pull`, `rebase`,
+> `cherry-pick`, `revert`, `sparse-checkout`, `stash apply`, `pop` and `branch`, a
+> discarding command after the change was staged with `git add`, aliases, hooks, filters and
+> other programs set in a git config file or through `GIT_CONFIG_*`, `-c` settings other
+> than those above, `ext::` and `fd::` transports, and `clean`/`stash -u` when ignore rules
+> cannot be read.
 
 The backstops:
 
@@ -152,17 +236,29 @@ The backstops:
   against what `install` wrote, the policy every scope runs, and each host's version. Run
   it after an agent session you did not watch, or on a schedule across a fleet.
 - **Managed settings.** An administrator can install GuardTrellis's hooks in a host's
-  managed configuration (`guardtrellis install <host> --scope managed`, or the managed files
-  the arms ship), owned by root, where an agent running as you cannot edit them, and lock
-  the policy in GuardTrellis's managed config. Copilot's managed scope is not written yet.
+  managed configuration (`guardtrellis install <host> --scope managed`), owned by root,
+  where an agent running as you cannot edit them, and lock the policy in GuardTrellis's
+  managed config. Copilot's managed scope is not written yet.
 
 ## Data handling
 
-GuardTrellis stores one thing: the audit log, one line per checked event, kept private to
-you. A record holds finding codes and counts, the host, event, policy, action and timing,
-never the checked text, what matched or where, file paths, prompts, command lines or user
-names. Nothing leaves your machine. Details, locations and how to turn it off are in
-[privacy](privacy.md).
+Nothing leaves your machine. GuardTrellis keeps, on it:
+
+- **The audit log,** one line per checked event, private to you. A record holds finding
+  codes and counts, the host, event, policy, action and timing; never the checked text,
+  what matched or where, file paths, prompts, command lines or user names.
+- **The fingerprint salt:** 32 random bytes in your user config directory, readable only by
+  you, created on first use (`guardtrellis fingerprint`).
+- **Allowlist fingerprints** you add to a config file: HMAC-SHA256 of a secret value, keyed
+  by that salt. Without the salt they match nothing; with it, someone can test a guessed
+  value against them, so keep both as private as the values.
+- **Install receipts,** what an install checked and wrote: next to the installed binary,
+  and, for hooks, beside the audit log.
+- **Its hook entries** in a host's own config files, and for a Cursor project the list of
+  sensitive files it adds to `.cursorignore`: written by `guardtrellis install`, removed by
+  `guardtrellis uninstall`.
+
+Locations, and how to turn the log off or delete it, are in [privacy](privacy.md).
 
 ## Supply chain
 
@@ -170,8 +266,10 @@ names. Nothing leaves your machine. Details, locations and how to turn it off ar
   (`guardtrellis-manifest.json`). Its own hash is the build's identity: the install
   scripts, the VS Code extension's `self-install` and `guardtrellis doctor` check every file
   against it.
-- **SHA256SUMS** lists every release file but the install scripts, whose release copies
-  pin its hash, so a changed file or list is refused before anything runs.
+- **SHA256SUMS** lists every file of the release except the install scripts and the trusted
+  root (`trusted_root.jsonl`), which the install scripts pin by hash instead, and the
+  attestation and signature bundles. A changed file or list is refused before anything
+  runs.
 - **Attestation and signing (Wave 4).** The release workflow attests every archive,
   executable, build manifest and SHA256SUMS (GitHub build provenance), bound to its own run
   for the tag `v<version>` on a GitHub-hosted runner, and adds Sigstore signature bundles
@@ -179,15 +277,16 @@ names. Nothing leaves your machine. Details, locations and how to turn it off ar
   attestation `gh` or `cosign` cannot verify, and `guardtrellis doctor
   --verify-attestation` re-checks an installed binary. That workflow is not written yet,
   so there is no published release: CI's builds are for testing.
-- **A stable path.** Hooks call the binary by one absolute path that survives upgrades
-  (`~/.local/share/guardtrellis/bin/guardtrellis`, or
-  `%LOCALAPPDATA%\Programs\GuardTrellis\current\guardtrellis.exe`). An upgrade switches it
-  in one step, links owned by another user are refused, and hooks never look the binary up
-  on `PATH`.
-- **Every release artifact** is built from the one `VERSION` and checked before it is
-  published: `scripts/release/dry_run.py` builds them and runs each store's own offline
-  checks, and an SBOM (CycloneDX) sits next to each. Tools are pinned: actions by commit,
-  uv and npm packages by hash.
+- **A stable path.** Hooks call the binary by one absolute path that survives upgrades:
+  `$XDG_DATA_HOME/guardtrellis/bin/guardtrellis` (`~/.local/share/guardtrellis/bin/guardtrellis`
+  without `XDG_DATA_HOME`), or `%LOCALAPPDATA%\Programs\GuardTrellis\current\guardtrellis.exe`.
+  An upgrade switches it in one step, links owned by another user are refused, and hooks
+  never look the binary up on `PATH`.
+- **Release builds.** Every artifact is built from the one `VERSION` and checked before it
+  is published: `scripts/release/dry_run.py` takes the binaries from binaries.yml (Linux
+  built in manylinux2014, so they need glibc 2.17 at most), builds the rest, and runs each
+  store's own offline checks. A CycloneDX SBOM sits next to each archive, wheel, sdist and
+  VSIX. Tools are pinned: actions by commit, uv and npm packages by hash.
 
 ## Reporting a vulnerability
 
