@@ -44,8 +44,10 @@ class JSONTooDeep(JSONError):
     """Nested deeper than MAX_DEPTH. Carries no event text."""
 
 
-# A JSON string, escapes included; one left open runs to the end of the text.
-_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"?', re.DOTALL)
+# A JSON string, escapes included; one left open runs to the end of the text. The
+# quantifiers are possessive (Python 3.11+): nothing is kept for backtracking, so memory
+# does not grow with the number of escapes (a million escaped characters took 200 MB).
+_STRING = re.compile(r'"[^"\\]*+(?:\\.[^"\\]*+)*+"?', re.DOTALL)
 _NOT_BRACKET = re.compile(r"[^\[\]{}]+")
 _STEP = {"[": 1, "{": 1, "]": -1, "}": -1}
 

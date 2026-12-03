@@ -51,6 +51,7 @@ DYNAMIC_SITES = {
     ("json_check.py", "str(problem)"),  # _JSONProblem literals
     ("guard.py", "code"),  # _error and fail literals at their call sites
     ("scanners.py", "finding.code"),  # view findings mapped back, codes unchanged
+    ("scanners.py", "code"),  # the masking pass's merged spans of one code, unchanged
     ("scanners.py", "OVER_CAP"),  # guard.OVER_CAP: the marker after capped findings
     ("scanners.py", "FINDING_LIMIT_EXCEEDED"),  # guard.FINDING_LIMIT_EXCEEDED (0.2.1 mode)
     ("engine.py", "OVER_CAP"),  # guard.OVER_CAP
