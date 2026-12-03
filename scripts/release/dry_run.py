@@ -1401,8 +1401,13 @@ class DryRun:
         if self.o.release and result == "incomplete":
             result = FAILED
             reasons.append("--release: every artifact must be built and checked, with no blocker")
-        if gaps:
-            reasons.append(f"not built or not fully checked here: {', '.join(gaps)}")
+        missing = [a for a in artifacts if a.result == NOT_BUILT]
+        if missing:
+            reasons.append(f"{len(missing)} artifact(s) not built here; each one's note says why")
+        for item in artifacts:
+            if item.result == NOT_RUN:
+                skipped_here = [c.validator for c in item.checks if c.result == NOT_RUN]
+                reasons.append(f"{item.artifact} not fully checked: {', '.join(skipped_here)}")
         validators_not_run = sorted(
             {c.validator for a in artifacts for c in a.checks if c.result == NOT_RUN}
         )
