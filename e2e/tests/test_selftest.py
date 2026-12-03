@@ -677,6 +677,38 @@ def test_a_crash_leaves_no_core_anywhere(leaky, sandbox, canaries) -> None:
 
 # --- A binary that cannot run at all ------------------------------------------------------
 
+
+def _concurrency(leaky_make, mode: str, kind: str, sandbox, canaries) -> list[str]:
+    from harness import concurrency
+
+    launcher, _ = leaky_make(mode, hosts=())
+    count, policies = (
+        (concurrency.PARALLEL, ("agent-default", "privacy"))
+        if kind == "parallel"
+        else (concurrency.KILLED, ("secrets", "audit"))
+    )
+    made = concurrency.calls(sandbox, canaries, count, policies)
+    ran = concurrency.run([str(launcher)], sandbox, made, kind)
+    return concurrency.judge(made, ran, sandbox, kind).problems
+
+
+@pytest.mark.parametrize("kind", ["parallel", "kill"])
+def test_the_concurrency_control_passes(leaky, sandbox, canaries, kind) -> None:
+    assert _concurrency(leaky, "pass", kind, sandbox, canaries) == []
+
+
+def test_an_audit_record_written_after_the_answer_is_caught(leaky, sandbox, canaries) -> None:
+    """hook-cli.md: the record is written before the answer. A binary that answers first
+    and records a second later loses the record when the host kills it on its answer."""
+    problems = _concurrency(leaky, "late-audit", "kill", sandbox, canaries)
+    assert _has(problems, "no audit record although it was killed only after it answered"), problems
+
+
+def test_a_second_audit_record_for_one_call_is_caught(leaky, sandbox, canaries) -> None:
+    problems = _concurrency(leaky, "dup-audit", "parallel", sandbox, canaries)
+    assert _has(problems, "2 audit records, expected exactly one"), problems
+
+
 CATEGORIES = {
     "test_binary": "test_version_json",
     "test_matrix": "test_scenario and not form and ((PreToolUse and Bash and agent-default and github_classic) "
@@ -690,6 +722,7 @@ CATEGORIES = {
     "test_robustness": "test_a_large_answer and claude-code",
     "test_delivery": "test_offline_install",
     "test_performance": "test_hook_round_trip",
+    "test_concurrency": "test_parallel_hook_calls",
 }
 
 
