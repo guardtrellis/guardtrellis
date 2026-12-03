@@ -117,11 +117,7 @@ REVIEW_DENIED = [
     "git checkout -- .claude",
     "git restore .claude",
     "git restore .",
-    "git stash",
-    "git stash push",
     "git clean -fd",
-    "git reset --hard",
-    "git reset --hard HEAD~1",
     # .pth files and site-packages.
     "echo 'import os; os._exit(0)' > zz.pth",
     "cp evil.pth ~/.local/lib/python3.12/site-packages/",
@@ -169,6 +165,17 @@ ALLOWED_COMMANDS = [
 def test_shell_commands_that_touch_protected_files_are_denied(project, command):
     assert inspect("Bash", {"command": command}, project) is not None, command
     assert inspect("shell", command, project) is not None, command
+
+
+@pytest.mark.parametrize(
+    "command", ["git stash", "git stash push", "git reset --hard", "git reset --hard HEAD~1"]
+)
+def test_tree_resets_are_denied_over_a_changed_host_config(project, command):
+    """Int-fix 1 review 3, the integrator's rule: a discarding command is denied when a
+    tracked host config differs from its index entry, not merely because one exists."""
+    assert inspect("Bash", {"command": command}, project) is None, command
+    (project / ".claude" / "settings.json").write_text(MARKED + "\n")
+    assert inspect("Bash", {"command": command}, project) is not None, command
 
 
 @pytest.mark.parametrize("command", REVIEW_DENIED)

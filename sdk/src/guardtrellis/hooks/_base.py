@@ -521,6 +521,19 @@ def reason(verdict: Verdict, subject: str) -> str:
     """Why ``subject`` (``this prompt``, ``this tool call``...) was blocked."""
     found = codes_text(verdict)
     if verdict.rule == "self":
+        codes = {code for code, _ in verdict.codes}
+        if "self_protection_git_index_refused" in codes:
+            return (
+                f"GuardTrellis blocked {subject}: the repository's git index names a file git "
+                f"would refuse to write (outside the work tree, or in .git), so git could "
+                f"write outside it ({found}). Ask the user to check the index."
+            )
+        if "self_protection_git_index_unknown" in codes:
+            return (
+                f"GuardTrellis blocked {subject}: it could rewrite GuardTrellis's own hook "
+                f"configuration, and the repository's git index cannot be checked (split, "
+                f"too large, missing or unreadable) ({found}). Ask the user to run it."
+            )
         return (
             f"GuardTrellis blocked {subject}: it would change GuardTrellis's own hook "
             f"configuration, settings or binary ({found}). Ask the user to make this change."

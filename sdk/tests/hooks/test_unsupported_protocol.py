@@ -93,3 +93,18 @@ def test_an_unsupported_protocol_is_a_cannot_decide_case_under_audit_too(
     audited = _run(env, tmp_path, [*base, "--policy", "audit"], payload)
     assert audited.stdout == plain.stdout and audited.returncode == plain.returncode
     assert "Install a GuardTrellis version that speaks hook protocol 99" in audited.stderr.decode()
+    # And that answer is the host's block, held to the shape directly (review 3, N1): the
+    # decision table's block (or output replacement) for this event, never an allow.
+    answer = json.loads(audited.stdout)
+    can = TABLE["host_events"][host][event].get("can", [])
+    replaces = {"modifiedResult", "updated_mcp_tool_output"} & set(answer) or (
+        "updatedToolOutput" in answer.get("hookSpecificOutput", {})
+    )
+    assert audited.returncode == (0 if replaces else 2)
+    if "block" in can:
+        assert answer and answer != {}, (host, event)
+        text = json.dumps(answer)
+        assert any(
+            marker in text
+            for marker in ('"deny"', '"block"', '"continue": false', "withheld", '"permission"')
+        ), (host, event, text)
