@@ -98,7 +98,12 @@ def test_evidence_from_another_commit_is_not_scored(isolated, capsys):
 def test_a_stray_dimension_from_another_commit_is_not_scored(isolated, capsys):
     for name, metrics in WAVE1.items():
         write(isolated, name, metrics)
-    write(isolated, "docs", {"quickstarts_tested": 5, "hosts_supported": 5, "security_model_page": True}, "1" * 40)
+    write(
+        isolated,
+        "docs",
+        {"quickstarts_tested": 5, "hosts_supported": 5, "security_model_page": True},
+        "1" * 40,
+    )
     code, out, _ = run(isolated, capsys)
     assert code == 2 and out == ""
 
