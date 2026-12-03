@@ -3,8 +3,8 @@ import pytest
 pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient
 
-from examples.client_demo.app import app
-from examples.client_demo.core import EXAMPLES, benchmark, extract, mock_model, workflow
+from client_demo.app import app
+from client_demo.core import EXAMPLES, benchmark, extract, mock_model, workflow
 
 client = TestClient(app)
 HEADERS = {"X-Demo-Request": "1"}
@@ -106,7 +106,7 @@ def test_live_rejects_custom_text_without_call(monkeypatch):
 
 
 def test_repeated_click_rejected():
-    from examples.client_demo.app import lock
+    from client_demo.app import lock
 
     with lock:
         assert client.post("/api/run", headers=HEADERS, json={"text": "hello"}).status_code == 409
@@ -126,18 +126,18 @@ def live_mock(monkeypatch):
 
     import httpx
 
-    from examples import gemini_app
-    from examples.client_demo import app as demo_app
+    from client_demo import gemini
+    from client_demo import app as demo_app
 
     sent = []
-    original = gemini_app.make_client
+    original = gemini.make_client
 
     def capture(request):
         sent.append(json.loads(request.content)["contents"][0]["parts"][0]["text"])
-        return gemini_app.mock_response(request)
+        return gemini.mock_response(request)
 
     monkeypatch.setattr(
-        gemini_app,
+        gemini,
         "make_client",
         lambda **kwargs: original(
             api_key="mock-not-a-credential",
@@ -185,7 +185,7 @@ def test_live_custom_and_upload_exact_preview(live_mock, source, policy, expecte
 
 
 def test_live_agent_http_mock(live_mock):
-    from examples.client_demo import app as demo_app
+    from client_demo import app as demo_app
 
     body = {"text": "Custom synthetic demo@example.org", "mode": "gemini", "retrieval": "redact"}
     first = post("/api/preview", body).json()
@@ -221,7 +221,7 @@ def test_stale_approval_rejected(live_mock, change):
 
 
 def test_expiry_budget_and_new_preview(live_mock, monkeypatch):
-    from examples.client_demo import app as demo_app
+    from client_demo import app as demo_app
 
     body = {"text": "Synthetic draft", "mode": "gemini"}
     old = post("/api/preview", body).json()
@@ -238,10 +238,10 @@ def test_expiry_budget_and_new_preview(live_mock, monkeypatch):
 def test_provider_error_consumes_approval(live_mock, monkeypatch):
     import httpx
 
-    from examples import gemini_app
-    from examples.client_demo import app as demo_app
+    from client_demo import gemini
+    from client_demo import app as demo_app
 
-    original = gemini_app.make_client
+    original = gemini.make_client
     attempts = []
 
     def fail(request):
@@ -249,7 +249,7 @@ def test_provider_error_consumes_approval(live_mock, monkeypatch):
         return httpx.Response(503, json={"error": {"message": "sensitive detail"}})
 
     monkeypatch.setattr(
-        gemini_app,
+        gemini,
         "make_client",
         lambda **kwargs: original(
             api_key="mock-not-a-credential", transport=httpx.MockTransport(fail)
@@ -268,7 +268,7 @@ def test_provider_error_consumes_approval(live_mock, monkeypatch):
 def test_pause_excluded_from_timing():
     import time
 
-    from examples.client_demo.core import workflow_steps
+    from client_demo.core import workflow_steps
 
     steps = workflow_steps("synthetic", "redact", "none", True)
     next(steps)
@@ -280,7 +280,7 @@ def test_pause_excluded_from_timing():
 
 
 def test_live_preview_limits_and_concurrency(live_mock):
-    from examples.client_demo.app import lock
+    from client_demo.app import lock
 
     for text in ("x" * 8001, "🪴" * 2001, "", "a\x00"):
         assert post("/api/preview", {"text": text, "mode": "gemini"}).status_code == 400
@@ -307,10 +307,10 @@ def test_live_boundary_decisions(live_mock, text, retrieval, protected_calls):
 
 
 def test_composed_payload_limit(live_mock, monkeypatch):
-    from examples import gemini_app
-    from examples.client_demo import app as demo_app
+    from client_demo import gemini
+    from client_demo import app as demo_app
 
-    monkeypatch.setattr(gemini_app.GeminiModel, "__call__", lambda self, text: "x" * 32000)
+    monkeypatch.setattr(gemini.GeminiModel, "__call__", lambda self, text: "x" * 32000)
     body = {"text": "synthetic", "retrieval": "clean", "mode": "gemini"}
     preview = post("/api/preview", body).json()
     # No second-round approval can be issued for oversized composed contents.

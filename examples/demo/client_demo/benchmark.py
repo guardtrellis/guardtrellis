@@ -6,7 +6,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
-from examples.client_demo.core import EXAMPLES, benchmark
+from client_demo.core import EXAMPLES, benchmark
 
 
 def main():
@@ -17,10 +17,10 @@ def main():
     args = parser.parse_args()
     report = benchmark(EXAMPLES[args.example], "redact", "redact", args.runs)
     report["date_utc"] = datetime.now(UTC).isoformat()
-    root = Path(__file__).resolve().parents[2]
+    root = Path(__file__).resolve().parents[1]
     report["source_sha256"] = {
         str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in sorted((root / "examples/client_demo").glob("*.py"))
+        for path in sorted((root / "client_demo").glob("*.py"))
     }
     report["lock_sha256"] = hashlib.sha256((root / "uv.lock").read_bytes()).hexdigest()
     with args.output.open("x") as stream:
