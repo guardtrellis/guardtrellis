@@ -7,12 +7,14 @@ import json
 import re
 import shlex
 import shutil
+import subprocess
 import tomllib
 from pathlib import Path
 
 import gt_arms
 import pytest
 from guardtrellis.cli import _hostconfig as hc
+from guardtrellis.cli import _plugins
 from guardtrellis.cli import install as ins
 
 ROOT = gt_arms.ROOT
@@ -140,16 +142,21 @@ def test_the_cursorignore_template_is_the_block_install_writes(tmp_path):
     assert written == (ARMS / "cursor/templates/cursorignore").read_text(encoding="utf-8")
 
 
+def test_plugin_templates_are_the_sdks_plugin_hooks(templates):
+    """The plugins ship exactly what doctor checks a plugin against (cli/_plugins.py)."""
+    for host in ("claude-code", "cursor"):
+        shipped = json.loads(templates[f"arms/{host}/plugin/hooks/hooks.json"])
+        assert shipped == _plugins.plugin_hooks(host)
+
+
 @pytest.mark.xfail(
     not gt_arms.sdk_has_portable(),
-    reason="needs WS2.5's portable form (feat/ws2.5-vscode: install --portable)",
+    reason="needs WS2.5's install --portable (feat/ws2.5-vscode) in the SDK",
     strict=True,
 )
 def test_portable_form_is_the_sdks():
-    """The stable path the plugins call, as the shell expands it, is the SDK's own portable
-    form (WS2.5), for every Copilot event: same constants, same command."""
-    assert gt_arms.PORTABLE_BASH_BINARY == hc.PORTABLE_BASH_BINARY  # type: ignore[attr-defined]
-    assert gt_arms.PORTABLE_POWERSHELL_BINARY == hc.PORTABLE_POWERSHELL_BINARY  # type: ignore[attr-defined]
+    """The shared Copilot file is what `install copilot --scope project --portable` writes,
+    and the plugins' commands use the same guarded prefix, for every event."""
     sdk = hc.copilot_document([gt_arms.SENTINEL], "linux", None, portable=True)  # type: ignore[call-arg]
     assert sdk == gt_arms.copilot_portable_mirror()
     for event in hc.EVENTS["copilot"]:
@@ -207,14 +214,30 @@ def test_a_planted_user_path_is_caught(planted):
 
 
 def test_templates_call_the_binary_only_by_the_stable_or_system_path(templates):
+    powershell = gt_arms.PORTABLE_POWERSHELL_GUARD + f'& "{gt_arms.PORTABLE_POWERSHELL_BINARY}" '
     for relative, text in templates.items():
         if relative.endswith("cursorignore"):
             continue
         data = tomllib.loads(text) if relative.endswith(".toml") else json.loads(text)
         for command in _hook_strings(data):
-            if command.startswith("& "):
-                binary = command[2:].split('" ', 1)[0].strip('"')
-                assert binary == gt_arms.PORTABLE_POWERSHELL_BINARY, relative
+            if command.startswith((gt_arms.PORTABLE_BASH_PREFIX, powershell)):
                 continue
-            first = shlex.split(command)[0]
-            assert first in (gt_arms.SYSTEM_BINARY, gt_arms.PORTABLE_BASH_BINARY), relative
+            assert shlex.split(command)[0] == gt_arms.SYSTEM_BINARY, relative
+
+
+def test_the_portable_commands_refuse_a_relative_install_location(tmp_path):
+    """WS2.5's guard: with a relative XDG_DATA_HOME (or HOME), a plugin's command exits 2
+    instead of running a binary planted in the repository."""
+    planted = tmp_path / "rel" / "guardtrellis" / "bin" / "guardtrellis"
+    planted.parent.mkdir(parents=True)
+    planted.write_text("#!/bin/sh\necho planted\n")
+    planted.chmod(0o755)
+    command = json.loads((ROOT / "arms/claude-code/plugin/hooks/hooks.json").read_text())["hooks"][
+        "PreToolUse"
+    ][0]["hooks"][0]["command"]
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "XDG_DATA_HOME": "rel"}
+    result = subprocess.run(
+        ["sh", "-c", command], env=env, cwd=tmp_path, capture_output=True, text=True,
+        input="{}", timeout=30, check=False,
+    )  # fmt: skip
+    assert result.returncode == 2 and "planted" not in result.stdout

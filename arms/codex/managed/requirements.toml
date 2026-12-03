@@ -23,6 +23,7 @@ hooks = true
 type = "command"
 command = "/usr/local/guardtrellis/bin/guardtrellis hook codex --protocol 1 --event UserPromptSubmit"
 timeout = 30
+onFailure = "block"
 
 [[hooks.PreToolUse]]
 matcher = "*"
@@ -31,6 +32,7 @@ matcher = "*"
 type = "command"
 command = "/usr/local/guardtrellis/bin/guardtrellis hook codex --protocol 1 --event PreToolUse"
 timeout = 30
+onFailure = "block"
 
 [[hooks.PostToolUse]]
 matcher = "*"
@@ -39,3 +41,4 @@ matcher = "*"
 type = "command"
 command = "/usr/local/guardtrellis/bin/guardtrellis hook codex --protocol 1 --event PostToolUse"
 timeout = 30
+onFailure = "block"

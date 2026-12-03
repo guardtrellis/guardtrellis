@@ -55,6 +55,7 @@ CASES = [
     # A plugin's hooks/hooks.json wraps the same event map settings.json holds under "hooks".
     (f"{CC}/plugin/hooks/hooks.json", "claude-code-settings.json", _load_json),
     (f"{CC}/managed/managed-settings.json", "claude-code-settings.json", _load_json),
+    (f"{CC}/managed/managed-settings.plugin.json", "claude-code-settings.json", _load_json),
     ("arms/codex/managed/requirements.toml", "codex-hooks.json", _codex_hooks),
     (f"{CP}/hooks/guardtrellis.json", "copilot-hooks.schema.json", _load_json),
     (f"{CP}/workflows/copilot-setup-steps.yml", "github-workflow.json", _workflow),
@@ -84,6 +85,8 @@ def _break(relative: str, data: Any) -> Any:
         broken["author"] = "GuardTrellis"  # an object with a name
     elif "claude-plugin/marketplace.json" in relative:
         del broken["owner"]
+    elif relative.endswith("managed-settings.plugin.json"):
+        broken["enabledPlugins"] = "guardtrellis@guardtrellis"
     elif "claude-code" in relative:
         first = next(iter(broken["hooks"].values()))[0]["hooks"][0]
         first["onFailure"] = "sometimes"
@@ -105,6 +108,18 @@ def _break(relative: str, data: Any) -> Any:
 @pytest.mark.parametrize("relative,schema,load", CASES, ids=[c[0] for c in CASES])
 def test_a_planted_mistake_fails_the_schema(relative, schema, load):
     assert errors(schema, _break(relative, load(relative)))
+
+
+def test_the_managed_plugin_snippet_fetches_this_marketplace_at_the_release_tag():
+    """Review 1, S4: the snippet's ref is the release's tag, which packaging/render.py fills
+    (v@VERSION@), and its path is the marketplace this arm ships."""
+    data = _load_json("arms/claude-code/managed/managed-settings.plugin.json")
+    source = data["extraKnownMarketplaces"]["guardtrellis"]["source"]
+    assert source["ref"] == "v@VERSION@"
+    assert (ROOT / source["path"]).is_file()
+    market = _load_json(source["path"])
+    plugin = market["plugins"][0]["name"]
+    assert data["enabledPlugins"] == {f"{plugin}@{market['name']}": True}
 
 
 def test_vendored_schemas_are_the_recorded_copies():
@@ -153,33 +168,53 @@ def test_every_path_a_plugin_manifest_names_exists_inside_the_plugin():
         assert (plugin / "hooks" / "hooks.json").is_file()
 
 
-def test_claude_code_plugin_name_is_what_install_and_doctor_recognise(tmp_path):
-    """`claude plugin install` writes enabledPlugins["<plugin>@<marketplace>"] = true;
-    install's one-route check must recognise that key."""
+def _claude_install(home: Path, marketplace: str, plugin: str) -> Path:
+    """The arm's plugin laid out as `claude plugin install <plugin>@<marketplace>` leaves it
+    (a copy in the plugin cache, installed_plugins.json, enabledPlugins)."""
+    cache = home / ".claude" / "plugins" / "cache" / marketplace / plugin / "0.2.1"
+    shutil.copytree(ARMS / "claude-code" / "plugin", cache)
+    record = {"scope": "user", "installPath": str(cache), "version": "0.2.1"}
+    installed = {"version": 2, "plugins": {f"{plugin}@{marketplace}": [record]}}
+    (home / ".claude" / "plugins" / "installed_plugins.json").write_text(json.dumps(installed))
+    settings = {"enabledPlugins": {f"{plugin}@{marketplace}": True}}
+    (home / ".claude" / "settings.json").write_text(json.dumps(settings))
+    return cache
+
+
+def _stable(isolate: dict[str, str]) -> None:
+    binary = Path(isolate["XDG_DATA_HOME"]) / "guardtrellis" / "bin" / "guardtrellis"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o755)
+
+
+def test_the_shipped_claude_code_plugin_is_a_working_route(tmp_path, isolate):
+    """The plugin and marketplace the arm ships are what the SDK recognises as GuardTrellis's
+    working plugin route (cli/_plugins.py: its id, manifest and hooks)."""
     from guardtrellis.cli import _hostconfig as hc
-    from guardtrellis.cli import install as ins
+    from guardtrellis.cli import _plugins
 
     plugin = _load_json("arms/claude-code/plugin/.claude-plugin/plugin.json")["name"]
     market = _load_json("arms/claude-code/.claude-plugin/marketplace.json")["name"]
-    home = tmp_path / "home"
-    (home / ".claude").mkdir(parents=True)
-    settings = home / ".claude" / "settings.json"
-    settings.write_text(json.dumps({"enabledPlugins": {f"{plugin}@{market}": True}}))
+    home = Path(isolate["HOME"])
+    _stable(isolate)
+    cache = _claude_install(home, market, plugin)
     loc = hc.Locations(home, tmp_path / "project", "linux")
-    assert ins.plugin_active("claude-code", loc) == str(settings)
+    assert [(p.path, p.protects, p.warnings) for p in _plugins.find("claude-code", loc)] == [
+        (cache, True, [])
+    ]
 
 
-def test_cursor_plugin_folder_is_what_install_and_doctor_recognise(tmp_path):
+def test_the_shipped_cursor_plugin_is_a_working_route(tmp_path, isolate):
     from guardtrellis.cli import _hostconfig as hc
-    from guardtrellis.cli import install as ins
+    from guardtrellis.cli import _plugins
 
-    home = tmp_path / "home"
-    local = home / ".cursor" / "plugins" / "local"
-    local.mkdir(parents=True)
-    name = _load_json("arms/cursor/plugin/.cursor-plugin/plugin.json")["name"]
-    shutil.copytree(ARMS / "cursor" / "plugin", local / name)
+    home = Path(isolate["HOME"])
+    _stable(isolate)
+    folder = home / ".cursor" / "plugins" / "local" / "any-name"
+    shutil.copytree(ARMS / "cursor" / "plugin", folder)
     loc = hc.Locations(home, tmp_path / "project", "linux")
-    assert ins.plugin_active("cursor", loc) == str(local / name)
+    assert [(p.path, p.protects) for p in _plugins.find("cursor", loc)] == [(folder, True)]
 
 
 # --- Claude Code's own validator ------------------------------------------------------------
