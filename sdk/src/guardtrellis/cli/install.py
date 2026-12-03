@@ -836,12 +836,27 @@ def plugin_active(host: str, loc: Locations) -> str | None:
                 return str(path)
     if host in ("cursor", "codex"):
         folder = loc.home / (".cursor" if host == "cursor" else ".codex") / "plugins"
-        try:
-            for item in folder.iterdir():
-                if "guardtrellis" in item.name.casefold():
-                    return str(item)
-        except OSError:
-            pass
+        return _plugin_folder(folder, depth=2)
+    return None
+
+
+def _plugin_folder(folder: Path, depth: int) -> str | None:
+    """An entry named for GuardTrellis in ``folder`` or, up to ``depth`` levels, in the real
+    directories below it (Cursor keeps local plugins in ``plugins/local/<name>``). Links
+    count by their own name and are never followed."""
+    try:
+        items = sorted(folder.iterdir())
+    except OSError:
+        return None
+    for item in items:
+        if "guardtrellis" in item.name.casefold():
+            return str(item)
+    if depth > 1:
+        for item in items:
+            if not item.is_symlink() and item.is_dir():
+                found = _plugin_folder(item, depth - 1)
+                if found is not None:
+                    return found
     return None
 
 
