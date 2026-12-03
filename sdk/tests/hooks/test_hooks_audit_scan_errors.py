@@ -12,9 +12,11 @@ deeper than ``hooks._json.MAX_DEPTH`` are scan errors with their own codes
 - exit 0, the code on stderr, and an audit record with outcome ``scan_error``, the code
   and the action taken. Nothing of the payload is read for it.
 
-Under every blocking policy the same events still fail closed (test_hooks_fail_closed.py),
-and so does ``audit`` where a config raises a scan error to block. An unreadable stdin, an
-unknown host and an unsupported protocol stay as they are.
+A parsed event the host module cannot take (the wrong shape, an unknown event: review S5)
+is a scan error too, with ``event_bad_shape`` or ``event_unknown``. Under every blocking
+policy the same events still fail closed (test_hooks_fail_closed.py), and so does
+``audit`` where a config raises a scan error to block. An unreadable stdin, an unknown host
+and an unsupported protocol stay as they are.
 """
 
 from __future__ import annotations
@@ -313,27 +315,82 @@ def test_a_config_that_cannot_be_read_fails_closed_under_audit(monkeypatch, inpr
     assert status == 2 and _blocks(out)
 
 
-@pytest.mark.parametrize(
-    "case", ["not_object", "missing_field", "wrong_type", "unknown_event", "mismatched_event"]
-)
-def test_a_readable_event_of_the_wrong_shape_still_fails_closed_under_audit(inprocess, case):
-    """Only events that could not be read or parsed are scan errors; a parsed event the hook
-    cannot make sense of stays a bad event, blocked under every policy."""
-    payload = _payload("claude-code", "PreToolUse")
-    flag = "PreToolUse"
+SHAPES = {
+    "not_object": "event_bad_shape",
+    "missing_field": "event_bad_shape",
+    "wrong_type": "event_bad_shape",
+    "mismatched_event": "event_bad_shape",
+    "unknown_event": "event_unknown",
+}
+
+
+def _shaped(host: str, event: str, case: str) -> tuple[bytes, str | None]:
+    payload = _payload(host, event)
+    flag: str | None = _flag(event)
+    field = {"claude-code": "tool_input", "codex": "tool_input", "copilot": "toolName"}.get(
+        host, "command"
+    )
     if case == "not_object":
-        data = json.dumps([payload]).encode()
-    elif case == "missing_field":
-        data = json.dumps({k: v for k, v in payload.items() if k != "tool_input"}).encode()
-    elif case == "wrong_type":
-        data = json.dumps({**payload, "tool_input": 5}).encode()
-    elif case == "unknown_event":
-        data, flag = json.dumps(payload).encode(), "NotAnEvent"
+        return json.dumps([payload]).encode(), flag
+    if case == "missing_field":
+        return json.dumps({k: v for k, v in payload.items() if k != field}).encode(), flag
+    if case == "wrong_type":
+        return json.dumps({**payload, field: 5}).encode(), flag
+    if case == "unknown_event":
+        if host == "copilot":  # its camelCase payload names no event: --event does
+            return json.dumps(payload).encode(), "NotAnEvent"
+        return json.dumps({**payload, "hook_event_name": "NotAnEvent"}).encode(), None
+    other = {"claude-code": "UserPromptSubmit", "codex": "UserPromptSubmit"}.get(host)
+    if other is None:  # Copilot's camelCase payload names no event; Cursor's does.
+        return json.dumps({**payload, "hook_event_name": "beforeSubmitPrompt"}).encode(), flag
+    return json.dumps({**payload, "hook_event_name": other}).encode(), flag
+
+
+SHAPE_ROWS = [
+    ("claude-code", "PreToolUse", PLAIN_ALLOW["claude-code"]),
+    ("codex", "PreToolUse", PLAIN_ALLOW["codex"]),
+    ("copilot", "preToolUse", PLAIN_ALLOW["copilot"]),
+    ("cursor", "beforeShellExecution", PLAIN_ALLOW["cursor"]),
+]
+
+
+@pytest.mark.parametrize("case", sorted(SHAPES))
+@pytest.mark.parametrize("host,event,plain", SHAPE_ROWS)
+def test_audit_never_blocks_an_event_of_the_wrong_shape(inprocess, host, event, plain, case):
+    """Int fix 3 review (S5): under audit nothing blocks, a parsed event the host module
+    cannot take included. The host's warning where the event is known and can warn, its
+    plain allow otherwise; exit 0; the code on stderr and in the audit log."""
+    if host == "copilot" and case == "mismatched_event":
+        pytest.skip("Copilot's camelCase payload names no event to contradict --event")
+    data, flag = _shaped(host, event, case)
+    status, streams = inprocess(host, data, "--policy", "audit", event=flag)
+    proc = subprocess.CompletedProcess(
+        [], status, streams.stdout.getvalue(), streams.stderr.getvalue()
+    )
+    out = _answer(proc)
+    assert status == 0 and not _blocks(out), (host, case, out)
+    if case in ("missing_field", "wrong_type", "not_object"):
+        # --event names the event: its warning (Copilot's preToolUse cannot warn: {}).
+        assert EVENTS[host][event][1](out), (host, case, out)
     else:
-        data = json.dumps({**payload, "hook_event_name": "UserPromptSubmit"}).encode()
-    status, streams = inprocess("claude-code", data, "--policy", "audit", event=flag)
+        # Not known (an unknown name, or the payload contradicts --event): plain allow.
+        assert out == plain, (host, case, out)
+    code = SHAPES[case]
+    assert code.encode() in proc.stderr
+    record = _last_record()
+    assert record["outcome"] == "scan_error" and record["codes"] == {code: 1}
+    assert record["policy"] == "audit" and record["action"] in ("warn", "log")
+
+
+@pytest.mark.parametrize("case", sorted(SHAPES))
+def test_an_event_of_the_wrong_shape_still_fails_closed_under_a_blocking_policy(inprocess, case):
+    data, flag = _shaped("claude-code", "PreToolUse", case)
+    status, streams = inprocess("claude-code", data, event=flag)
     out = json.loads(streams.stdout.getvalue())
     assert status == 2 and _blocks(out), (case, out)
+    assert SHAPES[case].encode() in streams.stderr.getvalue()
+    record = _last_record()
+    assert record["action"] == "block" and record["codes"] == {SHAPES[case]: 1}
 
 
 @pytest.mark.skipif(os.name == "nt", reason="closes the child's descriptor 0")
