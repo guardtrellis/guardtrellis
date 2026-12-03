@@ -72,8 +72,10 @@ SCAN_ERROR_CODES: Final = (
     "event_too_deep",
     "event_bad_shape",
     "event_unknown",
-    # The hook's internal deadline passed before a decision (cli/hook.py).
+    # The hook's internal deadline passed before a decision, or the hook itself failed
+    # (cli/hook.py).
     "deadline_exceeded",
+    "internal_error",
     # The engine's masking pass past the finding cap hit its bound (guard.MAX_MASKED_FINDINGS).
     "mask_limit_exceeded",
 )

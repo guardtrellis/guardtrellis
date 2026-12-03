@@ -140,6 +140,7 @@ The SDK could not scan or the input was refused. Every blocking policy fails clo
 | `event_too_deep` | scan_error | hook CLI | A hook event nested more than 200 levels deep (objects and arrays, the event itself counting as one; `hooks._json.MAX_DEPTH`) |
 | `event_too_large` | scan_error | hook CLI | A hook event over 16 MiB, which is not read |
 | `event_unknown` | scan_error | hook CLI | A hook event this host's hooks do not handle |
+| `internal_error` | scan_error | hook CLI | The hook raised an unexpected error before a decision: blocking policies fail closed, `audit` warns |
 | `invalid_text_type` | scan_error | `Guard` | Input was not a string |
 | `json_duplicate_key` | scan_error | `JSONScanner` | A key repeated in one object |
 | `json_invalid` | scan_error | `JSONScanner` | Not valid JSON |

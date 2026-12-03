@@ -290,7 +290,7 @@ def test_an_exception_inside_the_engine_fails_closed(monkeypatch, inprocess, hos
     if check is not None:
         assert check(out), out
     assert SECRET not in (streams.stdout.getvalue() + streams.stderr.getvalue()).decode()
-    assert streams.stderr.getvalue() == b"guardtrellis: error; failing closed\n"
+    assert streams.stderr.getvalue() == b"guardtrellis: error internal_error; failing closed\n"
 
 
 def _scan_error(text: str, **kwargs: Any) -> Decision:
