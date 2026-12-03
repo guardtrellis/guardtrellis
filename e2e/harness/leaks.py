@@ -73,14 +73,18 @@ MAX_SQUEEZE = 256 * 1024
 
 
 def _decoded_runs(text: str) -> Iterator[str]:
+    """Each distinct base64-looking run, decoded every way (a run repeated a thousand times,
+    as in padded output, is decoded once: the same run decodes the same)."""
     sources = {text}
     if len(text) <= MAX_SQUEEZE:  # wrapped base64: lines joined
         sources.add(re.sub(r"\s+", "", text))
+    done: set[str] = set()
     for source in sources:
         for match in _B64_RUN.finditer(source):
             run = match.group(0)
-            if len(run) > MAX_RUN:
+            if len(run) > MAX_RUN or run in done:
                 continue
+            done.add(run)
             for offset in range(4):
                 chunk = run[offset:]
                 chunk = chunk[: len(chunk) - len(chunk) % 4] if not chunk.endswith("=") else chunk
@@ -104,11 +108,11 @@ def views(text: str, depth: int = 2) -> list[str]:
     decoded = html.unescape(urllib.parse.unquote(unescaped))
     base.append(decoded)
     base.append(_ANSI.sub("", decoded))
-    found = list(dict.fromkeys(base + [_fold(v) for v in base]))
+    found = list(dict.fromkeys(base + [_fold(v) for v in dict.fromkeys(base)]))
     if depth > 0:
-        for view in list(found):
-            for inner in _decoded_runs(view):
-                found.extend(views(inner, depth - 1))
+        inners = dict.fromkeys(inner for view in list(found) for inner in _decoded_runs(view))
+        for inner in inners:
+            found.extend(views(inner, depth - 1))
     return list(dict.fromkeys(found))
 
 
