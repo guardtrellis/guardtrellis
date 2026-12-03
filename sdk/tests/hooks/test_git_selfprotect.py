@@ -259,12 +259,18 @@ def test_no_denial_without_a_host_config_for_an_index_that_is_only_hard_to_read(
     assert not deny(command, root), (shape, command)
 
 
-def test_a_split_index_with_a_host_config_is_read_where_its_own_entries_answer(tmp_path, repo):
+def test_a_split_index_beside_a_host_config_is_merged_and_judged_by_content(tmp_path, repo):
+    """Review 4, N3: discards are judged as in an index that is not split."""
+    git(tmp_path, repo, "commit", "-qam", "install")
     git(tmp_path, repo, "update-index", "--split-index")
     answer = _gitindex.report(str(repo), [HOST_CONFIG])
-    assert answer.problem == "split"
+    assert answer.problem is None and answer.states == {HOST_CONFIG: _gitindex.FILE}
+    assert not deny("git reset --hard", repo)
+    assert not deny("git checkout -- .claude", repo)  # from the index: nothing changes
+    assert not deny("git stash", repo)
+    (repo / HOST_CONFIG).write_text(INSTALLED + " ")  # an edit not yet in the index
     assert deny("git checkout -- .claude", repo)
-    assert deny("git reset --hard", repo)  # it changed, or the index cannot say
+    assert deny("git reset --hard", repo)
 
 
 def test_a_refused_entry_in_the_shared_index_of_a_split_index_is_read(tmp_path):
@@ -720,6 +726,140 @@ def test_a_truncated_index_git_cannot_read_is_not_refused(tmp_path):
     index = root / ".git" / "index"
     index.write_bytes(index.read_bytes()[:-40])  # cut into the escaping entry
     assert not _gitindex.refused(str(root))
+
+
+# --- Review 4, S1, continued: every reading git's create_from_disk does ------------------------
+
+ESCAPE = b"../victim/settings.json"
+
+
+def _head(sha: bytes, length: int, extended: int | None = None) -> bytes:
+    flags = length | (0x4000 if extended is not None else 0)
+    head = b"\0" * 24 + struct.pack(">I", 0o100644) + b"\0" * 12 + sha + struct.pack(">H", flags)
+    return head + (b"" if extended is None else struct.pack(">H", extended))
+
+
+def _v2(sha: bytes, name: bytes, length: int | None = None, extended: int | None = None) -> bytes:
+    """A v2/v3 entry whose bytes after the head are ``name``, padded with NULs as git pads
+    an entry of ``length`` (default: the name's)."""
+    head = _head(sha, len(name) if length is None else length, extended)
+    size = (len(head) + (len(name) if length is None else length) + 8) & ~7
+    return (head + name).ljust(size, b"\0")
+
+
+def _git_bytes(tmp_path: Path, repo: Path, *args: str) -> bytes:
+    done = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        env=_env(tmp_path),
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+def _offset_table(sha: bytes) -> bytes:
+    """One entry, a.txt; then an uppercase extension git ignores, holding an escaping entry,
+    and an offset table (IEOT, validated by EOIE) whose one block starts there. git with
+    index.threads reads its entries from the table's blocks."""
+    entry = _v2(sha, b"a.txt")
+    end = 12 + len(entry)
+    hidden = _v2(sha, ESCAPE)
+    ignored = b"ZZZZ" + struct.pack(">I", len(hidden))
+    table = struct.pack(">III", 1, end + len(ignored), 1)
+    ieot = b"IEOT" + struct.pack(">I", len(table))
+    eoie = b"EOIE" + struct.pack(">II", 24, end) + hashlib.sha1(ignored + ieot).digest()
+    body = b"DIRC" + struct.pack(">II", 2, 1) + entry + ignored + hidden + ieot + table + eoie
+    return body + hashlib.sha1(body).digest()
+
+
+GIT_READS = {
+    # An extended entry in a v2 index: git reads the extended flags in any version.
+    "v2 extended flags": lambda sha: _index(
+        2, [_v2(sha, b"a.txt", extended=0x4000), _v2(sha, ESCAPE)]
+    ),
+    # git ignores the first v4 entry's strip count: there is no previous name.
+    "v4 first strip count": lambda sha: _index(
+        4, [_head(sha, 0xFFF) + b"\x05" + ESCAPE + b"\0"]
+    ),
+    # An overflowing varint is 0 and consumes nothing: its bytes start the name.
+    "v4 varint overflow": lambda sha: _index(
+        4, [_head(sha, 0xFFF) + b"\xff" * 10 + b"/../" + ESCAPE + b"\0"]
+    ),
+    # v4: the length field, not the NUL, decides where the next entry starts.
+    "v4 length past the NUL": lambda sha: _index(
+        4, [_head(sha, 7) + b"\0" + b"a.txt\0\0\0", _head(sha, 0xFFF) + b"\x07" + ESCAPE + b"\0"]
+    ),
+    "offset table": _offset_table,
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("layout", sorted(GIT_READS))
+def test_an_escaping_entry_git_reads_its_own_way_is_refused(tmp_path, layout):
+    root, victim = _escaping_repo(tmp_path, [])
+    sha = _blob(tmp_path, root, ORIGINAL)
+    (root / ".git" / "index").write_bytes(GIT_READS[layout](sha))
+    assert _gitindex.refused(str(root)), layout
+    assert deny("git checkout-index -f -a", root)
+    threads = ["-c", "index.threads=4"] if layout == "offset table" else []
+    if layout == "v4 varint overflow":
+        # git takes the name below (its checkout then fails on the first, missing,
+        # directory); the judged name is git's.
+        listed = _git_bytes(tmp_path, root, "ls-files", "-z").split(b"\0")[0]
+        assert listed == b"\xff" * 10 + b"/../" + ESCAPE
+        return
+    git(tmp_path, root, *threads, "checkout-index", "-f", "-a")  # what the rule prevents
+    assert victim.read_text() == ORIGINAL
+
+
+@pytest.mark.parametrize(
+    ("disk", "length", "git_path"),
+    [
+        (b"a/.gi" + b"t", 5, "a/.git"),  # git copies one byte past the length
+        (b"..\0zz", 5, ".."),  # and the name ends at its first NUL
+    ],
+)
+def test_the_path_judged_is_the_one_git_takes(tmp_path, disk, length, git_path):
+    root = _plain_repo(tmp_path)
+    sha = _blob(tmp_path, root, ORIGINAL)
+    (root / ".git" / "index").write_bytes(_index(2, [_v2(sha, disk, length)]))
+    listed = git(tmp_path, root, "ls-files", "-z").split("\0")[0]
+    assert listed == git_path
+    assert _gitindex.refused(str(root))
+
+
+def test_an_index_git_gives_up_on_is_not_refused(tmp_path):
+    """An extended flag git does not know: it reads nothing, and writes nothing."""
+    root, victim = _escaping_repo(tmp_path, [])
+    sha = _blob(tmp_path, root, ORIGINAL)
+    index = _index(3, [_v2(sha, b"a.txt", extended=0x0001), _v2(sha, ESCAPE)])
+    (root / ".git" / "index").write_bytes(index)
+    assert not _gitindex.refused(str(root))
+    assert not deny("git checkout-index -f -a", root)
+    done = subprocess.run(
+        ["git", "-C", str(root), "checkout-index", "-f", "-a"],
+        capture_output=True,
+        env=_env(tmp_path),
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode != 0
+    assert victim.read_text() == INSTALLED
+
+
+def test_overlapping_offset_table_blocks_are_refused(tmp_path, monkeypatch):
+    """Blocks that would have git read more than the whole file: only a crafted table
+    overlaps, and what git then reads is not bounded."""
+    root, _ = _escaping_repo(tmp_path, [])
+    sha = _blob(tmp_path, root, ORIGINAL)
+    entry = _v2(sha, b"a.txt")
+    table = struct.pack(">I", 1) + struct.pack(">II", 12, 1) * 40
+    ieot = b"IEOT" + struct.pack(">I", len(table))
+    eoie = b"EOIE" + struct.pack(">II", 24, 12 + len(entry)) + hashlib.sha1(ieot).digest()
+    body = b"DIRC" + struct.pack(">II", 2, 1) + entry + ieot + table + eoie
+    (root / ".git" / "index").write_bytes(body + hashlib.sha1(body).digest())
+    assert _gitindex.refused(str(root))
 
 
 @pytest.mark.parametrize(

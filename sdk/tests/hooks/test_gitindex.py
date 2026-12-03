@@ -181,13 +181,74 @@ def test_a_damaged_index_is_unknown_never_a_guess(tmp_path, damage):
     assert both == {".claude/settings.json": None, "untracked.txt": None}
 
 
-def test_a_split_index_is_unknown(tmp_path):
-    repo, home = _repo(tmp_path)
+def _split(tmp_path: Path, *init: str, version: str = "2") -> tuple[Path, Path]:
+    """A split index whose split part replaces, deletes and adds entries."""
+    repo, home = _repo(tmp_path, *init)
+    _git(repo, "config", "splitIndex.maxPercentChange", "100", home=home)
+    _git(repo, "update-index", "--index-version", version, home=home)
     _git(repo, "update-index", "--split-index", home=home)
-    assert _gitindex.tracked(str(repo), "untracked.txt") in (None, False)
-    # Entries kept in the shared index cannot be ruled out from the split part alone.
-    for path in PATHS:
-        assert _gitindex.tracked(str(repo), path) in (None, _git_says(repo, path, home))
+    (repo / "README.md").write_text("changed\n")
+    _git(repo, "add", "README.md", home=home)  # replaced
+    _git(repo, "rm", "-q", "--cached", "src/deep/x.txt", home=home)  # deleted
+    _git(repo, "add", "untracked.txt", home=home)  # added, by name
+    (repo / ".claude" / "settings.json").write_text('{"guardtrellis": 2}\n')
+    _git(repo, "add", ".claude/settings.json", home=home)
+    assert b"link" in (repo / ".git" / "index").read_bytes()
+    assert list((repo / ".git").glob("sharedindex.*"))
+    return repo, home
+
+
+@pytest.mark.parametrize(
+    ("init", "version"),
+    [((), "2"), ((), "3"), ((), "4"), (("--object-format=sha256",), "4")],
+)
+def test_a_split_index_is_merged_as_git_merges_it(tmp_path, init, version):
+    """Review 4, N3: the shared index merged with the split part's link extension."""
+    repo, home = _split(tmp_path, *init, version=version)
+    _agrees(repo, home, [*PATHS, "src/deep", "src/deep/x.txt"])
+    answer = _gitindex.report(str(repo), PATHS)
+    assert answer.problem is None
+    staged = dict(
+        (line.split("\t")[1], bytes.fromhex(line.split()[1]))
+        for line in _git(repo, "ls-files", "-s", home=home).splitlines()
+    )
+    assert answer.ids and all(staged[path] == oid for path, oid in answer.ids.items())
+
+
+def _relink(repo: Path, change) -> None:
+    """Rewrites the split part's link extension (its last extension) with ``change``."""
+    index = repo / ".git" / "index"
+    data = index.read_bytes()[:-20]
+    at = data.rindex(b"link")
+    (size,) = struct.unpack(">I", data[at + 4 : at + 8])
+    body = change(data[at + 8 : at + 8 + size])
+    data = data[:at] + b"link" + struct.pack(">I", len(body)) + body + data[at + 8 + size :]
+    import hashlib
+
+    index.write_bytes(data + hashlib.sha1(data).digest())
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda link: link[:20],  # no bitmaps: git cannot merge
+        lambda link: link + b"\0",  # "garbage at the end of link extension"
+        lambda link: link[:20] + struct.pack(">IIQI", 64, 1, 0x3 | (10 << 1), 0) * 2,  # past it
+        lambda link: b"\x01" * 20 + link[20:],  # a shared index that is not there
+    ],
+)
+def test_a_split_index_git_cannot_merge_is_unknown(tmp_path, change):
+    repo, _ = _split(tmp_path)
+    _relink(repo, change)
+    assert _gitindex.report(str(repo), PATHS).states == dict.fromkeys(PATHS)
+
+
+def test_a_shared_index_that_is_not_the_one_named_is_unknown(tmp_path):
+    repo, _ = _split(tmp_path)
+    shared = next((repo / ".git").glob("sharedindex.*"))
+    data = shared.read_bytes()
+    shared.write_bytes(data[:-20] + b"\x01" * 20)  # git: "broken index, expect ..."
+    assert _gitindex.report(str(repo), PATHS).problem == "split"
 
 
 def test_a_name_that_matches_only_by_case_is_unknown(tmp_path):
@@ -234,10 +295,18 @@ def test_a_planted_fsmonitor_never_runs(tmp_path, command):
 # --- A hostile index: linear, bounded, never a crash (int-fix 1 review, B1, N5, N6) ----------
 
 
-def _entry(path_bytes: bytes, *, mode: int = 0o100644, v4_strip: int | None = None) -> bytes:
-    """One index entry: zero stat data, a fixed object name, flags with the name length."""
+def _entry(
+    path_bytes: bytes,
+    *,
+    mode: int = 0o100644,
+    v4_strip: int | None = None,
+    name_length: int | None = None,
+) -> bytes:
+    """One index entry: zero stat data, a fixed object name, flags with the name length
+    (in v4 the whole name's, 0xFFF: up to the NUL, as git takes it)."""
     stat_data = b"\0" * 24 + struct.pack(">I", mode) + b"\0" * 12
-    head = stat_data + b"\x11" * 20 + struct.pack(">H", min(len(path_bytes), 0xFFF))
+    length = min(len(path_bytes), 0xFFF) if name_length is None else name_length
+    head = stat_data + b"\x11" * 20 + struct.pack(">H", length)
     if v4_strip is not None:
         return head + _varint(v4_strip) + path_bytes + b"\0"
     body = head + path_bytes
@@ -274,7 +343,7 @@ def _hostile_repo(tmp_path: Path, index: bytes) -> Path:
 def growing_v4(count: int) -> bytes:
     """The review's reproduction: each v4 entry keeps the previous path and adds one byte,
     so the paths sum to count**2 / 2 bytes."""
-    entry = _entry(b"a", v4_strip=0)
+    entry = _entry(b"a", v4_strip=0, name_length=0xFFF)
     return _index(4, entry * count, count)
 
 
@@ -305,7 +374,7 @@ def test_long_paths_under_the_cap_cost_linear_time(tmp_path):
     # 4,000-byte paths of 200-byte components, each entry changing its last byte: the most
     # work per entry the caps allow (components longer than 255 bytes are refused).
     first = _entry((b"p" * 199 + b"/") * 19 + b"p" * 200, v4_strip=0)
-    rest = _entry(b"q", v4_strip=1) * 60_000
+    rest = _entry(b"q", v4_strip=1, name_length=0xFFF) * 60_000
     repo = _hostile_repo(tmp_path, _index(4, first + rest, 60_001))
     answer = _bounded(lambda: _gitindex.tracked(str(repo), ".claude/settings.json"), 10, 64)
     assert answer is False
@@ -362,15 +431,19 @@ def test_too_many_extensions_are_unknown(tmp_path):
     assert _gitindex.tracked(str(repo2), "b") is False
 
 
-def test_a_split_index_with_named_entries_only_is_unknown_for_absent_paths(tmp_path):
-    """Review N7 (M6): git's own split index always holds an empty-name entry, which ended
-    the reading before the link extension was looked at."""
+def test_a_split_index_without_its_shared_index_is_unknown(tmp_path):
+    """Review N7 (M6), as git reads it since review 4: a link to a shared index that is
+    not there leaves every path unknown, its own named entries included."""
     link = b"link" + struct.pack(">I", 20) + b"\x22" * 20
     repo = _hostile_repo(tmp_path, _index(2, _entry(b"a.txt"), 1, link))
-    assert _gitindex.tracked(str(repo), "a.txt") is True
+    assert _gitindex.tracked(str(repo), "a.txt") is None
     assert _gitindex.tracked(str(repo), "b.txt") is None
     plain = _hostile_repo(tmp_path / "plain", _index(2, _entry(b"a.txt"), 1))
     assert _gitindex.tracked(str(plain), "b.txt") is False
+    unsplit = b"link" + struct.pack(">I", 20) + b"\0" * 20  # a null id: git reads it alone
+    repo = _hostile_repo(tmp_path / "null", _index(2, _entry(b"a.txt"), 1, unsplit))
+    assert _gitindex.tracked(str(repo), "a.txt") is True
+    assert _gitindex.tracked(str(repo), "b.txt") is False
 
 
 def test_one_pass_answers_every_path(tmp_path, monkeypatch):

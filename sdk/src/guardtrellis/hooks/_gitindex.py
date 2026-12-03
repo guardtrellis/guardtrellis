@@ -7,11 +7,13 @@ past the host's approval prompts. Reading the index runs nothing.
 
 Read: index versions 2, 3 and 4 (path-prefix compression), SHA-1 and SHA-256 object names,
 extended flags (intent-to-add, skip-worktree), conflict stages, sparse directory entries,
-and a ``.git`` file (linked worktrees, submodules). The answer for a path is ``True`` or
-``False`` only when the index says so plainly; ``None`` (unknown, which callers treat as
-both) for a split index, an unknown version or object format, a malformed, truncated or
-oversized file, a ``.git`` that leads nowhere readable, or a name that matches only when
-case is ignored.
+a split index merged with its shared index, and a ``.git`` file (linked worktrees,
+submodules). Entries are read exactly as git's create_from_disk reads them, and an offset
+table (IEOT) git could read them by is checked too (review 4, S1). The answer for a path
+is ``True`` or ``False`` only when the index says so plainly; ``None`` (unknown, which
+callers treat as both) for a split index git could not merge, an unknown version or object
+format, a malformed, truncated or oversized file, a ``.git`` that leads nowhere readable,
+or a name that matches only when case is ignored.
 
 The agent can write the index (``cp crafted .git/index`` is an ordinary command), so the
 reader is linear in the file and bounded (int-fix 1 review, B1): one pass answers every
@@ -30,7 +32,7 @@ import re
 import stat
 import struct
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 
 __all__ = [
@@ -66,6 +68,7 @@ _STAT_BYTES = 40  # ctime, mtime (seconds and nanoseconds), dev, ino, mode, uid,
 _MODE = struct.Struct(">I")
 _FLAGS = struct.Struct(">H")
 _EXTENDED = 0x4000
+_KNOWN_EXTENDED = 0x6000  # intent-to-add and skip-worktree: the extended flags git reads
 _NAME_MASK = 0x0FFF
 _DIRECTORY = 0o040000
 _SLASH = 0x2F
@@ -216,7 +219,9 @@ def _component(name: str) -> str:
     return folded.split(":", 1)[0].rstrip(" .") or folded
 
 
-def _judge(path: bytes | bytearray, mode: int, start: int = 0) -> str | None:
+def _judge(
+    path: bytes | bytearray, mode: int, start: int = 0, end: int | None = None
+) -> str | None:
     """None for an entry path git checks out as it reads; "refused" for one git's
     verify_path refuses: a leading ``/``, an empty, ``.`` or ``..`` component, a ``.git``
     component in any spelling NTFS or HFS+ treats as one, and on Windows a backslash;
@@ -225,10 +230,12 @@ def _judge(path: bytes | bytearray, mode: int, start: int = 0) -> str | None:
 
     Only the components from the one holding ``start`` on are read: an index v4 entry
     changes the previous path from there, and the components before were read with it. So
-    the work per entry is bounded by what the entry itself adds, plus one component."""
-    end = len(path)
+    the work per entry is bounded by what the entry itself adds, plus one component.
+    ``end``, if given, ends the path there (git's path ends at a NUL in the name)."""
+    if end is None:
+        end = len(path)
     if mode & 0o170000 == _DIRECTORY:
-        if not path.endswith(b"/"):
+        if path[end - 1 : end] != b"/":
             return "malformed"
         end -= 1
     if start:
@@ -382,6 +389,16 @@ class _Answers:
             if differs and all(_same_name(e, w) for e, w in pairs):
                 self.ambiguous.add(name)
 
+    def absorb(self, other: _Answers) -> None:
+        """Adds what a split index's merged shared index says to what its own named
+        entries say: git adds the latter to the former. A path both name is unknown."""
+        self.ambiguous |= other.ambiguous | (self.file & other.file)
+        self.file |= other.file
+        self.covered |= other.covered
+        self.conflicted |= other.conflicted
+        for name, oid in other.ids.items():
+            self.ids.setdefault(name, oid)
+
     def result(self, unknown: bool) -> dict[str, State]:
         out: dict[str, State] = {}
         for name, relative in self.names.items():
@@ -399,15 +416,17 @@ class _Answers:
 
 
 class _Stream:
-    """An index file read front to back in chunks, as git reads it whole: linear time, and
-    memory bounded by about two chunks plus one judged name (_NAME_KEEP)."""
+    """An index file read front to back in chunks from ``start``, as git reads it whole:
+    linear time, and memory bounded by about two chunks plus one judged name
+    (_NAME_KEEP)."""
 
-    def __init__(self, descriptor: int, size: int) -> None:
+    def __init__(self, descriptor: int, size: int, start: int = 0) -> None:
+        os.lseek(descriptor, start, os.SEEK_SET)
         self.descriptor = descriptor
         self.size = size
         self.data = b""
         self.pos = 0
-        self.base = 0  # the file offset of data[0]
+        self.base = start  # the file offset of data[0]
 
     @property
     def offset(self) -> int:
@@ -437,6 +456,12 @@ class _Stream:
         self.pos += count
         return out
 
+    def head(self, count: int) -> bytes:
+        """The next ``count`` bytes, of which only the first _NAME_KEEP + 1 are kept."""
+        kept = self.take(min(count, _NAME_KEEP + 1))
+        self.skip(count - len(kept))
+        return kept
+
     def skip(self, count: int) -> None:
         while count > 0:
             step = min(count, _CHUNK)
@@ -464,17 +489,25 @@ class _Stream:
                 raise _Malformed
 
     def varint(self) -> int:
-        """git's offset varint (index v4 path prefixes), at most ten bytes as git's own
-        decoder."""
-        byte = self.take(1)[0]
+        """git's decode_varint (index v4 path prefixes): on overflow, past 57 bits before
+        a shift, git returns 0 and consumes nothing, so the bytes start the name."""
+        self.have(_MAX_VARINT_BYTES)
+        data, at = self.data, self.pos
+        if at >= len(data):
+            raise _Malformed
+        byte = data[at]
         value = byte & 0x7F
-        count = 1
+        used = 1
         while byte & 0x80:
-            if count >= _MAX_VARINT_BYTES:
+            value += 1
+            if value >> 57:
+                return 0
+            if at + used >= len(data):
                 raise _Malformed
-            byte = self.take(1)[0]
-            count += 1
-            value = ((value + 1) << 7) | (byte & 0x7F)
+            byte = data[at + used]
+            used += 1
+            value = (value << 7) + (byte & 0x7F)
+        self.pos += used
         return value
 
 
@@ -486,84 +519,301 @@ def _whole_components(head: bytes | bytearray, length: int) -> bytes | bytearray
     return head[: cut + 1] if cut >= 0 else b""
 
 
+# visit(position, name, length, odd, kind, mode, oid, stage) -> stop
+_Visit = Callable[[int, "bytes | bytearray", int, bool, "str | None", int, bytes, int], bool]
+
+
+def _entries(
+    stream: _Stream,
+    version: int,
+    hash_size: int,
+    count: int,
+    visit: _Visit,
+    starts: dict[int, int] | None = None,
+) -> bool | None:
+    """Reads ``count`` entries from where ``stream`` stands, exactly as git's
+    create_from_disk does, and calls ``visit`` for each; returns True if ``visit`` asked
+    to stop, None if an entry of ``starts`` (position -> offset of an offset table's
+    block) was not where the table says or would read otherwise there, else False. As git:
+    - v2 and v3: the length field gives the name (0xFFF: up to the NUL), git copies one
+      byte more, and the padding after it is skipped whatever it holds; the extended
+      flags are read in any version, and unknown ones make git give up;
+    - v4: the strip count of the first entry is ignored, the length field (unless 0xFFF)
+      decides how many bytes follow the copied prefix, and a varint that overflows is 0
+      and consumes nothing.
+    The path git writes is git's copy of the name up to its first NUL: that is what is
+    judged (``kind``); ``odd`` says it is not the name the index compares (``length``
+    bytes), which git never writes, and then ``name`` is empty. A path git refuses raises
+    _Malformed("refused"). The work per entry is bounded by its own bytes plus one
+    component: only what changed is judged, and nothing kept is copied."""
+    fixed = _STAT_BYTES + hash_size + _FLAGS.size
+    previous = bytearray()  # v4: the previous name's first _NAME_KEEP bytes...
+    previous_length = -1  # ...its length; -1: none, at the start of a block...
+    nul_at = -1  # ...and where its first NUL is, if it holds one
+    aligned: bool | None = False
+    for position in range(count):
+        if not stream.have(fixed + _FLAGS.size):
+            raise _Malformed
+        data, at = stream.data, stream.pos
+        block = starts is not None and position in starts
+        if block and starts[position] != stream.offset:  # type: ignore[index]
+            aligned = None
+        (mode,) = _MODE.unpack_from(data, at + 24)
+        oid = data[at + _STAT_BYTES : at + _STAT_BYTES + hash_size]
+        (flags,) = _FLAGS.unpack_from(data, at + fixed - _FLAGS.size)
+        head_size = fixed
+        if flags & _EXTENDED:
+            (extended,) = _FLAGS.unpack_from(data, at + fixed)
+            if extended & ~_KNOWN_EXTENDED:
+                raise _Malformed  # "unknown index entry format": git reads nothing
+            head_size += _FLAGS.size
+        stream.pos += head_size
+        length = flags & _NAME_MASK
+        changed = 0  # where this name starts to differ from the previous one
+        terminator = 0  # the byte git copies after the name
+        name: bytes | bytearray
+        if version == 4:
+            strip = stream.varint()
+            if previous_length < 0:
+                copy = 0
+            elif strip > previous_length:
+                raise _Malformed
+            else:
+                copy = previous_length - strip
+            if block and copy:
+                aligned = None  # a block's first name stands alone when git reads blocks
+            added: bytes = b""
+            if length == _NAME_MASK:
+                added, added_length = stream.name()
+                length = copy + added_length
+            elif length + 1 < copy:
+                raise _Malformed  # git would copy a negative size and fail
+            elif length + 1 == copy:  # the previous name's first bytes, and the next one
+                terminator = previous[length] if length < len(previous) else 0
+                copy = length
+            else:
+                tail = stream.head(length + 1 - copy)
+                if len(tail) == length + 1 - copy:
+                    added, terminator = tail[:-1], tail[-1]
+                else:
+                    added = tail  # longer than is kept
+            del previous[copy:]
+            changed = len(previous)
+            if not 0 <= nul_at < copy:
+                found = added.find(b"\0") if changed == copy else -1
+                nul_at = copy + found if found >= 0 else -1
+            if changed == copy:
+                previous += added[: _NAME_KEEP - changed]
+            previous_length = length
+            name = previous
+        elif length == _NAME_MASK:
+            name, length = stream.name()
+            stream.skip(((head_size + length + 8) & ~7) - (head_size + length + 1))
+            nul_at = name.find(b"\0")
+        else:
+            rest = ((head_size + length + 8) & ~7) - head_size  # the name and its padding
+            if not stream.have(rest):
+                raise _Malformed
+            data, at = stream.data, stream.pos
+            name = data[at : at + length]
+            terminator = data[at + length]
+            stream.pos += rest
+            nul_at = name.find(b"\0")
+        kept = len(name)
+        if nul_at >= 0:
+            odd, end = True, nul_at
+        elif length <= kept:
+            odd, end = bool(terminator), length
+        else:  # longer than is kept: up to its last whole component
+            odd = False
+            end = name.rfind(b"/", max(0, changed - _MAX_COMPONENT - 1)) + 1
+        kind = _judge(name, mode, min(changed, end) if changed else 0, end) if end else None
+        if terminator and kind != "refused" and nul_at < 0 and length <= kept:
+            # Nothing ends git's copy: its last component runs on with that byte (taken as
+            # if zeros followed).
+            last = name.rfind(b"/", max(0, length - _MAX_COMPONENT - 1), length) + 1
+            if _judge(bytes(name[last:length]) + bytes((terminator,)), 0) == "refused":
+                kind = "refused"
+        if kind == "refused":
+            raise _Malformed("refused")
+        if visit(position, b"" if odd else name, length, odd, kind, mode, oid, (flags >> 12) & 3):
+            return True
+    return aligned
+
+
+def _ewah(data: bytes, at: int) -> tuple[int, Iterator[int]]:
+    """The EWAH bitmap at ``at`` as git's ewah_read_mmap reads it: the offset after it,
+    and its set bits in ascending order as ewah_each_bit yields them (lazily: a run can
+    cover 2**38 bits). Literal words past the buffer, which git would read anyway, raise
+    _Malformed when they are reached."""
+    if len(data) - at < 8:
+        raise _Malformed
+    _bits, words = struct.unpack_from(">II", data, at)
+    at += 8
+    if len(data) - at < words * 8 + 4:
+        raise _Malformed
+    view = memoryview(data)[at : at + words * 8]
+
+    def bits() -> Iterator[int]:
+        position = pointer = 0
+        while pointer < words:
+            (word,) = struct.unpack_from(">Q", view, pointer * 8)
+            running = ((word >> 1) & 0xFFFFFFFF) * 64
+            if word & 1:
+                yield from range(position, position + running)
+            position += running
+            pointer += 1
+            for _ in range(word >> 33):
+                if pointer >= words:
+                    raise _Malformed
+                (literal,) = struct.unpack_from(">Q", view, pointer * 8)
+                while literal:
+                    low = literal & -literal
+                    yield position + low.bit_length() - 1
+                    literal ^= low
+                position += 64
+                pointer += 1
+
+    return at + words * 8 + 4, bits()  # the last 4 bytes: git's rlw, unused in reading
+
+
+_DELETED = (-1, b"", -1)
+
+
+class _Merge:
+    """A split index's link extension applied to its shared index entry by entry, as
+    git's merge_base_index does (review 4, N3): an entry marked in the replace bitmap
+    takes the mode, object and stage of the split index's next nameless entry, and one
+    marked in the delete bitmap is dropped. Whatever git would die on sets ``broken``."""
+
+    def __init__(self, link: bytes, replacements: bytes, record: int) -> None:
+        at, self.delete = _ewah(link, 0)
+        at, self.replace = _ewah(link, at)
+        if at != len(link):
+            raise _Malformed  # "garbage at the end of link extension"
+        self.broken = False
+        self.replacements = replacements
+        self.record = record
+        self.used = 0
+        self.next_delete = self._next(self.delete)
+        self.next_replace = self._next(self.replace)
+
+    def _next(self, bits: Iterator[int]) -> int | None:
+        try:
+            return next(bits, None)
+        except _Malformed:
+            self.broken = True
+            return None
+
+    def entry(self, position: int) -> tuple[int, bytes, int] | None:
+        """The (mode, object, stage) that replaces this entry's, _DELETED, or None."""
+        change = None
+        if self.next_replace == position:
+            at = self.used * self.record
+            if at >= len(self.replacements):
+                self.broken = True  # "too many replacements"
+            else:
+                mode, stage = struct.unpack_from(">IB", self.replacements, at)
+                change = (mode, self.replacements[at + 5 : at + self.record], stage)
+            self.used += 1
+            self.next_replace = self._next(self.replace)
+        if self.next_delete == position:
+            change = _DELETED
+            self.next_delete = self._next(self.delete)
+        return change
+
+    def complete(self) -> bool:
+        """Whether git merged without dying: no marked position past the shared index,
+        and every nameless entry of the split index used as a replacement."""
+        return (
+            not self.broken
+            and self.next_replace is None
+            and self.next_delete is None
+            and self.used * self.record == len(self.replacements)
+        )
+
+
 @dataclass
 class _Scanned:
     shared: bytes | None = None  # a split index's shared index object id
+    link: bytes = b""  # the rest of its link extension: the delete and replace bitmaps
+    replacements: bytearray = field(default_factory=bytearray)  # nameless entries
+    named: int = 0
+    unnamed: int = 0
+    trailer: bytes = b""  # the last hash_size bytes: what git takes as the file's id
+    version: int = 0
+    count: int = 0
+    diverged: bool = False  # git, reading an offset table's blocks, would read otherwise
     problem: str | None = None  # why the answers are unknown: "too_large" or "malformed"
 
 
-def _scan(stream: _Stream, hash_size: int, answers: _Answers, *, whole: bool) -> _Scanned:
-    """Read every entry as git reads it, into ``answers``. git ignores the padding after a
-    name and takes a name by its length field (or up to its NUL), with no cap: so does
-    this scan, to the end, and an entry git would refuse raises _Malformed("refused")
-    wherever it is (review 4, S1). Past the answers' caps (file size, entries, path
-    length) or after an anomaly git tolerates, the answers are unknown and the scan goes
-    on. A file git cannot read (truncated, a bad header) raises _Malformed: git reads
-    nothing from it. Unless ``whole``, stops once every wanted path has its own entry."""
+def _scan(
+    stream: _Stream,
+    hash_size: int,
+    answers: _Answers,
+    *,
+    whole: bool,
+    merge: _Merge | None = None,
+    starts: dict[int, int] | None = None,
+) -> _Scanned:
+    """Read every entry as git reads it (``_entries``), into ``answers``, and return what
+    was found. No cap stops the reading: an entry git would refuse raises
+    _Malformed("refused") wherever it is (review 4, S1).
+    Past the answers' caps (file size, entries, path length) or after an anomaly git
+    tolerates, the answers are unknown and the scan goes on. A file git cannot read (a
+    bad header, more entries than it holds) raises _Malformed: git reads nothing from it.
+    Unless ``whole``, stops once every wanted path has its own entry. ``merge`` applies a
+    split index's link extension to this, its shared index; ``starts`` are an offset
+    table's blocks, which must fall where this reading puts them."""
     signature, version, count = _HEADER.unpack(stream.take(_HEADER.size))
     if signature != b"DIRC" or version not in (2, 3, 4):
         raise _Malformed
-    out = _Scanned()
+    out = _Scanned(version=version, count=count)
     if count > MAX_ENTRIES or stream.size > MAX_INDEX_BYTES:
         out.problem = "too_large"
     fixed = _STAT_BYTES + hash_size + _FLAGS.size
     if count > (stream.size - _HEADER.size - hash_size) // (fixed + 1):
         raise _Malformed  # more entries than the file could hold: git reads none
-    previous = bytearray()  # v4: the previous path's first _NAME_KEEP bytes...
-    previous_length = 0  # ...and its whole length
-    unnamed = 0  # entries with no name: a split index's replacements
-    for _ in range(count):
-        if not stream.have(fixed + _FLAGS.size):
-            raise _Malformed
-        data, at = stream.data, stream.pos
-        (mode,) = _MODE.unpack_from(data, at + 24)
-        oid = data[at + _STAT_BYTES : at + _STAT_BYTES + hash_size]
-        (flags,) = _FLAGS.unpack_from(data, at + _STAT_BYTES + hash_size)
-        head_size = fixed
-        if flags & _EXTENDED:
-            if version < 3:
-                raise _Malformed
-            head_size += _FLAGS.size
-        stream.pos += head_size
-        changed = 0  # where this entry's path starts to differ from the previous one's
-        if version == 4:
-            strip = stream.varint()
-            suffix, suffix_length = stream.name()
-            if strip > previous_length:
-                raise _Malformed
-            base = previous_length - strip
-            changed = min(base, len(previous))
-            del previous[changed:]
-            if base == len(previous):
-                previous += suffix[: _NAME_KEEP - len(previous)]
-            previous_length = base + suffix_length
-            name: bytes | bytearray = previous
-            length = previous_length
-        else:
-            length = flags & _NAME_MASK
-            if length < _NAME_MASK:
-                name = stream.take(length)
-                consumed = head_size + length
-            else:
-                name, length = stream.name()
-                consumed = head_size + length + 1
-            # Padded to a multiple of 8 bytes from the entry's start; git ignores what the
-            # padding holds, and whether a NUL ends the name.
-            stream.skip(((head_size + length + 8) & ~7) - consumed)
+
+    def visit(
+        position: int,
+        path: bytes | bytearray,
+        length: int,
+        odd: bool,
+        kind: str | None,
+        mode: int,
+        oid: bytes,
+        stage: int,
+    ) -> bool:
         if not length:
-            unnamed += 1
-            continue
-        judged = _whole_components(name, length)
-        kind = _judge(judged, mode, changed) if judged else None
-        if kind == "refused":
-            raise _Malformed("refused")
-        if kind is not None or length > MAX_PATH_BYTES:
-            out.problem = out.problem or "too_large"
-            continue
-        if out.problem is None:
-            answers.see(name, mode, oid, (flags >> 12) & 3)
-            if not whole and not unnamed and answers.done():
-                return out  # every wanted path has its own entry here: tracked, split or not
+            # A split index's replacements: git takes them first, then the named entries.
+            if out.named or merge is not None or odd:
+                out.problem = out.problem or "malformed"
+            elif out.problem is None:
+                out.replacements += struct.pack(">IB", mode, stage) + oid
+            out.unnamed += 1
+            return False
+        out.named += 1
+        if kind is not None or odd or length > MAX_PATH_BYTES:
+            out.problem = out.problem or ("malformed" if kind is None and odd else "too_large")
+            return False
+        if out.problem is not None:
+            return False
+        if merge is not None:
+            change = merge.entry(position)
+            if change is _DELETED:
+                return False
+            if change is not None:
+                mode, oid, stage = change
+        answers.see(path, mode, oid, stage)
+        return not whole and not out.unnamed and answers.done()
+
+    stopped = _entries(stream, version, hash_size, count, visit, starts)
+    if stopped:
+        return out  # every wanted path has its own entry: tracked, split or not
+    if stopped is None:
+        out.diverged = True
+        out.problem = out.problem or "malformed"
     end = stream.size - hash_size  # the trailing checksum (zeros with index.skipHash)
     seen = 0
     while stream.offset + _EXTENSION.size <= end:
@@ -576,13 +826,74 @@ def _scan(stream: _Stream, hash_size: int, answers: _Answers, *, whole: bool) ->
             break
         if name_tag == b"link" and size >= hash_size:
             out.shared = stream.take(hash_size)
-            stream.skip(size - hash_size)
+            if out.problem is None:
+                out.link = stream.take(size - hash_size)
+            else:
+                stream.skip(size - hash_size)
         else:
             stream.skip(size)
         seen += 1
-    if unnamed and out.shared is None:
+    if out.unnamed and out.shared is None:
         out.problem = out.problem or "malformed"  # an unnamed entry outside a split index
     return out
+
+
+def _offset_table(descriptor: int, size: int, hash_size: int) -> list[tuple[int, int]] | None:
+    """The blocks (offset, entries) of an index entry offset table, where git finds and
+    validates one (read_eoie_extension, read_ieot_extension). With ``index.threads`` set,
+    git reads the entries block by block from these offsets: a crafted table can have it
+    read entries this scan, reading straight through, would not (review 4, S1)."""
+    with_header = 8 + 4 + 20  # EOIE: the header, an offset and a SHA-1-sized hash
+    at = size - with_header - hash_size
+    if at < _HEADER.size:
+        return None
+    tail = os.pread(descriptor, with_header + hash_size, at)
+    if len(tail) < with_header + hash_size or tail[:4] != b"EOIE":
+        return None
+    extension_size, offset = struct.unpack_from(">II", tail, 4)
+    if extension_size != 24 or not _HEADER.size <= offset < at:
+        return None
+    digest = hashlib.sha1() if hash_size == 20 else hashlib.sha256()
+    stream = _Stream(descriptor, size, offset)
+    table = None
+    while stream.offset < at:
+        header = stream.take(_EXTENSION.size)
+        name_tag, extension_size = _EXTENSION.unpack(header)
+        digest.update(header)
+        if name_tag == b"IEOT" and table is None and extension_size <= size:
+            table = stream.take(extension_size)
+        else:
+            stream.skip(extension_size)
+    if stream.offset != at or digest.digest() != tail[12 : 12 + hash_size]:
+        return None
+    if table is None or len(table) < 4 or struct.unpack_from(">I", table)[0] != 1:
+        return None
+    blocks = [struct.unpack_from(">II", table, 4 + 8 * i) for i in range((len(table) - 4) // 8)]
+    return blocks or None
+
+
+def _scan_blocks(
+    descriptor: int, size: int, hash_size: int, version: int, blocks: list[tuple[int, int]]
+) -> None:
+    """Each block of an offset table read as git's threads read it, for refused entries
+    alone. A block git could not read is skipped (git gives up on the index); blocks
+    that would have git read more than the whole file raise _Malformed("refused"): only a
+    crafted table overlaps, and what git then reads cannot be bounded."""
+    budget = size
+
+    def nothing(*_: object) -> bool:
+        return False
+
+    for offset, count in blocks:
+        stream = _Stream(descriptor, size, offset)
+        try:
+            _entries(stream, version, hash_size, min(count, MAX_ENTRIES), nothing)
+        except _Malformed as error:
+            if error.kind == "refused":
+                raise
+        budget -= stream.offset - offset
+        if budget < 0:
+            raise _Malformed("refused")
 
 
 def _open_index(path: str) -> tuple[int, int] | None:
@@ -604,8 +915,16 @@ def _open_index(path: str) -> tuple[int, int] | None:
     return descriptor, info.st_size
 
 
-def _scan_file(path: str, hash_size: int, answers: _Answers, *, whole: bool) -> _Scanned:
-    """``_scan`` over the file at ``path``. Raises _Malformed("unreadable") when it cannot
+def _scan_file(
+    path: str,
+    hash_size: int,
+    answers: _Answers,
+    *,
+    whole: bool,
+    merge: _Merge | None = None,
+) -> _Scanned:
+    """``_scan`` over the file at ``path``, and over the blocks of its offset table if it
+    has one that git could read otherwise. Raises _Malformed("unreadable") when it cannot
     be opened as a regular file, and ("too_large") past the backstop (1 GiB), where it is
     not read at all."""
     opened = _open_index(path)
@@ -615,7 +934,27 @@ def _scan_file(path: str, hash_size: int, answers: _Answers, *, whole: bool) -> 
     try:
         if size > _BACKSTOP_BYTES:
             raise _Malformed("too_large")
-        return _scan(_Stream(descriptor, size), hash_size, answers, whole=whole)
+        try:
+            blocks = _offset_table(descriptor, size, hash_size)
+        except _Malformed:
+            blocks = None
+        starts: dict[int, int] | None = None
+        first = 0
+        if blocks is not None:
+            whole = True
+            starts = {}
+            for offset, count in blocks:
+                if count:
+                    starts[first] = offset
+                first += count
+        scanned = _scan(
+            _Stream(descriptor, size), hash_size, answers, whole=whole, merge=merge, starts=starts
+        )
+        if blocks is not None and (scanned.diverged or first != scanned.count):
+            scanned.problem = scanned.problem or "malformed"
+            _scan_blocks(descriptor, size, hash_size, scanned.version, blocks)
+        scanned.trailer = os.pread(descriptor, hash_size, max(size - hash_size, 0))
+        return scanned
     except struct.error:
         raise _Malformed from None
     finally:
@@ -627,7 +966,7 @@ class Report:
     """What the index says: each wanted path's state, the object id of each FILE path's
     entry (none when it is in conflict), and why the index could not answer, if it could
     not: "refused" (an entry git itself would refuse, so a checkout could write outside
-    the work tree), "split" (entries kept in the shared index are not read), "too_large",
+    the work tree), "split" (a split index git could not merge), "too_large",
     "malformed" or "unreadable". Only "refused" is a reason to deny where no host config
     is at stake; the others only make the answers unknown."""
 
@@ -675,7 +1014,8 @@ def report(
 ) -> Report:
     """For each of ``relatives`` (``/``-separated, from the work tree root), what the index
     of the repository at ``root`` says (FILE, COVERED, ABSENT, or None for unknown), from
-    one read and one pass; a split index's shared index is read too, for refused entries.
+    one read and one pass. A split index is merged with its shared index as git merges
+    them (review 4, N3), and the shared index is read for refused entries in any case.
     Every path is unknown when the index cannot be read (``Report.problem``).
     ``whole=False`` may stop early once every path has its own entry (``git clean`` asks
     only that). ``gitdir`` and ``index`` stand for ``--git-dir`` and ``GIT_INDEX_FILE``. No
@@ -706,18 +1046,35 @@ def report(
             return unknown(error.kind)
         if scanned.problem is not None:
             return Report(dict.fromkeys(wanted), problem=scanned.problem, hash_size=hash_size)
-        ids = {answers.names[n]: oid for n, oid in answers.ids.items()}
-        if scanned.shared is None:
-            return Report(answers.result(False), ids, hash_size=hash_size)
-        # A split index: its shared index holds the other entries; read it for refused
-        # ones. Answers stay unknown for paths without their own entry in the split file.
-        shared = os.path.join(gitdir, "sharedindex." + scanned.shared.hex())
+        if scanned.shared is None or not any(scanned.shared):
+            ids = {answers.names[n]: oid for n, oid in answers.ids.items()}
+            return Report(answers.result(False), ids, hash_size=hash_size)  # not split
+        # A split index: git reads sharedindex.<id> beside the index's repository, or else
+        # beside the index file, merges it, and gives up if its id is not the one named.
+        name = "sharedindex." + scanned.shared.hex()
+        shared = os.path.join(gitdir, name)
+        if not os.path.exists(shared):
+            shared = os.path.join(os.path.dirname(index), name)
         try:
-            _scan_file(shared, hash_size, _Answers([]), whole=True)
+            merge: _Merge | None = _Merge(scanned.link, bytes(scanned.replacements), 5 + hash_size)
+        except _Malformed:
+            merge = None  # git would die merging; the shared index is still read
+        from_shared = _Answers(wanted)
+        try:
+            base = _scan_file(shared, hash_size, from_shared, whole=True, merge=merge)
         except _Malformed as error:
-            if error.kind == "refused":
-                return unknown("refused")
-        return Report(answers.result(True), ids, problem="split", hash_size=hash_size)
+            return unknown("refused" if error.kind == "refused" else "split")
+        if (
+            merge is None
+            or not merge.complete()
+            or base.problem is not None
+            or base.shared is not None
+            or base.trailer != scanned.shared
+        ):
+            return Report(dict.fromkeys(wanted), problem="split", hash_size=hash_size)
+        answers.absorb(from_shared)
+        ids = {answers.names[n]: oid for n, oid in answers.ids.items()}
+        return Report(answers.result(False), ids, hash_size=hash_size)
     except Exception:  # MemoryError and RecursionError included: never a crash, never a guess
         return unknown("unreadable")
 
