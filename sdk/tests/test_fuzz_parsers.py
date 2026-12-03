@@ -36,6 +36,7 @@ from hypothesis import HealthCheck, given, seed, settings
 from hypothesis import strategies as st
 
 from guardtrellis import cli, protocol
+from guardtrellis.hooks import _shapes
 
 REPO = Path(__file__).resolve().parents[2]
 FIXTURES = REPO / "tests" / "fixtures" / "hosts"
@@ -55,6 +56,9 @@ HOSTS = ("claude-code", "codex", "copilot", "cursor")
 _PLANT_RNG = random.Random(SEED)
 TOKEN = "ghp_" + "".join(_PLANT_RNG.choice(string.ascii_letters) for _ in range(36))
 MARKER = "fz" + "".join(_PLANT_RNG.choice(string.ascii_lowercase) for _ in range(18))
+# A second token and a private key's body, for the explicit withheld-answer tests (int-fix 4).
+TOKEN_B = "ghp_" + "".join(_PLANT_RNG.choice(string.ascii_letters) for _ in range(36))
+PEM_BODY = "".join(_PLANT_RNG.choice(string.ascii_letters + string.digits) for _ in range(64))
 PLANTED = (f" {TOKEN} ", f" {MARKER} ", f"x {TOKEN} {MARKER}", MARKER, f"TOKEN={TOKEN}\n")
 # A card number written as a float, and a key of letters only: what a withheld answer
 # kept unscanned before the WS1.4b review (S4).
@@ -74,6 +78,8 @@ SHAPED = (
 # Where a host may carry tool output back to the model.
 CARRIERS = ("updatedToolOutput", "modifiedResult", "updated_mcp_tool_output")
 WITHHELD = "GuardTrellis withheld this tool output"
+# The keys a withheld answer may hold: the closed set, and Copilot's own envelope.
+WITHHELD_KEYS = _shapes.KNOWN_KEYS | {"resultType", "textResultForLlm"}
 
 
 def _fixtures() -> dict[str, list[dict[str, Any]]]:
@@ -143,6 +149,21 @@ def _check_carrier(carrier: Any) -> None:
     if WITHHELD in text:
         assert MARKER not in text, "planted text in a withheld answer"
         assert CARD not in text, "a long number in a withheld answer"
+        # Nor any key of the original's own, at any depth, even one that scans clean.
+        assert _object_keys(carrier) <= WITHHELD_KEYS, "a key of the original was withheld"
+
+
+def _object_keys(value: Any) -> set[str]:
+    found: set[str] = set()
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            found.update(item)
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return found
 
 
 BLOCKING = (
@@ -172,14 +193,17 @@ def _event_key(host: str, payload: Any, flag: str | None) -> str | None:
     return name
 
 
-def _check_hook(host: str, data: bytes, payload: Any, flag: str | None) -> None:
-    flags = ("--event", flag) if flag else ()
+def _check_hook(
+    host: str, data: bytes, payload: Any, flag: str | None, *extra: str
+) -> dict[str, Any]:
+    flags = ("--event", flag, *extra) if flag else extra
     status, out, err = _hook(host, data, *flags)
     assert status in (0, 2), status
     assert out.endswith(b"\n") and out.count(b"\n") == 1, "stdout is not one line"
     response = json.loads(out)
     assert isinstance(response, dict)
-    assert TOKEN.encode() not in out + err, "the planted credential was echoed"
+    for planted in (TOKEN, TOKEN_B, PEM_BODY):
+        assert planted.encode() not in out + err, "a planted credential was echoed"
     event = _event_key(host, payload, flag)
     assert MARKER.encode() not in err
     carried: list[Any] = []
@@ -191,6 +215,7 @@ def _check_hook(host: str, data: bytes, payload: Any, flag: str | None) -> None:
         spec = TABLE["host_events"].get(host, {}).get(event or "")
         if spec is None or "block" in spec["can"] or "redact" in spec["can"]:
             assert any(shape(response) for shape in BLOCKING), "undecided but not blocked"
+    return response
 
 
 # --- Strategies ------------------------------------------------------------------------------
@@ -325,6 +350,93 @@ def test_withheld_output_never_carries_the_event_back(host, output):
     payload = {**fixture["payload"], **broken}
     payload[field] = json.dumps(output) if host == "cursor" else output
     _check_hook(host, json.dumps(payload).encode(), payload, None)
+
+
+# --- Int-fix 4: keys in withheld and redacted output, as explicit examples -------------------
+#
+# The fuzz run above found a withheld Claude Code answer that kept a nested key carrying the
+# marker ({"filePath": "[withheld…]", "type": {" <marker> ": null}}): keys that scanned
+# clean were kept. These examples make that deterministic for every host that carries
+# output back, at several depths, under each way an answer is withheld.
+
+MARKED_OUTPUTS = [
+    {"filePath": "/p", "type": {f" {MARKER} ": None}},  # the fuzz finding
+    {"type": {KEY: {f" {MARKER} ": [True, {MARKER: None}]}}, "content": "x"},
+    {"content": [{KEY: None}, {f" {MARKER} ": False}, {"type": "text", "text": "x"}]},
+    {f" {MARKER} ": {"type": "text"}, "stdout": "x", "file": {KEY: 3}},
+]
+PEM_HEADER = "-----BEGIN PRIVATE KEY-----"
+# What makes a decided output withheld rather than redacted: two keys that are the same
+# once masked; a key block that starts in a key and ends in its value.
+WITHHOLDING = {
+    "clash": {TOKEN: 1, TOKEN_B: 2},
+    "key-and-value": {PEM_HEADER: f"{PEM_BODY}\n-----END PRIVATE KEY-----"},
+}
+OUTPUT_EVENTS = {
+    # host: (fixture event, field, how the output is written, overrides)
+    "claude-code": ("PostToolUse", "tool_response", None, {}),
+    "claude-code-mcp": ("PostToolUse", "tool_response", None, {"tool_name": "mcp__kv__get"}),
+    "codex": ("PostToolUse", "tool_response", None, {}),
+    "cursor": ("postToolUse:mcp", "tool_output", json.dumps, {}),
+}
+
+
+def _output_event(name: str, output: Any, **broken: Any) -> tuple[str, dict[str, Any]]:
+    event_key, field, encode, overrides = OUTPUT_EVENTS[name]
+    host = name.removesuffix("-mcp")
+    fixture = next(f for f in FIXTURE_EVENTS[host] if f["event"] == event_key)
+    payload = {**fixture["payload"], **overrides, **broken}
+    payload[field] = encode(output) if encode else output
+    return host, payload
+
+
+def _withheld(response: dict[str, Any], host: str) -> bool:
+    carried: list[Any] = []
+    _split_carriers(response, host, "PostToolUse", carried)
+    return any(WITHHELD in json.dumps(item) for item in carried)
+
+
+@pytest.mark.parametrize("name", sorted(OUTPUT_EVENTS))
+@pytest.mark.parametrize("why", sorted(WITHHOLDING))
+@pytest.mark.parametrize("output", MARKED_OUTPUTS, ids=range(len(MARKED_OUTPUTS)))
+def test_a_decided_withheld_answer_carries_no_key_of_the_output(name, why, output):
+    host, payload = _output_event(name, {**output, **WITHHOLDING[why]})
+    response = _check_hook(host, json.dumps(payload).encode(), payload, None)
+    assert _withheld(response, host), "the example must withhold the output"
+
+
+@pytest.mark.parametrize("name", sorted(OUTPUT_EVENTS))
+@pytest.mark.parametrize("output", MARKED_OUTPUTS, ids=range(len(MARKED_OUTPUTS)))
+def test_an_undecidable_withheld_answer_carries_no_key_of_the_output(name, output):
+    broken = {"tool_name": 5} if name == "cursor" else {"tool_input": "x"}
+    host, payload = _output_event(name, output, **broken)
+    response = _check_hook(host, json.dumps(payload).encode(), payload, None)
+    assert _withheld(response, host), "the example must withhold the output"
+
+
+@pytest.mark.parametrize("name", [*sorted(OUTPUT_EVENTS), "copilot"])
+@pytest.mark.parametrize("held", [None, True, False, 3, "x", {}, [], {"type": "text"}])
+@pytest.mark.parametrize("depth", [0, 1, 3])
+def test_a_credential_in_a_key_is_masked_whatever_the_key_holds(name, held, depth):
+    """A key is scanned and masked like a value. One that held null, true or false was not
+    scanned at all before int-fix 4, so the hook allowed the output and the host showed it."""
+    output: Any = {TOKEN: held, "content": f"x {MARKER}"}
+    for _ in range(depth):
+        output = {"content": [output], f" {MARKER} ": None}
+    if name == "copilot":
+        fixture = next(f for f in FIXTURE_EVENTS["copilot"] if f["event"] == "postToolUse")
+        payload = {**fixture["payload"]}
+        payload["toolResult"] = {"resultType": "success", "textResultForLlm": json.dumps(output)}
+        response = _check_hook("copilot", json.dumps(payload).encode(), payload, "postToolUse")
+        assert "[SECRET]" in response["modifiedResult"]["textResultForLlm"]
+        return
+    host, payload = _output_event(name, output)
+    response = _check_hook(host, json.dumps(payload).encode(), payload, None)
+    carried: list[Any] = []
+    _split_carriers(response, host, "PostToolUse", carried)
+    assert carried and not _withheld(response, host), "the output must be redacted"
+    assert "[SECRET]" in json.dumps(carried), "the key must be masked in place"
+    assert MARKER in json.dumps(carried), "a redaction keeps what is clean"
 
 
 # --- Protocol v1 -----------------------------------------------------------------------------
