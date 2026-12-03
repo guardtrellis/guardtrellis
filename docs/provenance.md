@@ -68,7 +68,9 @@ source commit, so no private history becomes public; nothing is pushed back to a
   **Licence:** Apache-2.0; its `LICENSE` and `NOTICE` are kept.
 - **Kept, byte-identical** (commit "Import guardtrellis-cursor's marketplace assets, LICENSE
   and NOTICE at bed25db"): `assets/publisher-logo.svg` as `arms/cursor/assets/publisher-logo.svg`;
-  `plugins/guardtrellis-cursor/assets/logo.svg`, `LICENSE` and `NOTICE` under `arms/cursor/plugin/`.
+  `plugins/guardtrellis-cursor/assets/logo.svg` and `LICENSE` under `arms/cursor/plugin/`. The
+  plugin's `NOTICE` keeps the original text unchanged, followed by an addendum (Apache-2.0
+  §4(d)) that says how this plugin differs and lists the files modified from the source (§4(b)).
 - **Adapted** (WS2.4): `.cursor-plugin/marketplace.json` and the plugin's
   `.cursor-plugin/plugin.json` (same names; version from `VERSION`; description and paths for
   the new layout); the `guardtrellis-setup`, `guardtrellis-health` and `guardtrellis-remove`

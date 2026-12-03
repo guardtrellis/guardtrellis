@@ -2,7 +2,8 @@
 description: Explain how to remove the GuardTrellis plugin, or switch to installed hooks
 ---
 
-Explain these steps to the user. Do not uninstall anything yourself.
+Explain these steps to the user. Do not uninstall anything yourself: GuardTrellis denies an
+agent disabling or uninstalling its own plugin, so the user runs these in a terminal.
 
 - **Remove the plugin:** `/plugin`, then uninstall `guardtrellis@guardtrellis`, or in a
   terminal `claude plugin uninstall guardtrellis@guardtrellis`. Its hooks stop with it, and

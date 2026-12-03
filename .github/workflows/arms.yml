@@ -12,7 +12,14 @@ on:
       - "arms/**"
       - "tests/arms/**"
       - "sdk/src/guardtrellis/cli/**"
+      - "sdk/src/guardtrellis/hooks/**"
+      - "sdk/uv.lock"
       - "docs/spec/**"
+      - "install/**"
+      - "packaging/render.py"
+      - "scripts/check_duplication.py"
+      - "scripts/check_version.py"
+      - "scripts/check_workflows.py"
       - ".github/workflows/arms.yml"
   push:
     branches: [feat/platform, main]

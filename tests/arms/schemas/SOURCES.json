@@ -1,5 +1,5 @@
 {
-  "description": "Host schemas the arms' manifests and templates are checked against (tests/arms/test_manifests.py). Published schemas are vendored unchanged; where a host publishes none, the schema is transcribed by hand from its documentation and says so in its $comment. Refresh by downloading again, recording the date and the new SHA-256 here.",
+  "description": "Host schemas the arms' manifests and templates are checked against (tests/arms/test_manifests.py). Published schemas are vendored unchanged; where a host publishes none, the schema is transcribed by hand from its documentation and says so in its $comment. A transcribed schema checks the arms' files against that reading of the docs, not against the host: it catches mistakes in our files, and it cannot confirm the reading. Refresh by downloading again, recording the date and the new SHA-256 here.",
   "retrieved": "2026-12-03",
   "schemas": {
     "claude-code-plugin-manifest.json": {

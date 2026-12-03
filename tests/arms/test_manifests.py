@@ -122,6 +122,13 @@ def test_the_managed_plugin_snippet_fetches_this_marketplace_at_the_release_tag(
     assert data["enabledPlugins"] == {f"{plugin}@{market['name']}": True}
 
 
+def test_the_copilot_schema_rejects_unknown_keys_on_a_command_hook():
+    """Review 1, N7: a command hook with a key the docs do not list fails."""
+    data = _load_json(f"{CP}/hooks/guardtrellis.json")
+    data["hooks"]["preToolUse"][0]["bashh"] = "typo"
+    assert errors("copilot-hooks.schema.json", data)
+
+
 def test_vendored_schemas_are_the_recorded_copies():
     sources = json.loads((SCHEMAS / "SOURCES.json").read_text(encoding="utf-8"))["schemas"]
     assert sorted(sources) == sorted(
