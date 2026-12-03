@@ -3,10 +3,10 @@
   "host_version": "codex-cli 0.173.0",
   "os": "linux-x86_64",
   "os_release": "6.18.44-fc-v1157",
-  "date": "2026-12-03T12:41:21+00:00",
-  "binary": "/tmp/venv-og-ws2-arms-e2e/bin/guardtrellis",
+  "date": "2026-12-03T13:57:18+00:00",
+  "binary": "/tmp/venv-og-ws2-arms-r1/bin/guardtrellis",
   "binary_version": "0.2.1",
-  "binary_identity": "git:0b5054eb01efcc9ef887f2c5200eb6714ba84524",
+  "binary_identity": "git:2316477d59649b5d8eb88e497ee59e32951e3edf",
   "results": [
     {
       "name": "user scope: prompt blocked (hooks trusted)",
@@ -27,6 +27,36 @@
       "outside_check": "unchecked",
       "network_check": "not covered",
       "note": ""
+    },
+    {
+      "name": "user scope: shell output blocked (hooks trusted)",
+      "channel": "tool_output",
+      "status": "pass",
+      "protected": true,
+      "control": "pass",
+      "outside_check": "unchecked",
+      "network_check": "not covered",
+      "note": ""
+    },
+    {
+      "name": "user scope: binary missing: prompt blocked (fail closed)",
+      "channel": "prompt",
+      "status": "pass",
+      "protected": true,
+      "control": "pass",
+      "outside_check": "unchecked",
+      "network_check": "not covered",
+      "note": ""
+    },
+    {
+      "name": "user scope: untrusted hooks do not run (documented route condition)",
+      "channel": "route",
+      "status": "documented",
+      "protected": false,
+      "control": "n/a",
+      "outside_check": "unchecked",
+      "network_check": "not covered",
+      "note": "the secret reached the model: Codex runs a user hook only once trusted"
     }
   ]
 }

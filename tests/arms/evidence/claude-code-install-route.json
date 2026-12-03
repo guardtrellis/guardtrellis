@@ -3,10 +3,10 @@
   "host_version": "2.1.335 (Claude Code)",
   "os": "linux-x86_64",
   "os_release": "6.18.44-fc-v1157",
-  "date": "2026-12-03T12:37:21+00:00",
-  "binary": "/tmp/venv-og-ws2-arms-e2e/bin/guardtrellis",
+  "date": "2026-12-03T13:53:53+00:00",
+  "binary": "/tmp/venv-og-ws2-arms-r1/bin/guardtrellis",
   "binary_version": "0.2.1",
-  "binary_identity": "git:0b5054eb01efcc9ef887f2c5200eb6714ba84524",
+  "binary_identity": "git:2316477d59649b5d8eb88e497ee59e32951e3edf",
   "results": [
     {
       "name": "prompt blocked",

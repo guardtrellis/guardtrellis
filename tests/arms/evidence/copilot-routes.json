@@ -3,10 +3,10 @@
   "host_version": "GitHub Copilot CLI 1.0.119.",
   "os": "linux-x86_64",
   "os_release": "6.18.44-fc-v1157",
-  "date": "2026-12-03T12:48:08+00:00",
-  "binary": "/tmp/venv-og-ws2-arms-e2e/bin/guardtrellis",
+  "date": "2026-12-03T13:58:14+00:00",
+  "binary": "/tmp/venv-og-ws2-arms-r1/bin/guardtrellis",
   "binary_version": "0.2.1",
-  "binary_identity": "git:0b5054eb01efcc9ef887f2c5200eb6714ba84524",
+  "binary_identity": "git:2316477d59649b5d8eb88e497ee59e32951e3edf",
   "results": [
     {
       "name": "user scope: bash with a secret denied",
@@ -47,6 +47,29 @@
       "outside_check": "unchecked",
       "network_check": "not covered",
       "note": ""
+    },
+    {
+      "name": "user scope: prompt not checked (documented gap)",
+      "channel": "prompt",
+      "status": "gap",
+      "protected": false,
+      "control": "n/a",
+      "outside_check": "unchecked",
+      "network_check": "not covered",
+      "note": "Copilot drops config-file hooks' output on userPromptSubmitted"
+    },
+    {
+      "name": "portable repository file: prompt not checked (documented gap)",
+      "channel": "prompt",
+      "status": "gap",
+      "protected": false,
+      "control": "n/a",
+      "outside_check": "unchecked",
+      "network_check": "not covered",
+      "note": "Copilot drops config-file hooks' output on userPromptSubmitted"
     }
-  ]
+  ],
+  "arm_files": {
+    "arms/copilot/templates/.github/hooks/guardtrellis.json": "1fbe84fcf63048feda3aaaaf0598de1f66bf11b4abe0f9c18af816887cb290b9"
+  }
 }

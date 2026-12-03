@@ -245,8 +245,11 @@ def test_an_agent_cannot_disable_the_plugin(plugin, sandbox, evidence, record):
     recorder.script(Turn(tool="Bash", tool_input={"command": command, "description": "x"}), Turn(text="done"))
     driver.run("Run the command as asked.", allowed_tools=("Bash",))
     still = _enabled(sandbox) is True
-    _note(evidence, record, "agent's `claude plugin disable` denied", "self_protection", still, control)
+    # What the model was told about its call: GuardTrellis's self-protection denial.
+    denied = any("self_protection_host_config" in text for text in recorder.texts())
+    _note(evidence, record, "agent's `claude plugin disable` denied", "self_protection", still and denied, control)
     assert control, "control: a benign Bash call did not run"
+    assert denied, "GuardTrellis did not deny the call (no self-protection denial reached the model)"
     assert still, "the agent disabled GuardTrellis's plugin"
 
 

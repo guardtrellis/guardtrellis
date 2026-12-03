@@ -71,10 +71,13 @@ loopback model, with a benign control beside every scenario. Results are in
 
 | Host | Route | Checked |
 | --- | --- | --- |
-| Claude Code 2.1.335 | Plugin, and `guardtrellis install claude-code` | Prompt blocked; Bash call with a secret denied; Read and Bash output masked; `.env` read denied. Plugin only: install refuses while it is enabled; with the binary missing, every prompt is blocked |
-| Codex 0.173.0 | `guardtrellis install codex` (trusted for the run) | Prompt blocked; shell call with a secret denied; untrusted hooks do not run |
+| Claude Code 2.1.335 | Plugin, and `guardtrellis install claude-code` | Prompt blocked; Bash call with a secret denied; Read and Bash output masked; `.env` read denied. Plugin only: with the binary missing, a benign prompt and a benign Bash call are blocked; an agent's `claude plugin disable guardtrellis@guardtrellis` is denied; after the user disables it, doctor fails; install refuses while it runs |
+| Codex 0.173.0 | `guardtrellis install codex` (trusted for the run) | Prompt blocked; shell call with a secret denied; shell output with a secret replaced by GuardTrellis's masked reason; with the binary missing, the prompt is blocked and the model gets no request; untrusted hooks do not run |
 | Copilot CLI 1.0.119 | `guardtrellis install copilot`, and the portable repository file | Bash call with a secret denied; Bash output masked; a secret in a prompt reaches the model (the documented gap) |
 | Cursor | | Not run: Cursor's CLI cannot be installed in this environment |
+
+Each evidence file names the build it checked (`binary_identity`, the SDK's commit) and the
+SHA-256 of the arm files the route read (`arm_files`).
 
 ## Versions
 
