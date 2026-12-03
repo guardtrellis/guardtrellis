@@ -1,0 +1,61 @@
+name: arms
+
+# The agent-host arms (WS2.1-2.4: arms/claude-code, codex, copilot, cursor): every template is
+# the SDK's own output, every manifest passes its host's schema and, for Claude Code, the
+# host's own validator (pinned through tests/arms/host-clis), and nothing in an arm is
+# detection logic. Not a required check: pull requests run it when they touch an arm, the
+# SDK's install code or the spec.
+
+on:
+  pull_request:
+    paths:
+      - "arms/**"
+      - "tests/arms/**"
+      - "sdk/src/guardtrellis/cli/**"
+      - "docs/spec/**"
+      - ".github/workflows/arms.yml"
+  push:
+    branches: [feat/platform, main]
+
+permissions:
+  contents: read
+
+jobs:
+  arms:
+    name: arms
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # A tool the tests need (PyYAML, jsonschema, actionlint, Claude Code) must be there.
+      GT_REQUIRE_SPEC: "1"
+      GT_REQUIRE_HOST_CLIS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install uv (pinned, with hashes)
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
+      - name: Install locked dependencies
+        working-directory: sdk
+        run: uv sync --frozen --all-extras --group dev --group build --group observability --python 3.12
+      - name: Install Claude Code for its plugin validator (pinned, no install scripts)
+        working-directory: tests/arms/host-clis
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          echo "$PWD/node_modules/@anthropic-ai/claude-code-linux-x64" >> "$GITHUB_PATH"
+      - name: Templates are what the SDK generates
+        if: ${{ !cancelled() }}
+        run: uv run --frozen --project sdk python tests/arms/gt_arms.py --check
+      - name: Arm tests
+        if: ${{ !cancelled() }}
+        run: uv run --frozen --project sdk python -m pytest -q -p no:cacheprovider tests/arms
+      - name: No detection logic in an arm
+        if: ${{ !cancelled() }}
+        run: python scripts/check_duplication.py
+      - name: Every manifest carries VERSION
+        if: ${{ !cancelled() }}
+        run: python scripts/check_version.py
