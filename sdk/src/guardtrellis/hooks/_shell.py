@@ -584,7 +584,7 @@ def _git(words: list[str], cwd: str, ctx: Context, depth: int = 0) -> str | None
     grammar is followed (``_gitargs``): prefixes, bundled flags, values, paths from a file,
     and the options before the subcommand (``-C``, ``--git-dir``, ``--work-tree``, ``-c``,
     ``--config-env``). An alias given with ``-c`` is expanded and read as what it runs."""
-    from . import _gitargs, _gitindex
+    from . import _gitargs, _gitignore, _gitindex
 
     deny = "self_protection_host_config"
     head = _gitargs.parse_global(words[1:], cwd, ctx.env)
@@ -669,15 +669,15 @@ def _git(words: list[str], cwd: str, ctx: Context, depth: int = 0) -> str | None
     def hits(specs: Iterable[str]) -> list[str]:
         return [f for f in files for spec in specs if _pathspec_hits(spec, f, root, directory)]
 
-    def discards() -> str | None:
+    def discards(among: Iterable[str] | None = None) -> str | None:
         """A command that discards work-tree changes to tracked files (reset --hard, stash,
-        checkout -f...) rewrites a host config only when the file differs from its index
-        entry; the integrator's rule for int-fix 1 review 3. When the index cannot say,
-        the cause is the code (review 3, N2)."""
+        checkout -f, or a checkout or restore from the index) rewrites a host config only
+        when the file differs from its index entry; the integrator's rule for int-fix 1
+        review 3. When the index cannot say, the cause is the code (review 3, N2)."""
         if index_file:
             return deny  # GIT_INDEX_FILE: another index decides, and git would reset it too
         answer = read_index()
-        for name in files:
+        for name in files if among is None else among:
             state = answer.states.get(name)
             if state == _gitindex.ABSENT:
                 continue  # untracked: these commands leave it alone
@@ -688,14 +688,37 @@ def _git(words: list[str], cwd: str, ctx: Context, depth: int = 0) -> str | None
                 return deny
         return None
 
-    def removes_untracked(candidates: Iterable[str]) -> str | None:
-        """clean, and stash -u/-a: a host config without its own index entry is removed."""
-        answer = read_index(whole=False)
+    def removes_untracked(
+        candidates: list[str],
+        *,
+        every: bool = False,
+        only_ignored: bool = False,
+        recurse: bool = True,
+        answer: _gitindex.Report | None = None,
+    ) -> str | None:
+        """clean and stash -u/-a remove a host config without its own index entry, as git
+        would (review 4, S4b): ignored files only with clean -x/-X or stash -a, and without
+        -d (or a pathspec) clean does not descend into an untracked directory. Whether a
+        file is ignored is read from git's rules; when that cannot be told, the command is
+        allowed (precision first)."""
+        if answer is None:
+            parents = sorted({name.rsplit("/", 1)[0] for name in candidates if "/" in name})
+            answer = _gitindex.report(
+                root, [*candidates, *parents], whole=False, gitdir=git_dir, index=index_file
+            )
         for name in candidates:
             state = answer.states.get(name)
+            if state == _gitindex.FILE:
+                continue
             if state is None:
                 return _INDEX_UNKNOWN
-            if state != _gitindex.FILE:
+            if not recurse and "/" in name:
+                if answer.states.get(name.rsplit("/", 1)[0]) == _gitindex.ABSENT:
+                    continue  # an untracked directory: clean without -d leaves it
+            if every:
+                return deny
+            ignored = _gitignore.ignored(root, name, git_dir)
+            if (only_ignored and ignored is True) or (not only_ignored and ignored is False):
                 return deny
         return None
 
@@ -703,7 +726,7 @@ def _git(words: list[str], cwd: str, ctx: Context, depth: int = 0) -> str | None
         if parsed.unseen:
             return deny
         if parsed.dashdash:
-            specs = after
+            specs, source = after, plain
         else:
             specs = [w for w in plain[1:] if w] + [
                 w
@@ -713,22 +736,39 @@ def _git(words: list[str], cwd: str, ctx: Context, depth: int = 0) -> str | None
                 or w == "."
                 or os.path.exists(os.path.join(directory, w))
             ]
+            source = [w for w in plain[:1] if w not in specs]
         if specs:
-            # From the index or a commit, a path that covers a host config rewrites it.
-            return deny if hits(specs) else None
+            hit = hits(specs)
+            if not hit:
+                return None
+            # From a commit, a path that covers a host config rewrites it. From the index,
+            # only a host config that differs from its entry changes (review 4, N3).
+            return deny if source or parsed.has(*_FORCE) else discards(hit)
         if parsed.has(*_FORCE):
             return discards()
         return None  # a branch or commit switch: the documented gap
     if sub == "switch":
         return discards() if parsed.has(*_FORCE) else None
     if sub == "restore":
-        if parsed.has("--staged", "-S") and not parsed.has("--worktree", "-W"):
-            return None
         if parsed.unseen:
             return deny
-        return deny if hits(after or plain) else None
+        hit = hits(after or plain)
+        if not hit:
+            return None
+        if parsed.has("--staged", "-S"):
+            # Changing a host config's index entry (--staged, with --source or not) makes a
+            # later reset --hard look harmless: a change to it (review 4, S3).
+            return deny
+        if parsed.has("--source", "-s"):
+            return deny
+        return discards(hit)  # from the index: only a host config that differs changes
     if sub == "reset":
-        return discards() if parsed.has("--hard", "--merge", "--keep") else None
+        if parsed.has("--hard", "--merge", "--keep"):
+            return discards()
+        if parsed.unseen:
+            return deny
+        # reset [<commit>] [--] <pathspec> rewrites those index entries (review 4, S3).
+        return deny if hits([*plain, *after]) else None
     if sub == "stash":
         verb = rest[0] if rest and rest[0] in _gitargs.STASH_VERBS else "push"
         if rest and rest[0] == verb:
@@ -740,7 +780,11 @@ def _git(words: list[str], cwd: str, ctx: Context, depth: int = 0) -> str | None
         if parsed.after and not hits(parsed.after):
             return None
         if parsed.has("--include-untracked", "-u", "--all", "-a"):
-            code = removes_untracked(hits(parsed.after) if parsed.after else files)
+            code = removes_untracked(
+                hits(parsed.after) if parsed.after else files,
+                every=parsed.has("--all", "-a"),
+                answer=read_index(),
+            )
             if code:
                 return code
         return discards()
@@ -771,14 +815,21 @@ def _git(words: list[str], cwd: str, ctx: Context, depth: int = 0) -> str | None
             return None
         specs = after or plain
         candidates = hits(specs) if specs else files
-        return removes_untracked(candidates) if candidates else None
+        if not candidates:
+            return None
+        return removes_untracked(
+            candidates,
+            every=parsed.has("-x"),
+            only_ignored=parsed.has("-X"),
+            recurse=parsed.has("-d") or bool(specs),
+        )
     if sub in ("rm", "mv"):
         if parsed.unseen:
             return deny
         return deny if hits(after or plain) else None
     if sub in ("apply", "am"):
-        if sub == "apply" and parsed.has("--cached") and not parsed.has("--index"):
-            return None
+        # --cached changes the index alone, which a later reset --hard trusts: a patch that
+        # names a host config is denied with it too (review 4, S3).
         if sub == "am" and parsed.has("--continue", "--skip", "--abort", "--quit", "--resolved"):
             return None
         strip = _patch_strip(parsed)
@@ -789,13 +840,13 @@ def _git(words: list[str], cwd: str, ctx: Context, depth: int = 0) -> str | None
             texts.append(_patch_paths(_absolute(patch, directory), strip))
         if not named or "-" in plain:
             # A patch on stdin: a file or here-doc redirected in, or an earlier stage.
-            for source in ctx.stdin:
-                if source == HEREDOC:
+            for given in ctx.stdin:
+                if given == HEREDOC:
                     texts.append(_patch_names(ctx.command, strip))
-                elif source.startswith(HERESTRING):
-                    texts.append(_patch_names(source[len(HERESTRING) :], strip))
+                elif given.startswith(HERESTRING):
+                    texts.append(_patch_names(given[len(HERESTRING) :], strip))
                 else:
-                    texts.append(_patch_paths(_absolute(source, directory), strip))
+                    texts.append(_patch_paths(_absolute(given, directory), strip))
             if not ctx.stdin:
                 if hits(ctx.before):
                     return deny  # git diff ... -- .claude | git apply
@@ -851,7 +902,7 @@ def _unquote(name: str) -> str:
                 out.append(_C_ESCAPES[following])
                 index += 2
                 continue
-            if body[index + 1 : index + 4].isdigit() and len(body[index + 1 : index + 4]) == 3:
+            if re.fullmatch(r"[0-7]{3}", body[index + 1 : index + 4]):  # review 4, N1
                 out.append(int(body[index + 1 : index + 4], 8) & 0xFF)
                 index += 4
                 continue
@@ -1022,6 +1073,7 @@ def _unwrap(words: list[str], ctx: Context) -> tuple[list[str], bool]:
             break
         valued = _WRAPPER_VALUED.get(name, frozenset())
         words = words[1:]
+        carried: list[str] = []
         while words and words[0].startswith("-") and words[0] != "-":
             option = words.pop(0)
             if option == "--":
@@ -1030,10 +1082,20 @@ def _unwrap(words: list[str], ctx: Context) -> tuple[list[str], bool]:
             if option in valued and words:
                 value = words.pop(0)
                 key = option
+            elif name == "env" and option.startswith("-S") and len(option) > 2:
+                key, value = "-S", option[2:]
             elif not (key in valued and equals):
                 continue
             if name == "env" and key in ("-C", "--chdir"):
                 ctx.cwd = _absolute(value, ctx.cwd)
+            if name == "env" and key in ("-S", "--split-string"):
+                # The value is the command (and its first arguments): read it as one
+                # (int-fix 1 review 4, S2).
+                try:
+                    carried += shlex.split(value)
+                except ValueError:
+                    carried.append(value)
+        words = carried + words
         if name in ("timeout", "watch"):
             while words and re.fullmatch(r"[\d.]+[smhd]?", words[0]):
                 words = words[1:]

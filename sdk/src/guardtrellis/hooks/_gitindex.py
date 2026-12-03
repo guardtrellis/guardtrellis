@@ -23,6 +23,7 @@ waited on. Like git when it reads an index, the trailing checksum is not verifie
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import os
 import re
@@ -50,7 +51,10 @@ __all__ = [
     "worktree_differs",
 ]
 
-MAX_INDEX_BYTES = 64 << 20
+MAX_INDEX_BYTES = 64 << 20  # past this the answers are unknown; refused entries are still read
+_BACKSTOP_BYTES = 1 << 30  # past this the index is not read at all: unknown
+_CHUNK = 1 << 20
+_NAME_KEEP = 64 << 10  # the bytes of a name that are judged: no system takes a longer path
 MAX_ENTRIES = 1 << 21
 MAX_PATH_BYTES = 4096
 _MAX_EXTENSIONS = 64
@@ -182,25 +186,6 @@ def _hash_size(gitdir: str) -> int | None:
     return object_format(data)
 
 
-def _varint(data: bytes, offset: int, end: int) -> tuple[int, int]:
-    """git's offset varint (index v4 path prefixes): the value and the offset after it. At
-    most ten bytes, as git's own decoder."""
-    if offset >= end:
-        raise _Malformed
-    byte = data[offset]
-    offset += 1
-    value = byte & 0x7F
-    count = 1
-    while byte & 0x80:
-        if count >= _MAX_VARINT_BYTES or offset >= end:
-            raise _Malformed
-        byte = data[offset]
-        offset += 1
-        count += 1
-        value = ((value + 1) << 7) | (byte & 0x7F)
-    return value, offset
-
-
 # Code points HFS+ ignores in a name (git's is_hfs_dotgit), so ".g\u200cit" is ".git" there.
 _HFS_IGNORED = dict.fromkeys(
     [0x200C, 0x200D, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x206A, 0x2070), 0xFEFF]
@@ -219,11 +204,15 @@ FILE, COVERED, ABSENT = "file", "covered", "absent"
 State = str | None
 
 
+@functools.lru_cache(maxsize=4096)
 def _component(name: str) -> str:
     """A path component as case-insensitive, normalising file systems see it: case folded,
     NFC, HFS+-ignorable code points dropped, an NTFS stream suffix (``:...``) and trailing
     dots and spaces removed."""
-    folded = unicodedata.normalize("NFC", name.translate(_HFS_IGNORED).casefold())
+    if name.isascii():
+        folded = name.lower()  # casefold and NFC change nothing more in ASCII (review 4, N2)
+    else:
+        folded = unicodedata.normalize("NFC", name.translate(_HFS_IGNORED).casefold())
     return folded.split(":", 1)[0].rstrip(" .") or folded
 
 
@@ -278,6 +267,13 @@ def _same_name(entry: str, wanted: str) -> bool:
     return bool(stem) and stem.startswith(short.group(1).upper())
 
 
+# Entries whose first component is a wanted path's in some spelling are compared with it
+# component by component, at Python speed. Past this many such entries for one wanted path,
+# that path is unknown: no real repository keeps 50,000 files under .claude, .codex or
+# .github, and a crafted index no longer costs seconds (review 4, N2).
+_SPELLING_BUDGET = 50_000
+
+
 class _Answers:
     """What the entries say about each wanted path, gathered in one pass:
     - FILE: an entry for exactly that path, a file, symlink or submodule;
@@ -301,12 +297,15 @@ class _Answers:
         for parts in self.parts.values():
             head = parts[0].encode("utf-8", "surrogateescape")
             self.firsts.update({head[:1].lower(), head.lstrip(b".")[:1].lower()})
-        self.heads = {_component(parts[0]) for parts in self.parts.values()}
+        self.heads: dict[str, list[bytes]] = {}  # folded first component -> names
+        for name, parts in self.parts.items():
+            self.heads.setdefault(_component(parts[0]), []).append(name)
         self.depth = max((len(parts) for parts in self.parts.values()), default=0)
         self.lengths = {len(name) for name in self.names}
         self.file: set[bytes] = set()
         self.covered: set[bytes] = set()
         self.ambiguous: set[bytes] = set()
+        self.compared: dict[bytes, int] = {}  # per name, entries compared: _SPELLING_BUDGET
         self.ids: dict[bytes, bytes] = {}  # a FILE path's stage-0 object id
         self.conflicted: set[bytes] = set()
 
@@ -339,27 +338,48 @@ class _Answers:
     def _spellings(self, path: bytes | bytearray) -> None:
         """An entry that names a wanted path, or a directory over it, in another spelling.
         Reads at most as many components as the deepest wanted path, each at most 255
-        bytes (longer ones were refused), and only those whose first component could be
-        the wanted one's."""
-        parts_read: list[str] = []
-        position = 0
-        for _ in range(self.depth):
+        bytes (longer ones were refused), and only for the wanted paths whose first
+        component the entry's could be and that are not already known to be ambiguous:
+        an index crafted from variants costs one lookup per entry (review 4, N2)."""
+        slash = path.find(b"/", 0, _MAX_COMPONENT + 1)
+        stop = slash if slash >= 0 else min(len(path), _MAX_COMPONENT)
+        first = bytes(path[:stop]).decode("utf-8", "surrogateescape")
+        if _SHORT_NAME.match(first) is None:
+            folded = _component(first)
+            names = [n for n in self.heads.get(folded, ()) if n not in self.ambiguous]
+        else:
+            names = [
+                n
+                for n in self.names
+                if n not in self.ambiguous and _same_name(first, self.parts[n][0])
+            ]
+        if not names:
+            return
+        for name in names:
+            self.compared[name] = self.compared.get(name, 0) + 1
+            if self.compared[name] > _SPELLING_BUDGET:
+                self.ambiguous.add(name)  # a crafted index: this path is unknown
+        names = [n for n in names if n not in self.ambiguous]
+        if not names:
+            return
+        entry = [first]
+        position = slash + 1
+        for _ in range(self.depth - 1):
+            if slash < 0:
+                break
             slash = path.find(b"/", position, position + _MAX_COMPONENT + 1)
             stop = slash if slash >= 0 else min(len(path), position + _MAX_COMPONENT)
             part = bytes(path[position:stop]).decode("utf-8", "surrogateescape")
-            if not parts_read and _component(part) not in self.heads:
-                if not _SHORT_NAME.match(part):
-                    return
-            parts_read.append(part)
-            if slash < 0:
-                break
+            if part:
+                entry.append(part)
             position = slash + 1
-        entry = [part for part in parts_read if part]
-        for name, parts in self.parts.items():
+        for name in names:
+            parts = self.parts[name]
             if len(entry) < len(parts):
                 continue
-            pairs = list(zip(entry, parts, strict=False))  # entry is the longer
-            if any(e != w for e, w in pairs) and all(_same_name(e, w) for e, w in pairs):
+            pairs = list(zip(entry[1:], parts[1:], strict=False))  # entry is the longer
+            differs = first != parts[0] or any(e != w for e, w in pairs)
+            if differs and all(_same_name(e, w) for e, w in pairs):
                 self.ambiguous.add(name)
 
     def result(self, unknown: bool) -> dict[str, State]:
@@ -378,91 +398,228 @@ class _Answers:
         return out
 
 
-def _scan(data: bytes, hash_size: int, answers: _Answers, *, whole: bool) -> bytes | None:
-    """Read the entries into ``answers``. Return the shared index's object id when the
-    index is split (the ``link`` extension), else None. Raises _Malformed with its kind.
-    Unless ``whole``, stops once every wanted path has its own entry."""
-    if len(data) < _HEADER.size + hash_size:
-        raise _Malformed
-    signature, version, count = _HEADER.unpack_from(data, 0)
+class _Stream:
+    """An index file read front to back in chunks, as git reads it whole: linear time, and
+    memory bounded by about two chunks plus one judged name (_NAME_KEEP)."""
+
+    def __init__(self, descriptor: int, size: int) -> None:
+        self.descriptor = descriptor
+        self.size = size
+        self.data = b""
+        self.pos = 0
+        self.base = 0  # the file offset of data[0]
+
+    @property
+    def offset(self) -> int:
+        return self.base + self.pos
+
+    def have(self, count: int) -> bool:
+        """Whether ``count`` more bytes are there, reading on as needed."""
+        if self.pos + count <= len(self.data):
+            return True
+        chunks = [self.data[self.pos :]]
+        total = len(chunks[0])
+        while total < count:
+            chunk = os.read(self.descriptor, max(_CHUNK, count - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        self.base += self.pos
+        self.data = b"".join(chunks)
+        self.pos = 0
+        return count <= len(self.data)
+
+    def take(self, count: int) -> bytes:
+        if not self.have(count):
+            raise _Malformed
+        out = self.data[self.pos : self.pos + count]
+        self.pos += count
+        return out
+
+    def skip(self, count: int) -> None:
+        while count > 0:
+            step = min(count, _CHUNK)
+            if not self.have(step):
+                raise _Malformed
+            self.pos += step
+            count -= step
+
+    def name(self) -> tuple[bytes, int]:
+        """A NUL-terminated name, as git reads it (strlen): its first _NAME_KEEP bytes and
+        its length. The NUL is consumed."""
+        head = b""
+        length = 0
+        while True:
+            stop = self.data.find(b"\0", self.pos)
+            piece = self.data[self.pos : stop if stop >= 0 else len(self.data)]
+            if len(head) < _NAME_KEEP:
+                head += piece[: _NAME_KEEP - len(head)]
+            length += len(piece)
+            if stop >= 0:
+                self.pos = stop + 1
+                return head, length
+            self.pos = len(self.data)
+            if not self.have(1):
+                raise _Malformed
+
+    def varint(self) -> int:
+        """git's offset varint (index v4 path prefixes), at most ten bytes as git's own
+        decoder."""
+        byte = self.take(1)[0]
+        value = byte & 0x7F
+        count = 1
+        while byte & 0x80:
+            if count >= _MAX_VARINT_BYTES:
+                raise _Malformed
+            byte = self.take(1)[0]
+            count += 1
+            value = ((value + 1) << 7) | (byte & 0x7F)
+        return value
+
+
+def _whole_components(head: bytes | bytearray, length: int) -> bytes | bytearray:
+    """``head`` cut back to its last complete component when the name was longer."""
+    if length <= len(head):
+        return head
+    cut = head.rfind(b"/")
+    return head[: cut + 1] if cut >= 0 else b""
+
+
+@dataclass
+class _Scanned:
+    shared: bytes | None = None  # a split index's shared index object id
+    problem: str | None = None  # why the answers are unknown: "too_large" or "malformed"
+
+
+def _scan(stream: _Stream, hash_size: int, answers: _Answers, *, whole: bool) -> _Scanned:
+    """Read every entry as git reads it, into ``answers``. git ignores the padding after a
+    name and takes a name by its length field (or up to its NUL), with no cap: so does
+    this scan, to the end, and an entry git would refuse raises _Malformed("refused")
+    wherever it is (review 4, S1). Past the answers' caps (file size, entries, path
+    length) or after an anomaly git tolerates, the answers are unknown and the scan goes
+    on. A file git cannot read (truncated, a bad header) raises _Malformed: git reads
+    nothing from it. Unless ``whole``, stops once every wanted path has its own entry."""
+    signature, version, count = _HEADER.unpack(stream.take(_HEADER.size))
     if signature != b"DIRC" or version not in (2, 3, 4):
         raise _Malformed
-    if count > MAX_ENTRIES:
-        raise _Malformed("too_large")
-    end = len(data) - hash_size  # the trailing checksum (zeros with index.skipHash)
+    out = _Scanned()
+    if count > MAX_ENTRIES or stream.size > MAX_INDEX_BYTES:
+        out.problem = "too_large"
     fixed = _STAT_BYTES + hash_size + _FLAGS.size
-    if count > (end - _HEADER.size) // (fixed + 1):
-        raise _Malformed  # more entries than the file could hold
-    offset = _HEADER.size
-    previous = bytearray()  # v4: the previous entry's path, the only one kept
-    unnamed = 0  # entries with no name: a split index's replacements, else malformed
+    if count > (stream.size - _HEADER.size - hash_size) // (fixed + 1):
+        raise _Malformed  # more entries than the file could hold: git reads none
+    previous = bytearray()  # v4: the previous path's first _NAME_KEEP bytes...
+    previous_length = 0  # ...and its whole length
+    unnamed = 0  # entries with no name: a split index's replacements
     for _ in range(count):
-        if offset + fixed > end:
+        if not stream.have(fixed + _FLAGS.size):
             raise _Malformed
-        (mode,) = _MODE.unpack_from(data, offset + 24)
-        oid = data[offset + _STAT_BYTES : offset + _STAT_BYTES + hash_size]
-        (flags,) = _FLAGS.unpack_from(data, offset + _STAT_BYTES + hash_size)
-        start = offset + fixed
+        data, at = stream.data, stream.pos
+        (mode,) = _MODE.unpack_from(data, at + 24)
+        oid = data[at + _STAT_BYTES : at + _STAT_BYTES + hash_size]
+        (flags,) = _FLAGS.unpack_from(data, at + _STAT_BYTES + hash_size)
+        head_size = fixed
         if flags & _EXTENDED:
             if version < 3:
                 raise _Malformed
-            start += _FLAGS.size
-        path: bytes | bytearray
+            head_size += _FLAGS.size
+        stream.pos += head_size
         changed = 0  # where this entry's path starts to differ from the previous one's
         if version == 4:
-            strip, start = _varint(data, start, end)
-            stop = data.find(b"\0", start, min(end, start + MAX_PATH_BYTES + 1))
-            if stop < 0:
-                raise _Malformed("too_large" if end - start > MAX_PATH_BYTES else "malformed")
-            if strip > len(previous):
+            strip = stream.varint()
+            suffix, suffix_length = stream.name()
+            if strip > previous_length:
                 raise _Malformed
-            changed = len(previous) - strip
+            base = previous_length - strip
+            changed = min(base, len(previous))
             del previous[changed:]
-            previous += data[start:stop]
-            if len(previous) > MAX_PATH_BYTES:
-                raise _Malformed("too_large")
-            path = previous
-            offset = stop + 1
+            if base == len(previous):
+                previous += suffix[: _NAME_KEEP - len(previous)]
+            previous_length = base + suffix_length
+            name: bytes | bytearray = previous
+            length = previous_length
         else:
             length = flags & _NAME_MASK
             if length < _NAME_MASK:
-                stop = start + length
+                name = stream.take(length)
+                consumed = head_size + length
             else:
-                stop = data.find(b"\0", start, min(end, start + MAX_PATH_BYTES + 1))
-                if stop < 0 and end - start > MAX_PATH_BYTES:
-                    raise _Malformed("too_large")
-            if stop < 0 or stop >= end or data[stop] != 0:
-                raise _Malformed
-            path = data[start:stop]
-            # Padded with 1 to 8 NULs to a multiple of 8 bytes from the entry's start.
-            offset += (stop - offset + 8) & ~7
-            if offset > end or data[stop:offset].strip(b"\0"):
-                raise _Malformed
-        if not path:
+                name, length = stream.name()
+                consumed = head_size + length + 1
+            # Padded to a multiple of 8 bytes from the entry's start; git ignores what the
+            # padding holds, and whether a NUL ends the name.
+            stream.skip(((head_size + length + 8) & ~7) - consumed)
+        if not length:
             unnamed += 1
             continue
-        kind = _judge(path, mode, changed)
-        if kind is not None:
-            raise _Malformed(kind)
-        answers.see(path, mode, oid, (flags >> 12) & 3)
-        if not whole and not unnamed and answers.done():
-            return None  # every wanted path has its own entry here: tracked, split or not
-    shared = None
+        judged = _whole_components(name, length)
+        kind = _judge(judged, mode, changed) if judged else None
+        if kind == "refused":
+            raise _Malformed("refused")
+        if kind is not None or length > MAX_PATH_BYTES:
+            out.problem = out.problem or "too_large"
+            continue
+        if out.problem is None:
+            answers.see(name, mode, oid, (flags >> 12) & 3)
+            if not whole and not unnamed and answers.done():
+                return out  # every wanted path has its own entry here: tracked, split or not
+    end = stream.size - hash_size  # the trailing checksum (zeros with index.skipHash)
     seen = 0
-    while offset + _EXTENSION.size <= end:
+    while stream.offset + _EXTENSION.size <= end:
         if seen == _MAX_EXTENSIONS:
-            raise _Malformed  # more extensions than git writes
-        name, size = _EXTENSION.unpack_from(data, offset)
-        if size > end - offset - _EXTENSION.size:
-            raise _Malformed
-        if name == b"link" and size >= hash_size:
-            start = offset + _EXTENSION.size
-            shared = data[start : start + hash_size]
-        offset += _EXTENSION.size + size
+            out.problem = out.problem or "malformed"  # more extensions than git writes
+            break
+        name_tag, size = _EXTENSION.unpack(stream.take(_EXTENSION.size))
+        if size > end - stream.offset:
+            out.problem = out.problem or "malformed"
+            break
+        if name_tag == b"link" and size >= hash_size:
+            out.shared = stream.take(hash_size)
+            stream.skip(size - hash_size)
+        else:
+            stream.skip(size)
         seen += 1
-    if unnamed and shared is None:
-        raise _Malformed  # an unnamed entry outside a split index
-    return shared
+    if unnamed and out.shared is None:
+        out.problem = out.problem or "malformed"  # an unnamed entry outside a split index
+    return out
+
+
+def _open_index(path: str) -> tuple[int, int] | None:
+    """A descriptor and the size of a regular file, opened without blocking; None if it
+    cannot be read that way."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(descriptor)
+    except OSError:
+        os.close(descriptor)
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        os.close(descriptor)
+        return None
+    return descriptor, info.st_size
+
+
+def _scan_file(path: str, hash_size: int, answers: _Answers, *, whole: bool) -> _Scanned:
+    """``_scan`` over the file at ``path``. Raises _Malformed("unreadable") when it cannot
+    be opened as a regular file, and ("too_large") past the backstop (1 GiB), where it is
+    not read at all."""
+    opened = _open_index(path)
+    if opened is None:
+        raise _Malformed("unreadable")
+    descriptor, size = opened
+    try:
+        if size > _BACKSTOP_BYTES:
+            raise _Malformed("too_large")
+        return _scan(_Stream(descriptor, size), hash_size, answers, whole=whole)
+    except struct.error:
+        raise _Malformed from None
+    finally:
+        os.close(descriptor)
 
 
 @dataclass
@@ -490,12 +647,16 @@ def _has_commits(gitdir: str) -> bool:
     if not text.startswith("ref:"):
         return bool(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", text))
     ref = text[len("ref:") :].strip()
+    if ref == "refs/heads/.invalid":
+        return True  # reftable (git 2.45+): refs are not files; assume commits (review 4, N4)
     common = gitdir
     pointer = _read(os.path.join(gitdir, "commondir"), _MAX_POINTER_BYTES)
     if pointer is not None:
         target = pointer.decode("utf-8", "replace").strip()
         common = os.path.normpath(target if os.path.isabs(target) else os.path.join(gitdir, target))
     for base in {gitdir, common}:
+        if os.path.isdir(os.path.join(base, "reftable")):
+            return True
         if os.path.isfile(os.path.join(base, *ref.split("/"))):
             return True
         packed = _read(os.path.join(base, "packed-refs"), MAX_INDEX_BYTES)
@@ -539,32 +700,24 @@ def report(
         hash_size = _hash_size(gitdir)
         if hash_size is None:
             return unknown("unreadable")
-        data = _read(index, MAX_INDEX_BYTES)
-        if data is None:
-            too_big = os.path.isfile(index) and os.path.getsize(index) > MAX_INDEX_BYTES
-            return unknown("too_large" if too_big else "unreadable")
         try:
-            shared = _scan(data, hash_size, answers, whole=whole)
+            scanned = _scan_file(index, hash_size, answers, whole=whole)
         except _Malformed as error:
             return unknown(error.kind)
-        except struct.error:
-            return unknown("malformed")
+        if scanned.problem is not None:
+            return Report(dict.fromkeys(wanted), problem=scanned.problem, hash_size=hash_size)
         ids = {answers.names[n]: oid for n, oid in answers.ids.items()}
-        if shared is None:
+        if scanned.shared is None:
             return Report(answers.result(False), ids, hash_size=hash_size)
         # A split index: its shared index holds the other entries; read it for refused
         # ones. Answers stay unknown for paths without their own entry in the split file.
-        problem = "split"
-        shared_data = _read(os.path.join(gitdir, "sharedindex." + shared.hex()), MAX_INDEX_BYTES)
-        if shared_data is not None:
-            try:
-                _scan(shared_data, hash_size, _Answers([]), whole=True)
-            except _Malformed as error:
-                if error.kind == "refused":
-                    return unknown("refused")
-            except struct.error:
-                pass
-        return Report(answers.result(True), ids, problem=problem, hash_size=hash_size)
+        shared = os.path.join(gitdir, "sharedindex." + scanned.shared.hex())
+        try:
+            _scan_file(shared, hash_size, _Answers([]), whole=True)
+        except _Malformed as error:
+            if error.kind == "refused":
+                return unknown("refused")
+        return Report(answers.result(True), ids, problem="split", hash_size=hash_size)
     except Exception:  # MemoryError and RecursionError included: never a crash, never a guess
         return unknown("unreadable")
 
@@ -611,7 +764,15 @@ def worktree_differs(root: str, relative: str, answer: Report) -> bool | None:
     if content is None:
         return True
     digest = hashlib.sha256 if answer.hash_size == 32 else hashlib.sha1
-    return digest(b"blob %d\0" % len(content) + content).digest() != oid
+    if digest(b"blob %d\0" % len(content) + content).digest() == oid:
+        return False
+    # core.autocrlf=true or eol=crlf: the work tree has CRLF where the blob has LF, and git
+    # sees no change (review 4, S4a).
+    if b"\r\n" in content:
+        normal = content.replace(b"\r\n", b"\n")
+        if digest(b"blob %d\0" % len(normal) + normal).digest() == oid:
+            return False
+    return True
 
 
 def tracked_paths(root: str, relatives: Iterable[str]) -> dict[str, bool | None]:

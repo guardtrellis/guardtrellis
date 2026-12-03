@@ -389,7 +389,7 @@ def test_aliases_and_programs_given_on_the_command_line_are_read(tmp_path, repo,
         "git reset --mixed",
         "git checkout -b topic",
         "git checkout -- src/app.py",
-        "git restore --staged .claude/settings.json",
+        "git restore --staged src/app.py",
         "git clean -n",
     ],
 )
@@ -562,6 +562,8 @@ PATCH_TO_APP = "--- a/src/app.py\n+++ b/src/app.py\n@@ -1 +1 @@\n-x\n+y\n"
     "command,patch",
     [
         ("git apply fix.patch", PATCH_TO_CONFIG),
+        ("git apply --cached fix.patch", PATCH_TO_CONFIG),  # review 4, S3
+        ("git apply --index fix.patch", PATCH_TO_CONFIG),
         ("git apply --directory=.claude fix.patch", PATCH_TO_CONFIG.replace(".claude/", "")),
         ("git apply --directory .claude fix.patch", PATCH_TO_CONFIG.replace(".claude/", "")),
         ("git apply -p0 fix.patch", PATCH_TO_CONFIG.replace("a/", "").replace("b/", "")),
@@ -594,7 +596,6 @@ def test_a_patch_that_names_a_host_config_is_denied(tmp_path, repo, command, pat
         "git apply <<'EOF'\n" + PATCH_TO_APP + "EOF",
         "git diff HEAD HEAD~1 -- src | git apply",
         "git apply",
-        "git apply --cached fix.patch",
     ],
 )
 def test_patches_that_name_no_host_config_pass(tmp_path, repo, command):
@@ -630,3 +631,266 @@ def test_a_sha256_repository_compares_with_sha256_blob_names(tmp_path):
     (root / HOST_CONFIG).write_text(INSTALLED + " ")  # an edit not yet in the index
     assert _gitindex.worktree_differs(str(root), HOST_CONFIG, answer) is True
     assert deny("git reset --hard", root)
+
+
+# --- Review 4, S1: the refused-entry scan reads the index as git does --------------------------
+
+
+def _loose_entry(
+    path: bytes,
+    sha: bytes,
+    *,
+    pad: bytes | None = None,
+    extended: int | None = None,
+    name_length: int | None = None,
+) -> bytes:
+    """An entry as git would still read it: ``pad`` replaces the NUL padding (git ignores
+    what it holds), and ``name_length`` the length field (0xFFF: up to the NUL)."""
+    length = min(len(path), 0xFFF) if name_length is None else name_length
+    flags = length | (0x4000 if extended is not None else 0)
+    head = b"\0" * 24 + struct.pack(">I", 0o100644) + b"\0" * 12 + sha + struct.pack(">H", flags)
+    if extended is not None:
+        head += struct.pack(">H", extended)
+    body = head + path
+    size = (len(head) + len(path) + 8) & ~7
+    padding = b"\0" * (size - len(body)) if pad is None else pad[: size - len(body)]
+    return body + padding.ljust(size - len(body), b"\0")
+
+
+def _escaping_repo(tmp_path: Path, before: list[bytes], version: int = 2) -> tuple[Path, Path]:
+    """A repository with no host config whose index holds ``before`` and then an entry
+    escaping the work tree, to a sibling inside tmp_path."""
+    root = tmp_path / "plain"
+    root.mkdir()
+    git(tmp_path, root, "init", "-q")
+    victim = tmp_path / "victim" / "settings.json"
+    victim.parent.mkdir()
+    victim.write_text(INSTALLED)
+    sha = _blob(tmp_path, root, ORIGINAL)
+    escaping = _loose_entry(b"../victim/settings.json", sha)
+    entries = [entry.replace(b"\x11" * 20, sha) for entry in before] + [escaping]
+    (root / ".git" / "index").write_bytes(_index(version, entries))
+    return root, victim
+
+
+TRIGGERS = {
+    "non-zero padding": [_loose_entry(b"a.txt", b"\x11" * 20, pad=b"\x01\x02\x03\x04\x05\x06\x07")],
+    "no NUL after the name": [_loose_entry(b"b.txt", b"\x11" * 20, pad=b"zzzzzzzz")],
+    "a path over 4,096 bytes": [
+        _loose_entry(b"!" + b"a" * 4200, b"\x11" * 20, extended=0x4000, name_length=0xFFF)
+    ],
+}
+
+
+@pytest.mark.parametrize("trigger", sorted(TRIGGERS))
+def test_an_escaping_entry_after_what_git_tolerates_is_still_refused(tmp_path, trigger):
+    """Review 4, S1: the scan stopped at the first anomaly git reads past, and in a repo
+    with no host config the command was allowed; git then wrote outside the work tree."""
+    root, victim = _escaping_repo(tmp_path, TRIGGERS[trigger], version=3)
+    assert _gitindex.refused(str(root)), trigger
+    assert _selfprotect._shell("git checkout-index -f -a", str(root), ()) == (
+        "self_protection_git_index_refused"
+    )
+    assert deny("git checkout .", root)
+    git(tmp_path, root, "checkout-index", "-f", "-a")  # what the rule prevents
+    assert victim.read_text() == ORIGINAL
+
+
+def test_an_index_over_the_answer_cap_is_still_read_for_refused_entries(tmp_path, monkeypatch):
+    """The review's 72 MB index (560k skip-worktree entries, then the escaping one), with the
+    cap brought down to its size: the answers are unknown, the refusal is not."""
+    filler = [
+        _loose_entry(f"pad/{n:04d}".encode(), b"\x11" * 20, extended=0x4000) for n in range(200)
+    ]
+    root, _ = _escaping_repo(tmp_path, filler, version=3)
+    monkeypatch.setattr(_gitindex, "MAX_INDEX_BYTES", 1024)
+    assert _gitindex.report(str(root), ["pad/0001"]).problem == "refused"
+    assert deny("git checkout-index -f -a", root)
+
+
+def test_past_the_backstop_the_index_is_unknown_and_nothing_is_denied(tmp_path, monkeypatch):
+    root, _ = _escaping_repo(tmp_path, [])
+    monkeypatch.setattr(_gitindex, "_BACKSTOP_BYTES", 64)
+    assert _gitindex.report(str(root), ["a.txt"]).problem == "too_large"
+    assert not deny("git checkout-index -f -a", root)
+
+
+def test_a_truncated_index_git_cannot_read_is_not_refused(tmp_path):
+    root, _ = _escaping_repo(tmp_path, [])
+    index = root / ".git" / "index"
+    index.write_bytes(index.read_bytes()[:-40])  # cut into the escaping entry
+    assert not _gitindex.refused(str(root))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "env -S 'git reset --hard'",
+        "env --split-string='git reset --hard'",
+        "env --split-string 'git reset --hard'",
+        "env -S'git reset --hard'",
+        "env -i -S 'git reset --hard'",
+        "env -S 'rm .claude/settings.json'",
+        "env -S 'bash -lc \"git reset --hard\"'",
+    ],
+)
+def test_env_split_string_is_read_as_the_command(tmp_path, repo, command):
+    """Review 4, S2: env -S's value was skipped as an option value; it is the command."""
+    assert deny(command, repo), command
+    assert not deny(command.replace("--hard", "--soft").replace("rm ", "ls "), repo), command
+
+
+# --- Review 4, S4a: a CRLF work tree over an LF blob is unchanged --------------------------
+
+
+@pytest.mark.parametrize("setup", ["autocrlf", "gitattributes"])
+def test_a_crlf_checkout_of_an_unchanged_host_config_is_not_a_change(tmp_path, setup):
+    root = tmp_path / "crlf"
+    root.mkdir()
+    git(tmp_path, root, "init", "-q", "-b", "main")
+    if setup == "autocrlf":
+        git(tmp_path, root, "config", "core.autocrlf", "true")
+    else:
+        (root / ".gitattributes").write_text("*.json text eol=crlf\n")
+    (root / ".claude").mkdir()
+    (root / HOST_CONFIG).write_text(INSTALLED.replace("\n", "\r\n"), newline="")
+    git(tmp_path, root, "add", "-A")
+    git(tmp_path, root, "commit", "-qm", "one")
+    assert b"\r\n" in (root / HOST_CONFIG).read_bytes()
+    assert git(tmp_path, root, "status", "--porcelain") == ""  # git sees no change
+    for command in ("git reset --hard", "git stash", "git checkout -f", "git restore ."):
+        assert not deny(command, root), (setup, command)
+    (root / HOST_CONFIG).write_text(INSTALLED.replace("\n", " \r\n"), newline="")
+    assert deny("git reset --hard", root)
+
+
+# --- Review 4, S4b: clean and stash -u remove what git would remove ------------------------
+
+
+@pytest.fixture
+def local(tmp_path: Path) -> Path:
+    """A committed project with an untracked .claude/settings.local.json holding
+    GuardTrellis's entries, and a junk file."""
+    root = tmp_path / "local"
+    root.mkdir()
+    git(tmp_path, root, "init", "-q", "-b", "main")
+    (root / ".claude").mkdir()
+    (root / ".claude" / "settings.json").write_text(ORIGINAL)
+    (root / "src").mkdir()
+    (root / "src" / "app.py").write_text("print(1)\n")
+    git(tmp_path, root, "add", "-A")
+    git(tmp_path, root, "commit", "-qm", "one")
+    (root / ".claude" / "settings.local.json").write_text(INSTALLED)
+    (root / "junk.tmp").write_text("x\n")
+    return root
+
+
+def _git_would_remove(tmp_path: Path, root: Path, *flags: str) -> bool:
+    out = git(tmp_path, root, "clean", "-n", *flags)
+    return ".claude/settings.local.json" in out or "Would remove .claude/\n" in out
+
+
+IGNORE_SETUPS = {
+    "not ignored": {},
+    ".gitignore": {".gitignore": ".claude/settings.local.json\n"},
+    "nested .gitignore": {".claude/.gitignore": "settings.local.json\n"},
+    "glob": {".gitignore": "*.local.json\n"},
+    "double star": {".gitignore": "**/settings.local.json\n"},
+    "anchored": {".gitignore": "/.claude/settings.local.json\n"},
+    "directory": {".gitignore": ".claude/\n"},
+    "negated back": {".gitignore": "*.json\n!.claude/settings.local.json\n"},
+    "info/exclude": {".git/info/exclude": "settings.local.json\n"},
+    "class": {".gitignore": ".claude/settings.[lL]ocal.json\n"},
+}
+
+
+@pytest.mark.parametrize("setup", sorted(IGNORE_SETUPS))
+@pytest.mark.parametrize("flags", [("-f",), ("-fd",), ("-fdx",), ("-fdX",), ("-fx",)])
+def test_clean_is_denied_exactly_when_git_would_remove_the_host_config(
+    tmp_path, local, setup, flags
+):
+    for name, text in IGNORE_SETUPS[setup].items():
+        (local / name).parent.mkdir(parents=True, exist_ok=True)
+        (local / name).write_text(text)
+    if setup == "directory":
+        git(tmp_path, local, "rm", "-q", "--cached", ".claude/settings.json")
+    removes = _git_would_remove(tmp_path, local, *[f.replace("f", "") for f in flags if f != "-f"])
+    assert deny(f"git clean {' '.join(flags)}", local) is removes, (setup, flags, removes)
+
+
+@pytest.mark.parametrize("setup", sorted(IGNORE_SETUPS))
+def test_the_ignore_matcher_agrees_with_git_check_ignore(tmp_path, local, setup):
+    from guardtrellis.hooks import _gitignore
+
+    for name, text in IGNORE_SETUPS[setup].items():
+        (local / name).parent.mkdir(parents=True, exist_ok=True)
+        (local / name).write_text(text)
+    done = subprocess.run(
+        ["git", "-C", str(local), "check-ignore", "-q", ".claude/settings.local.json"],
+        env=_env(tmp_path),
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    assert _gitignore.ignored(str(local), ".claude/settings.local.json") is (done.returncode == 0)
+
+
+def test_core_excludes_file_is_read(tmp_path, local, monkeypatch):
+    from guardtrellis.hooks import _gitignore
+
+    excludes = tmp_path / "excludes"
+    excludes.write_text("settings.local.json\n")
+    git(tmp_path, local, "config", "core.excludesFile", str(excludes))
+    assert _gitignore.ignored(str(local), ".claude/settings.local.json") is True
+    assert not deny("git clean -fd", local)
+    assert deny("git clean -fdx", local)
+
+
+@pytest.mark.parametrize(
+    "command,ignored,denied",
+    [
+        ("git stash -u", False, True),
+        ("git stash -u", True, False),
+        ("git stash --include-untracked", True, False),
+        ("git stash -a", True, True),
+        ("git stash --all", False, True),
+        ("git stash", False, False),
+    ],
+)
+def test_stash_u_removes_only_what_git_would(tmp_path, local, command, ignored, denied):
+    if ignored:
+        (local / ".gitignore").write_text(".claude/settings.local.json\n")
+        git(tmp_path, local, "add", ".gitignore")
+        git(tmp_path, local, "commit", "-qm", "ignore")
+    assert deny(command, local) is denied, command
+
+
+def test_an_unreadable_rules_file_means_allow(tmp_path, local, monkeypatch):
+    from guardtrellis.hooks import _gitignore, _gitindex
+
+    (local / ".gitignore").write_text("*.local.json\n")
+    original = _gitindex._read
+    monkeypatch.setattr(
+        _gitindex, "_read", lambda p, n: None if p.endswith(".gitignore") else original(p, n)
+    )
+    assert _gitignore.ignored(str(local), ".claude/settings.local.json") is None
+    assert not deny("git clean -fd", local)
+
+
+def test_a_quoted_patch_name_with_a_non_octal_escape_is_read(tmp_path, repo):
+    """Review 4, N1: \\999 passed isdigit() and int(..., 8) raised."""
+    from guardtrellis.hooks import _shell
+
+    assert _shell._unquote('"a/x\\999"') == "a/x\\999"
+    assert _shell._unquote('"a/\\303\\251"') == "a/é"
+    (repo / "fix.patch").write_text('--- "a/x\\999"\n+++ "b/x\\999"\n@@ -1 +1 @@\n-x\n+y\n')
+    assert not deny("git apply fix.patch", repo)
+
+
+def test_a_reftable_repository_with_no_index_is_unknown(tmp_path):
+    """Review 4, N4: under reftable HEAD names refs/heads/.invalid."""
+    root = tmp_path / "reftable"
+    (root / ".git" / "reftable").mkdir(parents=True)
+    (root / ".git" / "HEAD").write_text("ref: refs/heads/.invalid\n")
+    (root / ".git" / "config").write_text("[extensions]\n\trefStorage = reftable\n")
+    assert _gitindex.report(str(root), [HOST_CONFIG]).problem == "missing"
