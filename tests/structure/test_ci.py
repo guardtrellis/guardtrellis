@@ -275,6 +275,8 @@ def test_every_action_is_pinned_to_a_commit_and_uv_to_hashes():
     for path in sorted(WORKFLOWS.glob("*.yml")):
         text = path.read_text()
         for ref in re.findall(r"uses:\s*([^\s#]+)", text):
+            if re.fullmatch(r"\./\.github/workflows/[\w.-]+\.yml", ref):
+                continue  # a reusable workflow of this repository, at the caller's own commit
             assert re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", ref), f"{path.name}: {ref}"
         assert "pip install 'uv" not in text, path.name
         for line in text.splitlines():
