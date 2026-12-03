@@ -3,10 +3,10 @@
   "host_version": "GitHub Copilot CLI 1.0.119.",
   "os": "linux-x86_64",
   "os_release": "6.18.44-fc-v1157",
-  "date": "2026-12-03T13:58:14+00:00",
-  "binary": "/tmp/venv-og-ws2-arms-r1/bin/guardtrellis",
-  "binary_version": "0.2.1",
-  "binary_identity": "git:2316477d59649b5d8eb88e497ee59e32951e3edf",
+  "date": "2026-12-03T14:41:18+00:00",
+  "binary": "/tmp/venv-og-ws2-arms-r3/bin/guardtrellis",
+  "binary_version": "0.3.0",
+  "binary_identity": "git:616b2d8be215e074a41723cbbe342b515b7ca40d",
   "results": [
     {
       "name": "user scope: bash with a secret denied",

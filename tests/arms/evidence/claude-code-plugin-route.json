@@ -3,10 +3,10 @@
   "host_version": "2.1.335 (Claude Code)",
   "os": "linux-x86_64",
   "os_release": "6.18.44-fc-v1157",
-  "date": "2026-12-03T13:56:46+00:00",
-  "binary": "/tmp/venv-og-ws2-arms-r1/bin/guardtrellis",
-  "binary_version": "0.2.1",
-  "binary_identity": "git:2316477d59649b5d8eb88e497ee59e32951e3edf",
+  "date": "2026-12-03T14:39:54+00:00",
+  "binary": "/tmp/venv-og-ws2-arms-r3/bin/guardtrellis",
+  "binary_version": "0.3.0",
+  "binary_identity": "git:616b2d8be215e074a41723cbbe342b515b7ca40d",
   "results": [
     {
       "name": "plugin: prompt blocked",
@@ -90,8 +90,8 @@
     }
   ],
   "arm_files": {
-    "arms/claude-code/.claude-plugin/marketplace.json": "1e70699d4932913f04d1bcfae4fe8555d5dcfc6c4dba97592a0787b577fba658",
-    "arms/claude-code/plugin/.claude-plugin/plugin.json": "fe91d741cc6400e0616f5c00e73aed790a93c9d252607656b824b5ab735ebe07",
+    "arms/claude-code/.claude-plugin/marketplace.json": "6ef2c00bb69163fec64eec6265b272cd847457193e7deef1836196c67af42e17",
+    "arms/claude-code/plugin/.claude-plugin/plugin.json": "c7d76781c965e0a8cea05c168a83a948133697d85514e228c5dd09016c0141e0",
     "arms/claude-code/plugin/hooks/hooks.json": "d643c04c538c54aa52ada246d6345313817a06a206b192953edc85df65d56c97"
   }
 }
