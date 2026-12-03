@@ -71,3 +71,25 @@ def test_a_protocol_value_is_never_echoed_raw(env, tmp_path):
     assert proc.returncode == 2
     assert b"<script>" not in proc.stdout + proc.stderr
     assert b"9" * 40 not in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("host,event", CASES, ids=[f"{h}-{e}" for h, e in CASES])
+def test_an_unsupported_protocol_is_a_cannot_decide_case_under_audit_too(
+    env, tmp_path, host, event
+):
+    """Integrator's decision (int-fix 1 review 2): under every policy, audit included, an
+    unsupported protocol answers as when GuardTrellis cannot decide: the host's block where
+    the event has one, exit 2 (0 for an answer that replaces tool output, which hosts read
+    only on exit 0), and the version to install on stderr. A user config setting audit
+    changes nothing either."""
+    path: Path = FIXTURE_FOR[(host, event)]
+    payload = load_fixture(f"{host}/{path.name}")["payload"]
+    flag = event.split(":")[0] if host == "copilot" else None
+    base = ["hook", host, "--protocol", "99", *(["--event", flag] if flag else [])]
+    config = Path(env["XDG_CONFIG_HOME"]) / "guardtrellis" / "config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text('schema_version = 1\n[policy]\nname = "audit"\n')
+    plain = _run(env, tmp_path, base, payload)
+    audited = _run(env, tmp_path, [*base, "--policy", "audit"], payload)
+    assert audited.stdout == plain.stdout and audited.returncode == plain.returncode
+    assert "Install a GuardTrellis version that speaks hook protocol 99" in audited.stderr.decode()
