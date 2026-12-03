@@ -330,6 +330,47 @@ def parse_junit(path: Path) -> JUnitCounts:
     return counts
 
 
+@dataclass(frozen=True)
+class JUnitCase:
+    """One <testcase>. ``name`` (with its parameters) and ``reason`` are read only to match
+    results and classify skips; neither is ever written into evidence."""
+
+    file: str  # "tests/test_matrix.py", from pytest's dotted classname
+    name: str  # "test_scenario[...]"
+    outcome: str  # passed, failed (a failure or an error), skipped, xfailed
+    reason: str  # a skip's or an xfail's message, "" otherwise
+
+    @property
+    def test(self) -> str:
+        return f"{self.file}::{self.name}"
+
+
+def junit_cases(path: Path) -> list[JUnitCase]:
+    """Every test case of pytest's JUnit XML; IncompleteResult unless parse_junit finds the
+    file whole and consistent."""
+    parse_junit(path)
+    root = ET.parse(path).getroot()
+    suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
+    cases = []
+    for suite in suites:
+        for case in suite.findall("testcase"):
+            classname, name = case.get("classname") or "", case.get("name") or ""
+            if not classname or not name:
+                raise IncompleteResult(f"{path.name}: a test case without a class or a name")
+            kinds = {child.tag: child for child in case}
+            reason = ""
+            if "failure" in kinds or "error" in kinds:
+                outcome = "failed"
+            elif "skipped" in kinds:
+                skipped = kinds["skipped"]
+                outcome = "xfailed" if skipped.get("type") == "pytest.xfail" else "skipped"
+                reason = skipped.get("message") or ""
+            else:
+                outcome = "passed"
+            cases.append(JUnitCase(classname.replace(".", "/") + ".py", name, outcome, reason))
+    return cases
+
+
 # --- the per-test record (plugin/gt_evidence_plugin.py) ------------------------------------
 
 
