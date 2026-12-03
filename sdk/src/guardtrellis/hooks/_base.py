@@ -271,8 +271,9 @@ def _pixels(value: Any) -> set[tuple[int, str]]:
 
 
 def _walk(value: Any) -> tuple[list[_Leaf], list[str], set[str]]:
-    """String leaves (with the key that holds each), the keys of nested containers, and
-    every key."""
+    """String and number leaves (with the key that holds each), the keys not scanned with a
+    leaf (of nested containers, of null, true and false, of an image's pixels), and every
+    key. Each key is scanned once: with its leaf ("key: value") or on its own."""
     leaves: list[_Leaf] = []
     keys: list[str] = []
     every: set[str] = set()
@@ -282,6 +283,7 @@ def _walk(value: Any) -> tuple[list[_Leaf], list[str], set[str]]:
         path, key, item, parent = stack.pop()
         if isinstance(item, str):
             if parent is not None and key is not None and (id(parent), key) in pixels:
+                keys.append(key)
                 continue  # An image's pixels: nothing a text detector can read.
             # Every other string, whatever its key: decoding base64 is the detectors' job.
             leaves.append(_Leaf(path, key, item))
@@ -302,6 +304,8 @@ def _walk(value: Any) -> tuple[list[_Leaf], list[str], set[str]]:
             text = _scalar(item)
             if text is not None:
                 leaves.append(_Leaf(path, key, text, number=True))
+            elif key is not None:
+                keys.append(key)  # null, true or false: the key is all there is to scan
     return leaves, keys, every
 
 
@@ -404,11 +408,13 @@ def check_output(
     tool_name: str | None = None,
     file_path: str | None = None,
 ) -> Verdict:
-    """Tool output of any JSON shape. Redaction masks findings inside each string leaf, so
-    keys, types and list lengths stay as they were and a host that checks the shape (Claude
-    Code's ``updatedToolOutput``) accepts it. A finding the leaves cannot account for (in a
-    key, or across leaves), or a scan that could not complete, blocks: the output is
-    replaced by a notice in the same shape (``_shapes.blocked``)."""
+    """Tool output of any JSON shape. Every key and leaf is scanned. Redaction masks
+    findings inside each string leaf and each key, so types and list lengths stay as they
+    were, and keys too unless one holds a finding; a host that checks the shape (Claude
+    Code's ``updatedToolOutput``) accepts it. A finding the leaves and keys cannot account
+    for (across them, or in a number), or a scan that could not complete, blocks: the
+    output is withheld, replaced by a notice in the same shape that carries nothing of the
+    original (``_shapes.blocked``)."""
     from . import _shapes
 
     leaves, keys, every = _walk(value)
@@ -417,16 +423,16 @@ def check_output(
     verdict = _from_decision(first)
     if first.action.value in _PASS:
         return verdict
-    clean = _clean_keys(ctx, every)
     blocked = replace(
         verdict,
         action="block",
-        replacement=_shapes.blocked(
-            value, tool_name, notice(verdict), keep=lambda key: key in clean
-        ),
+        replacement=_shapes.blocked(value, tool_name, notice(verdict)),
         replaced=True,
     )
     if _redacted(ctx, first) is None:
+        return blocked
+    names = _masked_keys(ctx, every)
+    if names is None:
         return blocked
 
     out = value
@@ -435,47 +441,72 @@ def check_output(
         # One string and no keys: the leaf is the whole, already decided.
         alone = len(leaves) == 1 and not keys
         decision = first if alone else ctx.decide(leaf.scanned, file_path=file_path)
-        if decision.action.value in _PASS:
-            pieces.append(leaf.scanned)
-            continue
-        masked = _redacted(ctx, decision)
-        prefix = "" if leaf.key is None else f"{leaf.key}: "
-        if leaf.number or masked is None or not masked.startswith(prefix):
+        masked: str | None = leaf.scanned
+        if decision.action.value not in _PASS:
+            masked = _redacted(ctx, decision)
+        # The leaf's key, masked as it is on its own: the same masking in both places.
+        prefix = "" if leaf.key is None else f"{names.get(leaf.key, leaf.key)}: "
+        if masked is None or not masked.startswith(prefix):
             return blocked
-        out = _put(out, leaf.path, masked[len(prefix) :])
+        if masked[len(prefix) :] != leaf.text:
+            if leaf.number:
+                return blocked
+            out = _put(out, leaf.path, masked[len(prefix) :])
         pieces.append(masked)
-    for key in keys:
-        if ctx.decide(key).action.value not in _PASS:
-            return blocked
-    # Every finding in the whole output is one a leaf masked, in the same place: the whole,
-    # masked, is the masked leaves joined as they were scanned. A finding across leaves (a
-    # key block split over two strings) or one the leaves did not mask makes them differ,
-    # and the output is withheld. Counting codes could not tell past the finding cap,
-    # where the whole lists only its first findings (int fix 3, B).
-    if _redacted(ctx, first) != "\n".join([*pieces, *keys]):
+    # Every finding in the whole output is one a leaf or a key masked, in the same place:
+    # the whole, masked, is the masked leaves and keys joined as they were scanned. A
+    # finding across leaves (a key block split over two strings) or one they did not mask
+    # makes them differ, and the output is withheld. Counting codes could not tell past
+    # the finding cap, where the whole lists only its first findings (int fix 3, B).
+    if _redacted(ctx, first) != "\n".join([*pieces, *(names.get(key, key) for key in keys)]):
         return blocked
+    if names:
+        try:
+            out = _renamed(out, names)
+        except _KeyClash:
+            return blocked
     return replace(verdict, replacement=out, replaced=True, redacted=True)
 
 
-def _clean_keys(ctx: Context, keys: set[str]) -> set[str]:
-    """The keys a blocked replacement may echo: known ones, and others whose scan finds
-    nothing (all of them in one scan when that is clean). Any error keeps none of the
-    others."""
+def _masked_keys(ctx: Context, keys: set[str]) -> dict[str, str] | None:
+    """Each key that holds a finding, masked as a value would be (all keys in one scan
+    first, each on its own only when that finds something); None when one cannot be.
+    Known keys (``_shapes.KNOWN_KEYS``) are left to the whole and their leaf: a finding in
+    one would make those differ from it, and the output would be withheld."""
     from . import _shapes
 
-    clean = {key for key in keys if _shapes.safe_key(key)}
-    unknown = sorted(keys - clean)
-    if not unknown:
-        return clean
-    try:
-        if ctx.decide("\n".join(unknown)).action.value in ("allow", "log"):
-            return clean | set(unknown)
-        for key in unknown:
-            if ctx.decide(key).action.value in ("allow", "log"):
-                clean.add(key)
-    except Exception:
-        return {key for key in keys if _shapes.safe_key(key)}
-    return clean
+    ordered = sorted(key for key in keys if not _shapes.safe_key(key))
+    if not ordered or ctx.decide("\n".join(ordered)).action.value in _PASS:
+        return {}
+    names: dict[str, str] = {}
+    for key in ordered:
+        decision = ctx.decide(key)
+        if decision.action.value in _PASS:
+            continue
+        masked = _redacted(ctx, decision)
+        if masked is None:
+            return None
+        names[key] = masked
+    return names
+
+
+class _KeyClash(Exception):
+    """Two keys of one object would be the same once masked."""
+
+
+def _renamed(value: Any, names: Mapping[str, str]) -> Any:
+    """``value`` with every object key in ``names`` replaced by its masked form."""
+    if isinstance(value, Mapping):
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            name = names.get(str(key), key)
+            if name in out:
+                raise _KeyClash
+            out[name] = _renamed(item, names)
+        return out
+    if isinstance(value, list):
+        return [_renamed(item, names) for item in value]
+    return value
 
 
 def check_path(ctx: Context, path: str, *, event: str) -> Verdict:

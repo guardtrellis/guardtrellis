@@ -19,7 +19,6 @@ from hypothesis import HealthCheck, given, seed, settings
 from hypothesis import strategies as st
 
 from guardtrellis import Action, Check, Finding, Stage
-from guardtrellis.detectors.allowlist import key_marker
 from guardtrellis.engine import Detector, _decide, _find
 from guardtrellis.models import Decision
 
@@ -94,14 +93,6 @@ def pem_block(lines: list[str]) -> str:
     return PEM_HEADER + "\n" + "\n".join(lines) + "\n-----END PRIVATE KEY-----"
 
 
-def holds_a_key(block: str) -> bool:
-    """False for a block whose body the product reads as a placeholder marker by design
-    (a line of "xxxxxxxx", "XXXX" or "REDACTED" and no long run of key material).
-    Hypothesis mixes string literals from the package's source into generated text, so
-    such bodies do come up; they are not keys, and this test is about keys."""
-    return not key_marker(block, len(PEM_HEADER), len(block))
-
-
 INLINE = st.one_of(
     st.text(ALNUM, min_size=36, max_size=36).map(
         lambda body: ("secret_github_classic", "ghp_" + body)
@@ -112,9 +103,15 @@ INLINE = st.one_of(
 )
 SECRETS = st.one_of(
     INLINE,
-    st.lists(st.text(ALNUM, min_size=1, max_size=64), min_size=1, max_size=8)
-    .map(lambda lines: ("secret_private_key", pem_block(lines)))
-    .filter(lambda secret: holds_a_key(secret[1])),
+    # A key's body as a real one looks: base64 lines, the first a full one (40 to 64
+    # characters). A body without such a line and with "xxxx", "XXXX" or "REDACTED" in it
+    # is a placeholder marker by design (the allowlist's key_marker), not a key; Hypothesis
+    # mixes string literals from the package's source into generated text, so a short
+    # body alone did come up as one (int-fix 3b, int-fix 4).
+    st.tuples(
+        st.text(ALNUM, min_size=40, max_size=64),
+        st.lists(st.text(ALNUM, min_size=1, max_size=64), max_size=7),
+    ).map(lambda lines: ("secret_private_key", pem_block([lines[0], *lines[1]]))),
 )
 
 

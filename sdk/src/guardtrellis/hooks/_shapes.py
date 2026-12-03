@@ -5,8 +5,9 @@ the original when it does not match (docs/spec/decision-table.md), so a block th
 the output must keep every key and JSON type. ``blocked`` does that for any shape: the
 first text field gets the notice, other strings are emptied, lists of strings are emptied,
 and booleans, nulls, small numbers and known enum values (``type: "text"``, ``mode``...) are
-kept; numbers of seven or more digits become 0, and keys that could hold a finding are dropped.
-Nothing the event chose comes back: an enum value is kept only from a closed set.
+kept; numbers of seven or more digits become 0, and every key outside a closed set
+(``KNOWN_KEYS``) is dropped with its value, at any depth, scanned clean or not. Nothing the
+event chose comes back: a key or an enum value is kept only from a closed set.
 ``sdk/tests/test_hooks_shapes.py`` holds a golden per built-in tool's shape.
 """
 
@@ -143,15 +144,15 @@ def safe_key(key: str) -> bool:
     return key in KNOWN_KEYS
 
 
-def blocked(value: Any, tool_name: str | None, text: str, *, keep: Keep | None = None) -> Any:
+def blocked(value: Any, tool_name: str | None, text: str) -> Any:
     """``value`` with every string withheld and ``text`` (the notice) where the tool's text
-    was. A scalar becomes the notice; a container without strings keeps its shape. Keys
-    are kept when ``keep`` says so (by default only ``KNOWN_KEYS``); any other key was not
-    scanned and is dropped, so nothing unscanned is echoed."""
+    was. A scalar becomes the notice; a container without strings keeps its shape. Only
+    ``KNOWN_KEYS`` are kept, at every depth: any other key is dropped with its value, even
+    one scanned clean, so a withheld answer carries nothing of the original's own (half of
+    a secret split over two keys scans clean on its own)."""
     if not isinstance(value, Mapping | list):
         return text
-    keep = keep or safe_key
-    return _blank(value, None, (), _first_text_path(value, keep), text, keep)
+    return _blank(value, None, (), _first_text_path(value, safe_key), text, safe_key)
 
 
 # Claude Code built-in tools' output shapes (golden: sdk/tests/hooks/fixtures), for a
