@@ -32,6 +32,8 @@ schema = 1
 [archive]
 name = "guardtrellis-{version}-{target}{ext}"
 root = "guardtrellis-{version}-{target}"
+manifest = "guardtrellis-manifest.json"
+manifest_asset = "guardtrellis-{version}-{target}.manifest.json"
 
 [targets.linux-x64]
 os = "linux"
@@ -197,3 +199,57 @@ def test_a_bundle_needing_a_newer_glibc_fails_the_build(targets, tmp_path, monke
     assert "newer than 2.17" in capsys.readouterr().err
     assert not (dist / "guardtrellis-0.2.1-linux-x64.tar.gz").exists()
     assert build.main([*argv, "--skip-build", "--no-smoke", "--max-glibc", "2.35"]) == 0
+
+
+def test_the_build_writes_its_manifest_inside_the_folder_and_beside_the_archive(
+    targets, tmp_path, capsys
+):
+    """Every file of the one-folder build is in guardtrellis-manifest.json (the SDK's
+    delivery.build_manifest), which the archive carries and the release publishes."""
+    import hashlib
+
+    from guardtrellis import delivery
+
+    dist = tmp_path / "dist"
+    folder = _onedir(dist)
+    argv = ["--target", build.host_target(), "--targets", str(targets), "--dist", str(dist)]
+    if build.host_target() not in ("linux-x64", "windows-x64"):
+        pytest.skip("the reduced targets table lists linux-x64 and windows-x64")
+    assert build.main([*argv, "--skip-build", "--no-smoke"]) == 0
+    inside = folder / "guardtrellis-manifest.json"
+    target = build.load_target(build.host_target(), "0.2.1", targets)
+    beside = dist / target.manifest_asset
+    assert inside.read_bytes() == beside.read_bytes()
+    digest = hashlib.sha256(inside.read_bytes()).hexdigest()
+    assert f"manifest sha256 {digest}" in capsys.readouterr().out
+    manifest = delivery.verify_build(folder, digest)
+    assert "_internal/guardtrellis/decision-table.json" in manifest.files
+    if target.ext == ".tar.gz":
+        with tarfile.open(dist / target.archive) as bundle:
+            names = bundle.getnames()
+    else:
+        with zipfile.ZipFile(dist / target.archive) as bundle:
+            names = bundle.namelist()
+    assert f"{target.root}/guardtrellis-manifest.json" in names
+    # Building again from the same folder gives the same manifest.
+    assert build.main([*argv, "--skip-build", "--no-smoke"]) == 0
+    assert hashlib.sha256(inside.read_bytes()).hexdigest() == digest
+
+
+def test_a_file_that_changes_after_the_manifest_fails_the_build(
+    targets, tmp_path, monkeypatch, capsys
+):
+    if build.host_target() not in ("linux-x64", "windows-x64"):
+        pytest.skip("the reduced targets table lists linux-x64 and windows-x64")
+    dist = tmp_path / "dist"
+    folder = _onedir(dist)
+
+    def tamper(binary, report):
+        (folder / "_internal" / "guardtrellis" / "decision-table.json").write_text('{"x": 1}')
+
+    monkeypatch.setattr(build, "smoke", tamper)
+    argv = ["--target", build.host_target(), "--targets", str(targets), "--dist", str(dist)]
+    assert build.main([*argv, "--skip-build"]) == 1
+    assert "decision-table.json" in capsys.readouterr().err
+    target = build.load_target(build.host_target(), "0.2.1", targets)
+    assert not (dist / target.archive).exists()

@@ -134,6 +134,9 @@ def assert_installed(box: Sandbox, result: subprocess.CompletedProcess[str], tar
     assert receipt["tool"] == "install.sh"
     assert receipt["stable_path"] == str(stable)
     assert receipt["binary_sha256"] == gt_targets.sha256_file(installed / "guardtrellis")
+    assert receipt["manifest_sha256"] == gt_targets.sha256_file(
+        installed / "guardtrellis-manifest.json"
+    )
     assert list(box.tmp.iterdir()) == []
     return receipt
 

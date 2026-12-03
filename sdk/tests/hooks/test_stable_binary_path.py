@@ -86,7 +86,7 @@ def test_a_self_install_switch_leaves_the_hook_file_and_its_receipt_digest_as_th
     # must leave the file byte-identical.
     import hashlib
 
-    from guardtrellis import __version__
+    from guardtrellis import __version__, delivery
     from guardtrellis.cli import doctor
     from guardtrellis.cli import install as ins
     from guardtrellis.cli import self_install as si
@@ -98,12 +98,15 @@ def test_a_self_install_switch_leaves_the_hook_file_and_its_receipt_digest_as_th
         exe = root / "guardtrellis"
         exe.write_text(f"#!{sys.executable}\nprint({version!r})\n", encoding="utf-8")
         exe.chmod(0o755)
+        raw = delivery.build_manifest(root, version=version, target="linux-x64")
+        (root / delivery.MANIFEST_NAME).write_bytes(raw)
         return exe
 
     def place(exe: Path, version: str) -> si.Outcome:
+        manifest = exe.parent / delivery.MANIFEST_NAME
         return si.self_install(
             exe,
-            expected_sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),
+            expected_manifest=hashlib.sha256(manifest.read_bytes()).hexdigest(),
             version=version,
             target="linux-x64",
             layout=layout,

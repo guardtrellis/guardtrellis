@@ -85,6 +85,13 @@ class Config:
     def checksums_name(self) -> str:
         return str(self.section("archive")["checksums"])
 
+    def manifest_asset(self, version: str, target: str) -> str:
+        """The build manifest's copy published next to the archive (in SHA256SUMS, attested)."""
+        t = self.target(target)
+        return str(self.section("archive")["manifest_asset"]).format(
+            version=check_version(version), target=t.name
+        )
+
     def sbom_name(self, artifact: str) -> str:
         return f"{artifact}{self.section('archive')['sbom_suffix']}"
 

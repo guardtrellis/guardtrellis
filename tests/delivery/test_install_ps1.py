@@ -241,6 +241,9 @@ def assert_installed(box: Box, result: subprocess.CompletedProcess[str]) -> dict
     assert receipt["binary_sha256"] == gt_targets.sha256_file(
         installed / CONFIG.target(HOST).executable
     )  # type: ignore[arg-type]
+    assert receipt["manifest_sha256"] == gt_targets.sha256_file(
+        installed / "guardtrellis-manifest.json"
+    )
     assert list(box.tmp.iterdir()) == [], "the temporary work directory must be removed"
     return receipt
 
