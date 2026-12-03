@@ -87,7 +87,6 @@ DENIED_COMMANDS = [
     "python -m guardtrellis uninstall cursor --scope project",
     "pip uninstall -y guardtrellis",
     "rm $(which guardtrellis)",
-    "git checkout -- .claude/settings.json",
     "git rm .cursor/hooks.json",
 ]
 
@@ -114,9 +113,6 @@ REVIEW_DENIED = [
     "rm -rf .*",
     "cd .cursor && rm hooks.js*",
     # Tree resets while the project has hook config.
-    "git checkout -- .claude",
-    "git restore .claude",
-    "git restore .",
     "git clean -fd",
     # .pth files and site-packages.
     "echo 'import os; os._exit(0)' > zz.pth",
@@ -165,6 +161,27 @@ ALLOWED_COMMANDS = [
 def test_shell_commands_that_touch_protected_files_are_denied(project, command):
     assert inspect("Bash", {"command": command}, project) is not None, command
     assert inspect("shell", command, project) is not None, command
+
+
+INDEX_RESTORES = [
+    "git checkout -- .claude/settings.json",
+    "git checkout -- .claude",
+    "git restore .claude",
+    "git restore .",
+]
+
+
+@pytest.mark.parametrize("command", INDEX_RESTORES)
+def test_restores_from_the_index_are_denied_over_a_changed_host_config(project, command):
+    """Int-fix 1 review 4, N3: a checkout or restore from the index rewrites a host config
+    only when it differs from its index entry. From a commit it is denied on a hit."""
+    assert inspect("Bash", {"command": command}, project) is None, command
+    (project / ".claude" / "settings.json").write_text(MARKED + "\n")
+    assert inspect("Bash", {"command": command}, project) is not None, command
+    from_head = command.replace("checkout --", "checkout HEAD --").replace(
+        "restore ", "restore --source=HEAD "
+    )
+    assert inspect("Bash", {"command": from_head}, project) is not None, from_head
 
 
 @pytest.mark.parametrize(

@@ -224,16 +224,11 @@ ATTEMPTS = [
     "find .cursor -name hooks.json -exec rm {} +",
     "find . -name hooks.json -execdir rm {} ;",
     "find . -delete",
-    # Restores whose pathspec covers a host config.
-    "git restore .",
-    "git restore -- .claude",
+    # Checkouts and restores from a commit whose pathspec covers a host config.
     "git checkout HEAD -- .claude/settings.json",
-    # Pathspec magic and globs that match the protected file.
-    "git restore ':/'",
-    "git checkout -- ':(glob)**/*.json'",
-    "git checkout -- '*.json'",
     "git checkout HEAD -- '*settings*'",
-    "git restore -- '*.json'",
+    "git restore --source=HEAD ':/'",
+    "git restore --staged .claude",
     # clean, with an untracked host config (.cursor/hooks.json).
     "git clean -fd",
     "git rm .claude/settings.json",
@@ -292,6 +287,23 @@ DISCARDS = [
     "git reset --hard HEAD~1",
     "git read-tree -u --reset HEAD",
 ]
+
+
+FROM_INDEX = [
+    "git restore .",
+    "git restore -- .claude",
+    "git restore ':/'",
+    "git checkout -- ':(glob)**/*.json'",
+    "git checkout -- '*.json'",
+    "git restore -- '*.json'",
+]
+
+
+@pytest.mark.parametrize("command", FROM_INDEX)
+def test_restores_from_the_index_are_denied_over_a_changed_host_config(installed, command):
+    assert check(command, installed) is None, command
+    write(installed / ".claude" / "settings.json", json.dumps(GT_ENTRY) + " ")
+    assert check(command, installed) is not None, command
 
 
 @pytest.mark.parametrize("command", DISCARDS)

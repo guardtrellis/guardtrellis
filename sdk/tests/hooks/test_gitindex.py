@@ -227,10 +227,8 @@ def test_a_planted_fsmonitor_never_runs(tmp_path, command):
     marker.unlink()
     verdict = _selfprotect._shell(command, str(repo), ())
     assert not marker.exists(), "self-protection ran a command the repository chose"
-    # The host configs are tracked and unchanged: the discarding commands and clean leave
-    # them alone; a checkout or restore whose pathspec covers one rewrites it.
-    targeted = command in ("git checkout -- .claude/settings.json", "git restore .")
-    assert (verdict is not None) is targeted
+    # The host configs are tracked and unchanged: nothing here would change them.
+    assert verdict is None, command
 
 
 # --- A hostile index: linear, bounded, never a crash (int-fix 1 review, B1, N5, N6) ----------
@@ -332,6 +330,25 @@ def test_a_long_varint_is_refused_at_ten_bytes(tmp_path):
     assert answer is None
 
 
+def test_entries_spelled_like_a_host_config_directory_are_compared_within_a_budget(
+    tmp_path, monkeypatch
+):
+    # Review 4, N2: entries whose first component is .claude in another spelling are
+    # compared component by component; past the budget the paths under it are unknown,
+    # and paths under other first components are still answered.
+    monkeypatch.setattr(_gitindex, "_SPELLING_BUDGET", 100)
+    wanted = [".claude/settings.json", ".codex/hooks.json", "src/app.py"]
+    variants = b"".join(_entry(b".Claude/other%d" % i) for i in range(100))
+    exact = _entry(b".codex/hooks.json") + _entry(b"src/app.py")
+    repo = _hostile_repo(tmp_path, _index(2, variants + exact, 102))
+    answer = _gitindex.tracked_paths(str(repo), wanted)
+    assert answer == {".claude/settings.json": False, ".codex/hooks.json": True, "src/app.py": True}
+    one_more = variants + _entry(b"CLAUDE~1/x") + exact
+    repo = _hostile_repo(tmp_path / "past", _index(2, one_more, 103))
+    answer = _gitindex.tracked_paths(str(repo), wanted)
+    assert answer == {".claude/settings.json": None, ".codex/hooks.json": True, "src/app.py": True}
+
+
 def test_an_entry_count_over_the_cap_is_unknown(tmp_path):
     repo = _hostile_repo(tmp_path, _index(2, _entry(b"a"), _gitindex.MAX_ENTRIES + 1))
     assert _gitindex.tracked(str(repo), "a") is None
@@ -359,8 +376,8 @@ def test_a_split_index_with_named_entries_only_is_unknown_for_absent_paths(tmp_p
 def test_one_pass_answers_every_path(tmp_path, monkeypatch):
     repo, home = _repo(tmp_path)
     reads = []
-    original = _gitindex._read
-    monkeypatch.setattr(_gitindex, "_read", lambda p, n: reads.append(p) or original(p, n))
+    original = _gitindex._open_index
+    monkeypatch.setattr(_gitindex, "_open_index", lambda p: reads.append(p) or original(p))
     answer = _gitindex.tracked_paths(str(repo), PATHS)
     assert [p for p in reads if p.endswith("index")] == [str(repo / ".git" / "index")]
     for path in PATHS:
@@ -446,8 +463,11 @@ def test_an_index_that_cannot_say_counts_as_tracked_and_untracked(tmp_path, stat
 
 def test_known_answers_still_decide(tmp_path):
     repo, home = _repo(tmp_path)
-    # Tracked host configs: clean leaves them, checkout and restore from the index do not.
+    # Tracked host configs: clean leaves them; checkout and restore from the index rewrite
+    # one only when it differs from its entry.
     assert not _deny("git clean -fd", repo)
+    assert not _deny("git checkout -- .", repo) and not _deny("git restore .", repo)
+    (repo / ".claude" / "settings.json").write_text('{"guardtrellis": "edited"}\n')
     assert _deny("git checkout -- .", repo) and _deny("git restore .", repo)
     _git(repo, "rm", "-q", "--cached", ".claude/settings.json", home=home)
     assert _deny("git clean -fd", repo)  # now untracked: clean would delete it
@@ -543,6 +563,13 @@ def test_the_index_that_decides_cannot_be_swapped_first(tmp_path, command):
         "git update-index --index-info",
         "git update-index -z --stdin",
         "git rm --cached .claude/settings.json",
+        # Review 4, S3: index-only forms that change a host config's entry.
+        "git reset -- .claude/settings.json",
+        "git reset -q HEAD~1 -- .claude",
+        "git reset HEAD .claude/settings.json",
+        "git restore --staged .claude/settings.json",
+        "git restore --staged --source=HEAD~1 .claude",
+        "git restore -S .",
     ],
 )
 def test_taking_a_host_config_out_of_the_index_is_a_change_to_it(tmp_path, command):
@@ -562,7 +589,6 @@ def test_taking_a_host_config_out_of_the_index_is_a_change_to_it(tmp_path, comma
         "git restore --source=HEAD src/app.py",
         "git stash list",
         "git reset HEAD~1",
-        "git reset -- .claude/settings.json",
         "git status",
         "git log -1",
         "git switch -c topic",  # a new branch at HEAD changes no file
@@ -592,13 +618,13 @@ def test_the_index_is_read_once_per_command(tmp_path, monkeypatch, command):
     for name in (".codex/hooks.json", ".github/hooks/guardtrellis.json"):
         assert (repo / name).exists()
     reads = []
-    original = _gitindex._read
+    original = _gitindex._open_index
 
-    def counted(path: str, limit: int) -> bytes | None:
+    def counted(path: str) -> tuple[int, int] | None:
         reads.append(path)
-        return original(path, limit)
+        return original(path)
 
-    monkeypatch.setattr(_gitindex, "_read", counted)
+    monkeypatch.setattr(_gitindex, "_open_index", counted)
     _selfprotect._shell(command, str(repo), ())
     assert [p for p in reads if p.endswith("index")] == [str(repo / ".git" / "index")]
 
@@ -668,5 +694,5 @@ def test_a_fifo_in_place_of_a_host_config_is_not_waited_on(tmp_path):
     (repo / ".cursor" / "hooks.json").unlink()
     os.mkfifo(repo / ".cursor" / "hooks.json")
     started = time.monotonic()
-    assert _deny("git checkout -- .", repo)  # the other host configs are still there
+    assert _deny("git restore --staged .", repo)  # the other host configs are still there
     assert time.monotonic() - started < 5
