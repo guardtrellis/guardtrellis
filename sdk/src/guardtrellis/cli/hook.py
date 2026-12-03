@@ -490,10 +490,23 @@ class _Run:
         return self.responder.send(line), fallback
 
     def status(self, response: Mapping[str, Any]) -> int:
-        """Exit 0 when the answer replaces tool output of a known event (hosts read stdout
-        only on exit 0, and after a tool ran exit 2 does not block), else 2."""
-        known = self.known()
-        return 0 if known is not None and _replaces_output(self.args.host, known, response) else 2
+        """Exit 0 when the answer replaces tool output of an event named by the payload or
+        by --event (hosts read stdout only on exit 0, and after a tool ran exit 2 does not
+        block), else 2. A payload that names another event than --event does not change
+        which event the answer is for: the fail-closed answer is --event's (``hint``), as
+        install wrote --event and a host runs an entry only for its own event (int-fix 5)."""
+        named = self.known() or self.flagged()
+        return 0 if named is not None and _replaces_output(self.args.host, named, response) else 2
+
+    def flagged(self) -> str | None:
+        """The event --event names (as the host module reads it), whatever the payload says."""
+        if self.args.event is None or self.module is None:
+            return None
+        try:
+            found = self.module.hint(self.payload if self.parsed else None, self.args.event)
+        except Exception:
+            return None
+        return found if isinstance(found, str) else None
 
     def fail(self, failure: _Failure) -> int:
         """Answer an event that could not be decided with the host's block."""
