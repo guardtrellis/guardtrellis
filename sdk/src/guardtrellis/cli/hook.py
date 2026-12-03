@@ -474,8 +474,8 @@ def _main(run: _Run) -> int:
         )
         message = (
             f"GuardTrellis {__version__} speaks hook protocol 1, not {wanted}. Install a "
-            f"GuardTrellis that speaks {target}, or run `guardtrellis install {args.host}` "
-            f"to rewrite this hook for GuardTrellis {__version__}."
+            f"GuardTrellis version that speaks {target}, or run `guardtrellis install "
+            f"{args.host}` to rewrite this hook for version {__version__}."
         )
         # Some answers have no room for a message (Copilot's prompt event drops output), so
         # the version to install is always on stderr too (e2e E4).
