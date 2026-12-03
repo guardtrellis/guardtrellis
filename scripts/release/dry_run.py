@@ -1,49 +1,63 @@
 #!/usr/bin/env python3
 """Store dry runs: build every artifact a release publishes from the one VERSION, and check
 each with the store's own tooling where that runs offline (WS2.7). It never publishes and
-needs no token: the tools it starts get no token-like variable, and none of them is asked to
-upload anything.
+needs no token: the tools it starts get only an allowlisted environment, with no
+credential in it, and none of them is asked to upload anything.
 
     python scripts/release/dry_run.py --out DIR [options]
 
     --binary-python PY     interpreter of the binary build environment (in sdk/:
                            `uv sync --frozen --no-default-groups --group binary`); default:
                            this interpreter, if it has PyInstaller
-    --prebuilt DIR         archives, build manifests, SBOMs and macOS packages built
-                           elsewhere (the other targets, by CI); checked like local builds,
-                           and every target's VSIX is built here from its archive
-    --trusted-root FILE    the release's Sigstore trusted root (default: a stand-in)
+    --prebuilt DIR         binaries.yml's release archives, build manifests and SBOMs, the
+                           macOS packages, their SHA256SUMS and the release's
+                           trusted_root.jsonl; every target's VSIX is built here from its
+                           archive
+    --trusted-root FILE    the release's Sigstore trusted root (default: the one in
+                           --prebuilt, else a stand-in)
     --skip STAGE           pypi, binary, vsix, arms or render; repeatable (not with --release)
     --require VALIDATOR    fail when this validator could not run; repeatable
-    --release              what release.yml will call: fail unless every artifact of every
-                           target is here, every validator ran and passed, nothing pins a
+    --release              what release.yml will call: build no binary here (every target
+                           comes from --prebuilt) and fail unless every artifact of every
+                           target is here, every validator ran and passed, nothing is a
                            stand-in and no owner item is open
 
 Run it with the SDK's environment (`uv run --frozen --project sdk python ...`, synced with
-the `build` and `release` groups for hatchling and twine). It builds only the host's binary
-target; the others come from CI (binaries.yml) through --prebuilt.
+the `build` and `release` groups for hatchling and twine).
+
+Binaries. A release's archives come only from binaries.yml (Linux in manylinux2014, so
+they need glibc 2.17 at most), through --prebuilt: each is checked against its build
+manifest, the prebuilt set's SHA256SUMS and, for Linux, the glibc floor, and the host's is
+run through the conformance suite. Without --release, and when --prebuilt does not hold the
+host's archive, the host's binary is built here instead: a "local build", for a dry run
+only. It is labelled so in the manifest, together with everything made from it (its VSIX,
+and SHA256SUMS and rendered copies listing it), and it is never what a release publishes.
 
 DIR must be new or empty. Everything is written under it, and every tool runs with HOME,
 the XDG directories, TMPDIR and npm's cache inside DIR/work, so a dry run leaves nothing
 behind elsewhere (a run's own audit log included):
 
-    release-manifest.json   every artifact a release publishes, with its path, version,
-                            SHA-256, store, and each validator and its result; or "not built"
-                            and why
-    assets/                 the GitHub release's files, and SHA256SUMS over them
+    release-manifest.json   every artifact a release publishes, with its path, origin,
+                            version, SHA-256, stores, and each validator and its result; or
+                            "not built" and why; and what each store gets ("publish")
+    assets/                 exactly the GitHub release's files: SHA256SUMS lists all but
+                            itself, the install scripts and trusted_root.jsonl, which are
+                            pinned by hash instead
     render/                 packaging/render.py's release copies (install scripts, Homebrew,
                             Scoop, winget; with the agent arms, their pinned templates)
     arms/                   release copies of the arms' templates that carry no pin
     logs/                   every tool's output
-    work/                   builds, staging, and the tools' home
+    work/                   builds, staging, stand-ins, and the tools' home
 
 A validator is "passed", "failed" or "not run" (its tool is missing here, or the input it
 needs was not built); "not run" is never counted as passed. An artifact passes only when it
-was built and all its validators passed. The run is "failed" (exit 1) when a validator
+was built and all its validators passed; one made from a stand-in input (a target's
+archive or the trusted root that is not here) is "stand-in" instead, and its stand-in
+values read "STAND-IN:...", never a hash. The run is "failed" (exit 1) when a validator
 fails, an artifact does not carry VERSION or the sources disagree on it
 (scripts/check_version.py). It is "incomplete" when something could not be built or checked
-here: exit 0, or 1 under --release or when a --require'd validator did not run. Exit 2: bad
-arguments or an unusable --out.
+here, or is a stand-in: exit 0, or 1 under --release or when a --require'd validator did
+not run. Exit 2: bad arguments or an unusable --out.
 """
 
 from __future__ import annotations
@@ -63,6 +77,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -76,14 +91,26 @@ MANIFEST_NAME = "release-manifest.json"
 MANIFEST_SCHEMA = 1
 
 PASSED, FAILED, NOT_RUN, NOT_BUILT = "passed", "failed", "not run", "not built"
+STAND_IN = "stand-in"
+RESULTS = (PASSED, FAILED, NOT_RUN, NOT_BUILT, STAND_IN)
 STAGES = ("pypi", "binary", "vsix", "arms", "render")
+# Where an artifact comes from.
+PREBUILT = "prebuilt"  # handed over by CI (binaries.yml, the macOS job) through --prebuilt
+LOCAL_BUILD = "local build"  # the host's binary built by this dry run: never released
+FROM_LOCAL_BUILD = "built here from a local build"  # never released either
+BUILT_HERE = "built here"  # packaged by this run from the sources and the inputs above
+# The newest glibc a release's Linux binaries may need: binaries.yml builds them in
+# manylinux2014 (packaging/binary/build-manylinux.sh, --max-glibc).
+GLIBC_FLOOR = (2, 17)
 # Validator ids, for --require and for reading the manifest.
 VALIDATORS = {
     "version": "the artifact carries VERSION",
     "pypi-metadata": "sdk/scripts/release_artifacts.py: distribution metadata and contents",
     "twine": "twine check --strict (PyPI's own README and metadata rules)",
-    "conformance": "tests/conformance against the built binary (packaging/binary/build.py)",
+    "conformance": "tests/conformance against the host's binary",
     "build-manifest": "the archive against its build manifest (guardtrellis.delivery)",
+    "prebuilt-sums": "a prebuilt file against the SHA256SUMS it was handed over with",
+    "glibc-floor": "no ELF file of a Linux archive needs a GLIBC_ version above 2.17",
     "sha256sums": "SHA256SUMS: sha256sum text format, sorted, every release file, hashes",
     "sbom": "CycloneDX 1.5 SBOM names its artifact by SHA-256 and version",
     "vsce-package": "pinned vsce package --target (vsce's manifest validation)",
@@ -94,9 +121,13 @@ VALIDATORS = {
     "claude-plugin-validate": "claude plugin validate --strict (Claude Code's own validator)",
     "json-schema": "the host's schema, vendored under tests/arms/schemas",
     "bundle": "the listing bundle: marketplace entries and plugin paths resolve inside it",
-    "rendered-pins": "every `# @rendered` pin holds this release's value; no placeholder left",
+    "rendered-pins": "every `# @rendered` pin is there, with this release's value; no "
+    "placeholder left",
+    "package-hashes": "a package manager manifest installs exactly this release's archives, "
+    "each with its SHA256SUMS hash",
     "actionlint": "pinned actionlint and shellcheck (scripts/check_workflows.py)",
-    "syntax": "the file parses (sh -n, ruby -c, PowerShell's parser, JSON, YAML)",
+    "syntax": "the file parses, never run (sh -n, ruby -c, PowerShell's Parser.ParseFile, "
+    "JSON, YAML)",
     "pkg": "the macOS package's Distribution names this version, identifier and CPU",
 }
 # Each store's own checks, which no offline tool can make.
@@ -120,14 +151,59 @@ LATER = [
     "GitHub build-provenance attestations (*.intoto.jsonl) for every artifact, executable, "
     "build manifest and SHA256SUMS: release.yml (Wave 4), with its OIDC identity",
     "Sigstore signature bundles (*.sigstore.json): release.yml (Wave 4)",
-    "trusted_root.jsonl (gh attestation trusted-root) and the install scripts pinned to it",
     "macOS signing and notarization and Windows signing of the executables, then the build "
     "manifest written again (build.py --skip-build --no-smoke) before archiving",
+    "conformance and the latency gate for each target's binary: binaries.yml, on that "
+    "target's runner (this run repeats conformance for the host's archive only)",
 ]
 PLACEHOLDER_PUBLISHER = re.compile(r"placeholder", re.I)
-STAND_IN_DIGEST_LABEL = b"guardtrellis release dry run: not built here: "
-# Variables a publishing tool could read a credential from; never passed to a tool.
-_TOKEN_NAME = re.compile(r"TOKEN|PASSWORD|SECRET|CREDENTIAL|API_KEY|AUTH|_PAT$|^PAT$", re.I)
+# Open owner items in SECURITY.md that a release must not ship with.
+SECURITY_PLACEHOLDERS = ("to be set by the owner", "Draft for the owner to confirm")
+STAND_IN_PREFIX = "STAND-IN:"
+TRUSTED_ROOT = "trusted_root.jsonl"
+INSTALL_PINS = ("version", "sha256sums", "trusted-root")
+SETUP_STEPS_PINS = ("version", "install-sh", "sha256sums")
+# The only variables a tool gets from the caller's environment: no credential can ride
+# along (review N7). Proxy URLs lose any user name and password.
+_PASSED_THROUGH = frozenset(
+    {
+        "PATH",
+        "PATHEXT",
+        "SYSTEMROOT",
+        "SystemRoot",
+        "COMSPEC",
+        "WINDIR",
+        "LANG",
+        "LANGUAGE",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TZ",
+        "TERM",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "NODE_EXTRA_CA_CERTS",
+        "NODE_OPTIONS",
+        "GT_TOOLS_DIR",
+        "GIT_CEILING_DIRECTORIES",
+    }
+)
+_PROXIES = frozenset(
+    {
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+        "npm_config_proxy",
+        "npm_config_https_proxy",
+        "npm_config_noproxy",
+    }
+)
 _TAIL_CHARS = 600
 
 
@@ -163,14 +239,19 @@ class Artifact:
     note: str = ""
     built: bool = False
     stand_in: bool = False
+    origin: str = BUILT_HERE
 
     @property
     def result(self) -> str:
+        """failed, then stand-in, then not run; passed only when built from real inputs and
+        every validator ran and passed."""
         if not self.built:
             return NOT_BUILT
         results = {check.result for check in self.checks}
         if FAILED in results:
             return FAILED
+        if self.stand_in:
+            return STAND_IN
         if NOT_RUN in results or not self.checks:
             return NOT_RUN
         return PASSED
@@ -206,6 +287,7 @@ class Artifact:
             ],
             "note": self.note,
             "stand_in": self.stand_in,
+            "origin": self.origin if self.built else None,
         }
 
 
@@ -286,14 +368,28 @@ class Tools:
         return Done(code, output)
 
 
+def _without_userinfo(value: str) -> str:
+    """A proxy URL without a user name or password (a list of hosts is left as it is)."""
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return ""
+    if not parts.scheme or "@" not in parts.netloc:
+        return value
+    return urlunsplit(parts._replace(netloc=parts.netloc.rsplit("@", 1)[1]))
+
+
 def tool_env(work: Path, base: dict[str, str] | None = None) -> dict[str, str]:
-    """The environment every tool runs in: no token-like variable, and its home, XDG
-    directories, temporary directory and npm cache under ``work``."""
-    env = {k: v for k, v in (base if base is not None else os.environ).items()}
-    for name in list(env):
-        if _TOKEN_NAME.search(name):
-            del env[name]
+    """The environment every tool runs in: an allowlist of the caller's variables (paths,
+    locale, CA bundles, proxies without credentials), and its home, XDG directories,
+    temporary directory, npm's cache and config, and git's config under ``work``."""
+    source = base if base is not None else os.environ
+    env = {name: source[name] for name in _PASSED_THROUGH if name in source}
+    env.update({name: _without_userinfo(source[name]) for name in _PROXIES if name in source})
     home = gt_targets.ensure_dir(work, "home")
+    empty = work / "empty.conf"
+    if not empty.is_file():
+        gt_targets.write_file(empty, "")
     places = {
         "HOME": home,
         "USERPROFILE": home,
@@ -301,8 +397,13 @@ def tool_env(work: Path, base: dict[str, str] | None = None) -> dict[str, str]:
         "XDG_STATE_HOME": gt_targets.ensure_dir(home, ".local", "state"),
         "XDG_DATA_HOME": gt_targets.ensure_dir(home, ".local", "share"),
         "XDG_CACHE_HOME": gt_targets.ensure_dir(home, ".cache"),
+        "APPDATA": gt_targets.ensure_dir(home, "AppData", "Roaming"),
+        "LOCALAPPDATA": gt_targets.ensure_dir(home, "AppData", "Local"),
         "TMPDIR": gt_targets.ensure_dir(work, "tmp"),
         "npm_config_cache": gt_targets.ensure_dir(work, "npm-cache"),
+        "npm_config_userconfig": empty,
+        "npm_config_globalconfig": empty,
+        "GIT_CONFIG_GLOBAL": empty,
     }
     env.update({name: str(path) for name, path in places.items()})
     for name in ("TMP", "TEMP"):
@@ -310,6 +411,8 @@ def tool_env(work: Path, base: dict[str, str] | None = None) -> dict[str, str]:
     env.update(
         PYTHONDONTWRITEBYTECODE="1",
         PYTHONNOUSERSITE="1",
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_TERMINAL_PROMPT="0",
         npm_config_update_notifier="false",
         npm_config_fund="false",
         npm_config_audit="false",
@@ -390,19 +493,7 @@ class DryRun:
         return stage in self.o.skip
 
     def _commit_time(self) -> str:
-        try:
-            done = subprocess.run(
-                ["git", "log", "-1", "--format=%ct"],
-                cwd=self.root,
-                capture_output=True,
-                text=True,
-                timeout=60,
-                stdin=subprocess.DEVNULL,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return "315532800"
-        value = done.stdout.strip()
+        value = _git(self.root, self.tools.env, "log", "-1", "--format=%ct")
         return value if value.isdigit() else "315532800"
 
     def env(self, **extra: str) -> dict[str, str]:
@@ -450,6 +541,7 @@ class DryRun:
         self.stage_arms()
         self.stage_checksums()
         self.stage_render()
+        self.verify_checksums()
         self.check_blockers()
         return self.manifest()
 
@@ -560,6 +652,7 @@ class DryRun:
     # binaries --------------------------------------------------------------------------------
 
     def stage_binary(self) -> None:
+        self.prebuilt_sums = self._read_prebuilt_sums()
         for target in self.config.targets.values():
             archive_name = self.config.archive_name(self.version, target.name)
             archive = self.add(Artifact(archive_name, "binary-archive", ("github-release",)))
@@ -574,12 +667,51 @@ class DryRun:
             pkg = None
             if target.os == "darwin":
                 pkg = self.add(Artifact(self.pkg_name(target), "macos-pkg", ("github-release",)))
-            if target.name == self.host and not self.skipped("binary"):
+            if self._prebuilt(archive_name) is not None:
+                self.take_prebuilt_binary(target, archive, manifest, sbom)
+            elif self.o.release:
+                why = (
+                    "--release builds no binary: it must come from binaries.yml through "
+                    "--prebuilt, which does not hold it"
+                )
+                for item in (archive, manifest, sbom):
+                    self.not_built(item, why)
+            elif target.name == self.host and not self.skipped("binary"):
                 self.build_host_binary(target, archive, manifest, sbom)
             else:
-                self.take_prebuilt_binary(target, archive, manifest, sbom)
+                why = (
+                    "skipped (--skip binary)"
+                    if target.name == self.host
+                    else f"built on {target.name}'s own runner (binaries.yml); not in --prebuilt"
+                )
+                for item in (archive, manifest, sbom):
+                    self.not_built(item, why)
             if pkg is not None:
                 self.take_prebuilt_pkg(target, pkg)
+
+    def _read_prebuilt_sums(self) -> dict[str, str] | str | None:
+        """The SHA256SUMS the prebuilt files came with: a dict, an error, or None."""
+        path = self._prebuilt(self.config.checksums_name)
+        if path is None:
+            return None
+        try:
+            sums: dict[str, str] = gt_targets.parse_sha256sums(path.read_text(encoding="utf-8"))
+        except (gt_targets.ReleaseError, UnicodeDecodeError) as error:
+            return str(error)
+        return sums
+
+    def check_prebuilt_sums(self, artifact: Artifact, path: Path) -> None:
+        sums = self.prebuilt_sums
+        if sums is None:
+            artifact.check("prebuilt-sums", NOT_RUN, "the prebuilt files came without a SHA256SUMS")
+        elif isinstance(sums, str):
+            artifact.check("prebuilt-sums", FAILED, f"the prebuilt SHA256SUMS: {sums}")
+        elif artifact.artifact not in sums:
+            artifact.check("prebuilt-sums", FAILED, "not listed in the prebuilt SHA256SUMS")
+        elif sums[artifact.artifact] != checks.sha256_file(path):
+            artifact.check("prebuilt-sums", FAILED, "differs from the prebuilt SHA256SUMS")
+        else:
+            artifact.check("prebuilt-sums", PASSED)
 
     def binary_python(self) -> tuple[str | None, str]:
         if self.o.binary_python:
@@ -601,11 +733,16 @@ class DryRun:
         manifest: Artifact,
         sbom: Artifact,
     ) -> None:
+        """The dry run's own smoke build of the host's binary: a local build, never what a
+        release publishes (that comes from binaries.yml through --prebuilt)."""
         python, why = self.binary_python()
         if python is None:
             for item in (archive, manifest, sbom):
                 self.not_built(item, why)
             return
+        for item in (archive, manifest, sbom):
+            item.origin = LOCAL_BUILD
+        local = "local build: a dry-run smoke build on this machine, never released"
         dist = gt_targets.ensure_dir(self.work, "binary")
         done = self.tools.run(
             "binary-build",
@@ -634,6 +771,7 @@ class DryRun:
         path = gt_targets.write_file(self.assets / archive.artifact, built_archive.read_bytes())
         gt_targets.write_file(self.assets / manifest.artifact, built_manifest.read_bytes())
         self.check_archive(target, archive, manifest, conformance=report)
+        archive.note = manifest.note = local
         self.binary_python_used = python
         version = _python_version(self.tools, python)
         self.make_sbom(
@@ -652,26 +790,29 @@ class DryRun:
             path,
             target.name,
         )
+        sbom.note = local
 
     def take_prebuilt_binary(
         self, target: gt_targets.Target, archive: Artifact, manifest: Artifact, sbom: Artifact
     ) -> None:
-        why = (
-            "skipped (--skip binary)"
-            if target.name == self.host
-            else f"built on {target.name}'s own runner (binaries.yml); not in --prebuilt"
-        )
+        for item in (archive, manifest, sbom):
+            item.origin = PREBUILT
         source = self._prebuilt(archive.artifact)
         if source is None:
-            for item in (archive, manifest, sbom):
-                self.not_built(item, why)
             return
         gt_targets.write_file(self.assets / archive.artifact, source.read_bytes())
         given = self._prebuilt(manifest.artifact)
         if given is not None:
             gt_targets.write_file(self.assets / manifest.artifact, given.read_bytes())
         self.check_archive(target, archive, manifest, conformance=None)
-        archive.note = "from --prebuilt"
+        self.check_prebuilt_sums(archive, self.assets / archive.artifact)
+        if given is not None:
+            self.check_prebuilt_sums(manifest, self.assets / manifest.artifact)
+        archive.note = (
+            "from --prebuilt; conformance ran here too"
+            if target.name == self.host
+            else "from --prebuilt; conformance and the latency gate ran on its runner"
+        )
         given_sbom = self._prebuilt(sbom.artifact)
         if given_sbom is None:
             self.not_built(sbom, "not in --prebuilt")
@@ -682,12 +823,14 @@ class DryRun:
         sbom.problems(
             "sbom", checks.sbom_problems(path, artifact=archive_path, version=self.version)
         )
+        self.check_prebuilt_sums(sbom, path)
 
     def take_prebuilt_pkg(self, target: gt_targets.Target, pkg: Artifact) -> None:
         source = self._prebuilt(pkg.artifact)
         if source is None:
             self.not_built(pkg, "built on macOS (packaging/macos/build_pkg.py); not in --prebuilt")
             return
+        pkg.origin = PREBUILT
         path = gt_targets.write_file(self.assets / pkg.artifact, source.read_bytes())
         section = self.config.section("macos_pkg")
         problems, version = checks.pkg_problems(
@@ -698,6 +841,7 @@ class DryRun:
         )
         self.built(pkg, path, version)
         pkg.problems("pkg", problems)
+        self.check_prebuilt_sums(pkg, path)
         pkg.note = "from --prebuilt; its signature and notarization are checked on macOS"
 
     def _prebuilt(self, name: str) -> Path | None:
@@ -715,6 +859,8 @@ class DryRun:
         manifest: Artifact,
         conformance: Path | None,
     ) -> None:
+        """The archive against its build manifest; for Linux, the glibc floor; for the
+        host's prebuilt archive, the conformance suite (a local build's ran in build.py)."""
         path = self.assets / archive.artifact
         manifest_path = self.assets / manifest.artifact
         delivery = _sdk_delivery()
@@ -737,8 +883,12 @@ class DryRun:
             archive.check("build-manifest", NOT_RUN, "guardtrellis.delivery is not importable")
         else:
             archive.problems("build-manifest", report.problems)
+        if target.os == "linux":
+            self.check_glibc(archive, report.root)
         if conformance is not None:
             archive.problems("conformance", _conformance_problems(conformance))
+        elif target.name == self.host and report.root is not None:
+            self.run_conformance(target, archive, report.root / target.executable)
         if manifest_path.is_file():
             self.built(manifest, manifest_path, _json_field(manifest_path, "version"))
             same = report.manifest_sha256 == manifest.sha256
@@ -749,6 +899,43 @@ class DryRun:
             )
         else:
             self.not_built(manifest, "not in --prebuilt")
+
+    def check_glibc(self, archive: Artifact, root: Path | None) -> None:
+        floor = ".".join(map(str, GLIBC_FLOOR))
+        if root is None:
+            archive.check("glibc-floor", NOT_RUN, "the archive could not be unpacked")
+            return
+        problems, newest = checks.glibc_problems(root, GLIBC_FLOOR)
+        needs = ".".join(map(str, newest))
+        if archive.origin == LOCAL_BUILD:
+            archive.check(
+                "glibc-floor",
+                NOT_RUN,
+                f"a local build needs glibc {needs}; a release's Linux archives come from "
+                f"binaries.yml's manylinux2014 build, which needs {floor} at most",
+            )
+        else:
+            archive.problems("glibc-floor", problems)
+
+    def run_conformance(self, target: gt_targets.Target, archive: Artifact, exe: Path) -> None:
+        report = self.work / f"conformance-{target.name}.json"
+        done = self.tools.run(
+            f"conformance-{target.name}",
+            [
+                sys.executable,
+                self.root / "tests" / "conformance" / "run.py",
+                "--binary",
+                exe,
+                "--report",
+                report,
+            ],
+            self.work,
+            timeout=1800,
+        )
+        if done.returncode == 2 or not report.is_file():
+            archive.check("conformance", FAILED, f"the suite could not run: {done.tail}")
+        else:
+            archive.problems("conformance", _conformance_problems(report))
 
     # VS Code Marketplace and Open VSX ------------------------------------------------------------
 
@@ -764,7 +951,9 @@ class DryRun:
             )
         for target in self.config.targets.values():
             name = self.vsix_name(target, package)
-            vsix = self.add(Artifact(name, "vsix", ("vscode-marketplace", "open-vsx")))
+            vsix = self.add(
+                Artifact(name, "vsix", ("vscode-marketplace", "open-vsx", "github-release"))
+            )
             sbom = self.add(Artifact(self.sbom(name), "sbom", ("github-release",)))
             archive = self.assets / self.config.archive_name(self.version, target.name)
             why = ""
@@ -775,8 +964,10 @@ class DryRun:
             if why:
                 self.not_built(vsix, why)
                 self.not_built(sbom, why)
-            else:
-                self.build_vsix(target, vsix, sbom)
+                continue
+            if self.artifacts[archive.name].origin == LOCAL_BUILD:
+                vsix.origin = sbom.origin = FROM_LOCAL_BUILD
+            self.build_vsix(target, vsix, sbom)
 
     def prepare_extension(self) -> tuple[Path | None, str, bool]:
         """Copy arms/vscode (and the protocol schema it generates types from) into work/,
@@ -1150,6 +1341,8 @@ class DryRun:
     # SHA256SUMS ----------------------------------------------------------------------------
 
     def stage_checksums(self) -> None:
+        """SHA256SUMS over every file in assets/ so far. The trusted root and the install
+        scripts join assets/ later and stay out of it: the install scripts pin both."""
         name = self.config.checksums_name
         artifact = self.add(Artifact(name, "checksums", ("github-release",)))
         listed = {
@@ -1165,6 +1358,16 @@ class DryRun:
         artifact.path = path.relative_to(self.out).as_posix()
         artifact.sha256 = checks.sha256_file(path)
         artifact.note = f"{len(listed)} files"
+        local = [n for n in listed if self.artifacts.get(n, artifact).origin == LOCAL_BUILD]
+        if local:
+            artifact.origin = FROM_LOCAL_BUILD
+            artifact.note += f"; lists the local build ({', '.join(local)})"
+
+    def verify_checksums(self) -> None:
+        """SHA256SUMS against assets/ as the release will publish it."""
+        artifact = self.artifacts.get(self.config.checksums_name)
+        if artifact is None or not artifact.built:
+            return
         required = [
             n
             for t in self.config.targets
@@ -1174,30 +1377,62 @@ class DryRun:
             )
             if (self.assets / n).is_file()
         ]
-        artifact.problems("sha256sums", checks.sums_problems(path, self.assets, required))
+        unlisted = [TRUSTED_ROOT, "install.sh", "install.ps1"]
+        problems = checks.sums_problems(
+            self.assets / self.config.checksums_name, self.assets, required, unlisted=unlisted
+        )
+        artifact.problems("sha256sums", problems)
 
     # rendered release copies ------------------------------------------------------------------
 
-    def stage_render(self) -> None:
-        if self.skipped("render"):
-            for name, kind, stores in self.render_expected():
-                self.not_built(self.add(Artifact(name, kind, stores)), "skipped (--skip render)")
-            return
-        sums, stand_ins = self.sums_for_render()
-        trusted_root = self.o.trusted_root
-        if trusted_root is None:
-            trusted_root = gt_targets.write_file(
-                self.work / "trusted_root.stand-in.jsonl",
-                '{"guardtrellis_dry_run": "stand-in, not a Sigstore trusted root"}\n',
+    def trusted_root_input(self, artifact: Artifact) -> Path:
+        """The release's trusted root: --trusted-root, else the one in --prebuilt (copied to
+        assets/, where the release publishes it), else a stand-in in work/."""
+        given = self.o.trusted_root or self._prebuilt(TRUSTED_ROOT)
+        path: Path
+        if given is None:
+            path = gt_targets.write_file(
+                self.work / f"{TRUSTED_ROOT}.stand-in",
+                '{"guardtrellis_dry_run": "STAND-IN: not a Sigstore trusted root"}\n',
+            )
+            artifact.stand_in = True
+            artifact.note = (
+                "stand-in: pass --trusted-root (release.yml: gh attestation trusted-root)"
             )
             self.blockers.append(
                 "the install scripts pin a stand-in trusted root: pass --trusted-root "
                 "(gh attestation trusted-root, in release.yml)"
             )
+        else:
+            path = gt_targets.write_file(self.assets / TRUSTED_ROOT, given.read_bytes())
+            artifact.origin = PREBUILT if self.o.trusted_root is None else BUILT_HERE
+            artifact.note = "pinned by hash in the install scripts; not in SHA256SUMS"
+        artifact.built = True
+        artifact.path = path.relative_to(self.out).as_posix()
+        artifact.sha256 = checks.sha256_file(path)
+        try:
+            lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            for line in lines:
+                json.loads(line)
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            artifact.check("syntax", FAILED, f"not JSON lines: {error}")
+        else:
+            artifact.check("syntax", PASSED if lines else FAILED, "" if lines else "empty")
+        return path
+
+    def stage_render(self) -> None:
+        root_artifact = self.add(Artifact(TRUSTED_ROOT, "trusted-root", ("github-release",)))
+        if self.skipped("render"):
+            self.not_built(root_artifact, "skipped (--skip render)")
+            for name, kind, stores in self.render_expected():
+                self.not_built(self.add(Artifact(name, kind, stores)), "skipped (--skip render)")
+            return
+        trusted_root = self.trusted_root_input(root_artifact)
+        sums, stand_ins = self.sums_for_render()
         if stand_ins:
             self.blockers.append(
-                "rendered copies pin a SHA256SUMS with stand-in hashes for targets not "
-                f"built here ({', '.join(stand_ins)})"
+                "rendered copies are built from stand-ins for the archives not here "
+                f"({', '.join(stand_ins)}): their hashes read {STAND_IN_PREFIX}..."
             )
         render_dir = self.out / "render"
         done = self.tools.run(
@@ -1217,22 +1452,63 @@ class DryRun:
             ],
             self.root,
         )
-        expected = {
-            "version": self.version,
-            "sha256sums": checks.sha256_file(sums),
-            "trusted-root": checks.sha256_file(trusted_root),
-        }
-        install_sh = render_dir / "install" / "install.sh"
-        if install_sh.is_file():
-            expected["install-sh"] = checks.sha256_file(install_sh)
+        expected, hashes = self.mark_stand_ins(render_dir, sums, stand_ins, root_artifact)
         for name, kind, stores in self.render_expected():
-            artifact = self.add(Artifact(name, kind, stores, stand_in=bool(stand_ins)))
+            artifact = self.add(Artifact(name, kind, stores))
             path = self.rendered_path(render_dir, name)
             if done.returncode != 0 or path is None:
                 artifact.built = True
                 artifact.check("rendered-pins", FAILED, f"render.py did not write it: {done.tail}")
                 continue
-            self.check_rendered(artifact, path, expected)
+            if kind == "install-script":
+                mode = path.stat().st_mode & 0o777
+                path = gt_targets.write_file(self.assets / name, path.read_bytes(), mode)
+            self.check_rendered(artifact, path, expected, hashes)
+
+    def mark_stand_ins(
+        self, render_dir: Path, sums: Path, stand_ins: list[str], trusted_root: Artifact
+    ) -> tuple[dict[str, str], dict[str, str]]:
+        """Replace every stand-in value render.py wrote (a stand-in archive's hash, the hash of
+        a stand-in SHA256SUMS or trusted root, and of an install.sh that pins them) with
+        "STAND-IN:<what>", which no reader can take for a hash. The pins and archive hashes
+        each release copy must then hold."""
+        marks: dict[str, str] = {}
+        hashes: dict[str, str] = {}
+        sums_hash = checks.sha256_file(sums)
+        entries = gt_targets.parse_sha256sums(sums.read_text(encoding="utf-8"))
+        for target in self.config.targets:
+            archive = self.config.archive_name(self.version, target)
+            url = self.config.download_url(self.version, target)
+            if target in stand_ins:
+                marks[entries[archive]] = f"{STAND_IN_PREFIX}{archive}"
+                hashes[url] = marks[entries[archive]]
+            else:
+                hashes[url] = entries[archive]
+        if stand_ins:
+            marks[sums_hash] = f"{STAND_IN_PREFIX}{self.config.checksums_name}"
+        if trusted_root.stand_in and trusted_root.sha256:
+            marks[trusted_root.sha256] = f"{STAND_IN_PREFIX}{TRUSTED_ROOT}"
+        install_sh = render_dir / "install" / "install.sh"
+        before = checks.sha256_file(install_sh) if install_sh.is_file() else None
+        files = sorted(p for p in render_dir.rglob("*") if p.is_file() and not p.is_symlink())
+        files.sort(key=lambda p: p != install_sh)  # install.sh first: others pin its hash
+        for path in files:
+            text = path.read_text(encoding="utf-8")
+            marked = text
+            for value, mark in marks.items():
+                marked = re.sub(re.escape(value), mark, marked, flags=re.I)
+            if marked != text:
+                gt_targets.write_file(path, marked, path.stat().st_mode & 0o777)
+                if path == install_sh and before is not None:
+                    marks[before] = f"{STAND_IN_PREFIX}install.sh"
+        expected = {
+            "version": self.version,
+            "sha256sums": marks.get(sums_hash, sums_hash),
+            "trusted-root": marks.get(trusted_root.sha256 or "", trusted_root.sha256 or ""),
+        }
+        if install_sh.is_file() and before is not None:
+            expected["install-sh"] = marks.get(before, checks.sha256_file(install_sh))
+        return expected, hashes
 
     def render_expected(self) -> list[tuple[str, str, tuple[str, ...]]]:
         winget = str(self.config.section("winget")["package_identifier"])
@@ -1268,7 +1544,8 @@ class DryRun:
 
     def sums_for_render(self) -> tuple[Path, list[str]]:
         """SHA256SUMS to render with: the release's own when every target's archive is here;
-        otherwise a copy with a stand-in line for each missing one."""
+        otherwise a copy with a placeholder line for each missing one, whose values
+        mark_stand_ins then replaces with "STAND-IN:<archive>"."""
         name = self.config.checksums_name
         real = self.assets / name
         entries = (
@@ -1291,24 +1568,35 @@ class DryRun:
         self.sums_used = path
         return path, missing
 
-    def check_rendered(self, artifact: Artifact, path: Path, expected: dict[str, str]) -> None:
+    def check_rendered(
+        self, artifact: Artifact, path: Path, expected: dict[str, str], hashes: dict[str, str]
+    ) -> None:
         text = path.read_text(encoding="utf-8")
         self.built(artifact, path, _rendered_version(artifact.kind, text))
-        artifact.problems("rendered-pins", checks.pin_problems(text, expected))
+        artifact.stand_in = STAND_IN_PREFIX in text
+        local = any(
+            a.origin == LOCAL_BUILD and a.built
+            for a in self.artifacts.values()
+            if a.kind == "binary-archive"
+        )
+        if local and artifact.kind != "claude-code-template":
+            artifact.origin = FROM_LOCAL_BUILD  # it pins SHA256SUMS or the local archive
+        required = {
+            "install-script": INSTALL_PINS,
+            "copilot-template": SETUP_STEPS_PINS,
+        }.get(artifact.kind, ())
+        artifact.problems("rendered-pins", checks.pin_problems(text, expected, required))
+        if artifact.kind in ("homebrew", "scoop") or path.name.endswith(".installer.yaml"):
+            wanted = {
+                url: digest for url, digest in hashes.items() if self._installs(artifact.kind, url)
+            }
+            artifact.problems(
+                "package-hashes", checks.package_hash_problems(artifact.kind, text, wanted)
+            )
         if path.name == "install.sh":
             self.syntax(artifact, "sh", ["-n", path], "sh")
         elif path.name == "install.ps1":
-            pwsh = self.tools.which("pwsh")
-            script = (
-                "$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile("
-                "$args[0], [ref]$null, [ref]$e); if ($e) { $e | ForEach-Object { $_.Message }; "
-                "exit 1 }"
-            )
-            if pwsh is None:
-                artifact.check("syntax", NOT_RUN, "PowerShell (pwsh) is not installed")
-            else:
-                args = ["-NoProfile", "-NonInteractive", "-Command", script, path]
-                self.syntax(artifact, "pwsh", args, "pwsh")
+            self.parse_ps1(artifact, path)
         elif artifact.kind == "homebrew":
             self.syntax(artifact, "ruby", ["-c", path], "ruby")
         elif path.suffix == ".json":
@@ -1333,6 +1621,33 @@ class DryRun:
                         instance["on"] = instance.pop(True)
                     self.schema_check(artifact, [("github-workflow.json", instance)])
                     self.actionlint(artifact, path)
+
+    def _installs(self, kind: str, url: str) -> bool:
+        """Whether a package manager manifest of ``kind`` installs the archive at ``url``:
+        Homebrew every macOS and Linux target, Scoop and winget the Windows ones."""
+        for name, target in self.config.targets.items():
+            if self.config.download_url(self.version, name) == url:
+                return bool(target.is_windows) == (kind in ("scoop", "winget"))
+        return False
+
+    def parse_ps1(self, artifact: Artifact, path: Path) -> None:
+        """PowerShell's own parser on ``path``, which is never run: pwsh runs the checker
+        scripts/release/parse_ps1.ps1 (-File), and the path reaches it only through the
+        GT_PS1_PATH variable, so no part of it is ever command text."""
+        pwsh = self.tools.which("pwsh")
+        if pwsh is None:
+            artifact.check("syntax", NOT_RUN, "PowerShell (pwsh) is not installed")
+            return
+        checker = HERE / "parse_ps1.ps1"
+        done = self.tools.run(
+            f"syntax-pwsh-{artifact.artifact}",
+            [pwsh, "-NoProfile", "-NonInteractive", "-File", checker],
+            self.work,
+            env={**self.tools.env, "GT_PS1_PATH": str(path)},
+            timeout=300,
+        )
+        ok = done.returncode == 0 and done.output.strip().endswith("parsed")
+        artifact.check("syntax", PASSED if ok else FAILED, done.tail)
 
     def syntax(self, artifact: Artifact, tool: str, args: list[Any], log: str) -> None:
         found = self.tools.which(tool)
@@ -1375,6 +1690,35 @@ class DryRun:
                     "binaries.yml: the Linux release binaries are built in manylinux2014, "
                     f"whose image digests are not pinned yet ({', '.join(unset)})"
                 )
+        security = self.root / "SECURITY.md"
+        if security.is_file():
+            text = security.read_text(encoding="utf-8")
+            open_items = [item for item in SECURITY_PLACEHOLDERS if item in text]
+            if open_items:
+                self.blockers.append(
+                    "SECURITY.md still has owner placeholders (the security contact address, "
+                    "the draft response targets)"
+                )
+
+    def publish_plan(self, artifacts: list[Artifact]) -> dict[str, Any]:
+        """What each store gets: the GitHub release is assets/, whole; every other store
+        gets the listed files. Nothing made from a stand-in or a local build is in it."""
+        plan: dict[str, Any] = {
+            "github-release": "every file in assets/ (SHA256SUMS lists all but itself, "
+            f"install.sh, install.ps1 and {TRUSTED_ROOT}, which the install scripts pin)",
+        }
+        for item in artifacts:
+            if not item.built or item.path is None:
+                continue
+            for store in item.stores:
+                if store != "github-release":
+                    plan.setdefault(store, []).append(item.path)
+        plan["not publishable"] = sorted(
+            a.artifact
+            for a in artifacts
+            if a.built and (a.stand_in or a.origin in (LOCAL_BUILD, FROM_LOCAL_BUILD))
+        )
+        return plan
 
     def manifest(self) -> dict[str, Any]:
         artifacts = list(self.artifacts.values())
@@ -1384,7 +1728,7 @@ class DryRun:
             reasons.append(f"failed: {', '.join(failed)}")
         if self.version_agreement.get("result") == FAILED:
             reasons.append(f"the sources disagree on VERSION: {self.version_agreement['detail']}")
-        gaps = [a.artifact for a in artifacts if a.result in (NOT_BUILT, NOT_RUN)]
+        gaps = [a.artifact for a in artifacts if a.result in (NOT_BUILT, NOT_RUN, STAND_IN)]
         ran = {c.validator for a in artifacts for c in a.checks if c.result in (PASSED, FAILED)}
         skipped = {c.validator for a in artifacts for c in a.checks if c.result == NOT_RUN}
         required = sorted(v for v in self.o.require if v in skipped or v not in ran)
@@ -1402,6 +1746,17 @@ class DryRun:
         missing = [a for a in artifacts if a.result == NOT_BUILT]
         if missing:
             reasons.append(f"{len(missing)} artifact(s) not built here; each one's note says why")
+        stand_ins = [a.artifact for a in artifacts if a.result == STAND_IN]
+        if stand_ins:
+            reasons.append(f"built from stand-ins, never publishable: {', '.join(stand_ins)}")
+        local = [
+            a.artifact for a in artifacts if a.built and a.origin in (LOCAL_BUILD, FROM_LOCAL_BUILD)
+        ]
+        if local:
+            reasons.append(
+                "made from this run's local build of the host binary (dry run only, never "
+                f"released): {', '.join(local)}"
+            )
         for item in artifacts:
             if item.result == NOT_RUN:
                 skipped_here = [c.validator for c in item.checks if c.result == NOT_RUN]
@@ -1415,18 +1770,16 @@ class DryRun:
             "version": self.version,
             "mode": "release" if self.o.release else "dry-run",
             "published": False,
-            "commit": os.environ.get("GITHUB_SHA") or _git_head(self.root),
+            "commit": os.environ.get("GITHUB_SHA") or _git_head(self.root, self.tools.env),
             "source_date_epoch": self.epoch,
             "host_target": self.host,
             "result": result,
             "reasons": reasons,
             "version_agreement": self.version_agreement,
-            "counts": {
-                state: sum(1 for a in artifacts if a.result == state)
-                for state in (PASSED, FAILED, NOT_RUN, NOT_BUILT)
-            },
+            "counts": {state: sum(1 for a in artifacts if a.result == state) for state in RESULTS},
             "validators_not_run": validators_not_run,
             "artifacts": [a.as_json() for a in artifacts],
+            "destinations": self.publish_plan(artifacts),
             "blockers": self.blockers,
             "store_only": {store: STORE_ONLY[store] for store in stores if store in STORE_ONLY},
             "later": LATER,
@@ -1579,7 +1932,7 @@ def _conformance_problems(report: Path) -> list[str]:
     counts = _get(data, "counts")
     if not isinstance(counts, dict):
         return [f"{report.name} has no counts"]
-    if counts.get("failed", 1) != 0 or not counts.get("passed"):
+    if counts.get("failed", 1) != 0 or counts.get("skipped", 1) != 0 or not counts.get("passed"):
         return [f"conformance: {counts}"]
     return []
 
@@ -1592,16 +1945,23 @@ def _claude_warnings(output: str) -> str:
 
 
 def _stand_in_digest(name: str) -> str:
+    """A placeholder hash for an archive that is not here, which render.py accepts and
+    DryRun.mark_stand_ins then replaces with "STAND-IN:<archive>" in every release copy."""
     import hashlib
 
-    return hashlib.sha256(STAND_IN_DIGEST_LABEL + name.encode()).hexdigest()
+    return hashlib.sha256(b"guardtrellis dry run: stand-in for " + name.encode()).hexdigest()
 
 
-def _git_head(root: Path) -> str | None:
+def _git(root: Path, env: dict[str, str], *args: str) -> str:
+    """git's output in ``root``, run with the tools' environment (no caller config)."""
+    git = shutil.which("git", path=env.get("PATH"))
+    if git is None:
+        return ""
     try:
         done = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
+            [git, *args],
             cwd=root,
+            env=env,
             capture_output=True,
             text=True,
             timeout=60,
@@ -1609,8 +1969,12 @@ def _git_head(root: Path) -> str | None:
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return None
-    head = done.stdout.strip()
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def _git_head(root: Path, env: dict[str, str]) -> str | None:
+    head = _git(root, env, "rev-parse", "HEAD")
     return head if re.fullmatch(r"[0-9a-f]{40}", head) else None
 
 
@@ -1630,13 +1994,15 @@ def prepare_out(out: Path) -> Path:
 
 
 def summary(manifest: dict[str, Any]) -> str:
-    lines = [f"release dry run {manifest['version']}: {manifest['result']}"]
+    lines = [f"release {manifest['mode']} {manifest['version']}: {manifest['result']}"]
     for item in manifest["artifacts"]:
-        detail = item["note"] if item["result"] == NOT_BUILT else ""
+        details = [item["note"]] if item["result"] == NOT_BUILT else []
         bad = [v["validator"] for v in item["validators"] if v["result"] != PASSED]
         if bad:
-            detail = ", ".join(f"{v} {r}" for v, r in _results(item, bad))
-        suffix = f"  ({detail})" if detail else ""
+            details.append(", ".join(f"{v} {r}" for v, r in _results(item, bad)))
+        if item.get("origin") in (LOCAL_BUILD, FROM_LOCAL_BUILD):
+            details.append(f"{item['origin']}: dry run only")
+        suffix = f"  ({'; '.join(details)})" if details else ""
         lines.append(f"  {item['result']:<9}  {item['artifact']}{suffix}")
     for reason in manifest["reasons"]:
         lines.append(f"  - {reason}")

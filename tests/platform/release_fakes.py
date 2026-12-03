@@ -76,9 +76,55 @@ def distribution(identifier: str, version: str, arch: str) -> bytes:
     return template.encode()
 
 
-def fake_prebuilt(directory: Path, targets=None, *, tamper: str | None = None) -> Path:
-    """Release archives, build manifests and SBOMs for ``targets`` (default: all) in the
-    layout packaging/targets.toml names, as binaries.yml would hand them over."""
+def make_elf(path: Path, needs: list[str], *, wide: bool = True, little: bool = True) -> Path:
+    """A minimal ELF file whose .gnu.version_r section needs ``needs`` (such as
+    GLIBC_2.17) from libc.so.6: what the glibc floor check reads."""
+    order = "<" if little else ">"
+    dynstr = b"\0libc.so.6\0" + b"".join(name.encode() + b"\0" for name in needs)
+    offset = len(b"\0libc.so.6\0")
+    verneed = struct.pack(order + "HHIII", 1, len(needs), 1, 16, 0)
+    for index, name in enumerate(needs):
+        following = 16 if index < len(needs) - 1 else 0
+        verneed += struct.pack(order + "IHHII", 0, 0, index + 2, offset, following)
+        offset += len(name) + 1
+    shstrtab = b"\0.dynstr\0.gnu.version_r\0.shstrtab\0"
+    ehsize = 64 if wide else 52
+    dynstr_at = ehsize
+    verneed_at = dynstr_at + len(dynstr)
+    shstrtab_at = verneed_at + len(verneed)
+    shoff = shstrtab_at + len(shstrtab)
+    section = struct.Struct(order + ("IIQQQQIIQQ" if wide else "IIIIIIIIII"))
+    sections = [
+        (0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+        (1, 3, 0, 0, dynstr_at, len(dynstr), 0, 0, 1, 0),
+        (9, 0x6FFFFFFE, 0, 0, verneed_at, len(verneed), 1, 1, 4, 0),
+        (24, 3, 0, 0, shstrtab_at, len(shstrtab), 0, 0, 1, 0),
+    ]
+    ident = b"\x7fELF" + bytes([2 if wide else 1, 1 if little else 2, 1, 0]) + bytes(8)
+    if wide:
+        header = ident + struct.pack(
+            order + "HHIQQQIHHHHHH", 3, 62, 1, 0, 0, shoff, 0, 64, 0, 0, section.size, 4, 3
+        )
+    else:
+        header = ident + struct.pack(
+            order + "HHIIIIIHHHHHH", 3, 3, 1, 0, 0, shoff, 0, 52, 0, 0, section.size, 4, 3
+        )
+    body = header + dynstr + verneed + shstrtab + b"".join(section.pack(*h) for h in sections)
+    path.write_bytes(body)
+    return path
+
+
+def fake_prebuilt(
+    directory: Path,
+    targets=None,
+    *,
+    tamper: str | None = None,
+    sums: bool = True,
+    glibc: dict[str, list[str]] | None = None,
+) -> Path:
+    """Release archives, build manifests, SBOMs and macOS packages for ``targets`` (default:
+    all) in the layout packaging/targets.toml names, with the SHA256SUMS release.yml hands
+    over with them (``sums``). ``glibc`` gives a target's bundled library ELF version needs."""
     delivery = needs("guardtrellis.delivery")
 
     config = gt_targets.load(ROOT / "packaging" / "targets.toml")
@@ -92,6 +138,8 @@ def fake_prebuilt(directory: Path, targets=None, *, tamper: str | None = None) -
         exe.write_bytes(b"fake binary " + name.encode())
         exe.chmod(0o755)
         (folder / "_internal" / "base_library.zip").write_bytes(b"library")
+        if glibc and name in glibc:
+            make_elf(folder / "_internal" / "libfake.so", glibc[name])
         raw = delivery.build_manifest(folder, version=VERSION, target=name)
         (folder / delivery.MANIFEST_NAME).write_bytes(raw)
         (directory / config.manifest_asset(VERSION, name)).write_bytes(raw)
@@ -121,4 +169,11 @@ def fake_prebuilt(directory: Path, targets=None, *, tamper: str | None = None) -
             members = {"Distribution": distribution(identifier, VERSION, target.raw["pkg_arch"])}
             make_xar(directory / pkg, members)
     shutil.rmtree(directory / ".build")
+    if sums:
+        listed = {
+            p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted(directory.iterdir())
+            if p.is_file() and p.name not in ("SHA256SUMS", "trusted_root.jsonl")
+        }
+        (directory / "SHA256SUMS").write_text(gt_targets.format_sha256sums(listed))
     return directory

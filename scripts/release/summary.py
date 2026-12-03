@@ -18,18 +18,21 @@ def _cell(text: str) -> str:
 
 def markdown(manifest: dict[str, Any]) -> str:
     lines = [
-        f"### Release dry run {manifest['version']}: {manifest['result']}",
+        f"### Release {manifest['mode']} {manifest['version']}: {manifest['result']}",
         "",
         "Nothing was published. " + ", ".join(f"{n} {k}" for k, n in manifest["counts"].items()),
         "",
-        "| Artifact | Result | Validators | Note |",
-        "| --- | --- | --- | --- |",
+        "| Artifact | Result | Origin | Validators | Note |",
+        "| --- | --- | --- | --- | --- |",
     ]
     for item in manifest["artifacts"]:
         validators = ", ".join(f"{v['validator']}: {v['result']}" for v in item["validators"])
+        result = item["result"]
+        if result == "stand-in":
+            result = "**stand-in** (not publishable)"
         lines.append(
-            f"| `{_cell(item['artifact'])}` | {item['result']} | {_cell(validators)} "
-            f"| {_cell(item['note'])} |"
+            f"| `{_cell(item['artifact'])}` | {result} | {_cell(item.get('origin') or '')} "
+            f"| {_cell(validators)} | {_cell(item['note'])} |"
         )
     if manifest["reasons"]:
         lines += ["", "**Why it is not passed**", ""]

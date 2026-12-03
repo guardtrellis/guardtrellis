@@ -56,11 +56,16 @@ def format_sums(entries: Mapping[str, str]) -> str:
 
 
 def sums_problems(
-    sums: Path, directory: Path, required: Iterable[str] = (), forbidden: Iterable[str] = ()
+    sums: Path,
+    directory: Path,
+    required: Iterable[str] = (),
+    forbidden: Iterable[str] = (),
+    unlisted: Iterable[str] = (),
 ) -> list[str]:
     """SHA256SUMS' shape and coverage: `sha256sum` text-mode lines, sorted, one per file,
     bare names; every listed file is in ``directory`` with that hash; every other file in
-    ``directory`` is listed; every ``required`` name is listed and no ``forbidden`` one."""
+    ``directory`` is listed, but for the ``unlisted`` ones (files that pin SHA256SUMS or are
+    pinned by hash elsewhere), which must not be; every ``required`` name is listed."""
     problems: list[str] = []
     raw = sums.read_bytes()
     try:
@@ -91,13 +96,14 @@ def sums_problems(
             problems.append(f"SHA256SUMS lists {name}, which is not a file in the release")
         elif sha256_file(path) != digest:
             problems.append(f"SHA256SUMS has the wrong hash for {name}")
+    unlisted = set(unlisted)
     present = {p.name for p in directory.iterdir() if p.name != sums.name}
-    for name in sorted(present - set(listed)):
+    for name in sorted(present - set(listed) - unlisted):
         problems.append(f"{name} is in the release but not in SHA256SUMS")
     for name in sorted(set(required) - set(listed)):
         problems.append(f"SHA256SUMS does not list {name}")
-    for name in sorted(set(forbidden) & set(listed)):
-        problems.append(f"SHA256SUMS lists {name}, which pins SHA256SUMS' own hash")
+    for name in sorted((set(forbidden) | unlisted) & set(listed)):
+        problems.append(f"SHA256SUMS lists {name}, which is pinned by hash elsewhere")
     return problems
 
 
@@ -137,6 +143,7 @@ class ArchiveReport:
     problems: list[str] = field(default_factory=list)
     version: str | None = None
     manifest_sha256: str | None = None
+    root: Path | None = None  # where the archive was unpacked
 
 
 def archive_problems(
@@ -160,6 +167,7 @@ def archive_problems(
     except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile) as error:
         report.problems.append(f"cannot open {archive.name}: {error}")
         return report
+    report.root = root
     if root.name != root_name:
         report.problems.append(f"{archive.name}'s root is {root.name}, not {root_name}")
     exe = root / executable
@@ -490,13 +498,17 @@ def rendered_pins(text: str) -> list[tuple[str, str]]:
     return [(match.group(3), match.group(2)) for match in PIN_LINE.finditer(text)]
 
 
-def pin_problems(text: str, expected: Mapping[str, str]) -> list[str]:
-    """A release copy has every pin filled with the value this release gives it, and no
-    template placeholder left."""
+def pin_problems(text: str, expected: Mapping[str, str], required: Iterable[str] = ()) -> list[str]:
+    """A release copy has every ``required`` pin, each pin filled with the value this release
+    gives it, and no template placeholder left."""
     problems = []
     pins = rendered_pins(text)
     if len(pins) != len(ANY_PIN.findall(text)):
         problems.append("a `# @rendered` marker is not on a quoted pin")
+    keys = [key for key, _ in pins]
+    for key in required:
+        if keys.count(key) != 1:
+            problems.append(f"expected one {key} pin, found {keys.count(key)}")
     for key, value in pins:
         if not value:
             problems.append(f"the {key} pin is empty")
@@ -508,6 +520,159 @@ def pin_problems(text: str, expected: Mapping[str, str]) -> list[str]:
     if left:
         problems.append(f"a template placeholder is left: {left.group(0)}")
     return problems
+
+
+# --- package-manager manifests: every archive URL and hash ---------------------------------------
+
+_HOMEBREW_PAIR = re.compile(r'^\s*url "([^"]*)"\s*\n\s*sha256 "([^"]*)"', re.M)
+_ANY_URL = re.compile(r"https?://[^\s'\"]+")
+
+
+def package_pairs(kind: str, text: str) -> list[tuple[str, str]]:
+    """(archive URL, hash) for every archive a Homebrew formula, Scoop manifest or winget
+    installer manifest installs; hashes lower-cased."""
+    if kind == "homebrew":
+        pairs = _HOMEBREW_PAIR.findall(text)
+    elif kind == "scoop":
+        data = json.loads(text)
+        architectures = data.get("architecture", {}) if isinstance(data, dict) else {}
+        pairs = [
+            (str(entry.get("url", "")), str(entry.get("hash", "")))
+            for entry in architectures.values()
+            if isinstance(entry, dict)
+        ]
+    elif kind == "winget":
+        import yaml
+
+        data = yaml.safe_load(text)
+        installers = data.get("Installers", []) if isinstance(data, dict) else []
+        pairs = [
+            (str(entry.get("InstallerUrl", "")), str(entry.get("InstallerSha256", "")))
+            for entry in installers
+            if isinstance(entry, dict)
+        ]
+    else:
+        raise ValueError(f"no archive hashes in a {kind} manifest")
+    return [(url, digest.lower()) for url, digest in pairs]
+
+
+def package_hash_problems(kind: str, text: str, expected: Mapping[str, str]) -> list[str]:
+    """The manifest installs exactly the archives in ``expected`` (URL to hash, from the
+    SHA256SUMS the release copies were rendered from), each with its hash."""
+    try:
+        pairs = package_pairs(kind, text)
+    except (ValueError, ImportError) as error:
+        return [f"cannot read the {kind} manifest: {error}"]
+    problems = []
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        problems.append("an archive URL is listed twice")
+    downloads = {url for url in _ANY_URL.findall(text) if "/releases/download/" in url}
+    for url in sorted(downloads - set(found)):
+        problems.append(f"{url} has no hash")
+    for url in sorted(set(expected) - set(found)):
+        problems.append(f"{url.rsplit('/', 1)[-1]} is not installed")
+    for url in sorted(set(found) - set(expected)):
+        problems.append(f"{url} is not an archive of this release")
+    for url in sorted(set(found) & set(expected)):
+        digest = found[url]
+        if not digest:
+            problems.append(f"{url.rsplit('/', 1)[-1]} has no hash")
+        elif set(digest) <= {"0"}:
+            problems.append(f"{url.rsplit('/', 1)[-1]} has an all-zero hash")
+        elif digest != expected[url].lower():
+            problems.append(f"{url.rsplit('/', 1)[-1]} has a hash SHA256SUMS does not give")
+    return problems
+
+
+# --- glibc floor of Linux executables (a small ELF reader) ----------------------------------------
+
+_SHT_GNU_VERNEED = 0x6FFFFFFE
+_GLIBC = re.compile(r"^GLIBC_(\d+)\.(\d+)(?:\.(\d+))?$")
+_ELF_LIMIT = 4096  # version-need entries read at most
+
+
+def elf_glibc_versions(path: Path) -> set[tuple[int, ...]] | None:
+    """The GLIBC_x.y symbol versions an ELF file needs (its .gnu.version_r section); None
+    when the file is not ELF. A damaged ELF file raises ValueError: its needs are unknown."""
+    with path.open("rb") as handle:
+        raw = handle.read()
+    if raw[:4] != b"\x7fELF":
+        return None
+    if len(raw) < 64 or raw[4] not in (1, 2) or raw[5] not in (1, 2):
+        raise ValueError(f"{path.name}: not a readable ELF header")
+    wide = raw[4] == 2
+    order = "<" if raw[5] == 1 else ">"
+    try:
+        if wide:
+            shoff = struct.unpack_from(order + "Q", raw, 0x28)[0]
+            shentsize, shnum = struct.unpack_from(order + "HH", raw, 0x3A)
+            section = struct.Struct(order + "IIQQQQIIQQ")
+        else:
+            shoff = struct.unpack_from(order + "I", raw, 0x20)[0]
+            shentsize, shnum = struct.unpack_from(order + "HH", raw, 0x2E)
+            section = struct.Struct(order + "IIIIIIIIII")
+        if shoff == 0 or shnum == 0:
+            raise ValueError(f"{path.name} has no section headers; its glibc needs are unknown")
+        if shentsize != section.size or shoff + shnum * shentsize > len(raw):
+            raise ValueError(f"{path.name}: section headers lie outside the file")
+        headers = [section.unpack_from(raw, shoff + i * shentsize) for i in range(shnum)]
+        found: set[tuple[int, ...]] = set()
+        need = struct.Struct(order + "HHIII")
+        aux = struct.Struct(order + "IHHII")
+        for header in headers:
+            if header[1] != _SHT_GNU_VERNEED:
+                continue
+            offset, size, link, count = header[4], header[5], header[6], header[7]
+            strtab = headers[link]
+            strings = raw[strtab[4] : strtab[4] + strtab[5]]
+            entry = offset
+            for _ in range(min(count, _ELF_LIMIT)):
+                if entry + need.size > offset + size:
+                    raise ValueError(f"{path.name}: a version need lies outside its section")
+                _, aux_count, _, aux_offset, next_offset = need.unpack_from(raw, entry)
+                item = entry + aux_offset
+                for _ in range(min(aux_count, _ELF_LIMIT)):
+                    _, _, _, name, next_aux = aux.unpack_from(raw, item)
+                    end = strings.find(b"\0", name)
+                    text = strings[name : end if end >= 0 else None].decode("ascii", "replace")
+                    match = _GLIBC.match(text)
+                    if match:
+                        found.add(tuple(int(g) for g in match.groups() if g is not None))
+                    if next_aux == 0:
+                        break
+                    item += next_aux
+                if next_offset == 0:
+                    break
+                entry += next_offset
+        return found
+    except (struct.error, IndexError) as error:
+        raise ValueError(f"{path.name}: damaged ELF file ({error})") from None
+
+
+def glibc_problems(root: Path, floor: tuple[int, ...]) -> tuple[list[str], tuple[int, ...]]:
+    """Every ELF file under ``root`` (the executable and the libraries bundled with it) needs
+    no GLIBC_ version above ``floor``; the newest version found."""
+    problems: list[str] = []
+    newest: tuple[int, ...] = (0,)
+    for directory, _, files in os.walk(root, followlinks=False):
+        for name in sorted(files):
+            path = Path(directory) / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                versions = elf_glibc_versions(path)
+            except (OSError, ValueError) as error:
+                problems.append(str(error))
+                continue
+            for version in versions or ():
+                newest = max(newest, version)
+                if version > floor:
+                    problems.append(
+                        f"{path.relative_to(root).as_posix()} needs GLIBC_"
+                        f"{'.'.join(map(str, version))}, above {'.'.join(map(str, floor))}"
+                    )
+    return problems, newest
 
 
 # --- JSON Schema (vendored host schemas, tests/arms/schemas) --------------------------------------

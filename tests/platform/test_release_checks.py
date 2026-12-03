@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import sys
 import tarfile
 import zipfile
@@ -79,7 +80,7 @@ def test_sha256sums_must_list_what_is_required_and_nothing_that_pins_it(release)
         release / "SHA256SUMS", release, required=["c.zip"], forbidden=["b.vsix"]
     )
     assert "SHA256SUMS does not list c.zip" in problems
-    assert any("lists b.vsix, which pins" in p for p in problems)
+    assert any("lists b.vsix, which is pinned by hash elsewhere" in p for p in problems)
 
 
 def test_format_sums_refuses_a_name_sha256sum_cannot_list():
@@ -426,3 +427,125 @@ def test_what_is_not_a_package_is_reported(tmp_path):
         "DOCTYPE"
         in rc.pkg_problems(evil, identifier="x", version=VERSION, host_architecture="arm64")[0][0]
     )
+
+
+# --- the glibc floor ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("wide", [True, False])
+@pytest.mark.parametrize("little", [True, False])
+def test_the_elf_reader_finds_every_glibc_version_needed(tmp_path, wide, little):
+    from release_fakes import make_elf
+
+    elf = make_elf(
+        tmp_path / "lib.so",
+        ["GLIBC_2.2.5", "GLIBC_2.17", "GLIBC_PRIVATE"],
+        wide=wide,
+        little=little,
+    )
+    assert rc.elf_glibc_versions(elf) == {(2, 2, 5), (2, 17)}
+
+
+def test_the_glibc_floor_reports_files_above_it_and_damaged_elf(tmp_path):
+    from release_fakes import make_elf
+
+    root = tmp_path / "build"
+    (root / "_internal").mkdir(parents=True)
+    make_elf(root / "guardtrellis", ["GLIBC_2.17"])
+    make_elf(root / "_internal" / "libnew.so", ["GLIBC_2.34"])
+    (root / "_internal" / "data.txt").write_text("not ELF")
+    problems, newest = rc.glibc_problems(root, (2, 17))
+    assert newest == (2, 34)
+    assert problems == ["_internal/libnew.so needs GLIBC_2.34, above 2.17"]
+    (root / "_internal" / "libnew.so").write_bytes(b"\x7fELF\x02\x01" + bytes(10))
+    problems, _ = rc.glibc_problems(root, (2, 17))
+    assert problems and "libnew.so" in problems[0]
+    assert rc.elf_glibc_versions(root / "_internal" / "data.txt") is None
+
+
+def test_the_elf_reader_agrees_with_objdump_on_real_binaries(tmp_path):
+    """build.py's own glibc_floor (objdump -T) and the reader agree on this machine's
+    libraries, where binutils is installed."""
+    if shutil.which("objdump") is None:
+        pytest.skip("objdump is not installed")
+    spec = importlib.util.spec_from_file_location(
+        "gt_build_binary", ROOT / "packaging" / "binary" / "build.py"
+    )
+    build = importlib.util.module_from_spec(spec)
+    sys.modules["gt_build_binary"] = build  # dataclasses look their module up
+    spec.loader.exec_module(build)
+    folder = tmp_path / "bundle"
+    folder.mkdir()
+    copied = 0
+    for candidate in ("/bin/ls", "/usr/bin/env", sys.executable):
+        path = Path(candidate).resolve()
+        if path.is_file() and path.read_bytes()[:4] == b"\x7fELF":
+            shutil.copy2(path, folder / f"{copied}-{path.name}")
+            copied += 1
+    if not copied:
+        pytest.skip("no ELF binary to compare on")
+    _, newest = rc.glibc_problems(folder, (99,))
+    assert newest == build.glibc_floor(folder)
+
+
+# --- package managers and pins -------------------------------------------------------------------
+
+URL = "https://github.com/guardtrellis/guardtrellis/releases/download/v{v}/{name}"
+
+
+def _formula(pairs):
+    blocks = "".join(
+        f'    on_x do\n      url "{u}"\n      sha256 "{h}"\n    end\n' for u, h in pairs
+    )
+    return f'class Guardtrellis < Formula\n  homepage "https://github.com/guardtrellis/guardtrellis"\n{blocks}end\n'
+
+
+def test_package_manager_hashes_pass_when_they_are_the_releases():
+    a = URL.format(v=VERSION, name="a.tar.gz")
+    b = URL.format(v=VERSION, name="b.tar.gz")
+    expected = {a: "a" * 64, b: "b" * 64}
+    assert (
+        rc.package_hash_problems("homebrew", _formula([(a, "a" * 64), (b, "b" * 64)]), expected)
+        == []
+    )
+    scoop = json.dumps({"architecture": {"64bit": {"url": a, "hash": "a" * 64}}})
+    assert rc.package_hash_problems("scoop", scoop, {a: "a" * 64}) == []
+    winget = f"Installers:\n- InstallerUrl: '{a}'\n  InstallerSha256: '{'A' * 64}'\n"
+    assert rc.package_hash_problems("winget", winget, {a: "a" * 64}) == []
+
+
+@pytest.mark.parametrize(
+    "pairs,expected_problem",
+    [
+        ([("A", "0" * 64), ("B", "b" * 64)], "all-zero hash"),
+        ([("A", "c" * 64), ("B", "b" * 64)], "a hash SHA256SUMS does not give"),
+        ([("B", "b" * 64)], "a.tar.gz is not installed"),
+        ([("A", "a" * 64), ("B", "b" * 64), ("C", "c" * 64)], "is not an archive of this release"),
+        ([("A", ""), ("B", "b" * 64)], "has no hash"),
+    ],
+)
+def test_a_planted_package_manager_mistake_is_reported(pairs, expected_problem):
+    urls = {k: URL.format(v=VERSION, name=f"{k.lower()}.tar.gz") for k in "ABC"}
+    expected = {urls["A"]: "a" * 64, urls["B"]: "b" * 64}
+    text = _formula([(urls[k], h) for k, h in pairs])
+    problems = rc.package_hash_problems("homebrew", text, expected)
+    assert any(expected_problem in p for p in problems), problems
+
+
+def test_every_required_pin_must_be_there():
+    expected = {"version": VERSION, "sha256sums": "a" * 64, "trusted-root": "b" * 64}
+    text = (
+        f"GT_VERSION='{VERSION}' # @rendered version\n"
+        f"GT_SHA256SUMS_SHA256='{'a' * 64}' # @rendered sha256sums\n"
+    )
+    problems = rc.pin_problems(text, expected, required=("version", "sha256sums", "trusted-root"))
+    assert problems == ["expected one trusted-root pin, found 0"]
+
+
+def test_sha256sums_may_leave_out_the_files_pinned_elsewhere(release):
+    (release / "install.sh").write_text("#!/bin/sh\n")
+    sums = release / "SHA256SUMS"
+    assert rc.sums_problems(sums, release, unlisted=["install.sh"]) == []
+    assert any("install.sh is in the release" in p for p in rc.sums_problems(sums, release))
+    listed = rc.sums_problems(sums, release, unlisted=["b.vsix"])
+    assert any("lists b.vsix, which is pinned by hash elsewhere" in p for p in listed)

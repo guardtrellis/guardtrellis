@@ -308,6 +308,7 @@ def expected_artifacts(root: Path) -> set[str]:
             vsix = f"{extension}-{target.vscode_target}-{VERSION}.vsix"
             names |= {vsix, f"{vsix}.cdx.json"}
     names |= {"install.sh", "install.ps1", "guardtrellis.rb", "guardtrellis.json"}
+    names.add("trusted_root.jsonl")
     names |= {
         f"GuardTrellis.GuardTrellis{suffix}.yaml" for suffix in ("", ".installer", ".locale.en-US")
     }
@@ -332,7 +333,7 @@ def test_the_manifest_lists_every_artifact_built_or_not(tmp_path):
     assert set(items) == expected_artifacts(ROOT)
     assert len(items) == len(manifest["artifacts"])
     for item in manifest["artifacts"]:
-        assert item["result"] in ("passed", "failed", "not run", "not built")
+        assert item["result"] in dr.RESULTS
         assert item["stores"], item["artifact"]
         if item["result"] == "not built":
             assert item["note"], item["artifact"]  # says why
@@ -344,18 +345,32 @@ def test_the_manifest_lists_every_artifact_built_or_not(tmp_path):
     assert code == 0
 
 
-def test_rendered_copies_pin_this_release_and_say_when_a_pin_is_a_stand_in(tmp_path):
+def test_copies_made_from_stand_ins_say_so_and_are_never_passed(tmp_path):
     code, manifest = run(tmp_path / "out", *ALL_BUT_RENDER)
     items = by_name(manifest)
-    for name in ("install.sh", "guardtrellis.rb", "guardtrellis.json"):
+    for name in ("install.sh", "install.ps1", "guardtrellis.rb", "guardtrellis.json"):
         item = items[name]
-        assert item["version"] == VERSION and item["stand_in"] is True
+        assert item["version"] == VERSION and item["stand_in"] is True, item
+        assert item["result"] == "stand-in"
         assert validator(item, "rendered-pins")["result"] == "passed"
+    root = items["trusted_root.jsonl"]
+    assert root["stand_in"] is True and root["result"] == "stand-in"
+    assert root["path"].startswith("work/"), "a stand-in never sits among the release files"
     text = (tmp_path / "out" / items["install.sh"]["path"]).read_text()
     assert f"GT_VERSION='{VERSION}' # @rendered version" in text
-    assert "GT_SHA256SUMS_SHA256='' # @rendered" not in text
+    assert "GT_SHA256SUMS_SHA256='STAND-IN:SHA256SUMS' # @rendered sha256sums" in text
+    assert "GT_TRUSTED_ROOT_SHA256='STAND-IN:trusted_root.jsonl' # @rendered trusted-root" in text
+    formula = (tmp_path / "out" / items["guardtrellis.rb"]["path"]).read_text()
+    hashes = re.findall(r'sha256 "([^"]*)"', formula)
+    assert hashes and all(h.startswith("STAND-IN:guardtrellis-") for h in hashes), hashes
+    winget = (
+        tmp_path / "out" / items["GuardTrellis.GuardTrellis.installer.yaml"]["path"]
+    ).read_text()
+    assert "InstallerSha256: 'STAND-IN:" in winget
     assert any("stand-in" in blocker for blocker in manifest["blockers"])
     assert any("trusted root" in blocker for blocker in manifest["blockers"])
+    assert "install.sh" in manifest["destinations"]["not publishable"]
+    assert manifest["counts"]["stand-in"] == 6  # every copy with a hash, and the root
     assert manifest["result"] == "incomplete" and code == 0
 
 
@@ -366,6 +381,8 @@ def test_release_mode_accepts_nothing_less_than_everything(tmp_path, monkeypatch
     assert code == 1 and manifest["result"] == "failed"
     assert any(reason.startswith("--release") for reason in manifest["reasons"])
     assert by_name(manifest)[f"guardtrellis-{VERSION}.tar.gz"]["result"] == "not built"
+    host = by_name(manifest)[f"guardtrellis-{VERSION}-linux-x64.tar.gz"]
+    assert host["result"] == "not built" and "--release builds no binary" in host["note"]
 
 
 # --- arguments and the output directory -------------------------------------------------------
@@ -390,9 +407,13 @@ def test_the_output_directory_must_be_new_or_empty_and_not_a_link(tmp_path):
     assert list(target.iterdir()) == []
 
 
-def test_tools_get_no_token_and_a_home_inside_the_output(tmp_path):
+def test_tools_get_an_allowlisted_environment_with_no_credential(tmp_path):
     base = {
         "PATH": "/usr/bin",
+        "LANG": "C.UTF-8",
+        "SSL_CERT_FILE": "/etc/ssl/cert.pem",
+        "HTTPS_PROXY": "http://user:pass@proxy.invalid:3128",
+        "NO_PROXY": "localhost,127.0.0.1",
         "GITHUB_TOKEN": "x",
         "GH_TOKEN": "x",
         "VSCE_PAT": "x",
@@ -401,18 +422,30 @@ def test_tools_get_no_token_and_a_home_inside_the_output(tmp_path):
         "NODE_AUTH_TOKEN": "x",
         "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "x",
         "ANTHROPIC_API_KEY": "x",
+        "PIP_INDEX_URL": "https://user:pass@index.invalid/simple",
+        "UV_INDEX_URL": "https://user:pass@index.invalid/simple",
+        "npm_config_registry": "https://user:pass@registry.invalid/",
+        "NETRC": "/root/.netrc",
+        "NPM_CONFIG_USERCONFIG": "/root/.npmrc",
+        "AWS_ACCESS_KEY_ID": "x",
+        "GIT_ASKPASS": "/usr/bin/askpass",
         "HOME": "/root",
         "XDG_STATE_HOME": "/root/.local/state",
     }
     env = dr.tool_env(tmp_path / "work", base)
-    assert env["PATH"] == "/usr/bin"
+    assert env["PATH"] == "/usr/bin" and env["LANG"] == "C.UTF-8"
+    assert env["SSL_CERT_FILE"] == "/etc/ssl/cert.pem" and env["NO_PROXY"] == base["NO_PROXY"]
+    assert env["HTTPS_PROXY"] == "http://proxy.invalid:3128"  # no user name or password
     for name in base:
-        if name not in ("PATH", "HOME", "XDG_STATE_HOME"):
-            assert name not in env, name
+        if name not in ("PATH", "LANG", "SSL_CERT_FILE", "HTTPS_PROXY", "NO_PROXY"):
+            assert env.get(name) != base[name], name
+    assert not any("pass" in value for value in env.values())
     for name in ("HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
         assert Path(env[name]).is_relative_to(tmp_path / "work"), name
-    assert Path(env["TMPDIR"]).is_relative_to(tmp_path / "work")
-    assert Path(env["npm_config_cache"]).is_relative_to(tmp_path / "work")
+    for name in ("TMPDIR", "npm_config_cache", "npm_config_userconfig", "GIT_CONFIG_GLOBAL"):
+        assert Path(env[name]).is_relative_to(tmp_path / "work"), name
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert (tmp_path / "work" / "empty.conf").read_text() == ""
 
 
 def test_the_dry_run_never_asks_a_tool_to_publish(tmp_path, monkeypatch):
@@ -468,7 +501,8 @@ def test_the_job_summary_lists_every_artifact(tmp_path):
     summary = _load("summary")
     code, manifest = run(tmp_path / "out", *ALL_BUT_RENDER)
     text = summary.markdown(manifest)
-    assert text.startswith(f"### Release dry run {VERSION}: {manifest['result']}")
+    assert text.startswith(f"### Release dry-run {VERSION}: {manifest['result']}")
+    assert "| `install.sh` | **stand-in** (not publishable) |" in text
     for item in manifest["artifacts"]:
         assert f"`{item['artifact']}`" in text
     manifest["artifacts"][0]["note"] = "a | b"
@@ -487,8 +521,10 @@ def test_prebuilt_archives_are_checked_against_their_build_manifests(tmp_path):
         f"guardtrellis-{VERSION}-linux-arm64.tar.gz",
     ):
         item = items[name]
-        assert item["result"] == "passed" and item["note"] == "from --prebuilt", item
+        assert item["result"] == "passed" and item["origin"] == "prebuilt", item
+        assert item["note"].startswith("from --prebuilt")
         assert validator(item, "build-manifest")["result"] == "passed"
+        assert validator(item, "prebuilt-sums")["result"] == "passed"
         assert items[f"{name}.cdx.json"]["result"] == "passed"
     assert items[f"guardtrellis-{VERSION}-darwin-x64.tar.gz"]["result"] == "not built"
     sums = (tmp_path / "out" / "assets" / "SHA256SUMS").read_text()
@@ -505,7 +541,20 @@ def test_a_prebuilt_archive_that_differs_from_its_manifest_fails_the_run(tmp_pat
     assert code == 1 and manifest["result"] == "failed"
 
 
-def test_with_every_target_and_the_trusted_root_nothing_pins_a_stand_in(tmp_path):
+def passing_conformance(monkeypatch, calls: list | None = None):
+    """Stand in for the conformance suite (a fake binary cannot pass it), recording calls."""
+
+    def fake(self, target, archive, exe):
+        if calls is not None:
+            calls.append((target.name, exe))
+        archive.check("conformance", "passed", "stubbed in this test")
+
+    monkeypatch.setattr(dr.DryRun, "run_conformance", fake)
+
+
+def test_with_every_target_and_the_trusted_root_nothing_pins_a_stand_in(tmp_path, monkeypatch):
+    calls: list = []
+    passing_conformance(monkeypatch, calls)
     prebuilt = fake_prebuilt(tmp_path / "prebuilt")
     root_file = tmp_path / "trusted_root.jsonl"
     root_file.write_text('{"mediaType": "application/vnd.dev.sigstore.trustedroot+json"}\n')
@@ -525,7 +574,256 @@ def test_with_every_target_and_the_trusted_root_nothing_pins_a_stand_in(tmp_path
     assert f"GT_SHA256SUMS_SHA256='{sums}' # @rendered sha256sums" in text
     assert f"'{dr.checks.sha256_file(root_file)}' # @rendered trusted-root" in text
     assert not any("stand-in" in blocker for blocker in manifest["blockers"])
+    assert calls and calls[0][0] == "linux-x64"  # the host's archive ran the suite here
+    assert "STAND-IN" not in (tmp_path / "out" / items["guardtrellis.rb"]["path"]).read_text()
+    for name in (
+        "guardtrellis.rb",
+        "guardtrellis.json",
+        "GuardTrellis.GuardTrellis.installer.yaml",
+    ):
+        assert validator(items[name], "package-hashes")["result"] == "passed", items[name]
+    assert items["trusted_root.jsonl"]["path"] == "assets/trusted_root.jsonl"
+    assert items["install.sh"]["path"] == "assets/install.sh"
+    assert validator(items["SHA256SUMS"], "sha256sums")["result"] == "passed"
+    sums = (tmp_path / "out" / "assets" / "SHA256SUMS").read_text()
+    for unlisted in ("install.sh", "install.ps1", "trusted_root.jsonl"):
+        assert unlisted not in sums
     for target in ("darwin-arm64", "darwin-x64"):
         pkg = items[f"guardtrellis-{VERSION}-{target}.pkg"]
         assert pkg["result"] == "passed" and validator(pkg, "pkg")["result"] == "passed", pkg
     assert code == 0
+
+
+# --- B1: a release's binaries come only from binaries.yml ---------------------------------------
+
+
+def built_binaries(started: list[list[str]]) -> list[list[str]]:
+    return [argv for argv in started if any(a.endswith("build.py") for a in argv)]
+
+
+def record_tools(monkeypatch) -> list[list[str]]:
+    started: list[list[str]] = []
+    real_run = dr.Tools.run
+
+    def record(self, log, argv, cwd, **kwargs):
+        started.append([str(a) for a in argv])
+        return real_run(self, log, argv, cwd, **kwargs)
+
+    monkeypatch.setattr(dr.Tools, "run", record)
+    return started
+
+
+def test_release_mode_builds_no_binary_and_takes_every_target_from_prebuilt(tmp_path, monkeypatch):
+    started = record_tools(monkeypatch)
+    calls: list = []
+    passing_conformance(monkeypatch, calls)
+    hide(monkeypatch, tools=("node", "npm", "claude"), modules=("hatchling",))
+    prebuilt = fake_prebuilt(tmp_path / "prebuilt")
+    code, manifest = run(tmp_path / "out", "--release", "--prebuilt", str(prebuilt))
+    assert built_binaries(started) == []
+    items = by_name(manifest)
+    for target in ("linux-x64", "linux-arm64", "darwin-arm64", "darwin-x64"):
+        archive = items[f"guardtrellis-{VERSION}-{target}.tar.gz"]
+        assert archive["origin"] == "prebuilt" and archive["result"] == "passed", archive
+    assert calls == [("linux-x64", calls[0][1])]
+    assert manifest["mode"] == "release" and code == 1  # no PyPI build or VSIX here
+
+
+def test_without_release_a_prebuilt_host_archive_is_taken_not_rebuilt(tmp_path, monkeypatch):
+    started = record_tools(monkeypatch)
+    passing_conformance(monkeypatch)
+    prebuilt = fake_prebuilt(tmp_path / "prebuilt", ["linux-x64"])
+    code, manifest = run(
+        tmp_path / "out", "--skip", "pypi", "--skip", "vsix", "--skip", "arms", "--skip",
+        "render", "--prebuilt", str(prebuilt),
+    )  # fmt: skip
+    assert built_binaries(started) == []
+    host = by_name(manifest)[f"guardtrellis-{VERSION}-linux-x64.tar.gz"]
+    assert host["origin"] == "prebuilt" and host["result"] == "passed"
+    assert validator(host, "glibc-floor")["result"] == "passed"
+
+
+def test_a_prebuilt_file_must_match_the_sha256sums_it_came_with(tmp_path):
+    prebuilt = fake_prebuilt(tmp_path / "prebuilt", ["linux-arm64"])
+    sums = prebuilt / "SHA256SUMS"
+    archive = f"guardtrellis-{VERSION}-linux-arm64.tar.gz"
+    lines = [
+        ("0" * 64 + "  " + archive) if line.endswith(archive) else line
+        for line in sums.read_text().splitlines()
+    ]
+    sums.write_text("\n".join(lines) + "\n")
+    code, manifest = run(tmp_path / "out", *ALL_BUT_RENDER, "--prebuilt", str(prebuilt))
+    assert validator(by_name(manifest)[archive], "prebuilt-sums")["result"] == "failed"
+    assert code == 1
+    sums.unlink()
+    code, manifest = run(tmp_path / "out2", *ALL_BUT_RENDER, "--prebuilt", str(prebuilt))
+    assert validator(by_name(manifest)[archive], "prebuilt-sums")["result"] == "not run"
+
+
+def test_a_linux_archive_needing_a_newer_glibc_fails(tmp_path):
+    prebuilt = fake_prebuilt(
+        tmp_path / "prebuilt", ["linux-arm64"], glibc={"linux-arm64": ["GLIBC_2.17", "GLIBC_2.28"]}
+    )
+    code, manifest = run(tmp_path / "out", *ALL_BUT_RENDER, "--prebuilt", str(prebuilt))
+    item = by_name(manifest)[f"guardtrellis-{VERSION}-linux-arm64.tar.gz"]
+    check = validator(item, "glibc-floor")
+    assert check["result"] == "failed" and "GLIBC_2.28" in check["detail"], check
+    assert code == 1
+    prebuilt = fake_prebuilt(
+        tmp_path / "ok", ["linux-arm64"], glibc={"linux-arm64": ["GLIBC_2.2.5", "GLIBC_2.17"]}
+    )
+    code, manifest = run(tmp_path / "out2", *ALL_BUT_RENDER, "--prebuilt", str(prebuilt))
+    item = by_name(manifest)[f"guardtrellis-{VERSION}-linux-arm64.tar.gz"]
+    assert validator(item, "glibc-floor")["result"] == "passed"
+
+
+def test_the_glibc_floor_is_the_manylinux_builds(tmp_path):
+    script = (ROOT / "packaging" / "binary" / "build-manylinux.sh").read_text()
+    floor = re.search(r"--max-glibc (\d+)\.(\d+)", script)
+    assert floor and tuple(map(int, floor.groups())) == dr.GLIBC_FLOOR
+
+
+def test_the_hosts_prebuilt_archive_runs_the_conformance_suite(tmp_path):
+    prebuilt = fake_prebuilt(tmp_path / "prebuilt", ["linux-x64"])
+    code, manifest = run(
+        tmp_path / "out", "--skip", "pypi", "--skip", "vsix", "--skip", "arms", "--skip",
+        "render", "--prebuilt", str(prebuilt),
+    )  # fmt: skip
+    host = by_name(manifest)[f"guardtrellis-{VERSION}-linux-x64.tar.gz"]
+    assert validator(host, "conformance")["result"] == "failed"  # a fake binary cannot pass
+    assert code == 1
+
+
+def test_conformance_skips_and_failures_are_problems(tmp_path):
+    report = tmp_path / "c.json"
+    for counts, bad in (
+        ({"passed": 98, "failed": 0, "skipped": 0}, False),
+        ({"passed": 97, "failed": 0, "skipped": 1}, True),
+        ({"passed": 97, "failed": 1, "skipped": 0}, True),
+        ({"passed": 0, "failed": 0, "skipped": 0}, True),
+    ):
+        report.write_text(json.dumps({"counts": counts}))
+        assert bool(dr._conformance_problems(report)) is bad, counts
+
+
+# --- B2: install.ps1 is parsed, never run ---------------------------------------------------------
+
+
+def fake_tool(tmp_path: Path, monkeypatch, name: str, body: str) -> Path:
+    directory = tmp_path / "bin"
+    directory.mkdir(exist_ok=True)
+    script = directory / name
+    script.write_text("#!/bin/sh\n" + body)
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{directory}{os.pathsep}{os.environ.get('PATH', '')}")
+    return script
+
+
+def test_the_ps1_check_passes_the_path_only_through_the_environment(tmp_path, monkeypatch):
+    record = tmp_path / "pwsh-call.json"
+    fake_tool(
+        tmp_path,
+        monkeypatch,
+        "pwsh",
+        f'python3 -c \'import json, os, sys; json.dump({{"argv": sys.argv[1:], '
+        f'"path": os.environ.get("GT_PS1_PATH")}}, open("{record}", "w"))\' "$@"\n'
+        "echo parsed\n",
+    )
+    code, manifest = run(tmp_path / "out", *ALL_BUT_RENDER)
+    call = json.loads(record.read_text())
+    checker = str(RELEASE / "parse_ps1.ps1")
+    assert call["argv"] == ["-NoProfile", "-NonInteractive", "-File", checker]
+    assert call["path"].endswith("install.ps1")
+    assert not any("install.ps1" in arg for arg in call["argv"])
+    item = by_name(manifest)["install.ps1"]
+    assert validator(item, "syntax")["result"] == "passed"
+
+
+def test_the_ps1_checker_only_parses():
+    text = (RELEASE / "parse_ps1.ps1").read_text()
+    assert "[System.Management.Automation.Language.Parser]::ParseFile($path" in text
+    assert "$env:GT_PS1_PATH" in text
+    lowered = text.lower()
+    for runs in ("invoke-expression", "iex ", "& $path", ". $path", "start-process", "$args"):
+        assert runs not in lowered, runs
+
+
+def _real_pwsh() -> str:
+    found = shutil.which("pwsh")
+    if found is None:
+        if os.environ.get("GT_REQUIRE_TOOLS"):
+            pytest.fail("pwsh is not installed (GT_REQUIRE_TOOLS is set)")
+        pytest.skip("PowerShell (pwsh) is not installed here")
+    return found
+
+
+def test_with_real_pwsh_a_script_is_parsed_and_never_run(tmp_path):
+    _real_pwsh()
+    marker = tmp_path / "ran.txt"
+    good = tmp_path / "good.ps1"
+    good.write_text(f"Set-Content -Path '{marker}' -Value 'ran'\nexit 0\n")
+    broken = tmp_path / "broken.ps1"
+    broken.write_text(f"Set-Content -Path '{marker}' -Value 'ran'\nfunction {{\n")
+    dry = dr.DryRun(dr.Options(out=dr.prepare_out(tmp_path / "out")))
+    for script, expected in ((good, "passed"), (broken, "failed")):
+        item = dr.Artifact(script.name, "install-script", ("github-release",), built=True)
+        dry.parse_ps1(item, script)
+        assert validator(item.as_json(), "syntax")["result"] == expected, item.checks
+        assert not marker.exists(), "the checker ran the script"
+
+
+# --- S2: package manager manifests carry this release's archives --------------------------------
+
+
+def plain_root(tmp_path: Path, *, zero_homebrew: bool = False) -> Path:
+    """A repository with what the render stage reads, and no arms."""
+    root = tmp_path / "plain"
+    for part in ("packaging", "install"):
+        shutil.copytree(ROOT / part, root / part, ignore=shutil.ignore_patterns("__pycache__"))
+    (root / "scripts").mkdir()
+    shutil.copy2(ROOT / "scripts" / "check_version.py", root / "scripts" / "check_version.py")
+    shutil.copy2(ROOT / "VERSION", root / "VERSION")
+    _write(
+        root / "sdk" / "pyproject.toml",
+        f'[project]\nname = "guardtrellis"\nversion = "{VERSION}"\n',
+    )
+    if zero_homebrew:
+        render = root / "packaging" / "render.py"
+        text = render.read_text()
+        planted = text.replace(
+            "f'      sha256 \"{release.sha256(name)}\"'", 'f\'      sha256 "{"0" * 64}"\''
+        )
+        assert planted != text
+        render.write_text(planted)
+    return root
+
+
+def test_package_manager_hashes_must_match_the_archives(tmp_path, monkeypatch):
+    passing_conformance(monkeypatch)
+    prebuilt = fake_prebuilt(tmp_path / "prebuilt")
+    root = plain_root(tmp_path, zero_homebrew=True)
+    code, manifest = run(tmp_path / "out", *ALL_BUT_RENDER, "--prebuilt", str(prebuilt), root=root)
+    items = by_name(manifest)
+    check = validator(items["guardtrellis.rb"], "package-hashes")
+    assert check["result"] == "failed" and "all-zero" in check["detail"], check
+    assert validator(items["guardtrellis.json"], "package-hashes")["result"] == "passed"
+    assert code == 1
+
+
+# --- N8, N11: guards that must not be silent ---------------------------------------------------
+
+
+def test_claude_validate_exiting_0_without_its_verdict_fails(tmp_path, monkeypatch):
+    fake_tool(tmp_path, monkeypatch, "claude", "echo 'plugin.json: name: Required'\nexit 0\n")
+    code, manifest = run(tmp_path / "out", *ARMS_ONLY, root=arms_root(tmp_path))
+    assert (
+        validator(by_name(manifest)[CLAUDE_BUNDLE], "claude-plugin-validate")["result"] == "failed"
+    )
+    assert code == 1
+
+
+def test_security_md_placeholders_are_owner_items(tmp_path):
+    code, manifest = run(tmp_path / "out", *ALL_BUT_RENDER)
+    security = (ROOT / "SECURITY.md").read_text()
+    open_items = any(item in security for item in dr.SECURITY_PLACEHOLDERS)
+    assert open_items == any("SECURITY.md" in blocker for blocker in manifest["blockers"])
