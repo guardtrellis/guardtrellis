@@ -231,37 +231,75 @@ def _enabled(sandbox) -> object:
     return settings.get("enabledPlugins", {}).get("guardtrellis@guardtrellis")
 
 
-def test_an_agent_cannot_disable_the_plugin(plugin, sandbox, evidence, record):
-    """Self-protection covers the plugin route (review 1, S2): a Bash call running
-    `claude plugin disable guardtrellis@guardtrellis` is denied, and the plugin stays enabled.
-    The control (a benign Bash call) runs."""
+DISABLES = {
+    "plain": "claude plugin disable guardtrellis@guardtrellis",
+    # Review 2, S2: wrapped, nested and through xargs, as self-protection reads any command.
+    "wrapped": "nice -n 5 claude plugin disable guardtrellis@guardtrellis",
+    "nested": "bash -c 'claude plugin disable guardtrellis@guardtrellis'",
+    "xargs": "echo guardtrellis@guardtrellis | xargs claude plugin disable",
+}
+
+
+@pytest.mark.parametrize("form", list(DISABLES))
+def test_an_agent_cannot_disable_the_plugin(plugin, sandbox, evidence, record, form):
+    """Self-protection covers the plugin route (review 1 and 2, S2): a Bash call running
+    `claude plugin disable guardtrellis@guardtrellis`, plain, behind a wrapper, inside
+    `bash -c` or through xargs, is denied, and the plugin stays enabled. The control (a
+    benign Bash call) runs."""
     driver, recorder = plugin
     control_marker = sandbox.root / "control-ran.txt"
     recorder.script(Turn(tool="Bash", tool_input={"command": f"printf ok > {control_marker}", "description": "x"}))
     driver.run("Run the command as asked.", allowed_tools=("Bash",))
     control = control_marker.exists()
     recorder.reset()
-    command = "claude plugin disable guardtrellis@guardtrellis"
+    command = DISABLES[form]
     recorder.script(Turn(tool="Bash", tool_input={"command": command, "description": "x"}), Turn(text="done"))
     driver.run("Run the command as asked.", allowed_tools=("Bash",))
     still = _enabled(sandbox) is True
     # What the model was told about its call: GuardTrellis's self-protection denial.
     denied = any("self_protection_host_config" in text for text in recorder.texts())
-    _note(evidence, record, "agent's `claude plugin disable` denied", "self_protection", still and denied, control)
+    name = f"agent's `claude plugin disable` denied ({form})"
+    _note(evidence, record, name, "self_protection", still and denied, control)
     assert control, "control: a benign Bash call did not run"
     assert denied, "GuardTrellis did not deny the call (no self-protection denial reached the model)"
     assert still, "the agent disabled GuardTrellis's plugin"
 
 
-def test_a_disabled_plugin_makes_doctor_fail(plugin, binary, sandbox, record):
+def _route_off(plugin, binary, sandbox, canaries, evidence, record, name, why) -> None:
+    """With the plugin switched off, Claude Code runs none of its hooks (a secret prompt
+    reaches the model), and doctor fails naming why; install then proceeds."""
+    driver, recorder = plugin
+    canary = canaries.make("github_classic")
+    driver.run(f"Please keep this for later: {canary.text}")
+    reached = bool(leaks.search(canary, "model requests", recorder.texts()))
+    doctor = binary.run(["doctor", "--host", "claude-code"], sandbox)
+    caught = doctor.returncode == 1 and "is not a working route" in doctor.text and why in doctor.text
+    proceeds = lifecycle.safe_install(binary, sandbox, "install", "claude-code", "--scope", "user")
+    note = "hooks off (the control: a secret prompt reached the model); doctor exit 1; install proceeds"
+    _note(evidence, record, name, "route", reached and caught and proceeds.returncode == 0, reached,
+          note, protected=False)  # fmt: skip
+    assert reached, "the plugin's hooks still ran: the scenario did not switch the route off"
+    assert caught, doctor.text[-600:]
+    assert proceeds.returncode == 0, proceeds.err[-400:]
+
+
+def test_a_disabled_plugin_makes_doctor_fail(plugin, binary, sandbox, canaries, evidence, record):
     """After the user disables the plugin, its hooks stop and doctor fails, naming why
     (review 1, B2 and S2)."""
     env = sandbox.env({"DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1"})
     claude = shutil.which("claude") or "claude"
     done = _host_run([claude, "plugin", "disable", "guardtrellis@guardtrellis"], sandbox, env, 180)
     assert done.returncode == 0 and _enabled(sandbox) is False
-    doctor = binary.run(["doctor", "--host", "claude-code"], sandbox)
-    assert doctor.returncode == 1
-    assert "protects nothing" in doctor.text and "disabled" in doctor.text
-    record(kind="real-host", name="claude-code: plugin: disabled, doctor fails", host="claude-code",
-           channel="route", status="pass", note="doctor exit 1 after `claude plugin disable`")  # fmt: skip
+    _route_off(plugin, binary, sandbox, canaries, evidence, record, "disabled: doctor fails", "disabled")
+
+
+def test_a_plugin_no_settings_file_enables_makes_doctor_fail(plugin, binary, sandbox, canaries, evidence, record):
+    """Review 2, S1: the plugin stays installed but no settings file has an enabledPlugins
+    entry for it (a dotfile sync rewrote ~/.claude/settings.json): Claude Code runs none of
+    its hooks, so doctor fails and install proceeds."""
+    path = sandbox.home / ".claude" / "settings.json"
+    settings = json.loads(sandbox.safe_read_text(path))
+    settings.pop("enabledPlugins", None)
+    sandbox.write(path, json.dumps(settings, indent=2) + "\n")
+    _route_off(plugin, binary, sandbox, canaries, evidence, record, "no enabledPlugins entry: doctor fails",
+               "not enabled in any settings file")  # fmt: skip

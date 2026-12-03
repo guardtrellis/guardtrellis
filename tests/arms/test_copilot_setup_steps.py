@@ -211,8 +211,22 @@ def test_the_final_check_runs_the_binary_where_the_hooks_call_it(isolate, tmp_pa
     env = {"PATH": f"{shims}{os.pathsep}{os.environ['PATH']}", **isolate, "GT_VERSION": "1.2.3"}
     assert _bash(script, env, tmp_path).returncode == 0
     assert _bash(script, {**env, "FAKE_VERSION": "9.9.9"}, tmp_path).returncode != 0
+    for name, value in (("XDG_DATA_HOME", "relative/share"), ("HOME", "relative-home")):
+        # Review 2, N8: the hooks' guarded form refuses here, and so does the step.
+        moved = {**env, name: value, **({"XDG_DATA_HOME": ""} if name == "HOME" else {})}
+        assert _bash(script, moved, tmp_path).returncode != 0
     binary.unlink()
     assert _bash(script, env, tmp_path).returncode != 0
+
+
+def test_the_final_check_finds_the_binary_with_the_hooks_own_guard():
+    """The step resolves the stable path with the same guard as every portable hook
+    command (install copilot --scope project --portable), not a looser expansion."""
+    script = steps()["Check the binary answers where the hooks call it"]["run"]
+    guard = gt_arms.PORTABLE_BASH_PREFIX.split("; exec ", 1)[0]
+    assert f"d=$({guard}; printf '%s' \"$d\")" in script
+    assert 'check "$d/guardtrellis/bin/guardtrellis"' in script
+    assert ":-$HOME" not in script
 
 
 def test_actionlint_passes_the_template(tmp_path):
