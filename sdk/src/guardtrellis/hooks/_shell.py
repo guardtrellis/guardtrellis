@@ -482,13 +482,14 @@ def guardtrellis_files(root: str) -> list[str]:
     return [path.replace(os.sep, "/") for path in found]
 
 
-def _tracked(root: str, relative: str) -> bool | None:
-    """Whether git tracks ``relative``, from the index file (``_gitindex``): git is never
-    run in the agent's repository, whose own config could make it run anything. None when
-    the index cannot say, which counts as both tracked and untracked below."""
+def _tracked_all(root: str, files: list[str]) -> dict[str, bool | None]:
+    """Whether git tracks each of ``files``, from one read of the index file (``_gitindex``):
+    git is never run in the agent's repository, whose own config could make it run
+    anything. None where the index cannot say, which counts as both tracked and untracked
+    below."""
     from . import _gitindex
 
-    return _gitindex.tracked(root, relative)
+    return _gitindex.tracked_paths(root, files)
 
 
 def _pathspec_hits(spec: str, file: str, root: str, cwd: str) -> bool:
@@ -501,6 +502,11 @@ def _pathspec_hits(spec: str, file: str, root: str, cwd: str) -> bool:
         return fnmatch.fnmatchcase(relative, spec) or fnmatch.fnmatchcase(file, spec)
     named = os.path.normpath(os.path.join(cwd, spec))
     return full == named or full.startswith(named.rstrip(os.sep) + os.sep)
+
+
+def _short(option: str, letter: str) -> bool:
+    """Whether ``option`` is a cluster of short options that holds ``letter`` (``-fa``)."""
+    return option.startswith("-") and not option.startswith("--") and letter in option[1:]
 
 
 _GIT_VALUED = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
@@ -548,41 +554,79 @@ def _git(words: list[str], cwd: str, ctx: Context) -> str | None:
     def hits(specs: Iterable[str]) -> list[str]:
         return [f for f in files for spec in specs if _pathspec_hits(spec, f, root, directory)]
 
-    known = {f: _tracked(root, f) for f in files}
-    tracked = [f for f in files if known[f] is not False]
-    untracked = [f for f in files if known[f] is not True]
+    # The index is read once, and only by the rules below that ask it (review S1).
+    states: dict[str, bool | None] = {}
+
+    def known() -> dict[str, bool | None]:
+        if not states:
+            states.update(_tracked_all(root, files))
+        return states
+
+    def tracked(among: Iterable[str]) -> bool:
+        return any(known()[f] is not False for f in among)
+
+    def untracked(among: Iterable[str]) -> bool:
+        return any(known()[f] is not True for f in among)
+
     deny = "self_protection_host_config"
+    # Commands that write host configs from HEAD or another commit do so whatever the
+    # index says, and the agent can change what it says (update-index, a deleted or
+    # copied index). They are denied while a host config is in the work tree; the index
+    # decides only what is restored from the index itself, and what clean removes.
     if sub == "checkout":
-        specs = after or [w for w in plain[1:] if w] + [
-            w
-            for w in plain[:1]
-            if _GLOB.search(w)
-            or w.startswith(":")
-            or w == "."
-            or os.path.exists(os.path.join(directory, w))
-        ]
-        if set(specs) & set(hits(specs)) or any(f in tracked for f in hits(specs)):
-            return deny
-        if not specs and _FORCE & set(options) and tracked:
-            return deny
-        return None
+        if "--" in rest:
+            specs = after
+            source = [w for w in rest[: rest.index("--")] if not w.startswith("-")]
+        else:
+            specs = [w for w in plain[1:] if w] + [
+                w
+                for w in plain[:1]
+                if _GLOB.search(w)
+                or w.startswith(":")
+                or w == "."
+                or os.path.exists(os.path.join(directory, w))
+            ]
+            source = [w for w in plain[:1] if w not in specs]
+        if not specs:
+            return deny if _FORCE & set(options) else None
+        hit = hits(specs)
+        if not hit:
+            return None
+        if source or set(specs) & set(hit):
+            return deny  # from a commit, or the file by name
+        return deny if tracked(hit) else None
     if sub == "switch":
-        return deny if _FORCE & set(options) and tracked else None
+        return deny if _FORCE & set(options) else None
     if sub == "restore":
         if "--staged" in options and not ({"--worktree", "-W"} & set(options)):
             return None
-        return deny if any(f in tracked for f in hits(after or plain)) else None
+        hit = hits(after or plain)
+        if not hit:
+            return None
+        sourced = any(o.startswith("--source") or _short(o, "s") for o in options)
+        return deny if sourced or tracked(hit) else None
     if sub == "reset":
-        return deny if {"--hard", "--merge", "--keep"} & set(options) and tracked else None
+        return deny if {"--hard", "--merge", "--keep"} & set(options) else None
     if sub == "stash":
         action = plain[0] if plain else "push"
         if action not in ("push", "save"):
             return None
         if after:
-            return deny if any(f in tracked for f in hits(after)) else None
-        return deny if tracked else None
+            return deny if hits(after) else None
+        return deny
     if sub == "read-tree":
-        return deny if "-u" in options and tracked else None
+        return deny if "-u" in options or any(_short(o, "u") for o in options) else None
+    if sub == "checkout-index":
+        if not ("--force" in options or any(_short(o, "f") for o in options)):
+            return None  # without -f it never overwrites a file that exists
+        if {"--all", "--stdin"} & set(options) or any(_short(o, "a") for o in options):
+            return deny
+        return deny if hits(plain) else None
+    if sub == "update-index":
+        if {"--index-info", "--stdin"} & set(options):
+            return deny  # the paths come from stdin, unseen
+        # --cacheinfo <mode>,<object>,<path> names its path after the last comma.
+        return deny if hits(w.rsplit(",", 1)[-1] for w in plain) else None
     if sub == "clean":
         if not (
             {"-f", "--force"} & set(options)
@@ -590,9 +634,7 @@ def _git(words: list[str], cwd: str, ctx: Context) -> str | None:
         ):
             return None
         specs = after or plain
-        if specs:
-            untracked = [f for f in untracked if f in hits(specs)]
-        return deny if untracked else None
+        return deny if untracked(hits(specs) if specs else files) else None
     if sub in ("rm", "mv"):
         return deny if hits(after or plain) else None
     if sub in ("apply", "am"):

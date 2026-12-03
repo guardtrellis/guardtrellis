@@ -383,18 +383,23 @@ class _Run:
         return 2
 
     def audit(self, decision: Any, outcome: str, action: str | None) -> None:
-        from . import _audit
+        """The audit record; never raises, so a failing audit (out of memory, say) cannot
+        turn an answer already written into an exit the host lets through."""
+        try:
+            from . import _audit
 
-        _audit.record(
-            decision,
-            host=self.args.host or "unknown",
-            event=self.event or self.hint() or "unknown",
-            policy=self.policy,
-            duration_ms=self.elapsed_ms(),
-            outcome=outcome,
-            action=action,
-            enabled=self.audit_enabled,
-        )
+            _audit.record(
+                decision,
+                host=self.args.host or "unknown",
+                event=self.event or self.hint() or "unknown",
+                policy=self.policy,
+                duration_ms=self.elapsed_ms(),
+                outcome=outcome,
+                action=action,
+                enabled=self.audit_enabled,
+            )
+        except Exception:
+            _stderr("audit_error")
 
 
 # Fail-closed answers that replace tool output take effect only with exit 0: on exit 2 the
@@ -435,12 +440,16 @@ def _deadline(run: _Run, seconds: float, exit: Callable[[int], Any]) -> threadin
 
 def main(args: Sequence[str]) -> int:
     run = _Run(_parse(args))
+    failure = _Failure("error")
     try:
         return _main(run)
     except KeyboardInterrupt:
-        return run.fail(_Failure("interrupted"))
+        failure = _Failure("interrupted")
     except Exception:
-        return run.fail(_Failure("error"))
+        pass
+    # Answered after the except block, once the exception and its traceback are released:
+    # whatever ran out of memory is no longer held (int-fix 1 review, B1).
+    return run.fail(failure)
 
 
 def _main(run: _Run) -> int:

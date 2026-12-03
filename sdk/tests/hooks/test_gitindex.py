@@ -172,8 +172,13 @@ def test_a_damaged_index_is_unknown_never_a_guess(tmp_path, damage):
     repo, _ = _repo(tmp_path)
     index = repo / ".git" / "index"
     index.write_bytes(damage(index.read_bytes()))
-    assert _gitindex.tracked(str(repo), ".claude/settings.json") is None
+    # A path found before the damage is tracked (the reader stops once it has every path it
+    # was asked about, and git reads no further than a broken index anyway); anything that
+    # needs the whole file is unknown.
+    assert _gitindex.tracked(str(repo), ".claude/settings.json") in (None, True)
     assert _gitindex.tracked(str(repo), "untracked.txt") is None
+    both = _gitindex.tracked_paths(str(repo), [".claude/settings.json", "untracked.txt"])
+    assert both == {".claude/settings.json": None, "untracked.txt": None}
 
 
 def test_a_split_index_is_unknown(tmp_path):
@@ -224,3 +229,378 @@ def test_a_planted_fsmonitor_never_runs(tmp_path, command):
     assert not marker.exists(), "self-protection ran a command the repository chose"
     # The host configs are tracked, so all but clean (which removes untracked files) deny.
     assert (verdict is None) is (command == "git clean -fd")
+
+
+# --- A hostile index: linear, bounded, never a crash (int-fix 1 review, B1, N5, N6) ----------
+
+
+def _entry(path_bytes: bytes, *, mode: int = 0o100644, v4_strip: int | None = None) -> bytes:
+    """One index entry: zero stat data, a fixed object name, flags with the name length."""
+    stat_data = b"\0" * 24 + struct.pack(">I", mode) + b"\0" * 12
+    head = stat_data + b"\x11" * 20 + struct.pack(">H", min(len(path_bytes), 0xFFF))
+    if v4_strip is not None:
+        return head + _varint(v4_strip) + path_bytes + b"\0"
+    body = head + path_bytes
+    return body + b"\0" * (8 - len(body) % 8)
+
+
+def _varint(value: int) -> bytes:
+    out = [value & 0x7F]
+    value >>= 7
+    while value:
+        value -= 1
+        out.insert(0, 0x80 | (value & 0x7F))
+        value >>= 7
+    return bytes(out)
+
+
+def _index(version: int, entries: bytes, count: int, extensions: bytes = b"") -> bytes:
+    import hashlib
+
+    body = b"DIRC" + struct.pack(">II", version, count) + entries + extensions
+    return body + hashlib.sha1(body).digest()
+
+
+def _hostile_repo(tmp_path: Path, index: bytes) -> Path:
+    repo = tmp_path / "hostile"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".git" / "config").write_text("[core]\n\trepositoryformatversion = 0\n")
+    (repo / ".git" / "index").write_bytes(index)
+    (repo / ".claude").mkdir()
+    (repo / ".claude" / "settings.json").write_text('{"hooks": "guardtrellis"}\n')
+    return repo
+
+
+def growing_v4(count: int) -> bytes:
+    """The review's reproduction: each v4 entry keeps the previous path and adds one byte,
+    so the paths sum to count**2 / 2 bytes."""
+    entry = _entry(b"a", v4_strip=0)
+    return _index(4, entry * count, count)
+
+
+def _bounded(call, seconds: float, megabytes: int):
+    import time
+    import tracemalloc
+
+    tracemalloc.start()
+    started = time.perf_counter()
+    try:
+        result = call()
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert time.perf_counter() - started < seconds
+    assert peak < megabytes << 20, f"peak {peak >> 20} MB"
+    return result
+
+
+def test_a_growing_path_v4_index_is_unknown_in_bounded_time_and_memory(tmp_path):
+    repo = _hostile_repo(tmp_path, growing_v4(100_000))  # 6.5 MB; asked for about 5 GB
+    wanted = [".claude/settings.json", "untracked.txt"]
+    answer = _bounded(lambda: _gitindex.tracked_paths(str(repo), wanted), 5, 64)
+    assert answer == dict.fromkeys(wanted)
+
+
+def test_long_paths_under_the_cap_cost_linear_time(tmp_path):
+    # 4,000-byte paths, each changing one byte: the most work per entry the caps allow.
+    first = _entry(b"p" * 4000, v4_strip=0)
+    rest = _entry(b"q", v4_strip=1) * 60_000
+    repo = _hostile_repo(tmp_path, _index(4, first + rest, 60_001))
+    answer = _bounded(lambda: _gitindex.tracked(str(repo), ".claude/settings.json"), 10, 64)
+    assert answer is False
+
+
+@pytest.mark.parametrize("version", [2, 4])
+def test_a_path_over_the_cap_is_unknown(tmp_path, version):
+    name = b"a" * (_gitindex.MAX_PATH_BYTES + 1)
+    entry = _entry(name, v4_strip=0 if version == 4 else None)
+    repo = _hostile_repo(tmp_path, _index(version, entry, 1))
+    assert _gitindex.tracked(str(repo), ".claude/settings.json") is None
+    at_cap = _entry(name[:-1], v4_strip=0 if version == 4 else None)
+    repo = _hostile_repo(tmp_path / "at-cap", _index(version, at_cap, 1))
+    assert _gitindex.tracked(str(repo), ".claude/settings.json") is False
+
+
+def test_a_long_varint_is_refused_at_ten_bytes(tmp_path):
+    stat_data = b"\0" * 24 + struct.pack(">I", 0o100644) + b"\0" * 12
+    entry = stat_data + b"\x11" * 20 + struct.pack(">H", 1) + b"\xff" * 200_000 + b"\x00a\0"
+    repo = _hostile_repo(tmp_path, _index(4, entry, 1))
+    answer = _bounded(lambda: _gitindex.tracked(str(repo), ".claude/settings.json"), 2, 16)
+    assert answer is None
+
+
+def test_an_entry_count_over_the_cap_is_unknown(tmp_path):
+    repo = _hostile_repo(tmp_path, _index(2, _entry(b"a"), _gitindex.MAX_ENTRIES + 1))
+    assert _gitindex.tracked(str(repo), "a") is None
+
+
+def test_too_many_extensions_are_unknown(tmp_path):
+    extensions = (b"ZZZZ" + struct.pack(">I", 0)) * 65
+    repo = _hostile_repo(tmp_path, _index(2, _entry(b"a"), 1, extensions))
+    assert _gitindex.tracked(str(repo), "b") is None
+    repo2 = _hostile_repo(tmp_path / "ok", _index(2, _entry(b"a"), 1, extensions[: 8 * 64]))
+    assert _gitindex.tracked(str(repo2), "b") is False
+
+
+def test_a_split_index_with_named_entries_only_is_unknown_for_absent_paths(tmp_path):
+    """Review N7 (M6): git's own split index always holds an empty-name entry, which ended
+    the reading before the link extension was looked at."""
+    link = b"link" + struct.pack(">I", 20) + b"\x22" * 20
+    repo = _hostile_repo(tmp_path, _index(2, _entry(b"a.txt"), 1, link))
+    assert _gitindex.tracked(str(repo), "a.txt") is True
+    assert _gitindex.tracked(str(repo), "b.txt") is None
+    plain = _hostile_repo(tmp_path / "plain", _index(2, _entry(b"a.txt"), 1))
+    assert _gitindex.tracked(str(plain), "b.txt") is False
+
+
+def test_one_pass_answers_every_path(tmp_path, monkeypatch):
+    repo, home = _repo(tmp_path)
+    reads = []
+    original = _gitindex._read
+    monkeypatch.setattr(_gitindex, "_read", lambda p, n: reads.append(p) or original(p, n))
+    answer = _gitindex.tracked_paths(str(repo), PATHS)
+    assert [p for p in reads if p.endswith("index")] == [str(repo / ".git" / "index")]
+    for path in PATHS:
+        assert answer[path] is _git_says(repo, path, home), path
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFOs")
+@pytest.mark.parametrize("where", ["index", "config", "dotgit"])
+def test_a_fifo_is_refused_without_waiting(tmp_path, where):
+    repo, _ = _repo(tmp_path)
+    if where == "dotgit":
+        shutil.rmtree(repo / ".git")
+        os.mkfifo(repo / ".git")
+    else:
+        (repo / ".git" / where).unlink()
+        os.mkfifo(repo / ".git" / where)
+    answer = _bounded(lambda: _gitindex.tracked(str(repo), ".claude/settings.json"), 2, 16)
+    assert answer is None
+
+
+@pytest.mark.parametrize(
+    "config,size",
+    [
+        (b"[extensions]\n\tobjectformat = sha256\n", 32),
+        (b'[extensions]\n\tobjectFormat = "sha256" ; a comment\n', 32),
+        (b"[Extensions]\nOBJECTFORMAT=SHA256\n", 32),
+        (b"[foo]\n\tobjectformat = sha256\n", 20),
+        (b'[extensions "x"]\n\tobjectformat = sha256\n', 20),
+        (b"[core]\n\tbare = false\n", 20),
+        (b"[extensions]\n\tobjectformat = sha256\n\tobjectformat = sha1\n", 20),
+        (b"[extensions]\n\tobjectformat = md5\n", None),
+        (b"[extensions\n", None),
+    ],
+)
+def test_the_object_format_is_read_from_its_own_section(config, size):
+    assert _gitindex.object_format(config) == size
+
+
+def test_a_quoted_sha256_object_format_reads_the_index(tmp_path):
+    repo, home = _repo(tmp_path, "--object-format=sha256")
+    config = repo / ".git" / "config"
+    quoted = config.read_text().replace("objectformat = sha256", 'objectformat = "sha256"')
+    config.write_text(quoted)
+    _agrees(repo, home)
+
+
+def test_a_wrong_checksum_is_read_as_git_reads_it(tmp_path):
+    """git does not verify the trailing checksum when it reads an index (only fsck does),
+    so neither does the reader (review N5)."""
+    repo, home = _repo(tmp_path)
+    index = repo / ".git" / "index"
+    data = index.read_bytes()
+    index.write_bytes(data[:-20] + b"\x01" * 20)
+    _agrees(repo, home)
+
+
+# --- What the git rules do with the answers (int-fix 1 review, S1, S2, S4) -------------------
+
+
+def _deny(command: str, repo: Path) -> bool:
+    return _selfprotect._shell(command, str(repo), ()) is not None
+
+
+INDEX_RULES = ["git clean -fd", "git checkout -- .", "git restore .", "git reset --hard"]
+
+
+@pytest.mark.parametrize("command", INDEX_RULES)
+@pytest.mark.parametrize("state", ["split", "damaged"])
+def test_an_index_that_cannot_say_counts_as_tracked_and_untracked(tmp_path, state, command):
+    """ "Unknown counts as both" is the fail-safe rule: clean (which removes untracked files)
+    and checkout or restore from the index (which rewrite tracked ones) are both denied."""
+    repo, home = _repo(tmp_path)
+    if state == "split":
+        # Named entries only, then a link extension: the shared index could hold anything.
+        link = b"link" + struct.pack(">I", 20) + b"\x22" * 20
+        (repo / ".git" / "index").write_bytes(_index(2, _entry(b"README.md"), 1, link))
+    else:
+        index = repo / ".git" / "index"
+        index.write_bytes(index.read_bytes()[:40])
+    assert _gitindex.tracked(str(repo), ".claude/settings.json") is None
+    assert _deny(command, repo), command
+
+
+def test_known_answers_still_decide(tmp_path):
+    repo, home = _repo(tmp_path)
+    # Tracked host configs: clean leaves them, checkout and restore from the index do not.
+    assert not _deny("git clean -fd", repo)
+    assert _deny("git checkout -- .", repo) and _deny("git restore .", repo)
+    _git(repo, "rm", "-q", "--cached", ".claude/settings.json", home=home)
+    assert _deny("git clean -fd", repo)  # now untracked: clean would delete it
+
+
+# S4: reset, stash, forced checkouts and checkout-index rewrite a host config from HEAD or
+# the index whatever the index says now, so they are denied while one exists in the work
+# tree. Each sequence below reverted the file under real git when the rules asked the index.
+WHATEVER_THE_INDEX = [
+    "git reset --hard",
+    "git reset --merge",
+    "git reset --keep HEAD",
+    "git stash",
+    "git stash push -u",
+    "git stash save",
+    "git checkout -f",
+    "git switch -f main",
+    "git read-tree -u --reset HEAD",
+    "git checkout HEAD -- .",
+    "git restore --source=HEAD .",
+    "git restore -s HEAD .claude",
+    "git checkout-index -f -a",
+    "git checkout-index -fa",
+    "git checkout-index -f .claude/settings.json",
+    "git checkout-index -f --stdin",
+]
+
+
+@pytest.mark.parametrize("command", WHATEVER_THE_INDEX)
+@pytest.mark.parametrize("index", ["intact", "force-removed", "deleted"])
+def test_commands_that_restore_from_head_are_denied_whatever_the_index_says(
+    tmp_path, index, command
+):
+    repo, home = _repo(tmp_path)
+    if index == "force-removed":
+        _git(repo, "update-index", "--force-remove", *PATHS[:4], home=home)
+    elif index == "deleted":
+        (repo / ".git" / "index").unlink()
+    assert _deny(command, repo), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git update-index --force-remove .claude/settings.json",
+        "git update-index --remove .claude/settings.json",
+        "git update-index --assume-unchanged .claude/settings.json",
+        "git update-index --cacheinfo 100644," + "1" * 40 + ",.claude/settings.json",
+        "git update-index --index-info",
+        "git update-index -z --stdin",
+        "git rm --cached .claude/settings.json",
+    ],
+)
+def test_taking_a_host_config_out_of_the_index_is_a_change_to_it(tmp_path, command):
+    repo, _ = _repo(tmp_path)
+    assert _deny(command, repo), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git update-index --refresh",
+        "git update-index --force-remove src/app.py",
+        "git checkout-index -a",  # without -f it never overwrites an existing file
+        "git checkout-index -f src/app.py",
+        "git checkout -- src/app.py",
+        "git checkout HEAD -- src",
+        "git restore --source=HEAD src/app.py",
+        "git stash list",
+        "git reset HEAD~1",
+        "git reset -- .claude/settings.json",
+        "git status",
+        "git log -1",
+        "git switch main",
+    ],
+)
+def test_neighbouring_commands_still_pass(tmp_path, command):
+    repo, _ = _repo(tmp_path)
+    assert not _deny(command, repo), command
+
+
+@pytest.mark.parametrize("command", ["git status", "git log -1", "git diff", "git commit -m x"])
+def test_commands_that_never_ask_never_read_the_index(tmp_path, monkeypatch, command):
+    repo, _ = _repo(tmp_path)
+    calls = []
+    monkeypatch.setattr(_gitindex, "tracked_paths", lambda *a: calls.append(a) or {})
+    _selfprotect._shell(command, str(repo), ())
+    assert calls == []
+
+
+def test_the_index_is_read_once_per_command(tmp_path, monkeypatch):
+    repo, _ = _repo(tmp_path)
+    for name in (".codex/hooks.json", ".github/hooks/guardtrellis.json"):
+        assert (repo / name).exists()
+    calls = []
+    original = _gitindex.tracked_paths
+
+    def counted(root: str, paths: list[str]) -> dict[str, bool | None]:
+        calls.append(list(paths))
+        return original(root, paths)
+
+    monkeypatch.setattr(_gitindex, "tracked_paths", counted)
+    assert _deny("git checkout -- .", repo)
+    assert len(calls) == 1 and len(calls[0]) >= 3
+
+
+# --- The hook under a hostile index, with memory and time limits (review B1) ----------------
+
+
+def _limited_hook(env: dict[str, str], repo: Path, host: str, command: str) -> tuple:
+    import json
+    import sys
+    import time
+
+    resource = pytest.importorskip("resource")
+
+    def limit() -> None:  # in the child: 768 MiB of address space, 30 s of CPU
+        resource.setrlimit(resource.RLIMIT_AS, (768 << 20, 768 << 20))
+        resource.setrlimit(resource.RLIMIT_CPU, (30, 30))
+
+    event = {
+        "session_id": "s",
+        "transcript_path": "/t",
+        "cwd": str(repo),
+        "permission_mode": "default",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "tool_use_id": "t",
+    }
+    started = time.monotonic()
+    done = subprocess.run(
+        [sys.executable, "-m", "guardtrellis", "hook", host, "--protocol", "1"],
+        input=json.dumps(event).encode(),
+        capture_output=True,
+        env=env,
+        cwd=repo,
+        timeout=60,
+        preexec_fn=limit,
+    )
+    return done, time.monotonic() - started
+
+
+@pytest.mark.skipif(os.name != "posix", reason="setrlimit")
+@pytest.mark.parametrize("host", ["claude-code", "codex"])
+def test_a_hostile_index_cannot_starve_the_hook(env, tmp_path, host):
+    """The review's reproduction: a 6.5 MB index whose paths sum to 5 GB. Under a 768 MiB
+    limit the hook answers in time, exit 0: clean (which asks the index) is denied as for
+    an unreadable index, and a command that never asks is allowed."""
+    import json
+
+    repo = _hostile_repo(tmp_path, growing_v4(100_000))
+    done, seconds = _limited_hook(env, repo, host, "git clean -fd")
+    assert done.returncode == 0, done.stderr.decode()[-500:]
+    assert "self_protection" in done.stdout.decode()
+    assert seconds < 15
+    done, seconds = _limited_hook(env, repo, host, "git log -1")
+    assert done.returncode == 0 and json.loads(done.stdout) == {}
+    assert seconds < 15
