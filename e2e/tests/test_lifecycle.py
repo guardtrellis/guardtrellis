@@ -203,6 +203,24 @@ def test_installed_hooks_block_end_to_end(binary, sandbox, need, canaries, recor
     assert judged.problems == []
 
 
+def _doctor_wrote(sandbox, files, installed: dict) -> list[str]:
+    """What doctor itself changed: a file install wrote (the host config, the receipt), a
+    new entry beside one of them (a backup, a temporary file), or anything naming
+    GuardTrellis. Doctor asks the host CLI for its version, and a CLI may write its own
+    state in a folder of its own when it starts (Codex's ~/.codex/tmp, Copilot's runtime
+    cache): those are the host's, not doctor's."""
+    changed = [p for p, data in installed.items() if not sandbox.exists(p) or sandbox.safe_read_bytes(p) != data]
+    beside = {p.parent for p in installed}
+    written = sandbox.written(files)
+    ours = [
+        p
+        for p in written
+        if (p.parent in beside and scenario._regular(p))  # noqa: SLF001
+        or "guardtrellis" in p.relative_to(sandbox.root).as_posix().lower()
+    ]
+    return sorted(str(p.relative_to(sandbox.root)) for p in {*changed, *ours})
+
+
 def _doctor(binary, sandbox, host: str):
     result = binary.run(["doctor", "--host", host, "--json"], sandbox)
     return result, result.json_object()
@@ -229,11 +247,13 @@ def _tamper(host: str, sandbox) -> None:
 @pytest.mark.parametrize("host", HOSTS)
 def test_doctor_passes_after_install_and_warns_after_tampering(binary, sandbox, need, record, host: str) -> None:
     need(f"install:{host}", "doctor")
+    files = sandbox.files()
     assert lifecycle.safe_install(binary, sandbox, "install", host, "--scope", "user").returncode == 0
+    installed = {p: sandbox.safe_read_bytes(p) for p in sandbox.written(files) if scenario._regular(p)}  # noqa: SLF001
     files = sandbox.files()
     result, report = _doctor(binary, sandbox, host)
     assert result.returncode == 0 and report is not None and report.get("ok") is True, result.text[-600:]
-    assert sandbox.written(files) == [], "doctor is read-only"
+    assert _doctor_wrote(sandbox, files, installed) == [], "doctor is read-only"
     _tamper(host, sandbox)
     result, report = _doctor(binary, sandbox, host)
     assert result.returncode == 1 and report is not None and report.get("ok") is False
