@@ -22,33 +22,20 @@ same across upgrades. Never pipe a download into a shell.
 | Plugin | The `guardtrellis` plugin from the GuardTrellis marketplace | macOS or Linux, binary installed with the install script's default location |
 | Installed hooks | `guardtrellis install claude-code` | Windows, Homebrew, a custom prefix, a per-scope `--policy`, or a project-only install |
 
-**Plugin.** Add the marketplace in this folder (its manifest is
+**Plugin.** The marketplace is this folder (its manifest is
 [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json); the plugin is
-[`plugin/`](plugin/)), then install the plugin:
+[`plugin/`](plugin/)). Until it is published (see "Files"), add it from a clone of this
+repository, then install the plugin (or use `/plugin` inside Claude Code):
 
-```text
-/plugin marketplace add /path/to/guardtrellis/arms/claude-code
-/plugin install guardtrellis@guardtrellis
+```sh
+claude plugin marketplace add /path/to/guardtrellis/arms/claude-code
+claude plugin install guardtrellis@guardtrellis
 ```
 
-From GitHub, declare the marketplace in `~/.claude/settings.json` (or a repository's
-`.claude/settings.json`, so everyone who trusts the repository is offered it), pinned to a
-release tag, then run `/plugin install guardtrellis@guardtrellis`:
-
-```json
-{
-  "extraKnownMarketplaces": {
-    "guardtrellis": {
-      "source": {
-        "source": "github",
-        "repo": "guardtrellis/guardtrellis",
-        "ref": "v0.2.1",
-        "path": "arms/claude-code/.claude-plugin/marketplace.json"
-      }
-    }
-  }
-}
-```
+Teams and organisations can declare the marketplace in settings instead
+(`extraKnownMarketplaces`, see "Organisation rollout"); `claude plugin install` does not
+add a declared marketplace by itself (Claude Code 2.1.335), so on a single machine use
+`claude plugin marketplace add`.
 
 The plugin's hooks call the binary at the stable path above, as the shell expands it for
 you; the plugin names no user or machine path. Until the binary is there, they fail closed:
@@ -209,3 +196,9 @@ config (`/Library/Application Support/GuardTrellis/config.toml` or
 
 `tests/arms/` checks that the generated files are byte for byte what the SDK writes, that
 the manifests pass the published schemas, and that nothing here names a user's path.
+
+**Publishing.** For `/plugin marketplace add <owner>/<repo>` to work, the marketplace must sit
+at the root of a repository: this repository's root, with the plugin's source
+`./arms/claude-code/plugin`, or a marketplace repository of its own whose entry fetches
+`arms/claude-code/plugin` from here (a `git-subdir` source). Which one is the owner's
+decision; until then, add the marketplace from a clone as above.
