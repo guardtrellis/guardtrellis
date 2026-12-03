@@ -116,7 +116,7 @@ Publishing waits for these owner decisions and accounts; nothing here blocks dev
 - [ ] **Publisher ID.** Replace the one placeholder, `publisher` in `package.json` (`guardtrellis-publisher-placeholder`), with the Marketplace publisher ID. Sahil holds the publisher accounts.
 - [ ] **Publishing credentials.** A Visual Studio Marketplace token and an Open VSX token, as secrets of a release workflow that does not exist yet.
 - [ ] **Support address.** A project support address for the listing, replacing the personal address the source repository listed.
-- [ ] **Signing.** macOS signing and notarization, and Windows signing, of the bundled binary, so that it runs when started from the extension folder.
+- [ ] **Signing.** macOS signing and notarization, and Windows signing, of the bundled binary, so that it runs when started from the extension folder. Signing changes the executables, so the release writes the build manifest again after signing (`build.py --skip-build --no-smoke`) and publishes, attests and bundles that one.
 - [ ] **Windows VSIX fix provenance.** Confirm that the kept Windows behaviours (`docs/provenance.md`) are the whole of `fix/windows-vsix-cli-path`.
-- [ ] **Third-party notices.** Review `NOTICE` and the generated `ThirdPartyNotices.txt`.
+- [ ] **Third-party notices.** Review `NOTICE` and the generated `ThirdPartyNotices.txt`, including the native libraries (`packaging/sbom/licenses/`; the MSVC runtime's terms are given by reference).
 - [ ] **Release VSIXs** are built from the attested release archives (`build_platform_vsix.py --release-dir`), never from CI's test builds.
