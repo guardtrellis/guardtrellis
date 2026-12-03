@@ -351,7 +351,8 @@ def test_fail_closed_shapes_echo_only_known_keys(inprocess, monkeypatch):
     assert status == 0 and key not in text and "GuardTrellis withheld" in text
 
 
-def test_blocked_shapes_keep_unknown_keys_only_when_scanned_clean():
+def test_blocked_shapes_keep_known_keys_only_even_ones_scanned_clean():
+    # int-fix 4: a withheld answer carries no key of the original's own, clean or not.
     from guardtrellis.hooks import _base
     from guardtrellis.models import Decision, DecisionAction
 
@@ -365,7 +366,7 @@ def test_blocked_shapes_keep_unknown_keys_only_when_scanned_clean():
     value = {"AKIAQWERTYUIOPASDF7G": "scan", "plain_key": "scan", "content": "scan"}
     verdict = _base.check_output(ctx, value)
     assert verdict.action == "block"
-    assert set(verdict.replacement) == {"plain_key", "content"}
+    assert set(verdict.replacement) == {"content"}
 
 
 # --- Int fix 3 review 2: a key glued to its neighbours by invisible characters ----------------
