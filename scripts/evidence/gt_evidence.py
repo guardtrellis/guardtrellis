@@ -247,6 +247,10 @@ def run_step(step: Step) -> int:
     print(f"::group::{step.name}: {' '.join(step.argv)}", flush=True)
     try:
         completed = subprocess.run(step.argv, cwd=step.cwd, env=env, check=False)
+    except (OSError, subprocess.SubprocessError) as error:
+        # A step that cannot start (a missing uv, say) measured nothing: a protocol breach
+        # (exit 2, nothing written), never a product failure.
+        raise ProtocolViolation(f"{step.name} could not run ({type(error).__name__})") from None
     finally:
         print("::endgroup::", flush=True)
     return completed.returncode
