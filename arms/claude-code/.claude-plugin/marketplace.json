@@ -6,7 +6,7 @@
   },
   "description": "GuardTrellis keeps secrets and personal data out of what AI coding agents read and send",
   "metadata": {
-    "version": "0.2.1"
+    "version": "0.3.0"
   },
   "plugins": [
     {
