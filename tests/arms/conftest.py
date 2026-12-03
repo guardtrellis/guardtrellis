@@ -30,9 +30,6 @@ sys.path.insert(0, str(HERE))
 import armsutil  # noqa: E402,F401
 import gt_arms  # noqa: E402
 
-# E2E suite drivers, kept here until feat/e2e-suite meets this branch; they need its harness.
-collect_ignore = ["e2e_drivers"]
-
 REAL_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
 _WATCHED = [
     REAL_HOME / ".local" / "state" / "guardtrellis",

@@ -1,8 +1,6 @@
-"""Claude Code through the arm's plugin route (WS2.1), against the loopback recorder.
-
-A driver for the E2E suite (feat/e2e-suite, `e2e/tests/`): copy this file into the suite's
-`e2e/tests/` and run `python e2e/run.py --tier real-hosts -k plugin`. It is kept here,
-outside the suite, until the two branches meet; tests/arms/conftest.py does not collect it.
+"""Claude Code through the arm's plugin route (WS2.1), against the loopback recorder
+(``python e2e/run.py --tier real-hosts -k plugin``). Moved here from the arms'
+tests/arms/e2e_drivers.
 
 Instead of `guardtrellis install claude-code`, each scenario installs the arm as a user does:
 `claude plugin marketplace add arms/claude-code` and `claude plugin install
@@ -11,13 +9,12 @@ stable path in the sandbox (`$XDG_DATA_HOME/guardtrellis/bin/guardtrellis`, a tw
 that execs it). The plugin's hooks then find it as the shell expands that path. Scenarios
 mirror test_real_hosts.py's Claude Code ones, with their positive controls, plus: install
 refuses while the plugin is enabled (one route), and with the binary missing the plugin's
-hooks fail closed. Results go to the claude-code evidence file with names starting
-"plugin:".
+hooks fail closed. Results go to the claude-code plugin-route evidence file, with the
+SHA-256 of the arm files the route reads.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import shlex
 import shutil
@@ -26,7 +23,7 @@ from typing import Any
 import pytest
 
 from harness import E2E_ROOT, leaks, lifecycle
-from harness.realhosts import ClaudeCodeDriver, _host_run, version_of, write_evidence
+from harness.realhosts import ClaudeCodeDriver, _host_run, arm_digests, version_of, write_evidence
 from harness.recorder import Recorder, Turn
 
 pytestmark = pytest.mark.real_hosts
@@ -45,31 +42,21 @@ ARM_FILES = (
 )
 
 
-def add_arm_digests(path, files) -> None:
-    root = E2E_ROOT.parent
-    data = json.loads(path.read_text(encoding="utf-8"))  # fs-ok: the evidence file just written
-    data["arm_files"] = {
-        name: hashlib.sha256((root / name).read_bytes()).hexdigest()  # fs-ok: the checkout's arm
-        for name in files
-    }
-    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")  # fs-ok: the evidence file
-
-
 @pytest.fixture(scope="session")
 def evidence(request, binary):
     collected: list[dict[str, Any]] = []
     yield collected
     if collected:
-        version = (binary.version_info or {}).get("version")
-        path = write_evidence(
+        write_evidence(
             "claude-code",
             version_of("claude"),
             binary.label,
             collected,
-            binary_version=version,
+            binary_version=(binary.version_info or {}).get("version"),
             binary_identity=binary.identity(),
+            route="plugin",
+            arm_files=arm_digests(*ARM_FILES),
         )
-        add_arm_digests(path, ARM_FILES)
 
 
 def _stable_path(sandbox):
