@@ -364,31 +364,46 @@ def growing_v4(count: int) -> bytes:
     return _index(4, entry * count, count)
 
 
-def _bounded(call, seconds: float, megabytes: int):
-    """Time the call on its own, then measure its peak memory in a second call. Under
-    tracemalloc, allocation-heavy Python runs about 15 times slower on 3.11 and 3.12 (a
-    0.3 s read took 5.2 s), so a time bound taken under it measured the profiler."""
+_COLD_PEAK = (
+    "import json, sys, tracemalloc\n"
+    "from guardtrellis.hooks import _gitindex\n"
+    "name, args = json.loads(sys.argv[1])\n"
+    "tracemalloc.start()\n"
+    "answer = getattr(_gitindex, name)(*args)\n"
+    "peak = tracemalloc.get_traced_memory()[1]\n"
+    "print(json.dumps({'peak': peak, 'answer': answer}))\n"
+)
+
+
+def _bounded(name: str, args: tuple, seconds: float, megabytes: int):
+    """Time the read here, without tracemalloc: under it, allocation-heavy Python runs
+    about 15 times slower on 3.11 and 3.12 (a 0.3 s read took 5.2 s), so the bound would
+    measure the profiler. Measure its peak memory on a cold call in a fresh process, so no
+    cache in this one can hide what a first read costs; both must give the same answer."""
+    import json
+    import sys
     import time
-    import tracemalloc
 
     started = time.perf_counter()
-    result = call()
+    answer = getattr(_gitindex, name)(*args)
     assert time.perf_counter() - started < seconds
-    tracemalloc.start()
-    try:
-        again = call()
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    assert peak < megabytes << 20, f"peak {peak >> 20} MB"
-    assert again == result
-    return result
+    cold = subprocess.run(
+        [sys.executable, "-c", _COLD_PEAK, json.dumps([name, list(args)])],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert cold.returncode == 0, cold.stderr[-2000:]
+    measured = json.loads(cold.stdout)
+    assert measured["peak"] < megabytes << 20, f"peak {measured['peak'] >> 20} MB"
+    assert measured["answer"] == answer
+    return answer
 
 
 def test_a_growing_path_v4_index_is_unknown_in_bounded_time_and_memory(tmp_path):
     repo = _hostile_repo(tmp_path, growing_v4(100_000))  # 6.5 MB; asked for about 5 GB
     wanted = [".claude/settings.json", "untracked.txt"]
-    answer = _bounded(lambda: _gitindex.tracked_paths(str(repo), wanted), 5, 64)
+    answer = _bounded("tracked_paths", (str(repo), wanted), 5, 64)
     assert answer == dict.fromkeys(wanted)
 
 
@@ -398,7 +413,7 @@ def test_long_paths_under_the_cap_cost_linear_time(tmp_path):
     first = _entry((b"p" * 199 + b"/") * 19 + b"p" * 200, v4_strip=0)
     rest = _entry(b"q", v4_strip=1, name_length=0xFFF) * 60_000
     repo = _hostile_repo(tmp_path, _index(4, first + rest, 60_001))
-    answer = _bounded(lambda: _gitindex.tracked(str(repo), ".claude/settings.json"), 10, 64)
+    answer = _bounded("tracked", (str(repo), ".claude/settings.json"), 10, 64)
     assert answer is False
 
 
@@ -417,7 +432,7 @@ def test_a_long_varint_is_refused_at_ten_bytes(tmp_path):
     stat_data = b"\0" * 24 + struct.pack(">I", 0o100644) + b"\0" * 12
     entry = stat_data + b"\x11" * 20 + struct.pack(">H", 1) + b"\xff" * 200_000 + b"\x00a\0"
     repo = _hostile_repo(tmp_path, _index(4, entry, 1))
-    answer = _bounded(lambda: _gitindex.tracked(str(repo), ".claude/settings.json"), 2, 16)
+    answer = _bounded("tracked", (str(repo), ".claude/settings.json"), 2, 16)
     assert answer is None
 
 
@@ -489,7 +504,7 @@ def test_a_fifo_is_refused_without_waiting(tmp_path, where):
     else:
         (repo / ".git" / where).unlink()
         os.mkfifo(repo / ".git" / where)
-    answer = _bounded(lambda: _gitindex.tracked(str(repo), ".claude/settings.json"), 2, 16)
+    answer = _bounded("tracked", (str(repo), ".claude/settings.json"), 2, 16)
     assert answer is None
 
 
