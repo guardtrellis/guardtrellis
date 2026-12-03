@@ -12,13 +12,16 @@ that replaces tool output (``updatedToolOutput``, ``modifiedResult``,
 and after a tool ran exit 2 does not block, so that answer exits 0. Diagnostics go to
 stderr and name only the kind of failure, never event text.
 
-An event that was not read (over 16 MiB) or not parsed (not valid JSON, or nested deeper
-than ``hooks._json.MAX_DEPTH``) is a ``scan_error`` with its own code (``event_too_large``,
-``event_invalid_json``, ``event_too_deep``), decided by the policy like any scan error:
-every blocking policy fails closed as above, and ``audit``, which never blocks, answers
-the host's warning for an event named by ``--event`` (its plain allow where the event
-cannot warn, or when it is not named) with exit 0. Nothing of such a payload is read to
-decide it. The code is on stderr and in the audit record either way.
+An event that was not read (over 16 MiB), not parsed (not valid JSON, or nested deeper
+than ``hooks._json.MAX_DEPTH``) or not of a shape the host module takes (a missing or
+mistyped field, an unknown event, an event name the payload contradicts) is a
+``scan_error`` with its own code (``event_too_large``, ``event_invalid_json``,
+``event_too_deep``, ``event_bad_shape``, ``event_unknown``), decided by the policy like
+any scan error: every blocking policy fails closed as above, and ``audit``, which never
+blocks, answers the host's warning for the event named by its payload or ``--event`` (its
+plain allow where the event cannot warn, or when it is not known) with exit 0. Nothing of
+an unread payload is read to decide it. The code is on stderr and in the audit record
+either way.
 
 The event is read and parsed before anything heavy is imported. The internal deadline
 (``DEADLINE_SECONDS``) is shorter than every timeout ``guardtrellis install`` writes, so a
@@ -46,12 +49,20 @@ _USAGE = "usage: guardtrellis hook HOST --protocol 1 [--policy NAME] [--event NA
 
 
 class _Failure(Exception):
-    """No decision: ``outcome`` is the audit outcome, ``message`` what the host shows."""
+    """No decision: ``outcome`` is the audit outcome, ``message`` what the host shows.
+    ``code`` is the scan-error code when the event was read but could not be scanned
+    (too large, not JSON, too deep, the wrong shape, an unknown event), which the policy
+    decides; None when no decision can be made at all (always fails closed)."""
 
-    def __init__(self, outcome: str, message: str | None = None):
+    def __init__(self, outcome: str, message: str | None = None, code: str | None = None):
         super().__init__(outcome)
         self.outcome = outcome
         self.message = message or f"GuardTrellis could not check this event ({outcome})"
+        self.code = code
+
+
+# A parsed event the host module cannot take: the scan-error code for its outcome.
+_SHAPE_CODES = {"bad_event": "event_bad_shape", "unknown_event": "event_unknown"}
 
 
 @dataclass(frozen=True)
@@ -197,9 +208,7 @@ def _stderr(message: str) -> None:
 
 class _Unread(_Failure):
     """The event could not be read or parsed; ``head`` is what was read of it, for
-    working out which tool it was about (never echoed). ``code`` is the scan-error code
-    when the event was too large, not JSON or too deep (decided by the policy), and None
-    when nothing could be read at all (always fails closed)."""
+    working out which tool it was about (never echoed)."""
 
     def __init__(
         self,
@@ -208,9 +217,8 @@ class _Unread(_Failure):
         head: bytes = b"",
         code: str | None = None,
     ):
-        super().__init__(outcome, message)
+        super().__init__(outcome, message, code)
         self.head = head
-        self.code = code
 
 
 def _read() -> bytes:
@@ -249,7 +257,7 @@ def _load(raw: bytes) -> dict[str, Any]:
     except (ValueError, UnicodeDecodeError):
         raise _Unread("bad_event", head=raw[:_SNIFF], code="event_invalid_json") from None
     if not isinstance(payload, dict):
-        raise _Unread("bad_event", head=raw[:_SNIFF])
+        raise _Unread("bad_event", head=raw[:_SNIFF], code="event_bad_shape")
     return payload
 
 
@@ -261,6 +269,8 @@ def _finding(code: str) -> Any:
         "event_too_large": Finding("event_too_large"),
         "event_invalid_json": Finding("event_invalid_json"),
         "event_too_deep": Finding("event_too_deep"),
+        "event_bad_shape": Finding("event_bad_shape"),
+        "event_unknown": Finding("event_unknown"),
     }
     return findings[code]
 
@@ -394,7 +404,7 @@ class _Run:
 
     def fail(self, failure: _Failure) -> int:
         """Answer an event that could not be decided with the host's block."""
-        code = failure.code if isinstance(failure, _Unread) else None
+        code = failure.code
         decision = None
         if code is not None:
             try:
@@ -417,14 +427,16 @@ class _Run:
         self.audit(decision, failure.outcome, "block")
         return self.status(self.last) if written else self.unwritten(written)
 
-    def unread(self, failure: _Unread) -> int:
-        """An event not read or not parsed (``failure.code``): a scan error. Where the
-        policy in force blocks a scan error on this event, or that cannot be told, it fails
-        closed (``fail``). Where it does not (``audit``), the host gets its warning for the
-        event named by --event, or its plain allow when the event cannot warn or is not
-        named, and the exit status is 0. Nothing is sniffed from the payload."""
+    def scan_error(self, failure: _Failure) -> int:
+        """An event not read, not parsed or not of a shape the host module takes
+        (``failure.code``): a scan error. Where the policy in force blocks a scan error on
+        this event, or that cannot be told, it fails closed (``fail``). Where it does not
+        (``audit``), the host gets its warning for the event named by its payload or
+        --event, or its plain allow when the event cannot warn or is not known, and the
+        exit status is 0. Nothing is sniffed from an unread payload."""
         code = failure.code
-        assert code is not None and self.module is not None
+        if code is None or self.module is None:
+            return self.fail(failure)
         action = self.unread_action()
         if action is None or action in ("block", "redact"):  # The policy blocks scan errors.
             return self.fail(failure)
@@ -453,18 +465,23 @@ class _Run:
         wants it blocked (every policy but ``audit``) or that cannot be told, else its
         action fitted to the host (``warn`` or ``log``). For an event not named, None
         unless no event of the host blocks one. The policy is --policy (or the configured
-        one) with the managed, user and project config, the project being the directory
-        the host started the hook in, since the payload's own cwd was not read."""
+        one) with the managed, user and project config; the project is the payload's cwd
+        as for any event, or for a payload that was not read the directory the host
+        started the hook in."""
         from .. import policies
         from . import _config
 
         host = self.args.host
         assert host is not None
         try:
-            try:
-                cwd: str | None = os.getcwd()
-            except OSError:
-                cwd = None
+            cwd: str | None
+            if self.parsed:
+                cwd = _cwd(self.payload)
+            else:
+                try:
+                    cwd = os.getcwd()
+                except OSError:
+                    cwd = None
             settings = _config.load(cwd, self.args.policy)
             self.policy = settings.policy
             self.audit_enabled = settings.audit_enabled
@@ -475,7 +492,7 @@ class _Run:
             )
             table = policies.load_table()["host_events"][host]
             known = self.known()
-            events = [known] if known is not None else list(table)
+            events: list[str] = [known] if known is not None and known in table else list(table)
             if any(
                 rules.wanted(table[event]["kind"], "scan_error") in ("block", "redact")
                 for event in events
@@ -625,12 +642,10 @@ def _decide(run: _Run) -> int:
         run.parsed = True
         run.event = module.identify(run.payload, run.args.event)
     except BadEvent as error:
-        return run.fail(_Failure(error.outcome))
-    except _Unread as failure:
-        if failure.code is not None:
-            return run.unread(failure)
-        return run.fail(failure)
+        return run.scan_error(_Failure(error.outcome, code=_SHAPE_CODES.get(error.outcome)))
     except _Failure as failure:
+        if failure.code is not None:
+            return run.scan_error(failure)
         return run.fail(failure)
 
     from . import _config
@@ -660,7 +675,7 @@ def _decide(run: _Run) -> int:
     try:
         response, verdict = module.handle(ctx, run.payload)
     except BadEvent as error:
-        return run.fail(_Failure(error.outcome))
+        return run.scan_error(_Failure(error.outcome, code=_SHAPE_CODES.get(error.outcome)))
     written, fallback = run.answer(response)
     if written is None:
         return run.unwritten(written)  # The deadline answered first.

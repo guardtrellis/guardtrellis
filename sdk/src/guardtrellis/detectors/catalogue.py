@@ -64,11 +64,14 @@ SCAN_ERROR_CODES: Final = (
     "json_schema_mismatch",
     "json_schema_work_limit",
     "tool_not_allowed",
-    # A hook event GuardTrellis could not read (over 16 MiB) or parse (not valid JSON,
-    # nested deeper than hooks._json.MAX_DEPTH): the hook CLI's scan errors.
+    # A hook event GuardTrellis could not read (over 16 MiB), parse (not valid JSON,
+    # nested deeper than hooks._json.MAX_DEPTH) or take (the wrong shape, an unknown
+    # event): the hook CLI's scan errors.
     "event_too_large",
     "event_invalid_json",
     "event_too_deep",
+    "event_bad_shape",
+    "event_unknown",
     # The engine's masking pass past the finding cap hit its bound (guard.MAX_MASKED_FINDINGS).
     "mask_limit_exceeded",
 )
