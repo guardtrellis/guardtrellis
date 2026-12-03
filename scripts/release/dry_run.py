@@ -9,8 +9,9 @@ upload anything.
     --binary-python PY     interpreter of the binary build environment (in sdk/:
                            `uv sync --frozen --no-default-groups --group binary`); default:
                            this interpreter, if it has PyInstaller
-    --prebuilt DIR         archives, build manifests, SBOMs, macOS packages and VSIXs built
-                           elsewhere (the other targets, by CI); checked like local builds
+    --prebuilt DIR         archives, build manifests, SBOMs and macOS packages built
+                           elsewhere (the other targets, by CI); checked like local builds,
+                           and every target's VSIX is built here from its archive
     --trusted-root FILE    the release's Sigstore trusted root (default: a stand-in)
     --skip STAGE           pypi, binary, vsix, arms or render; repeatable (not with --release)
     --require VALIDATOR    fail when this validator could not run; repeatable
@@ -356,8 +357,7 @@ class DryRun:
         self.epoch = options.epoch or os.environ.get("SOURCE_DATE_EPOCH") or self._commit_time()
         self.sums_used: Path | None = None
         self.vscode_ready: Path | None = None  # arm copy with node_modules, for its checks
-        self.folders: dict[str, Path] = {}  # one-folder builds made here, by target
-        self.binary_python_used = sys.executable
+        self.binary_python_used: str | None = None  # the binary build environment, if any
 
     # bookkeeping -------------------------------------------------------------------------------
 
@@ -634,7 +634,6 @@ class DryRun:
         path = gt_targets.write_file(self.assets / archive.artifact, built_archive.read_bytes())
         gt_targets.write_file(self.assets / manifest.artifact, built_manifest.read_bytes())
         self.check_archive(target, archive, manifest, conformance=report)
-        self.folders[target.name] = dist / "guardtrellis"
         self.binary_python_used = python
         version = _python_version(self.tools, python)
         self.make_sbom(
@@ -767,13 +766,17 @@ class DryRun:
             name = self.vsix_name(target, package)
             vsix = self.add(Artifact(name, "vsix", ("vscode-marketplace", "open-vsx")))
             sbom = self.add(Artifact(self.sbom(name), "sbom", ("github-release",)))
+            archive = self.assets / self.config.archive_name(self.version, target.name)
+            why = ""
             if self.skipped("vsix"):
-                self.not_built(vsix, "skipped (--skip vsix)")
-                self.not_built(sbom, "skipped (--skip vsix)")
-            elif target.name in self.folders:
-                self.build_vsix(target, vsix, sbom)
+                why = "skipped (--skip vsix)"
+            elif not archive.is_file() or not self.sbom_path(archive).is_file():
+                why = f"needs {archive.name} and its SBOM, which are not here"
+            if why:
+                self.not_built(vsix, why)
+                self.not_built(sbom, why)
             else:
-                self.take_prebuilt_vsix(target, vsix, sbom)
+                self.build_vsix(target, vsix, sbom)
 
     def prepare_extension(self) -> tuple[Path | None, str, bool]:
         """Copy arms/vscode (and the protocol schema it generates types from) into work/,
@@ -820,9 +823,20 @@ class DryRun:
             return
         node = self.tools.which("node") or "node"
         python = self.binary_python_used
+        if python is None:
+            python, why = self.binary_python()
+        if python is None:
+            self.not_built(
+                vsix, f"the third-party notices need the binary build environment: {why}"
+            )
+            vsix.check("vsce-package", NOT_RUN, why)
+            self.not_built(sbom, f"{vsix.artifact} was not built")
+            return
+        self.binary_python_used = python
         archive = self.assets / self.config.archive_name(self.version, target.name)
         manifest = self.assets / self.config.manifest_asset(self.version, target.name)
-        notices = self.work / "ThirdPartyNotices.txt"
+        notices = self.work / f"ThirdPartyNotices-{target.name}.txt"
+        stage = self.work / f"extension-{target.name}"
         paths = self.tools.run(
             "vscode-python-paths",
             [python, "-c", _PYTHON_PATHS],
@@ -836,7 +850,7 @@ class DryRun:
             return
         steps: list[tuple[str, list[Any], Path]] = [
             (
-                "vscode-notices",
+                f"vscode-notices-{target.name}",
                 [
                     node,
                     arm / "scripts" / "third-party-notices.cjs",
@@ -854,12 +868,12 @@ class DryRun:
                 arm,
             ),
             (
-                "vscode-stage",
+                f"vscode-stage-{target.name}",
                 [
                     node,
                     arm / "scripts" / "stage.cjs",
                     "--out",
-                    self.work / "extension",
+                    stage,
                     "--manifest-sha256",
                     checks.sha256_file(manifest),
                     "--binary-version",
@@ -878,8 +892,8 @@ class DryRun:
                 self.not_built(sbom, f"{vsix.artifact} was not built")
                 return
         listed = self.tools.run(
-            "vscode-vsce-ls",
-            [node, arm / "scripts" / "check-inventory.cjs", "--staged", self.work / "extension"],
+            f"vscode-vsce-ls-{target.name}",
+            [node, arm / "scripts" / "check-inventory.cjs", "--staged", stage],
             arm,
         )
         made = self.tools.run(
@@ -888,7 +902,7 @@ class DryRun:
                 sys.executable,
                 self.root / "packaging" / "vsix" / "build_platform_vsix.py",
                 "--extension",
-                self.work / "extension",
+                stage,
                 "--out",
                 self.assets,
                 "--version",
@@ -923,30 +937,6 @@ class DryRun:
             return
         self.built(sbom, path, _sbom_version(path))
         sbom.problems("sbom", checks.sbom_problems(path, artifact=vsix, version=self.version))
-
-    def take_prebuilt_vsix(self, target: gt_targets.Target, vsix: Artifact, sbom: Artifact) -> None:
-        source = self._prebuilt(vsix.artifact)
-        if source is None:
-            why = (
-                "needs the host's binary, which was not built here"
-                if target.name == self.host
-                else f"needs {target.name}'s one-folder build (made on its own runner); "
-                "not in --prebuilt"
-            )
-            self.not_built(vsix, why)
-            self.not_built(sbom, why)
-            return
-        path = gt_targets.write_file(self.assets / vsix.artifact, source.read_bytes())
-        self.check_vsix(target, vsix, path)
-        vsix.note = "from --prebuilt"
-        vsix.check("vsce-package", NOT_RUN, "packaged by its target's job, not here")
-        vsix.check("vsce-ls", NOT_RUN, "packaged by its target's job, not here")
-        given = self._prebuilt(sbom.artifact)
-        if given is None:
-            self.not_built(sbom, "not in --prebuilt")
-        else:
-            gt_targets.write_file(self.assets / sbom.artifact, given.read_bytes())
-            self.vsix_sbom(sbom, path)
 
     def check_vsix(self, target: gt_targets.Target, vsix: Artifact, path: Path) -> None:
         binary_dir = str(self.config.section("vsix")["binary_dir"])
