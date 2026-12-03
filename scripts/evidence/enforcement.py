@@ -127,18 +127,24 @@ REQUIRED_FILES = (
     "tests/test_leaks.py",
 )
 REAL_HOST_FILE = re.compile(r"tests/test_real_hosts\w*\.py")
-# Skips the tiers make by design (e2e/conftest.py), each allowed only for its reason; any
-# other skip (a missing command or host with --allow-missing, a platform skip) breaks the
-# protocol.
-ALLOWED_SKIPS: dict[str, str] = {
-    "full tier only": "the fast tier samples the matrix; the full tier runs the rest",
-    "real-host drivers run in --tier real-hosts or with --with-real-hosts": "real hosts not requested",
+# Skips the tiers make by design (e2e/conftest.py), each allowed only for its reason (and,
+# where named, only in its file); any other skip (a missing command or host with
+# --allow-missing, a platform skip) breaks the protocol.
+ALLOWED_SKIPS: dict[str, tuple[str, tuple[str, ...] | None]] = {
+    "full tier only": ("the fast tier samples the matrix; the full tier runs the rest", None),
+    "real-host drivers run in --tier real-hosts or with --with-real-hosts": ("real hosts not requested", None),
     "managed scope writes system paths: set GT_E2E_SYSTEM_SCOPE=1 on a disposable machine": (
-        "managed scope writes root-owned system paths: never in CI"
+        "managed scope writes root-owned system paths: never in CI",
+        None,
     ),
     "managed scope is excluded from confined mode: it writes root-owned system paths, which the "
     "confined uid cannot; run it with GT_E2E_SYSTEM_SCOPE=1 GT_E2E_NO_CONFINE=1 on a disposable machine": (
-        "managed scope cannot run confined"
+        "managed scope cannot run confined",
+        None,
+    ),
+    "user scope only": (
+        "the user-scope check of the Copilot route, parametrized over both routes",
+        ("tests/test_real_hosts_copilot.py",),
     ),
 }
 MATRIX_SIZE = re.compile(r"full (\d+), fast (\d+)")
@@ -295,9 +301,10 @@ def check_cases(run: Run) -> Consistency:
     for case in cases:
         rows = by_test.get(case.test, [])
         if case.outcome == "skipped":
-            if case.reason not in ALLOWED_SKIPS:
+            why, files = ALLOWED_SKIPS.get(case.reason, ("", ()))
+            if not why or files is not None and case.file not in files:
                 raise ev.ProtocolViolation(f"a skip the protocol does not allow, in {case.file}")
-            skips[ALLOWED_SKIPS[case.reason]] += 1
+            skips[why] += 1
             continue
         if case.outcome == "xfailed":
             if not rows or any(r.get("status") != "gap" for r in rows):
