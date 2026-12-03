@@ -52,7 +52,8 @@ builds replacements per tool and keeps a golden for each built-in tool's shape.
 - **agent-default.** Block secrets going out; redact them coming back; warn on weaker
   evidence; leave PII alone except to warn on prompts.
 - **secrets.** Secrets only; PII and invisible characters are ignored.
-- **privacy.** agent-default plus PII: blocked going out, redacted coming back.
+- **privacy.** agent-default plus PII: blocked in file reads and tool arguments, a warning on
+  prompts, redacted coming back.
 - **audit.** Never blocks; everything is a warning. For trying GuardTrellis out.
 
 The library's `legacy-0.2` profile (the 0.2.1 detectors, kept so historical evaluations stay

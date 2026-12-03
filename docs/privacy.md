@@ -63,7 +63,8 @@ Outside GuardTrellis, the network is still involved:
 
 ## What GuardTrellis stores on your machine
 
-The audit log, the install receipts, and the installed program itself; nothing else. None of
+The audit log, the install receipts, the fingerprint salt, and the installed program itself;
+nothing else. None of
 them holds the text GuardTrellis checked. One line is added to the audit log for each event a
 hook checks, so you can see what GuardTrellis did.
 
@@ -81,6 +82,12 @@ containers and folders install created, the policy given with `--policy` and a d
 entries. Receipts are named by a hash of the config file's path and kept in an `installs`
 folder beside the audit log's (`~/.local/state/guardtrellis/installs/`, or under
 `$XDG_STATE_HOME`; on Windows `%LOCALAPPDATA%\GuardTrellis\installs`).
+
+Allowlist fingerprints in config files are HMAC-SHA256 values keyed by a per-install salt:
+32 random bytes in `fingerprint-salt`, created on first use in your config folder
+(`~/.config/guardtrellis/`; on Windows `%APPDATA%\GuardTrellis\`), readable only by you.
+It holds no value from your text; it only makes a fingerprint made on one machine match
+nothing on another.
 
 The install scripts (`install/install.sh`, `install/install.ps1`) and `guardtrellis
 self-install` (used by the VS Code extension) put the program in
