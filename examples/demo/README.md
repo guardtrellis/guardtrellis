@@ -12,13 +12,13 @@ From the repository root:
 
 ```sh
 uv sync --frozen --group dev
-uv run --frozen python -m examples.client_demo.app
+uv run --frozen python -m client_demo.app
 ```
 
 Open http://127.0.0.1:8765. In a remote cloud workspace, use an authenticated local
 port tunnel that preserves the loopback Host; there is deliberately no public listener,
 hosting, or deployment configuration. Run one server process, without reload/workers.
-Existing environment alternative: `.venv/bin/python -m examples.client_demo.app`.
+Existing environment alternative: `.venv/bin/python -m client_demo.app`.
 
 Select a synthetic example, edit text or upload UTF-8 `.txt`/`.md` (8,000 bytes max),
 choose the PII action and workflow, then run. Markdown is plain text, never rendered.
@@ -36,7 +36,7 @@ including failures; no automatic fallback, retry, streaming, or tool execution.
 
 ## Live Gemini
 
-The existing `examples/gemini_app.py` adapter fixes the provider, model
+The existing `client_demo/gemini.py` adapter fixes the provider, model
 (`gemini-3.5-flash-lite`), 20-second request timeout, one attempt, no tools, and 128
 output-token cap. Provider availability/account access must be verified separately.
 Configure `GEMINI_API_KEY` privately in the process environment and set
@@ -69,7 +69,7 @@ uploads, previews, and runs. Provider errors suppress exception details.
 ## Measurements
 
 ```sh
-uv run --frozen python -m examples.client_demo.benchmark \
+uv run --frozen python -m client_demo.benchmark \
   --runs 100 --example redact --output /tmp/guardtrellis-demo-new.json
 ```
 

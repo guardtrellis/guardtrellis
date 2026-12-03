@@ -1,4 +1,4 @@
-"""Loopback-only review app. Run with python -m examples.client_demo.app."""
+"""Loopback-only review app. Run with python -m client_demo.app."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from examples.client_demo.core import (
+from client_demo.core import (
     EXAMPLES,
     RETRIEVAL,
     benchmark,
@@ -136,7 +136,7 @@ def run(body: dict):
         if live_used + len(saved["outgoing"]) > 20:
             raise ValueError("Session live call budget exhausted (20). Restart only with approval.")
         try:
-            from examples.gemini_app import GeminiModel, make_client
+            from client_demo.gemini import GeminiModel, make_client
 
             with make_client(api_key=os.environ["GEMINI_API_KEY"]) as client:
                 model = GeminiModel(client)
