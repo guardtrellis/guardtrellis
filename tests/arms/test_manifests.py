@@ -16,7 +16,7 @@ from typing import Any
 
 import gt_arms
 import pytest
-from conftest import skip_or_fail
+from armsutil import skip_or_fail
 
 ROOT = gt_arms.ROOT
 ARMS = gt_arms.ARMS

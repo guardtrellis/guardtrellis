@@ -26,17 +26,14 @@ import pytest
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+# Imported first: it reads GT_TOOLS_DIR and HOME before any test changes them.
+import armsutil  # noqa: E402,F401
 import gt_arms  # noqa: E402
 
 # E2E suite drivers, kept here until feat/e2e-suite meets this branch; they need its harness.
 collect_ignore = ["e2e_drivers"]
 
-REQUIRED = bool(os.environ.get("GT_REQUIRE_SPEC"))
 REAL_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
-# Read before any test points HOME elsewhere.
-TOOLS_DIR = Path(
-    os.environ.get("GT_TOOLS_DIR") or Path.home() / ".cache" / "guardtrellis-tools"
-).absolute()
 _WATCHED = [
     REAL_HOME / ".local" / "state" / "guardtrellis",
     REAL_HOME / ".local" / "share" / "guardtrellis",
@@ -53,12 +50,6 @@ _WATCHED = [
     Path("/etc/guardtrellis"),
     Path("/usr/local/guardtrellis"),
 ]
-
-
-def skip_or_fail(reason: str) -> None:
-    if REQUIRED:
-        pytest.fail(f"{reason} (GT_REQUIRE_SPEC is set, so this cannot be skipped)")
-    pytest.skip(reason)
 
 
 def _state(path: Path) -> object:
