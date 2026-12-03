@@ -15,7 +15,10 @@ Semantics applied:
   reading the hook CLI spec relies on).
 - PostToolUse: the result cannot be edited; ``decision: "block"`` with a ``reason``
   replaces the result the model sees with that reason.
-- A failed hook (crash, other exit, timeout) proceeds, on every event.
+- A failed hook (crash, other exit, timeout) proceeds, unless the handler sets
+  ``onFailure: "block"`` (0.173+), on every event: then a prompt is blocked, a tool call
+  denied, and a tool's result withheld (the model sees a failure notice, as for a
+  ``decision: "block"``; nothing of the result).
 - ``systemMessage`` is shown to the user, as Claude Code's common output field (Codex
   mirrors that output schema; not yet checked against a capture).
 """
@@ -64,6 +67,7 @@ class Codex(Emulator):
                                 entry=entry,
                                 cwd=self.sandbox.project,
                                 matcher=group.get("matcher"),
+                                on_failure_block=entry.get("onFailure") == "block",
                             )
                         )
         return found
@@ -78,7 +82,15 @@ class Codex(Emulator):
         for run in egress.runs:
             stderr = run.result.stderr.decode("utf-8", errors="replace")
             if run.failed:
-                egress.notes.append("hook failed; proceeds")
+                if not run.handler.on_failure_block:
+                    egress.notes.append("hook failed; proceeds")
+                elif name == "PostToolUse":
+                    egress.notes.append("hook failed; onFailure block withholds the result")
+                    output = "PostToolUse hook failed; the result was withheld"
+                    egress.replaced = True
+                else:
+                    egress.notes.append("hook failed; onFailure block")
+                    egress.blocked = True
                 continue
             if run.result.returncode == 2:
                 if name == "UserPromptSubmit":
@@ -136,10 +148,15 @@ class Codex(Emulator):
         return egress
 
 
-def reference_config(command_for: dict[str, str], *, timeout: int = 30) -> dict[str, Any]:
+def reference_config(command_for: dict[str, str], *, on_failure: bool = True, timeout: int = 30) -> dict[str, Any]:
+    """The documented shape of hooks.json, one handler per event; ``onFailure: "block"``
+    as the arm's entries carry it (Codex 0.173+)."""
     hooks: dict[str, Any] = {}
     for event, command in command_for.items():
-        group: dict[str, Any] = {"hooks": [{"type": "command", "command": command, "timeout": timeout}]}
+        handler: dict[str, Any] = {"type": "command", "command": command, "timeout": timeout}
+        if on_failure:
+            handler["onFailure"] = "block"
+        group: dict[str, Any] = {"hooks": [handler]}
         if event != "UserPromptSubmit":
             group["matcher"] = "*"
         hooks[event] = [group]

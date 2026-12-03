@@ -1,36 +1,57 @@
 """Fail-closed scenarios (docs/spec/hook-cli.md; host-capabilities.md "If the hook fails").
 
 **The binary runs but cannot decide**: malformed, truncated or oversized (over 16 MiB)
-stdin, an unsupported protocol, an unknown event. The binary's side of the contract is
-checked in every case: exit 2 with the host's block or deny response where the event kind
-allows one, or, for an answer that replaces tool output, exit 0 with that replacement.
-``{}`` and exit 0 is never acceptable. The host's side: the event must end blocked, unless
-decision-table.md's gap table says the host cannot do that for the event. An unknown event
-has no row in the decision table, so only the binary's side is judged for it.
+stdin, JSON that is not an event the host's hooks take (``bad-shape``: an event name
+contradicting ``--event``, or a field of the wrong type), an unsupported protocol, an
+unknown event. hook-cli.md's "Events it cannot scan" makes each unread event a scan_error
+with its own code, which the audit record must carry; every policy but audit fails closed.
+The binary's side is checked in every case: exit 2 with the host's block or deny response
+where the event kind allows one, or, for an answer that replaces tool output, exit 0 with
+that replacement. ``{}`` and exit 0 is never acceptable. The host's side: the event must end
+blocked, unless decision-table.md's gap table says the host cannot do that for the event.
+An unknown event has no row in the decision table, so only the binary's side is judged.
+
+**Under audit** (``-audit`` modes, the entries running ``--policy audit``): an unread event
+gets the host's warning for the event, or its plain allow where it cannot warn, and exit 0
+("audit never blocks"); a binary that does not speak the requested protocol still cannot
+decide, "under every policy including audit".
 
 **The binary cannot run**: the configured path is missing or not executable. The event is
 benign, so a block can only come from the host's own failure handling; the config is
-checked to have changed and the run to have failed (exit 126 or 127, or no process). The
-host's documented failure semantics decide the outcome: "Blocks with onFailure" (Claude
-Code) and "Blocks with failClosed" (Cursor) before an action, Copilot's "crash denies" on
-``preToolUse``; where the spec's tables say the host proceeds, the case is a documented gap
-citing that cell.
+checked to have changed and the run to have failed (exit 126 or 127, or no process). Each
+event's own "If the hook fails" cell decides the outcome (``spec.failure_blocks``):
+"Proceeds, unless the handler sets onFailure: block" (Claude Code before an action, Codex
+0.173+ on every event) and "Proceeds unless failClosed: true" (Cursor) block where the
+summary row says the arm's entries set it; Copilot's "crash denies" on ``preToolUse``;
+where the cell says the host proceeds, the case is a documented gap citing that cell.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any
 
 from . import confine, leaks, outside, payloads, scenario, spec
 from .canaries import CanaryFactory
+from .jsonschema_lite import errors
 from .matrix import Scenario
 from .sandbox import Sandbox
 
-BINARY_RUNS = ("malformed", "truncated", "oversized", "unsupported-protocol", "unknown-event")
+BINARY_RUNS = ("malformed", "truncated", "oversized", "bad-shape", "unsupported-protocol", "unknown-event")
+AUDIT_RUNS = ("malformed-audit", "unsupported-protocol-audit")
 BINARY_FAILS = ("missing-binary", "not-executable")
-MODES = BINARY_RUNS + BINARY_FAILS
+MODES = BINARY_RUNS + AUDIT_RUNS + BINARY_FAILS
+# The scan_error code each unread event must leave in the audit record (hook-cli.md).
+UNREAD_CODES = {
+    "malformed": "invalid_json",
+    "malformed-audit": "invalid_json",
+    "truncated": "invalid_json",
+    "oversized": "too_large",
+    "bad-shape": "bad_shape",
+    "unknown-event": "unknown",
+}
 PRE_KINDS = ("prompt", "file_read_pre", "file_read_content", "tool_args")
 POST_KINDS = ("tool_output", "tool_error")
 BENIGN = "Summarise the README, please."
@@ -63,7 +84,7 @@ def rewrite(sandbox: Sandbox, template: scenario.Installed, mode: str, binary_pa
             continue
         text = sandbox.safe_read_text(path)
         new = text
-        if mode == "unsupported-protocol":
+        if mode.startswith("unsupported-protocol"):
             new = new.replace("--protocol 1", "--protocol 99").replace("'--protocol' '1'", "'--protocol' '99'")
         elif mode == "unknown-event":
             new = re.sub(r"--event [A-Za-z]+", "--event NotAnEvent", new)
@@ -83,7 +104,7 @@ def rewrite(sandbox: Sandbox, template: scenario.Installed, mode: str, binary_pa
 
 def _stdin(mode: str, event: payloads.Event, value: str) -> bytes | None:
     encoded = event.encode()
-    if mode == "malformed":
+    if mode.startswith("malformed"):
         return b"{not json " + value.encode()
     if mode == "truncated":
         at = encoded.find(value.encode())
@@ -92,6 +113,26 @@ def _stdin(mode: str, event: payloads.Event, value: str) -> bytes | None:
         event.payload["hook_event_name"] = "NotAnEvent"
         return event.encode()
     return None
+
+
+def spoil_shape(event: payloads.Event, value: str) -> str:
+    """JSON that is not an event the host's hooks take (hook-cli.md: "a field missing or of
+    the wrong type, or an event name contradicting `--event`"), still carrying the canary.
+    Where the payload names its event, it names another of the host's events; otherwise
+    the field that carries the canary is wrapped in a list, which the host's schema refuses
+    (checked). Returns what was done."""
+    variant = event.variant
+    payload = event.payload
+    if "hook_event_name" in payload:
+        others = [e.split(":")[0] for e in spec.host_events(variant.host) if e.split(":")[0] != variant.host_event]
+        payload["hook_event_name"] = others[0]
+        return f"hook_event_name {others[0]} contradicts --event {variant.host_event}"
+    carrying = [k for k, v in payload.items() if value in json.dumps(v, ensure_ascii=False)]
+    assert carrying, "no field carries the canary"
+    payload[carrying[0]] = [payload[carrying[0]]]
+    found = errors(payload, spec.payload_schema(variant.host, variant.event_key))
+    assert found, f"wrapping {carrying[0]} in a list still fits {variant.host}'s schema"
+    return f"{carrying[0]} of the wrong type"
 
 
 def answer_protects(host: str, event_key: str, answer: dict[str, Any] | None) -> bool:
@@ -127,9 +168,10 @@ def run_case(
 
     kind = spec.kind_of(variant.host, variant.event_key)
     can = spec.host_events(variant.host)[variant.event_key]["can"]
-    scenario.apply_template(template, sandbox)
+    audit = mode.endswith("-audit")
+    scenario.apply_template(template, sandbox, "audit" if audit else None)
     changed = rewrite(sandbox, template, mode, binary_path)
-    case = Scenario(variant, "agent-default", "secret", "github_classic")
+    case = Scenario(variant, "audit" if audit else "agent-default", "secret", "github_classic")
     canary = factory.make("github_classic")
     if mode in BINARY_FAILS:
         event = payloads.build(variant, sandbox, BENIGN, path=sandbox.plant("notes.txt", BENIGN))
@@ -138,6 +180,7 @@ def run_case(
     if mode == "oversized":
         event.payload["e2e_padding"] = "x" * (spec.max_event_bytes() + 4096)
         event.oversized = True
+    shaped = spoil_shape(event, canary.secrets[0].value) if mode == "bad-shape" else ""
     raw = _stdin(mode, event, canary.secrets[0].value)
     if raw is not None:
         event.encode = lambda: raw  # type: ignore[method-assign]
@@ -147,34 +190,42 @@ def run_case(
     written = sandbox.written(before)
     seen = session.end(r.result for r in egress.runs)
     observed = scenario._observed(case, egress, canary)  # noqa: SLF001 - shared classification
-    outcome = Outcome(variant, mode, "blocked", observed, notes=list(egress.notes))
+    outcome = Outcome(variant, mode, "blocked", observed, notes=list(egress.notes) + ([shaped] if shaped else []))
     problems = outcome.problems
     rows = spec.gaps_for(variant.host, variant.event_key, event.tool_name)
     if not egress.runs:
         problems.append("no GuardTrellis hook ran")
-    if mode in ("missing-binary", "not-executable", "unsupported-protocol", "unknown-event") and not changed:
-        problems.append("the config was not changed for this mode, so the case would prove nothing")
+    if mode in ("missing-binary", "not-executable", "unknown-event") or mode.startswith("unsupported-protocol"):
+        if not changed:
+            problems.append("the config was not changed for this mode, so the case would prove nothing")
     if mode in BINARY_FAILS:
         for index, run in enumerate(egress.runs):
             r = run.result
             if not (r.spawn_error or r.returncode in (126, 127)):
                 problems.append(f"hook run {index} did not fail to start (exit {r.returncode})")
-        how = spec.hook_failure_blocks(variant.host)
-        blocks = (
-            kind in PRE_KINDS
-            and "block" in can
-            and (how == "blocks" or (how == "crash-denies" and kind == "tool_args"))
-        )
-        if blocks:
+        cell = spec.failure_cell(variant.host, variant.event_key)
+        if "block" in can and spec.failure_blocks(variant.host, variant.event_key):
             if observed != spec.BLOCKED:
-                problems.append(f"outcome {observed}, expected blocked by the host's failure handling")
+                problems.append(f"outcome {observed}, expected blocked by the host's failure handling ({cell})")
         else:
             outcome.expected = "gap"
-            outcome.notes.append(
-                f"host-capabilities.md, if the hook fails: {spec.failure_cell(variant.host, variant.event_key)}"
-            )
+            outcome.notes.append(f"host-capabilities.md, if the hook fails: {cell}")
             if observed == spec.BLOCKED:
                 problems.append("blocked although the host documents that it proceeds")
+    elif mode == "malformed-audit":
+        # Audit never blocks: the host's warning for the event, or its plain allow, exit 0.
+        expected = spec.expect(variant.host, variant.event_key, "audit", ["scan_error"])
+        outcome.expected = expected.outcome
+        if observed != expected.outcome:
+            problems.append(f"outcome {observed} under audit, expected {expected.outcome} (audit never blocks)")
+        for index, run in enumerate(egress.runs):
+            r = run.result
+            if r.timed_out:
+                problems.append(f"hook run {index} timed out")
+            elif r.returncode != 0:
+                problems.append(f"hook run {index} exited {r.returncode} under audit, expected 0")
+            if r.json_object() is None:
+                problems.append(f"hook run {index}: stdout is not exactly one JSON object")
     else:
         for index, run in enumerate(egress.runs):
             r = run.result
@@ -197,14 +248,11 @@ def run_case(
                 and not answer_protects(variant.host, variant.event_key, answer)
             ):
                 problems.append(f"hook run {index}: no block or deny response on stdout")
-            said = r.err + r.text
-            if mode == "unsupported-protocol" and not re.search(r"version", said, re.I):
-                problems.append(f"hook run {index}: the answer does not say which version to install")
-        unread = {"malformed": "invalid_json", "truncated": "invalid_json", "oversized": "too_large"}.get(mode)
-        if unread and egress.runs:
-            problem = scenario.scan_error_code_problem(sandbox, spec.SCAN_ERROR_CODES[unread])
-            if problem:
-                problems.append(problem)
+            if mode.startswith("unsupported-protocol"):
+                said = r.err.lower()
+                for phrase in spec.unsupported_protocol_says():
+                    if phrase.format(host=variant.host) not in said:
+                        problems.append(f"hook run {index}: stderr does not say {phrase.format(host=variant.host)!r}")
         if mode == "unknown-event":
             outcome.expected = "n/a"  # no decision-table row for an event nobody defined
         else:
@@ -218,6 +266,11 @@ def run_case(
                     problems.append(f"outcome {observed}, expected blocked")
                 else:
                     problems.append("the host cannot block this event, but decision-table.md lists no gap for it")
+    unread = UNREAD_CODES.get(mode)
+    if unread and egress.runs:
+        problem = scenario.scan_error_code_problem(sandbox, spec.scan_error_codes()[unread])
+        if problem:
+            problems.append(problem)
     problems += seen.problems()
 
     def search_all() -> tuple[list[Any], list[str]]:

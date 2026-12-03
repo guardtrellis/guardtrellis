@@ -1,6 +1,7 @@
 """Fail closed, on every host event: the binary runs but cannot decide (malformed,
-truncated or oversized stdin, an unsupported protocol, an unknown event), or cannot run at
-all (missing, not executable). See harness/failclosed.py for what is judged."""
+truncated or oversized stdin, JSON of the wrong shape, an unsupported protocol, an unknown
+event), also under audit, or cannot run at all (missing, not executable). See
+harness/failclosed.py for what is judged."""
 
 from __future__ import annotations
 
@@ -72,7 +73,13 @@ def test_fail_closed(failure, failure_template, binary, sandbox, canaries, recor
 
 
 def test_failure_semantics_follow_the_spec_tables() -> None:
-    assert spec.hook_failure_blocks("codex") == "proceeds"
+    # Codex 0.173+: onFailure: "block" on every event, the arm's entries set it.
+    assert spec.hook_failure_blocks("codex") == "blocks"
+    assert spec.failure_cell("codex", "PostToolUse").startswith("Proceeds, unless the handler sets `onFailure")
+    assert all(spec.failure_blocks("codex", e) for e in spec.host_events("codex"))
     assert spec.failure_cell("copilot", "preToolUse").startswith("A crash or non-zero exit denies")
+    assert spec.failure_blocks("copilot", "preToolUse") and not spec.failure_blocks("copilot", "postToolUse")
     assert spec.failure_cell("cursor", "beforeShellExecution").startswith("Proceeds unless `failClosed")
+    assert not spec.failure_blocks("cursor", "postToolUse:mcp")
     assert "already ran" in spec.failure_cell("claude-code", "PostToolUse")
+    assert spec.failure_blocks("claude-code", "PreToolUse") and not spec.failure_blocks("claude-code", "PostToolUse")

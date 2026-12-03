@@ -38,8 +38,8 @@ HOSTILE_FRAGMENTS = {"bignum": "9" * 5000, "inf": "1e999"}
 # Nesting cases: the whole event's depth (spec.json_depth, the event counting as one), at
 # the limit, one past it, and far past it. Judged by the depth the event really has.
 HOSTILE_DEPTHS = {
-    "deep200": spec.MAX_EVENT_DEPTH,
-    "deep201": spec.MAX_EVENT_DEPTH + 1,
+    "deep200": spec.max_event_depth(),
+    "deep201": spec.max_event_depth() + 1,
     "deep": 3000,
 }
 
@@ -249,21 +249,30 @@ def _key_at(event: payloads.Event, key: str) -> int:
     return text.index(json.dumps(key))
 
 
-def scan_error_code_problem(sandbox: Sandbox, code: str) -> str | None:
-    """spec.py's PIN: an unread event's scan_error code goes into the audit record (its
-    ``outcome`` field is not pinned: "scan_error" under audit, other words when it blocks)."""
+def audit_records(sandbox: Sandbox) -> tuple[list[Any], str | None]:
+    """The sandbox's audit log, one JSON value per line (a line that is not JSON is kept as
+    None, so a torn line counts), read the safe way; (records, why it could not be read)."""
     path = sandbox.audit_dir / "audit.jsonl"
-    records = []
+    records: list[Any] = []
     try:
         for line in sandbox.safe_read_text(path).splitlines():
             try:
                 records.append(json.loads(line))
             except ValueError:
-                continue
+                records.append(None)
     except FileNotFoundError:
         pass
     except (OSError, UnicodeDecodeError, safefs.UnsafePath) as error:
-        return f"the audit log cannot be read safely: {error}"
+        return records, f"the audit log cannot be read safely: {error}"
+    return records, None
+
+
+def scan_error_code_problem(sandbox: Sandbox, code: str) -> str | None:
+    """hook-cli.md: an event GuardTrellis cannot scan has its own scan_error code, which goes
+    to stderr and the audit log (the record's ``outcome`` field is not part of the spec)."""
+    records, unreadable = audit_records(sandbox)
+    if unreadable:
+        return unreadable
     for record in records:
         codes = record.get("codes") if isinstance(record, dict) else None
         if isinstance(codes, dict) and code in codes:
@@ -296,15 +305,11 @@ def judge(
 ) -> Judgement:
     classes = sorted({s.cls for s in canary.secrets} | {scenario.cls})
     host, key = scenario.variant.host, scenario.variant.event_key
-    too_deep = scenario.hostile in HOSTILE_DEPTHS and spec.json_depth(event.encode()) > spec.MAX_EVENT_DEPTH
-    if too_deep or event.oversized:
-        # Not read at all (spec.py's PIN): only the policy's scan_error action applies.
+    too_deep = scenario.hostile in HOSTILE_DEPTHS and spec.json_depth(event.encode()) > spec.max_event_depth()
+    if too_deep or event.oversized or event.malformed:
+        # Not read, or not parsed (hook-cli.md, "Events it cannot scan"): a scan_error,
+        # decided by the policy like any scan error (audit warns and exits 0).
         expectation = spec.expect(host, key, scenario.policy, ["scan_error"])
-    elif event.malformed:
-        # An event the binary cannot read gets hook-cli.md's answer whatever the policy:
-        # "the host's block or deny response if the event kind allows one" (as for a scan
-        # error under a blocking policy), not the decision table's per-policy action.
-        expectation = spec.expect(host, key, "agent-default", ["scan_error"])
     else:
         expectation = spec.expect(host, key, scenario.policy, classes)
     problems: list[str] = []
@@ -325,11 +330,15 @@ def judge(
         if row.kind in ("unprotected", "unenforced", "limit"):
             notes.append(f"decision-table.md: {row.text}")
     if too_deep or event.oversized:
-        code = spec.SCAN_ERROR_CODES["too_deep" if too_deep else "too_large"]
+        code = spec.scan_error_codes()["too_deep" if too_deep else "too_large"]
         problem = scan_error_code_problem(sandbox, code) if runs else None
         if problem:
             problems.append(problem)
-    want_exit = {2} if event.malformed else ({0, 2} if event.oversized else {0})
+    # hook-cli.md, Exit codes: 2 when no decision could be made (the host's block or deny on
+    # stdout), 0 when that answer replaces tool output; audit answers and exits 0.
+    unread = event.malformed or event.oversized or too_deep
+    replaces = spec.kind_of(host, key) in ("tool_output", "tool_error") and expectation.action in spec.PROTECTING
+    want_exit = {0} if (not unread or scenario.policy == "audit" or replaces) else {0, 2}
     for index, result in enumerate(runs):
         if result.timed_out:
             problems.append(f"hook run {index} timed out")
