@@ -6,11 +6,12 @@ Moved into the GuardTrellis repository (`arms/vscode/`); the version now follows
 
 - Checks run in the `guardtrellis` binary over editor protocol 1 (`guardtrellis check --protocol 1`). The Python runtime bridge, its requirements file and the `guardtrellis.pythonPath` setting are gone.
 - Platform-specific builds carry the binary inside the extension and check it against the SHA-256 it was built with. On start-up the extension places a verified copy at the stable path the install scripts use (`guardtrellis self-install`), and hooks name only that path, so they keep working across updates and after uninstalling. Without a bundled binary (a development build), set `guardtrellis.binaryPath` in User Settings; the extension never searches `PATH` or the workspace for it.
-- Automatic checks: open files are checked after changes and saves, whole, and findings appear in the Problems panel by finding code. Secrets only by default; personal details with `guardtrellis.autoCheck.policy`. A file that was not checked (over `guardtrellis.autoCheck.maxFileSize`, past the binary's limit, or while the binary is missing) says so, and the status bar shows when GuardTrellis is not checking.
+- Automatic checks: open files are checked after changes and saves, whole, and findings appear in the Problems panel by finding code. Secrets only by default; personal details with `guardtrellis.autoCheck.policy`. A file that was not checked (over `guardtrellis.autoCheck.maxFileSize` or while the binary is missing) says so, and the status bar shows when GuardTrellis is not checking.
 - GitHub Copilot hooks: **Set Up GitHub Copilot Hooks** (your own configuration), **Set Up Shared GitHub Copilot Hooks for This Repository** (a portable file, on explicit request) and **Remove Hooks**, each previewed as a diff and applied after you confirm, with the policy in `guardtrellis.hooks.policy` passed explicitly.
 - **Show Setup Report** shows `guardtrellis doctor`'s checks; problems are surfaced at start-up.
 - Third-party licence texts for everything the bundled binary carries ship in `ThirdPartyNotices.txt`.
 - Finding codes the extension does not know are shown as they are, instead of failing the check.
+- Checks are decided as hooks decide a file's content, by the same engine and policies (Audit is the hooks' default policy), with your user and managed configuration applied. Privacy now blocks personal details instead of masking them, and also reports invisible control characters as warnings; connection strings and Stripe-shaped keys are always checked. Text is checked whole up to 1,000,000 characters (up from 100,000); past that the rest is reported as not scanned and blocked.
 
 ## 0.1.0
 

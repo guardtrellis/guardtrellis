@@ -58,6 +58,17 @@ test('text must be non-empty valid Unicode; its length is for the SDK to judge',
   assert.throws(() => encodeRequest(request('a'.repeat(3_000_001))), code('input-too-large'));
 });
 
+test('a response that returns the largest request whole fits the read limit', () => {
+  // The SDK returns the text with allow and warn: up to the request's size, plus 256 findings.
+  const finding = { code: 'a'.repeat(64), start: Number.MAX_SAFE_INTEGER, end: Number.MAX_SAFE_INTEGER };
+  const findings = Buffer.byteLength(JSON.stringify(Array(256).fill(finding)));
+  assert.ok(protocol.MAX_RESPONSE_BYTES >= protocol.MAX_REQUEST_BYTES + findings + 1024);
+  const text = 'x'.repeat(protocol.MAX_REQUEST_BYTES - 200);
+  const raw = line({ version: 1, sdkVersion: '0.2.1', action: 'allow', findings: [], text });
+  assert.ok(raw.length <= protocol.MAX_RESPONSE_BYTES);
+  assert.equal(parseResponse(raw, text).text, text);
+});
+
 test('unknown finding codes and unknown response keys are tolerated', () => {
   const text = 'fictional text';
   const result = parseResponse(line(packet('block', {

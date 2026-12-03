@@ -63,7 +63,7 @@ const stages = [
 ] as const;
 
 const profiles = [
-  { label: 'Privacy', detail: 'Block supported secrets and mask supported personal details.', value: 'privacy' },
+  { label: 'Privacy', detail: 'Block supported secrets and personal details; report invisible controls as warnings.', value: 'privacy' },
   { label: 'Secrets', detail: 'Block supported secret patterns.', value: 'secrets' },
   { label: 'Audit', detail: 'Block supported secrets and report selected invisible controls as warnings.', value: 'audit' },
   { label: 'JSON Validation', detail: 'Check JSON syntax and the User schema when configured.', value: 'json' },
