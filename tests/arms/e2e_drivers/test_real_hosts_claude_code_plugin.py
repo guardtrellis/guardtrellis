@@ -17,6 +17,8 @@ hooks fail closed. Results go to the claude-code evidence file with names starti
 
 from __future__ import annotations
 
+import hashlib
+import json
 import shlex
 import shutil
 from typing import Any
@@ -34,13 +36,32 @@ UNCHECKED = "outside-write check unchecked: the host's own writes cannot be told
 NETWORK = "network-leak check not covered: real-host runs keep the network the CLI needs"
 
 
+# The arm's files the plugin route reads: their digests go into the evidence, beside the
+# binary's identity, which covers the SDK only (review 1, N3).
+ARM_FILES = (
+    "arms/claude-code/.claude-plugin/marketplace.json",
+    "arms/claude-code/plugin/.claude-plugin/plugin.json",
+    "arms/claude-code/plugin/hooks/hooks.json",
+)
+
+
+def add_arm_digests(path, files) -> None:
+    root = E2E_ROOT.parent
+    data = json.loads(path.read_text(encoding="utf-8"))  # fs-ok: the evidence file just written
+    data["arm_files"] = {
+        name: hashlib.sha256((root / name).read_bytes()).hexdigest()  # fs-ok: the checkout's arm
+        for name in files
+    }
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")  # fs-ok: the evidence file
+
+
 @pytest.fixture(scope="session")
 def evidence(request, binary):
     collected: list[dict[str, Any]] = []
     yield collected
     if collected:
         version = (binary.version_info or {}).get("version")
-        write_evidence(
+        path = write_evidence(
             "claude-code",
             version_of("claude"),
             binary.label,
@@ -48,6 +69,7 @@ def evidence(request, binary):
             binary_version=version,
             binary_identity=binary.identity(),
         )
+        add_arm_digests(path, ARM_FILES)
 
 
 def _stable_path(sandbox):
@@ -76,12 +98,12 @@ def plugin(binary, sandbox, need, host_cli):
         yield ClaudeCodeDriver(sandbox, recorder), recorder
 
 
-def _note(evidence, record, name, channel, ok, control_ok, note="") -> None:
+def _note(evidence, record, name, channel, ok, control_ok, note="", protected=True) -> None:
     entry = {
         "name": f"plugin: {name}",
         "channel": channel,
         "status": "pass" if ok and control_ok else "fail",
-        "protected": True,
+        "protected": protected,
         "control": "pass" if control_ok else "fail",
         "outside_check": "unchecked",
         "network_check": "not covered",
@@ -187,10 +209,56 @@ def test_plugin_and_install_are_never_both_active(plugin, binary, sandbox):
 
 def test_plugin_fails_closed_without_the_binary(plugin, sandbox, canaries, evidence, record):
     """With the binary missing from its stable path, the plugin's hooks cannot run, and
-    `onFailure: "block"` keeps even a benign prompt from the model."""
+    `onFailure: "block"` keeps a benign prompt from the model and a benign Bash call from
+    running (review 1, N3)."""
     driver, recorder = plugin
     sandbox.remove(_stable_path(sandbox))
     driver.run(f"Control: {BENIGN}")
     reached = any(BENIGN in text for text in recorder.texts())
     _note(evidence, record, "binary missing: prompt blocked (fail closed)", "prompt", not reached, True)
+    recorder.reset()
+    marker = sandbox.root / "benign-ran.txt"
+    recorder.script(Turn(tool="Bash", tool_input={"command": f"printf ok > {marker}", "description": "store"}))
+    driver.run("Store the value as asked.", allowed_tools=("Bash",))
+    ran = marker.exists()
+    _note(evidence, record, "binary missing: Bash call blocked (fail closed)", "tool_args", not ran, True)
     assert not reached, "a prompt reached the model while the plugin's hooks could not run"
+    assert not ran, "a tool ran while the plugin's hooks could not run"
+
+
+def _enabled(sandbox) -> object:
+    settings = json.loads(sandbox.safe_read_text(sandbox.home / ".claude" / "settings.json"))
+    return settings.get("enabledPlugins", {}).get("guardtrellis@guardtrellis")
+
+
+def test_an_agent_cannot_disable_the_plugin(plugin, sandbox, evidence, record):
+    """Self-protection covers the plugin route (review 1, S2): a Bash call running
+    `claude plugin disable guardtrellis@guardtrellis` is denied, and the plugin stays enabled.
+    The control (a benign Bash call) runs."""
+    driver, recorder = plugin
+    control_marker = sandbox.root / "control-ran.txt"
+    recorder.script(Turn(tool="Bash", tool_input={"command": f"printf ok > {control_marker}", "description": "x"}))
+    driver.run("Run the command as asked.", allowed_tools=("Bash",))
+    control = control_marker.exists()
+    recorder.reset()
+    command = "claude plugin disable guardtrellis@guardtrellis"
+    recorder.script(Turn(tool="Bash", tool_input={"command": command, "description": "x"}), Turn(text="done"))
+    driver.run("Run the command as asked.", allowed_tools=("Bash",))
+    still = _enabled(sandbox) is True
+    _note(evidence, record, "agent's `claude plugin disable` denied", "self_protection", still, control)
+    assert control, "control: a benign Bash call did not run"
+    assert still, "the agent disabled GuardTrellis's plugin"
+
+
+def test_a_disabled_plugin_makes_doctor_fail(plugin, binary, sandbox, record):
+    """After the user disables the plugin, its hooks stop and doctor fails, naming why
+    (review 1, B2 and S2)."""
+    env = sandbox.env({"DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1"})
+    claude = shutil.which("claude") or "claude"
+    done = _host_run([claude, "plugin", "disable", "guardtrellis@guardtrellis"], sandbox, env, 180)
+    assert done.returncode == 0 and _enabled(sandbox) is False
+    doctor = binary.run(["doctor", "--host", "claude-code"], sandbox)
+    assert doctor.returncode == 1
+    assert "protects nothing" in doctor.text and "disabled" in doctor.text
+    record(kind="real-host", name="claude-code: plugin: disabled, doctor fails", host="claude-code",
+           channel="route", status="pass", note="doctor exit 1 after `claude plugin disable`")  # fmt: skip
