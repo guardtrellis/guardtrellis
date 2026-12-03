@@ -238,10 +238,12 @@ def ignored_settings(steps: Sequence[Step]) -> list[str]:
 
 
 def run_step(step: Step) -> int:
-    """Run ``step`` with its output going to ours; return its exit status."""
-    env = {**os.environ, **step.env}
+    """Run ``step`` with its output going to ours; return its exit status. Our environment
+    loses ``step.unset`` first; the step's own settings then apply, whatever their name."""
+    env = dict(os.environ)
     for key in step.unset:
         env.pop(key, None)
+    env.update(step.env)
     print(f"::group::{step.name}: {' '.join(step.argv)}", flush=True)
     try:
         completed = subprocess.run(step.argv, cwd=step.cwd, env=env, check=False)

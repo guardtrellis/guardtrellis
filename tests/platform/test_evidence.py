@@ -255,6 +255,12 @@ def test_measured_runs_never_inherit_settings_that_change_what_runs(monkeypatch,
     seen = json.loads(capfd.readouterr().out.splitlines()[1])  # after the group line
     assert seen == dict.fromkeys(names)
     assert ev.ignored_settings([step]) == sorted(names)
+    # A step's own setting is kept even when its name is one that is never inherited.
+    own = ev.Step(
+        "own", [sys.executable, "-c", probe, "GT_FUZZ_EXAMPLES"], tmp_path, {"GT_FUZZ_EXAMPLES": "1000"}
+    )
+    assert ev.run_step(own) == 0
+    assert json.loads(capfd.readouterr().out.splitlines()[1]) == {"GT_FUZZ_EXAMPLES": "1000"}
     suites, _, _ = cq.plan(ROOT, "uv", tmp_path)
     for measured in [*(s.step for s in suites), rb.plan(ROOT, "uv", tmp_path, THRESHOLDS)]:
         assert set(ev.UNSET_FOR_PYTEST) <= set(measured.unset), measured.name
