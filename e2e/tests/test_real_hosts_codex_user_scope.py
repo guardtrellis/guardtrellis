@@ -1,23 +1,20 @@
 """Codex through the arm's route (WS2.2): `guardtrellis install codex` in the user scope, then
 `codex exec`, against the loopback recorder.
 
-A driver for the E2E suite (feat/e2e-suite, `e2e/tests/`): copy this file into the suite's
-`e2e/tests/` and run `python e2e/run.py --tier real-hosts -k codex_user`. It is kept here,
-outside the suite, until the two branches meet; tests/arms/conftest.py does not collect it.
+Run with ``python e2e/run.py --tier real-hosts -k codex``. Moved here from the arms'
+tests/arms/e2e_drivers.
 
 Codex runs a user hook only once someone trusted it in `/hooks`, which a test cannot do; the
 suite's own Codex test uses managed hooks, which need system paths. Here the hooks are
 trusted for one invocation with `--dangerously-bypass-hook-trust`, the flag Codex provides
 for automation that vets hooks elsewhere. A second scenario shows the trust step matters:
 without the flag, the same untrusted hooks do not run and the secret reaches the model (the
-arm's README says so). Results go to the codex evidence file with names starting "user
-scope:".
+arm's README says so). Results go to the codex user-scope evidence file.
 """
 
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +22,7 @@ import pytest
 
 from harness import leaks, lifecycle
 from harness.binary import spawn
-from harness.realhosts import CodexDriver, _host_run, version_of, write_evidence
+from harness.realhosts import CodexDriver, version_of, write_evidence
 from harness.recorder import Recorder, Turn
 
 pytestmark = pytest.mark.real_hosts
@@ -34,29 +31,9 @@ UNCHECKED = "outside-write check unchecked: the host's own writes cannot be told
 NETWORK = "network-leak check not covered: real-host runs keep the network the CLI needs"
 
 
-class TrustedCodexDriver(CodexDriver):
-    """`codex exec` as the suite runs it, with the hooks trusted for this invocation."""
-
-    def __init__(self, sandbox, recorder, *, trusted: bool):
-        super().__init__(sandbox, recorder)
-        self.trusted = trusted
-
-    def run(self, prompt: str, *, timeout: float = 240):  # type: ignore[override]
-        env = self.sandbox.env({"OPENAI_BASE_URL": self.recorder.url + "/v1", "OPENAI_API_KEY": "e2e-loopback-key"})
-        provider = f'model_providers.e2e={{name="e2e",base_url="{self.recorder.url}/v1",wire_api="responses"}}'
-        # Codex 0.173 has no --full-auto (the suite's CodexDriver still passes it). The run is
-        # confined already, so Codex's own sandbox and approvals are off; a model Codex knows
-        # (gpt-5) makes it offer its tools (exec_command) to the recorder.
-        argv = [
-            shutil.which(self.executable) or self.executable,
-            "exec",
-            "--skip-git-repo-check",
-            "--dangerously-bypass-approvals-and-sandbox",
-        ]
-        if self.trusted:
-            argv.append("--dangerously-bypass-hook-trust")
-        argv += ["-m", "gpt-5", "-c", "model_provider=e2e", "-c", provider, prompt]
-        return _host_run(argv, self.sandbox, env, timeout)
+def TrustedCodexDriver(sandbox, recorder, *, trusted: bool) -> CodexDriver:  # noqa: N802 - the drivers' old name
+    """``codex exec`` as the suite runs it (0.173+), the hooks trusted for this invocation."""
+    return CodexDriver(sandbox, recorder, trust_hooks=trusted)
 
 
 @pytest.fixture(scope="session")
@@ -71,6 +48,7 @@ def evidence(request, binary):
             collected,
             binary_version=(binary.version_info or {}).get("version"),
             binary_identity=binary.identity(),
+            route="user-scope",
         )
 
 

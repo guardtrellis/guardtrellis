@@ -390,9 +390,11 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         "outside_check": outside_check_mode(),
     }
     from harness import confine
+    from harness.realhosts import remove_copilot_cache
     from harness.sandbox import unmount_all
 
     unmount_all()  # the size-limited sandboxes this session mounted
+    remove_copilot_cache()  # the Copilot cache this session filled, if any
     left = [c for c in confine.RECORDED if not c.consumed and (c.writes or c.error)]
     if left:
         problems = [p for c in left for p in c.problems()]

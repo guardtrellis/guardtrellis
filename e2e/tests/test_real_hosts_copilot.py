@@ -1,13 +1,14 @@
 """Copilot CLI through the arm's routes (WS2.3), against the loopback recorder.
 
-A driver for the E2E suite (feat/e2e-suite, `e2e/tests/`): copy this file into the suite's
-`e2e/tests/` and run `python e2e/run.py --tier real-hosts -k copilot`. It is kept here,
-outside the suite, until the two branches meet; tests/arms/conftest.py does not collect it.
+Run with ``python e2e/run.py --tier real-hosts -k copilot``. Moved here from the arms'
+tests/arms/e2e_drivers.
 
 Copilot CLI talks to the recorder through its own bring-your-own-model settings
 (`COPILOT_PROVIDER_BASE_URL`, `COPILOT_MODEL`), which need no GitHub sign-in, and runs
 non-interactively (`copilot -p`) with every tool allowed (`COPILOT_ALLOW_ALL=true`, which
-also trusts the working directory so its `.github/hooks` load). Two routes:
+also trusts the working directory so its `.github/hooks` load), reading a runtime cache the
+session filled once (``harness.realhosts.copilot_cache``: Copilot's runtime does not fit a
+sandbox). Two routes:
 
 - user scope: `guardtrellis install copilot`, hooks in `~/.copilot/hooks/guardtrellis.json`;
 - the portable repository file: arms/copilot's `templates/.github/hooks/guardtrellis.json`
@@ -20,17 +21,14 @@ drops config-file hooks' output on prompts): it passes when the secret does reac
 
 from __future__ import annotations
 
-import hashlib
 import json
-import os
 import shlex
-import shutil
 from typing import Any
 
 import pytest
 
 from harness import E2E_ROOT, leaks, lifecycle
-from harness.realhosts import _host_run, version_of, write_evidence
+from harness.realhosts import CopilotDriver, arm_digests, version_of, write_evidence
 from harness.recorder import Recorder, Turn
 
 pytestmark = pytest.mark.real_hosts
@@ -40,55 +38,21 @@ UNCHECKED = "outside-write check unchecked: the host's own writes cannot be told
 NETWORK = "network-leak check not covered: real-host runs keep the network the CLI needs"
 
 
-class CopilotDriver:
-    host = "copilot"
-    executable = "copilot"
-
-    def __init__(self, sandbox, recorder):
-        self.sandbox = sandbox
-        self.recorder = recorder
-
-    def run(self, prompt: str, *, timeout: float = 240):
-        env = self.sandbox.env(
-            {
-                "COPILOT_PROVIDER_BASE_URL": self.recorder.url + "/v1",
-                "COPILOT_PROVIDER_API_KEY": "e2e-loopback-key",
-                "COPILOT_MODEL": "gpt-5",
-                "COPILOT_AUTO_UPDATE": "false",
-                "COPILOT_ALLOW_ALL": "true",
-                "COPILOT_DISABLE_LOGIN_SHELL_ENV": "1",
-                "NO_PROXY": "127.0.0.1,localhost",
-                "no_proxy": "127.0.0.1,localhost",
-            }
-        )
-        # Copilot unpacks its runtime (over 300 MiB) into its cache on first start, which does
-        # not fit a sandbox (256 MiB). GT_E2E_COPILOT_CACHE names a cache a plain run filled
-        # beforehand; confined, it is read only (writes there land in the capture layer).
-        cache = os.environ.get("GT_E2E_COPILOT_CACHE")
-        if cache:
-            env["COPILOT_CACHE_HOME"] = cache
-        argv = [shutil.which(self.executable) or self.executable, "-p", prompt, "--no-auto-update"]
-        return _host_run(argv, self.sandbox, env, timeout)
-
-
 @pytest.fixture(scope="session")
 def evidence(request, binary):
     collected: list[dict[str, Any]] = []
     yield collected
     if collected:
-        path = write_evidence(
+        write_evidence(
             "copilot",
             version_of("copilot"),
             binary.label,
             collected,
             binary_version=(binary.version_info or {}).get("version"),
             binary_identity=binary.identity(),
+            route="routes",
+            arm_files=arm_digests(TEMPLATE.relative_to(E2E_ROOT.parent).as_posix()),
         )
-        # The arm's file the portable route reads (review 1, N3).
-        data = json.loads(path.read_text(encoding="utf-8"))  # fs-ok: the evidence file just written
-        relative = TEMPLATE.relative_to(E2E_ROOT.parent).as_posix()
-        data["arm_files"] = {relative: hashlib.sha256(TEMPLATE.read_bytes()).hexdigest()}  # fs-ok: the arm
-        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")  # fs-ok: the evidence file
 
 
 @pytest.fixture(params=["user scope", "portable repository file"])

@@ -3,8 +3,8 @@ name: e2e
 # The end-to-end suite (e2e/README.md): black-box tests of the `guardtrellis` command, the
 # host configs it writes, and each agent host's documented hook semantics, through one
 # entry point, `python e2e/run.py`. Pull requests run the fast tier; the trunk and the
-# nightly run the full tier; the nightly also drives a real Claude Code CLI against a
-# loopback model. Reports are uploaded as artifacts.
+# nightly run the full tier; the nightly also drives real Claude Code, Codex and Copilot
+# CLIs against a loopback model. Reports are uploaded as artifacts.
 # Every job runs on Linux, as root (sudo), with GT_E2E_REQUIRE_CONFINE=1: each run of the
 # binary is confined (an overlay over every filesystem, an unprivileged uid, the sandbox's
 # HOME), so every write outside the sandbox is captured and judged, and the run fails if
@@ -106,7 +106,7 @@ jobs:
           uv run --frozen python -m compileall -q src
       - name: Real-host drivers in the same run, so its readiness file can say verified
         run: |
-          npm install --global @anthropic-ai/claude-code@2.1.334
+          npm install --global @anthropic-ai/claude-code@2.1.335 @openai/codex@0.173.0 @github/copilot@1.0.119
           echo "GT_E2E_WITH_REAL_HOSTS=1" >> "$GITHUB_ENV"
       - name: Let root read this checkout with git (the suite checks it is unchanged)
         run: sudo git config --system --add safe.directory "$GITHUB_WORKSPACE"
@@ -147,11 +147,13 @@ jobs:
         run: |
           uv sync --frozen --python 3.12 --compile-bytecode
           uv run --frozen python -m compileall -q src
-      - name: Install the agent host CLI (pinned)
-        # Codex runs only trusted (managed) hooks, which need root-owned system paths; managed
-        # scope is excluded from confined runs (the report lists it), so Codex is not installed.
-        # Claude Code's package needs its postinstall (it fetches the native CLI).
-        run: npm install --global @anthropic-ai/claude-code@2.1.334
+      - name: Install the agent host CLIs (pinned)
+        # Claude Code (install route and the arm's plugin route), Codex (user scope, its hooks
+        # trusted for each run with --dangerously-bypass-hook-trust) and Copilot CLI (user
+        # scope and the portable repository file). Claude Code's package needs its
+        # postinstall (it fetches the native CLI). Copilot unpacks its runtime into a cache
+        # the suite fills once per session, outside every sandbox.
+        run: npm install --global @anthropic-ai/claude-code@2.1.335 @openai/codex@0.173.0 @github/copilot@1.0.119
       - name: Let root read this checkout with git (the suite checks it is unchanged)
         run: sudo git config --system --add safe.directory "$GITHUB_WORKSPACE"
       - name: Real-host tier (as root; the host CLI runs confined)
