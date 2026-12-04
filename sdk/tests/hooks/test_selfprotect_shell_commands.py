@@ -239,6 +239,7 @@ BINARY = "self_protection_binary"
         ("guard'trellis' uninstall", BINARY),
         ("guardtrellis install claude-code", BINARY),
         ("guardtrellis upgrade", BINARY),
+        ("{guard,x}trellis uninstall", BINARY),  # brace expansion makes the name
         ("pip uninstall guardtrellis", BINARY),
         ("uv tool uninstall guardtrellis", BINARY),
         ("C:\\tools\\guardtrellis.exe uninstall", BINARY),
