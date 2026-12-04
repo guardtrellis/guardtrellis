@@ -71,7 +71,7 @@ A credential shape with weaker evidence. Only `SecretScanner` treats these as wa
 
 | Code | Class | Where | What it matches |
 | --- | --- | --- | --- |
-| `secret_aws_secret_access_key` | secret_weak | default | 40-character value assigned to `aws_secret_access_key` |
+| `secret_aws_secret_access_key` | secret_weak | default | 40-character value assigned to `aws_secret_access_key`, or to the `SecretAccessKey` field of AWS CLI and SDK JSON |
 | `secret_bearer_token` | secret_weak | `credential_assignments`, default | Literal value after `Bearer` (default: after `Authorization: Bearer`, 32 or more characters in both cases and digits, not a JWT) |
 | `secret_credential_assignment` | secret_weak | `credential_assignments`, default | (Default: a value of 16 to 256 characters in both cases and digits assigned to an environment-style name such as `DB_PASSWORD` or `API_TOKEN`; a whole value that is a placeholder (`<...>`, `${...}`) or words and digits (`YourApiTokenHere123`, `ChangeMe1234567890`, `MyServiceAccountToken2`) is skipped; a generated value next to a placeholder word is not.) Literal value assigned to `password`, `secret`, `api_key`, `access_token` and kin (code, code references, placeholders, word phrases with a placeholder or credential word such as `test-api-key`, a placeholder word with a weak remainder such as `password123`, and low-entropy values skipped; a passphrase such as `correct-horse-battery-staple` is reported) |
 | `secret_datadog_api_key` | secret_weak | default | 32-hex value assigned to `DD_API_KEY` |
@@ -90,7 +90,7 @@ Personal data. agent-default warns on prompts only; privacy blocks going out and
 | `pii_card` | pii | default | Payment card (issuer prefix and Luhn; a bare digit run needs a payment word nearby) |
 | `pii_email` | pii | default | E-mail address |
 | `pii_iban` | pii | default | IBAN (country length and ISO 13616 mod-97) |
-| `pii_in_mobile` | pii | `formats`, default | Indian mobile number (default: with a word that names a phone nearby: `mobile`, `phone`, `cell`, `WhatsApp`, `SMS`, `contact number`, `call me`, `my number`, `+91` or `0091`; not `number`, `call` or `contact` alone) |
+| `pii_in_mobile` | pii | `formats`, default | Indian mobile number (default: with a word that names a phone nearby: `mobile`, `mob`, `phone`, `cell` (not before a spreadsheet reference such as `A1`), `WhatsApp`, `SMS`, `contact number`, `call me`, `my number`, `+91` or `0091`; not `number`, `call` or `contact` alone) |
 | `pii_pan` | pii | `formats`, default | Indian PAN (default: with `PAN` or `permanent account number` nearby) |
 | `pii_phone` | pii | default | International `+` phone number (contiguous, or grouped with `phone_mode="formatted"`) |
 | `pii_ssn` | pii | default | US Social Security number shape |

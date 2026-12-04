@@ -69,11 +69,12 @@ vendor prefixes with a word glued in front (`EXAMPLEsk-proj-...`).
   into such words by chance.
 - Aadhaar, PAN and Indian mobile numbers are read by default only with their word within
   32 characters before or 16 after (`Aadhaar`, `UID`, `PAN`; for a mobile, a word that
-  names a phone: `mobile`, `phone`, `cell`, `WhatsApp`, `SMS`, `contact number`, `call me`,
-  `my number`, `+91`, `0091`); the bare shapes stay opt-in (`formats=[...]`). A mobile
-  number next to only `number`, `call`, `contact` or `tel` (`Order number 9876543210`,
-  `Tel: 98765 43210`) is not read: such words name order, build and tracking numbers in
-  agent output far more often.
+  names a phone: `mobile`, `mob`, `phone`, `cell`, `WhatsApp`, `SMS`, `contact number`,
+  `call me`, `my number`, `+91`, `0091`); the bare shapes stay opt-in (`formats=[...]`). A
+  mobile number next to only `number`, `call`, `contact` or `tel` (`Order number
+  9876543210`, `Tel: 98765 43210`), or after `cell` and a spreadsheet reference (`cell A1`),
+  is not read: such words name order, build and tracking numbers in agent output far more
+  often. A mobile written with the trunk `0` (`Mobile: 098765 43210`) is missed.
 
 - The opt-in Stripe detector (frozen 0.2.1 contract) never accepts a shorter match, so a
   key glued to `-` or `_` and more characters (`sk_live_...-EXAMPLE`) is a malformed
