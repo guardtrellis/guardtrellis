@@ -59,6 +59,13 @@ def _step(workflow: dict[str, Any], name: str) -> dict[str, Any]:
     return found[0]
 
 
+def _named_step(workflow_file: str, name: str) -> dict[str, Any]:
+    loaded = yaml.safe_load((WORKFLOW.parent / workflow_file).read_text(encoding="utf-8"))
+    jobs = loaded["jobs"].values()
+    (found,) = [s for job in jobs for s in job.get("steps", []) if s.get("name") == name]
+    return found
+
+
 def _linux(workflow: dict[str, Any]) -> list[dict[str, Any]]:
     entries = workflow["jobs"]["build"]["strategy"]["matrix"]["include"]
     return [entry for entry in entries if entry.get("container")]
@@ -216,6 +223,17 @@ def test_every_build_uses_the_same_python_patch_release(workflow):
     pinned = re.findall(r"^python_version=(\S+)$", script, re.MULTILINE)[0]
     assert "export UV_PYTHON_PREFERENCE=only-managed" in script
     native = _step(workflow, "Build, conformance-test and archive")
-    assert native["env"]["UV_PYTHON_PREFERENCE"] == "only-managed"
-    versions = re.findall(r"--python (\S+)", native["run"])
-    assert versions and set(versions) == {pinned}, versions
+    # The VS Code arm's test build and the release dry run's build the same way (PR #148:
+    # setup-python's 3.12 brought macOS framework links into the VSIX and libuuid on Linux).
+    steps = [
+        native,
+        _named_step("vscode.yml", "Build the one-folder binary (conformance-tested by build.py)"),
+        _named_step(
+            "release-dry-run.yml",
+            "Binary build environment (runtime dependencies and PyInstaller only)",
+        ),
+    ]
+    for step in steps:
+        assert step["env"]["UV_PYTHON_PREFERENCE"] == "only-managed", step["name"]
+        versions = re.findall(r"--python (\S+)", step["run"])
+        assert versions and set(versions) == {pinned}, (step["name"], versions)

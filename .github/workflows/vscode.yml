@@ -98,15 +98,18 @@ jobs:
       - name: Type-check
         working-directory: arms/vscode
         run: npm run lint
+      # The Python the release binaries are built with (binaries.yml): setup-python's 3.12 is a
+      # framework build on macOS, whose links a VSIX cannot carry, and links libuuid on Linux.
       - name: Build the one-folder binary (conformance-tested by build.py)
         working-directory: sdk
         env:
           TARGET: ${{ matrix.target }}
+          UV_PYTHON_PREFERENCE: only-managed
         run: |
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           export SOURCE_DATE_EPOCH
-          uv sync --frozen --no-default-groups --group binary --python 3.12
-          uv run --frozen --no-default-groups --group binary \
+          uv sync --frozen --no-default-groups --group binary --python 3.12.11
+          uv run --frozen --no-default-groups --group binary --python 3.12.11 \
             python ../packaging/binary/build.py --target "$TARGET"
       - name: Unit tests, with the binary for the tests that need one
         working-directory: arms/vscode
