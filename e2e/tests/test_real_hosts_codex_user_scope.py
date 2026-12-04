@@ -197,12 +197,14 @@ def test_codex_skips_untrusted_hooks(installed, sandbox, canaries, evidence, rec
             "note": "the secret reached the model: Codex runs a user hook only once trusted",
         }
     )
+    # A documented condition of the route, never protection (wave 2 review 1, N3): channel
+    # "route" and status "gap", as the evidence file records it, so it can verify nothing.
     record(
         kind="real-host",
         name="codex: user scope: untrusted hooks do not run (documented)",
         host="codex",
-        channel="prompt",
-        status="pass" if found else "fail",
+        channel="route",
+        status="gap" if found else "fail",
         note="trust step needed: " + ("the secret reached the model" if found else "nothing reached the model"),
     )
     assert found, "expected Codex to skip untrusted hooks; it ran them"
