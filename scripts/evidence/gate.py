@@ -28,6 +28,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gt_evidence as ev  # noqa: E402
 
 SCORER = ev.ROOT / "scripts" / "readiness_score.py"
+MISSING = "missing: no evidence file"
+OTHER_COMMIT = "a different commit"
+UNREADABLE = "cannot be read"
 
 
 def _scorer():  # type: ignore[no-untyped-def]
@@ -52,19 +55,21 @@ def check(evidence_dir: Path, wave: int, sha: str, thresholds: dict) -> list[str
     for name in scorer.DIMENSIONS:
         path = evidence_dir / f"{name}.json"
         if path.is_symlink():
-            problems.append(f"{name}.json is a symbolic link")
+            problems.append(f"{name}.json {UNREADABLE}: it is a symbolic link")
             continue
         if not path.exists():
             if name in gate.get("must_measure", []):
-                problems.append(f"{name}: no evidence file (the gate must measure it)")
+                problems.append(f"{name}: {MISSING} (the gate must measure it)")
             continue
         try:
             commit = json.loads(path.read_text(encoding="utf-8")).get("commit")
         except (OSError, ValueError, AttributeError):
-            problems.append(f"{name}.json is not readable evidence")
+            problems.append(f"{name}.json {UNREADABLE}")
             continue
         if commit != sha:
-            problems.append(f"{name}.json describes {str(commit)[:12]!r}, not the checked-out {sha[:12]}")
+            problems.append(
+                f"{name}.json: {OTHER_COMMIT}, {str(commit)[:12]!r}, not the checked-out {sha[:12]}"
+            )
     return problems
 
 
@@ -85,10 +90,14 @@ def main(argv: list[str] | None = None) -> int:
     if problems:
         for problem in problems:
             print(f"gate: {problem}", file=sys.stderr)
-        print(
-            "gate: the evidence is not all this commit's; re-measure every dimension on it. Nothing scored",
-            file=sys.stderr,
-        )
+        kinds = []
+        if any(MISSING in p for p in problems):
+            kinds.append("evidence is missing for a dimension the gate must measure")
+        if any(OTHER_COMMIT in p for p in problems):
+            kinds.append("the evidence files name different commits")
+        if any(UNREADABLE in p for p in problems):
+            kinds.append("an evidence file cannot be read")
+        print(f"gate: {'; '.join(kinds)}. Measure on {sha[:12]}; nothing scored", file=sys.stderr)
         return 2
     return int(
         _scorer().main(

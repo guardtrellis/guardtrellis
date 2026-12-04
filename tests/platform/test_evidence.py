@@ -553,10 +553,17 @@ def test_the_baseline_and_allowed_skips_name_real_suites_and_tests():
     assert all(name in counts for s in suites for name in s.suites)
     for suite, nodes in cq.ALLOWED_SKIPS.items():
         assert suite in counts
+        base = ROOT / "sdk" if suite == "sdk" else ROOT  # the platform suites run from the root
         for node, (count, reason) in nodes.items():
             file, function = node.split("::")
-            assert f"def {function}(" in (ROOT / "sdk" / file).read_text(encoding="utf-8"), node
+            assert f"def {function}(" in (base / file).read_text(encoding="utf-8"), node
             assert count > 0 and reason
+    # The one platform skip allowed here (no PowerShell on the machine) cannot hide in CI:
+    # platform.yml runs that suite with GT_REQUIRE_TOOLS=1, which fails it instead.
+    assert set(cq.ALLOWED_SKIPS["platform"]) == {
+        "tests/platform/test_release_dry_run.py::test_with_real_pwsh_a_script_is_parsed_and_never_run"
+    }
+    assert _workflow("platform.yml")["jobs"]["scripts"]["env"]["GT_REQUIRE_TOOLS"] == "1"
 
 
 def test_code_quality_runs_the_ci_commands():
