@@ -92,7 +92,8 @@ def test_evidence_from_another_commit_is_not_scored(isolated, capsys):
         write(isolated, name, metrics, commit=SHA if name != "robustness" else "0" * 40)
     code, out, err = run(isolated, capsys)
     assert code == 2 and out == ""
-    assert "robustness.json describes '000000000000'" in err
+    assert "robustness.json: a different commit, '000000000000'" in err
+    assert "the evidence files name different commits" in err and "missing" not in err
 
 
 def test_a_stray_dimension_from_another_commit_is_not_scored(isolated, capsys):
@@ -113,7 +114,9 @@ def test_a_dimension_the_gate_needs_must_have_a_file(isolated, capsys):
         if name != "detection":
             write(isolated, name, metrics)
     code, out, err = run(isolated, capsys)
-    assert code == 2 and "detection: no evidence file" in err and out == ""
+    assert code == 2 and "detection: missing: no evidence file" in err and out == ""
+    assert "evidence is missing for a dimension the gate must measure" in err
+    assert "different commits" not in err
 
 
 def test_a_dirty_checkout_scores_nothing(isolated, capsys, monkeypatch):

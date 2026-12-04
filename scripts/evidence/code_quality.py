@@ -93,7 +93,12 @@ ALLOWED_SKIPS: dict[str, dict[str, tuple[int, str]]] = {
             "Copilot's camelCase payload names no event to contradict --event",
         ),
     },
-    "platform": {},
+    "platform": {
+        "tests/platform/test_release_dry_run.py::test_with_real_pwsh_a_script_is_parsed_and_never_run": (
+            1,
+            "needs PowerShell 7; platform.yml runs it with GT_REQUIRE_TOOLS=1",
+        ),
+    },
     "structure": {},
 }
 
