@@ -55,6 +55,9 @@ SECRET_EXAMPLE_DIGESTS: Final = {
     "e21b597ba6b9cafa59d9ebc4d65c0385f5eb3fa56abab2607fa76589ad849a33": (
         "AWS documentation's example secret access key (STS)"
     ),
+    "6c4bdd45bcf532df3a6b4dcd59d916d548a28b9a138b5a7e119828ab90eface7": (
+        "AWS documentation's example session token (STS, AQoEXAMPLE...)"
+    ),
 }
 
 # Test card numbers published by card networks and processors (Stripe, Adyen, Braintree,

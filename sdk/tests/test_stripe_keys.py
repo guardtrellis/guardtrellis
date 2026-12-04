@@ -212,9 +212,9 @@ def test_all_flag_combinations_keep_independent_legacy_uri_and_stripe_findings(
 ):
     key = token()
     text = " ; ".join((LEGACY, URI, key))
-    codes = {"secret_github_classic"}
-    if uri_enabled:
-        codes.add("secret_postgresql_uri")
+    # URI's password looks generated, so the default pack reports it with the opt-in family
+    # off (detection boost); opting in replaces that form with the frozen detector.
+    codes = {"secret_github_classic", "secret_postgresql_uri"}
     if stripe_enabled:
         codes.add("secret_stripe_secret_test")
     check = SecretScanner(connection_strings=uri_enabled, stripe_keys=stripe_enabled).scan(

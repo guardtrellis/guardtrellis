@@ -5,6 +5,7 @@
 - ``profiles``: ``default`` and ``legacy-0.2`` (the 0.2.1 detectors, for history).
 - ``secrets`` and ``pii``: the pattern data.
 - ``limits``: what the detectors require of an engine that chunks text.
+- ``lazy``: ``LazyPattern``, a regular expression compiled on first use.
 """
 
 from .catalogue import CLASS_BY_CODE, FINDING_CLASSES, finding_class

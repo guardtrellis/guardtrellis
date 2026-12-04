@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import re
 
+from .lazy import LazyPattern
+
 # Shapes by format name; codes are pii_<name>. Card, IBAN and Aadhaar matches must also
 # pass their validator.
 PATTERNS = {
@@ -49,6 +51,33 @@ PATTERNS = {
     ),
     "in_mobile": re.compile(
         r"[6-9](?<![\w+\-.][6-9])[0-9]{4}[ \-]?[0-9]{5}(?![\w\-]|\.[0-9])", re.ASCII
+    ),
+}
+# Formats the default profile reads only with their own word nearby (detection boost). On
+# their own (``formats=[...]``) the shapes match any number of that length; on the pinned
+# real-file corpus they matched 57 (resource IDs, byte counts, coordinates, timestamps),
+# none next to such a word. A match needs one within CONTEXT_FORMAT_BEFORE characters
+# before it or CONTEXT_FORMAT_AFTER after it. Compiled on first use (``lazy``).
+CONTEXT_FORMATS = {
+    "aadhaar": LazyPattern(r"(?<![A-Za-z])(?:(?i:aadhaa?r|uidai)|UID)(?![A-Za-z])", re.ASCII),
+    "pan": LazyPattern(
+        r"(?<![A-Za-z])(?:PAN|(?i:permanent\s+account\s+number))(?![A-Za-z])", re.ASCII
+    ),
+    "in_mobile": LazyPattern(
+        r"(?<![A-Za-z])(?i:mobile|phone|cell|whatsapp|contact|call|sms|tel|number)"
+        r"(?![A-Za-z])|\+91(?![0-9])",
+        re.ASCII,
+    ),
+}
+CONTEXT_FORMAT_BEFORE = 32
+CONTEXT_FORMAT_AFTER = 16
+# Substrings every word of a format's context contains: (case-sensitive, lower-cased).
+CONTEXT_HINTS = {
+    "aadhaar": (("UID",), ("aadha", "uidai")),
+    "pan": (("PAN",), ("permanent",)),
+    "in_mobile": (
+        ("+91",),
+        ("mobile", "phone", "cell", "whatsapp", "contact", "call", "sms", "tel", "number"),
     ),
 }
 # A character every match of a format contains; a format whose hint is absent is skipped.

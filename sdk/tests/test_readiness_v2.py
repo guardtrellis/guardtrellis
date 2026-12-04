@@ -36,9 +36,10 @@ def test_every_expectation_holds_without_the_real_file_corpus(built):
     assert len(problems) == 1 and problems[0].startswith("real-file corpus not evaluated")
     metrics = body["metrics"]
     assert set(metrics) >= REQUIRED_METRICS
-    defaults = [case for case in corpus.secret_cases() if case.profile == "default"]
-    assert metrics["secret_formats_caught_default"] == len(defaults)
-    assert metrics["secret_formats_total"] > metrics["secret_formats_caught_default"]
+    # Since the detection boost the default reads every format: the default-profile ones,
+    # and the opt-in families' in their precise form.
+    assert metrics["secret_formats_caught_default"] == len(corpus.secret_cases())
+    assert metrics["secret_formats_total"] == metrics["secret_formats_caught_default"]
     assert metrics["benign_false_positives"] == 0
     misses = len(corpus.known_miss_cases()) + len(corpus.pii_known_miss_cases())
     assert metrics["disguises_total"] - metrics["disguises_caught_default"] == misses
@@ -226,7 +227,9 @@ def test_real_file_evaluation_reports_slices_configs_and_the_controls_off_rate(
         "docs/setup.md": f"Set `aws_access_key_id = {aws_example}`.\n" + "prose\n" * 50,
         "config/db.yml": "url: postgres://user:pass@localhost/app\n",
         "pkg/notes.c": "/* ignored */\n",
-        "pkg/client.py": 'API_KEY = "' + "Kq7vR2mXw9LpT4sZ" + '"\nNAME = "a' + chr(0x200B) + 'b"\n',
+        # A lower-case name in code: the opt-in assignment family reads it, the default's
+        # environment-style rule (upper-case names) does not.
+        "pkg/client.py": 'api_key = "' + "Kq7vR2mXw9LpT4sZ" + '"\nNAME = "a' + chr(0x200B) + 'b"\n',
     }
     data = _fake_sdist(tmp_path, files)
     cache = tmp_path / "cache"
@@ -329,7 +332,8 @@ def test_default_metrics_count_default_profile_detection_only(built):
         )
         for case in pii
     )
-    assert metrics["pii_cases_caught_default"] == default_pii < len(pii)
+    # Every case, the Indian formats next to their own word (the detection boost).
+    assert metrics["pii_cases_caught_default"] == default_pii == len(pii)
     assert metrics["pii_cases_opt_in_total"] == metrics["pii_cases_caught_opt_in"] == 3
 
 

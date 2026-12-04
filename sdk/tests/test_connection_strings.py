@@ -103,27 +103,49 @@ def test_mutated_opt_in_action_fails_closed_even_without_a_matching_uri(action):
             result.require_text()
 
 
+# A password the default pack's precise form does not read as generated (detection boost):
+# with the opt-in family off, only the frozen contract could report this URI.
+CHOSEN_URI = "postgresql://app:password@db.example.invalid/demo"
+
+
 @pytest.mark.parametrize("action", [Action.WARN, Action.REDACT, Action.BLOCK])
 def test_disabled_mode_preserves_existing_actions_and_public_action_mutation(action):
     token = "ghp_" + "B" * 36
     implicit, explicit = SecretScanner(), SecretScanner(connection_strings=False)
     for scanner in (implicit, explicit):
         scanner.action = action
-        check = scanner.scan(f"{URI} {token}", stage=Stage.INPUT)
+        check = scanner.scan(f"{CHOSEN_URI} {token}", stage=Stage.INPUT)
         assert check.action == action
         assert [item.code for item in check.findings] == ["secret_github_classic"]
         assert bool(check.edits) == (action == Action.REDACT)
-        assert scanner.scan(URI, stage=Stage.INPUT).action == Action.ALLOW
+        assert scanner.scan(CHOSEN_URI, stage=Stage.INPUT).action == Action.ALLOW
+        # A generated-looking password is the default pack's: reported with the scanner's
+        # action, under the opt-in family's code.
+        check = scanner.scan(URI, stage=Stage.INPUT)
+        assert check.action == action
+        assert [item.code for item in check.findings] == ["secret_postgresql_uri"]
     assert implicit.scan(token, stage=Stage.INPUT) == explicit.scan(token, stage=Stage.INPUT)
+
+
+def test_opting_in_replaces_the_default_form_without_a_second_finding():
+    check = SecretScanner(connection_strings=True).scan(URI, stage=Stage.INPUT)
+    assert [(f.code, f.start, f.end) for f in check.findings] == [
+        ("secret_postgresql_uri", 0, len(URI))
+    ]
 
 
 @pytest.mark.parametrize("scheme", ["postgresql", "postgres", "mongodb", "mongodb+srv"])
 @pytest.mark.parametrize("prefix", ["x", "0", "_", "+", ".", "-"])
 def test_scheme_like_ascii_prefixes_do_not_create_a_supported_candidate(scheme, prefix):
     text = f"{prefix}{scheme}://app:{PASSWORD}@db.example.invalid/demo"
-    assert (
-        SecretScanner(connection_strings=True).scan(text, stage=Stage.TOOL).action == Action.ALLOW
-    )
+    check = SecretScanner(connection_strings=True).scan(text, stage=Stage.TOOL)
+    if prefix in ("x", "0"):
+        # Glued to a word (W3-1): the frozen candidate grammar still rejects it, and the
+        # default pack reads it when the password looks generated (PASSWORD does), from
+        # the scheme on (the detection boost).
+        assert [(f.start, f.end) for f in check.findings] == [(1, len(text))]
+        return
+    assert check.action == Action.ALLOW
 
 
 @pytest.mark.parametrize("prefix", ["🧪 ", "é", "演示:", "("])
