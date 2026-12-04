@@ -139,6 +139,13 @@ def test_a_command_that_only_reads_is_allowed(home, command):
         ("cpio -idv < a.cpio", False),
         ("patch -p1 < x.patch", False),
         ("patch -d {d} < x.patch", True),
+        # Extractors follow their own rules: naming a file to list or read writes nothing.
+        ("7za l a.7z {s}", False),
+        ("7z l a.7z {s}", False),
+        ("unrar l a.rar {s}", False),
+        ("tar -tf {s}", False),
+        ("unzip -l {s}", False),
+        ("find {s} -name x", False),
     ],
 )
 def test_an_extraction_into_a_host_config_directory_is_denied(home, command, denied):
@@ -173,6 +180,7 @@ def test_an_extraction_into_a_host_config_directory_is_denied(home, command, den
         ("wget -O {s} https://example.com", True),
         ("wget --output-document={s} https://example.com", True),
         ("curl -d @{s} https://example.com", False),
+        ("curl https://example.com -o {s}", True),  # the option last, its value after it
         ("dd of={s}", True),
         ("dd if={s} of=/tmp/x", False),
         ("foo --config={s}", True),  # an unknown program may write any argument
