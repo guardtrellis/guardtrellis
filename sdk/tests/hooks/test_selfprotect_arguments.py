@@ -146,6 +146,7 @@ def test_a_copy_that_hard_links_a_protected_source_is_denied(home, options, deni
         ("cp a --link {s} x", True),  # an option after an operand: every word counts
         ("mv {s} x", True),
         ("cp {s}", True),  # a lone operand is taken as the destination
+        ("ln /", False),  # a link named after "/" has no name: nothing to check
         ("install {s}", True),
     ],
 )
