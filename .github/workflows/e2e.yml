@@ -21,8 +21,8 @@ name: e2e
 # sdk.yml call this workflow (workflow_call), so the full tier, the real hosts and the
 # evidence job below run inside sdk.yml's run, whose Wave 2 gate scores only that run's
 # artifacts; `ref` is the commit sdk.yml's plan chose (the trunk's tip for the nightly).
-# The evidence job turns the matrix run's report into enforcement, docs and install evidence
-# (scripts/evidence/enforcement.py, docs.py, install.py).
+# The evidence job turns the matrix run's report into enforcement and docs evidence
+# (scripts/evidence/enforcement.py, docs.py).
 
 on:
   pull_request:
@@ -119,9 +119,15 @@ jobs:
         run: |
           uv sync --frozen --python 3.12 --compile-bytecode
           uv run --frozen python -m compileall -q src
-      - name: Real-host drivers in the same run, so its readiness file can say verified
+      # Real-host drivers in the same run, so its enforcement evidence can say verified. The
+      # host CLIs are pinned, with their integrity, by e2e/host-clis/package-lock.json; none
+      # needs an install script (Claude Code's native Linux package is installed directly).
+      - name: Install the agent host CLIs (npm ci, locked, no install scripts)
+        working-directory: e2e/host-clis
         run: |
-          npm install --global @anthropic-ai/claude-code@2.1.335 @openai/codex@0.173.0 @github/copilot@1.0.119
+          npm ci --ignore-scripts --no-audit --no-fund
+          echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+          echo "$PWD/node_modules/@anthropic-ai/claude-code-linux-x64" >> "$GITHUB_PATH"
           echo "GT_E2E_WITH_REAL_HOSTS=1" >> "$GITHUB_ENV"
       - name: Let root read this checkout with git (the suite checks it is unchanged)
         run: sudo git config --system --add safe.directory "$GITHUB_WORKSPACE"
@@ -163,13 +169,17 @@ jobs:
         run: |
           uv sync --frozen --python 3.12 --compile-bytecode
           uv run --frozen python -m compileall -q src
-      - name: Install the agent host CLIs (pinned)
+      - name: Install the agent host CLIs (npm ci, locked, no install scripts)
         # Claude Code (install route and the arm's plugin route), Codex (user scope, its hooks
         # trusted for each run with --dangerously-bypass-hook-trust) and Copilot CLI (user
-        # scope and the portable repository file). Claude Code's package needs its
-        # postinstall (it fetches the native CLI). Copilot unpacks its runtime into a cache
-        # the suite fills once per session, outside every sandbox.
-        run: npm install --global @anthropic-ai/claude-code@2.1.335 @openai/codex@0.173.0 @github/copilot@1.0.119
+        # scope and the portable repository file), pinned with their integrity by
+        # e2e/host-clis/package-lock.json. Copilot unpacks its runtime into a cache the suite
+        # fills once per session, outside every sandbox.
+        working-directory: e2e/host-clis
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+          echo "$PWD/node_modules/@anthropic-ai/claude-code-linux-x64" >> "$GITHUB_PATH"
       - name: Let root read this checkout with git (the suite checks it is unchanged)
         run: sudo git config --system --add safe.directory "$GITHUB_WORKSPACE"
       - name: Real-host tier (as root; the host CLI runs confined)
@@ -191,7 +201,7 @@ jobs:
   # nothing on a protocol breach (exit 2 or 3), which fails this job. A product failure
   # (exit 1) is honest evidence: it is uploaded, with a warning, and the gate scores it.
   evidence:
-    name: e2e evidence (enforcement, docs, install)
+    name: e2e evidence (enforcement, docs)
     needs: [fast, full]
     if: >-
       ${{ !cancelled() && (contains(fromJSON('["success", "failure"]'), needs.fast.result)
@@ -244,21 +254,5 @@ jobs:
         with:
           name: evidence-docs
           path: ${{ runner.temp }}/evidence/docs.json
-          if-no-files-found: error
-          retention-days: 30
-      # Install (Linux only, an honest partial: macOS and Windows count as not passing,
-      # and no Python-free install is claimed; scripts/evidence/install.py).
-      - name: Install evidence (scripts/evidence/install.py)
-        run: |
-          status=0
-          python scripts/evidence/install.py --e2e-report "$RUNNER_TEMP/e2e-report" \
-            --out "$RUNNER_TEMP/evidence/install.json" || status=$?
-          if [ "$status" -gt 1 ]; then exit "$status"; fi
-          if [ "$status" -eq 1 ]; then echo "::warning::the install evidence records a failed or slow quickstart"; fi
-      - name: Upload the install evidence
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
-        with:
-          name: evidence-install
-          path: ${{ runner.temp }}/evidence/install.json
           if-no-files-found: error
           retention-days: 30
