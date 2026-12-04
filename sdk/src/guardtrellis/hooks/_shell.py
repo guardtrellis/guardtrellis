@@ -14,8 +14,9 @@ are substituted, and an unknown ``$X`` inside a word is read as a wildcard. Then
   --remove-source-files``), and every word when an option follows an operand; ``sed -i``
   and sed's ``w``; awk with ``system`` or output redirection;
   inline code (``python -c``, ``perl -e``…); ``sort -o``; ``git … --output``; and every
-  word of a pipeline that feeds ``xargs`` or a shell. A destination directory counts as
-  the file copied into it. A target is protected when it is, or resolves to, a protected
+  word of a pipeline that feeds ``xargs`` or a shell, and of the file ``xargs -a`` reads (a
+  regular file of at most 1 MiB). A destination directory counts as the file copied into
+  it. A target is protected when it is, or resolves to, a protected
   path; a glob (or a wildcarded ``$X``) is expanded on disk (with ``shopt -s dotglob`` or
   ``GLOBIGNORE`` making ``*`` match dot names). A remover (``rm -r``, ``mv``…) of a
   directory that holds a protected file is denied too.
@@ -733,6 +734,15 @@ def _marked(path: str) -> bool:
     return b"guardtrellis" in data.lower()
 
 
+def _arg_file(path: str) -> list[str]:
+    """The words ``xargs -a`` reads from a file, split as piped words are; none from one
+    that cannot be read or is over 1 MiB (left to doctor), read as the git files are."""
+    from . import _gitindex
+
+    data = None if _WILD in path else _gitindex._read(path, 1 << 20)
+    return [] if data is None else data.replace(b"\0", b" ").decode("utf-8", "replace").split()
+
+
 def guardtrellis_files(root: str) -> list[str]:
     """Host config files GuardTrellis wrote in the repository at ``root`` (relative)."""
     found = [rel for rel in _PROJECT_FILES if _marked(os.path.join(root, rel))]
@@ -1269,12 +1279,13 @@ def _archive_name(verb: str, args: list[str], plain: list[str]) -> str | None:
 # --- The command ------------------------------------------------------------------------------
 
 
-def _unwrap(words: list[str], ctx: Context) -> tuple[list[str], bool]:
+def _unwrap(words: list[str], ctx: Context) -> tuple[list[str], bool, list[str]]:
     """``words`` without wrappers (``sudo -u root``, ``env -u X Y=1``, ``nice -n 5``,
     ``timeout -s KILL 5``, ``xargs -a FILE``) and leading assignments (which are
-    remembered), and whether it reads its arguments from stdin (``xargs``). ``env -C``
-    changes the directory."""
+    remembered), whether it reads its arguments from stdin (``xargs``), and the words of
+    the file ``xargs -a`` reads them from instead. ``env -C`` changes the directory."""
     from_stdin = False
+    given: list[str] = []
     while words:
         head = words[0]
         name = _basename(head)
@@ -1295,13 +1306,30 @@ def _unwrap(words: list[str], ctx: Context) -> tuple[list[str], bool]:
             if option == "--":
                 break
             key, equals, value = option.partition("=")
-            if option in valued and words:
-                value = words.pop(0)
-                key = option
-            elif name == "env" and option.startswith("-S") and len(option) > 2:
-                key, value = "-S", option[2:]
-            elif not (key in valued and equals):
+            if key.startswith("--"):
+                # getopt takes an abbreviation (``xargs --arg FILE``).
+                key = next((v for v in sorted(valued) if v.startswith(key)), key)
+            else:
+                # A cluster of short options: a valued one takes the rest of the word, or
+                # the next word (``xargs -ra FILE``, ``env -S'…'``, ``sudo -Eu root``).
+                # xargs's -e, -i and -l take the rest as an optional value.
+                cut = 0
+                for position in range(1, len(option)):
+                    if "-" + option[position] in valued:
+                        cut = position
+                        break
+                    if name == "xargs" and option[position] in "eil":
+                        break
+                if not cut:
+                    continue
+                key, value = "-" + option[cut], option[cut + 1 :]
+                equals = "=" if value else ""
+            if key not in valued:
                 continue
+            if not equals and words:
+                value = words.pop(0)
+            if name == "xargs" and key in ("-a", "--arg-file"):
+                given = _arg_file(_absolute(value, ctx.cwd))  # the last -a counts
             if name == "env" and key in ("-C", "--chdir"):
                 ctx.cwd = _absolute(value, ctx.cwd)
             if name == "env" and key in ("-S", "--split-string"):
@@ -1317,7 +1345,7 @@ def _unwrap(words: list[str], ctx: Context) -> tuple[list[str], bool]:
                 words = words[1:]
         if name in ("xargs", "parallel"):
             from_stdin = True
-    return words, from_stdin
+    return words, from_stdin, given
 
 
 _MAX_DEPTH = 4
@@ -1391,11 +1419,11 @@ def analyze(
             expanded = [
                 b for w in stage.words for s in _spread(_expand(w, ctx), ctx) for b in _braces(s)
             ]
-            words, from_stdin = _unwrap(expanded, ctx)
+            words, from_stdin, given = _unwrap(expanded, ctx)
             writes = [
                 b for w in stage.writes for s in _spread(_expand(w, ctx), ctx) for b in _braces(s)
             ]
-            everything.extend([*words, *writes])
+            everything.extend([*given, *words, *writes])
             here = ctx.cwd
             for target in writes:
                 code = _hit(target, here, ctx)

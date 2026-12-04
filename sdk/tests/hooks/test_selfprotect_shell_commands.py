@@ -253,6 +253,50 @@ def test_an_inline_script_reads_the_words_after_it_as_its_arguments(home, comman
     assert decide(home, command) == (CODE if denied else None)
 
 
+@pytest.mark.parametrize(
+    ("command", "denied"),
+    [
+        ("xargs -a list.txt rm", True),
+        ("xargs --arg-file=list.txt rm", True),
+        ("xargs --arg-file list.txt rm", True),
+        ("xargs --arg list.txt rm", True),  # getopt takes an abbreviation
+        ("xargs -alist.txt rm", True),
+        ("xargs -r -a list.txt rm", True),
+        ("xargs -ra list.txt rm", True),
+        ("xargs -0 -a list0.txt rm", True),
+        ("cd .. && xargs -a proj/list.txt rm", True),
+        ("xargs -a list.txt sh -c 'rm \"$@\"' _", True),
+        ("xargs -a ids.txt claude plugin disable", True),
+        ("xargs -a list.txt echo", False),
+        ("xargs -a list.txt cat", False),
+        ("xargs -a names.txt rm", False),
+        ("xargs -a ids.txt claude plugin list", False),
+        ("xargs -a missing.txt rm", False),  # unreadable: allowed, and doctor reports it
+        ("xargs -a big.txt rm", False),  # too large: the same
+        ("xargs -a /dev/null rm", False),
+        ('xargs -a "$LIST" rm', False),  # a file named by an unknown variable: not read
+    ],
+)
+def test_xargs_reads_its_argument_file(home, command, denied):
+    """``xargs -a FILE`` builds its command from the file, read with the bound of the
+    other readers (wave 3), and checked as piped xargs is."""
+    proj = home / "proj"
+    settings = home / ".claude" / "settings.json"
+    (proj / "list.txt").write_text(f"a.txt\n{settings}\n")
+    (proj / "list0.txt").write_bytes(f"a.txt\0{settings}\0".encode())
+    (proj / "names.txt").write_text("a.txt b.txt\n")
+    (proj / "ids.txt").write_text("guardtrellis@guardtrellis\n")
+    (proj / "big.txt").write_text("x " * (1 << 19) + f"{settings}\n")
+    assert decide(home, command) == (CODE if denied else None)
+
+
+def test_xargs_does_not_wait_on_a_fifo_argument_file(home):
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("no FIFOs here")
+    os.mkfifo(home / "proj" / "fifo")
+    assert decide(home, "xargs -a fifo rm") is None
+
+
 BINARY = "self_protection_binary"
 
 
