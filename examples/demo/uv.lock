@@ -436,6 +436,7 @@ dev = [
     { name = "ruff", specifier = ">=0.11,<1" },
     { name = "types-jsonschema", specifier = ">=4.23" },
 ]
+mutation = [{ name = "mutmut", specifier = "==3.10.0" }]
 observability = [
     { name = "opentelemetry-api", specifier = ">=1.45.2,<2" },
     { name = "opentelemetry-sdk", specifier = ">=1.45.2,<2" },
