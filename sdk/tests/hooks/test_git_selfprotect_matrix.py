@@ -221,3 +221,51 @@ def test_a_repository_host_config_is_ours_only_when_its_first_mib_names_guardtre
         ".github/hooks/a.json",
         ".github/hooks/b.json",
     ]
+
+
+THEIRS = '{"hooks": {"PreToolUse": "guardtrellis hook claude-code"}, "theirs": 1}\n'
+
+
+@pytest.fixture
+def conflicted(tmp_path: Path) -> Path:
+    """The host config in a merge conflict, its work-tree file set to one side's blob."""
+    root = tmp_path / "conflict"
+    root.mkdir()
+    (root / ".claude").mkdir()
+    (root / HOST_CONFIG).write_text(INSTALLED)
+    _git(tmp_path, root, "init", "-q", "-b", "main")
+    _git(tmp_path, root, "add", "-A")
+    _git(tmp_path, root, "commit", "-qm", "base")
+    _git(tmp_path, root, "checkout", "-qb", "other")
+    (root / HOST_CONFIG).write_text(THEIRS)
+    _git(tmp_path, root, "commit", "-qam", "theirs")
+    _git(tmp_path, root, "checkout", "-q", "main")
+    (root / HOST_CONFIG).write_text(INSTALLED.replace("}}", '}, "ours": 1}'))
+    _git(tmp_path, root, "commit", "-qam", "ours")
+    done = subprocess.run(
+        ["git", "-C", str(root), "merge", "-q", "other"],
+        capture_output=True,
+        env={
+            **os.environ,
+            "GIT_CEILING_DIRECTORIES": str(tmp_path),
+            "HOME": str(tmp_path / "home"),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": str(tmp_path / "home" / "gitconfig"),
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@example.invalid",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@example.invalid",
+        },
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode != 0  # the conflict
+    (root / HOST_CONFIG).write_text(THEIRS)  # resolved by hand, not yet added
+    return root
+
+
+@pytest.mark.parametrize("command", ["git reset --hard", "git checkout -f", "git stash"])
+def test_a_host_config_in_conflict_is_never_compared_with_one_side(isolate, conflicted, command):
+    # Its index holds three stages and no single entry: a discarding command could write
+    # any of them, so it is not let through because the file equals one side.
+    assert _selfprotect._shell(command, str(conflicted), ()) is not None
