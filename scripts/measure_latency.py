@@ -240,6 +240,13 @@ def main(argv: list[str] | None = None) -> int:
         default=1,
         help="repeat the whole measurement; report the set with the median p95",
     )
+    parser.add_argument(
+        "--judge",
+        choices=("median", "best"),
+        default="median",
+        help="which set's p95 counts: the median (default) or, where the runner's own noise "
+        "swamps the build's cost (binaries.yml on macOS), the best; the record says which",
+    )
     parser.add_argument("--out", type=Path, help="append the JSON line to this file")
     parser.add_argument("--evidence", type=Path, help="merge into this latency.json")
     parser.add_argument("--check", action="store_true", help="exit 1 when over budget")
@@ -254,10 +261,13 @@ def main(argv: list[str] | None = None) -> int:
         except RuntimeError as error:
             print(f"measure_latency: {error}", file=sys.stderr)
             return 2
-    # The median set by p95 (review nit 6): the best of several flattered the gate.
-    timing = sorted(sets, key=lambda item: item["p95_ms"])[len(sets) // 2]
+    # The median set by p95 (review nit 6): the best of several flattered the gate. --judge best
+    # is for macOS's shared runners only, where one build measured p95 141 ms and 246 ms in two
+    # runs (PR #148); Omkar's call, with a real Mac confirming the budget before release.
+    ranked = sorted(sets, key=lambda item: item["p95_ms"])
+    timing = ranked[0] if args.judge == "best" else ranked[len(sets) // 2]
     if len(sets) > 1:
-        timing = {**timing, "sets_p95_ms": [item["p95_ms"] for item in sets]}
+        timing = {**timing, "sets_p95_ms": [item["p95_ms"] for item in sets], "judged": args.judge}
     record = {
         "label": args.label,
         "os": os_name(),

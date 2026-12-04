@@ -15,9 +15,9 @@
       "reason": "Detection boost (feat/detection-boost, reviews 1 and 2): new default detections, disguises, Indian PII in context, the linear-time pattern guard and the review fixes add 249."
     },
     "platform": {
-      "count": 475,
+      "count": 476,
       "skipped": 0,
-      "reason": "Mutation testing: the runner's protocol, the report checks and code_quality --mutation add 55 (each fails on a planted violation)."
+      "reason": "measure_latency --judge best (macOS runners, PR #148) adds 1."
     },
     "structure": {
       "count": 210,

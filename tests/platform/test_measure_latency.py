@@ -108,6 +108,14 @@ def test_sets_keep_the_median_p95_and_list_every_set(tmp_path, capsys):
     assert record["p95_ms"] == sorted(record["sets_p95_ms"])[1]
 
 
+def test_judge_best_takes_the_lowest_set_and_says_so(tmp_path, capsys):
+    argv = ["--cmd", _fake(tmp_path, "{}\n"), "--label", "x", "--runs", "3", "--warmup", "0"]
+    assert ml.main([*argv, "--sets", "3", "--judge", "best"]) == 0
+    record = _record(capsys.readouterr().out)
+    assert record["p95_ms"] == min(record["sets_p95_ms"])
+    assert record["judged"] == "best"
+
+
 def test_the_event_carries_non_ascii_text_so_the_scan_builds_its_normalised_view():
     """Review nit 6: ASCII-only output skipped the normalised view, the costlier path."""
     stdout = json.loads(ml.event_text(10240))["tool_response"]["stdout"]

@@ -37,7 +37,9 @@ Where the time goes (median of 30 process starts):
   a socket to secure, so it is only built if the measurements say so.
 - **Measurement on GitHub runners.** `binaries.yml` times the frozen binary of every
   target on every build and fails over budget. (It replaced the earlier `latency.yml`.)
-  GitHub's runners have not been measured yet; the first push gives the numbers.
+  On PR #148, GitHub's macOS runners measured one build at p95 141 ms and 246 ms in two
+  runs, so macOS is judged on the best of its three sets (`--judge best`) and a real Mac
+  confirms the budget before release; Linux and Windows keep the median set.
 
 ## Linux, 2 Dec 2026 (WS1.4b)
 
