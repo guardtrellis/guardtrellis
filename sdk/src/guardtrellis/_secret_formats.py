@@ -11,11 +11,12 @@ import binascii
 import codecs
 import math
 import re
+import string
 import unicodedata
 from array import array
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -23,22 +24,43 @@ from functools import lru_cache
 
 from .detectors.allowlist import documented_secret, key_marker
 from .detectors.catalogue import CLASS_BY_CODE
+from .detectors.lazy import LazyPattern
 from .detectors.secrets import (
     ANY_PRIVATE_KEY_HEADER,
     ASSIGNMENTS,
+    AUTHORIZATION_BEARER,
     CASE_INSENSITIVE,
     CONTEXT_AFTER,
     CONTEXT_BEFORE,
     CONTEXTUAL,
+    DEFAULT_ASSIGNMENTS,
+    DEFAULT_STRIPE,
+    DEFAULT_URI,
+    ENV_SECRET,
+    ENV_SECRET_HINTS,
+    GLUED,
+    GLUED_HINTS,
     HINTS,
+    LITERAL,
+    LITERAL_CHAIN,
+    MAX_ENV_NAME_CHARS,
+    MAX_GLUED_WORD_CHARS,
     MAX_PEM_CHARS,
     MIN_ASSIGNMENT_ENTROPY,
+    MIN_BEARER_ENTROPY,
+    MIN_ENV_SECRET_CHARS,
+    MIN_ENV_SECRET_ENTROPY,
     MIN_PASSPHRASE_WORDS,
+    MIN_URI_PASSWORD_CHARS,
+    MIN_URI_PASSWORD_ENTROPY,
+    NAMED_ENTITIES,
     PEM_BODY,
     PREFIXED,
+    TOKEN_START,
     WEAK,
 )
 from .detectors.secrets import CODE_VALUE as _CODE
+from .detectors.secrets import CONFUSABLES as _CONFUSABLES
 from .detectors.secrets import IDENTIFIER_VALUE as _IDENTIFIER
 from .detectors.secrets import PLACEHOLDER_PREFIX as _PLACEHOLDER_PREFIX
 from .detectors.secrets import PLACEHOLDER_SUFFIX as _PLACEHOLDER_SUFFIX
@@ -102,6 +124,66 @@ def find_prefixed(text: str) -> Iterator[Finding]:
             for match in pattern.finditer(text):
                 if not documented_secret(match.group()):
                     yield Finding(f"secret_{name}", match.start(), match.end())
+    yield from _glued(text)
+
+
+def _glued(text: str) -> Iterator[Finding]:
+    """The longest vendor prefixes with a word glued in front (GLUED): the finding runs
+    from the glued word's start, when the token's body looks generated."""
+    for name, pattern in GLUED.items():
+        if GLUED_HINTS[name] not in text:
+            continue
+        for match in pattern.finditer(text):
+            start = match.start()
+            if start == 0 or not (text[start - 1].isascii() and text[start - 1].isalnum()):
+                continue  # not glued: PREFIXED reads it, with its boundary
+            body = match.group("body")
+            if not (
+                any(c.isupper() for c in body)
+                and any(c.islower() for c in body)
+                and any(c.isdigit() for c in body)
+            ) or documented_secret(match.group()):
+                continue
+            glue = start
+            while (
+                glue > 0
+                and start - glue < MAX_GLUED_WORD_CHARS
+                and text[glue - 1].isascii()
+                and text[glue - 1].isalnum()
+            ):
+                glue -= 1
+            yield Finding(f"secret_{name}", glue, match.end())
+
+
+def find_joined_literals(text: str, find: Callable[[str], Iterable[Finding]]) -> Iterator[Finding]:
+    """Tokens split over adjacent string literals in code (LITERAL_CHAIN), found by
+    ``find`` in the literals joined. A finding inside one literal is the direct pass's;
+    one that crosses literals covers them from the first it touches to the last."""
+    if '"' not in text and "'" not in text:
+        return
+    for chain in LITERAL_CHAIN.finditer(text):
+        literals = list(LITERAL.finditer(text, chain.start(), chain.end()))
+        if len(literals) < 2:
+            continue
+        starts: list[int] = []
+        pieces: list[str] = []
+        size = 0
+        for literal in literals:
+            content = literal.group("double")
+            if content is None:
+                content = literal.group("single")
+            starts.append(size)
+            pieces.append(content)
+            size += len(content)
+        joined = "".join(pieces)
+        for finding in find(joined):
+            if finding.start is None or finding.end is None:
+                continue
+            first = bisect_right(starts, finding.start) - 1
+            last = bisect_right(starts, finding.end - 1) - 1
+            if first == last:
+                continue
+            yield Finding(finding.code, literals[first].start(), literals[last].end())
 
 
 def _entropy(value: str) -> float:
@@ -153,10 +235,11 @@ def secret_like(value: str) -> bool:
     return rest == core or secret_like(rest.strip("-_."))
 
 
-def find_assignments(text: str) -> Iterator[Finding]:
+def find_assignments(text: str, names: Sequence[str] | None = None) -> Iterator[Finding]:
+    """Keyword-anchored values: every assignment family, or only ``names``."""
     hinted = _Hints(text)
     for name, pattern in ASSIGNMENTS.items():
-        if not hinted(name):
+        if (names is not None and name not in names) or not hinted(name):
             continue
         for match in pattern.finditer(text):
             value = match.group("value")
@@ -168,6 +251,118 @@ def find_assignments(text: str) -> Iterator[Finding]:
                     continue
             if secret_like(value) and not documented_secret(value):
                 yield Finding(f"secret_{name}", start, match.end("value"))
+
+
+# ---------------------------------------------------------------------------
+# The default pack's precise forms of the opt-in families (detection boost). The opt-in
+# detectors (_connection_strings, _stripe_keys, every assignment family) keep their
+# frozen contracts; these read only values that look generated.
+# ---------------------------------------------------------------------------
+
+# URI schemes by the family that holds them, and their codes (the opt-in families').
+_URI_FAMILIES = {
+    "postgresql": ("connection", "secret_postgresql_uri"),
+    "postgres": ("connection", "secret_postgresql_uri"),
+    "mongodb": ("connection", "secret_mongodb_uri"),
+    "mongodb+srv": ("connection", "secret_mongodb_uri"),
+    "mysql": ("extended_uris", "secret_mysql_uri"),
+    "mariadb": ("extended_uris", "secret_mysql_uri"),
+    "redis": ("extended_uris", "secret_redis_uri"),
+    "rediss": ("extended_uris", "secret_redis_uri"),
+    "amqp": ("extended_uris", "secret_amqp_uri"),
+    "amqps": ("extended_uris", "secret_amqp_uri"),
+}
+_STRIPE_LIVE = {"s": "secret_stripe_secret_live", "r": "secret_stripe_restricted_live"}
+_PERCENT = re.compile(r"%([0-9A-Fa-f]{2})")
+
+
+def _generated(value: str, *, chars: int, entropy: float, cases: bool) -> bool:
+    """Whether a value reads as generated: long enough, letters and digits (both cases
+    when ``cases``), enough entropy, and neither a placeholder nor a documented example.
+    A value with a vendor prefix is the vendor detectors' to judge."""
+    if len(value) < chars or not any(c.isdigit() for c in value):
+        return False
+    if TOKEN_START.match(value):
+        return False
+    if cases:
+        if not (any(c.isupper() for c in value) and any(c.islower() for c in value)):
+            return False
+    elif not any(c.isalpha() for c in value):
+        return False
+    return _entropy(value) >= entropy and secret_like(value) and not documented_secret(value)
+
+
+def find_default_pack(text: str, skip: frozenset[str] = frozenset()) -> Iterator[Finding]:
+    """Stripe live keys, connection URIs with a generated password, the vendor-keyword
+    assignments, environment-style credential values and Authorization bearer tokens, all
+    read only where the value looks generated. ``skip`` names families another pass
+    covers: ``stripe``, ``connection`` (PostgreSQL, MongoDB), ``extended_uris`` (MySQL,
+    MariaDB, Redis, AMQP), ``assignments`` (every assignment family is on)."""
+    if "stripe" not in skip and "k_live_" in text:
+        for match in DEFAULT_STRIPE.finditer(text):
+            if not documented_secret(match.group()):
+                code = _STRIPE_LIVE[match.group()[0]]
+                yield Finding(code, match.start(), match.end())
+    if "://" in text:
+        for match in DEFAULT_URI.finditer(text):
+            family, code = _URI_FAMILIES[match.group("scheme").lower()]
+            start = match.start()
+            glued = start > 0 and text[start - 1].isascii() and text[start - 1].isalnum()
+            # An opted-in family's detector never reads a URI glued to a word
+            # (wordpostgres://u:p@h, W3-1; or a driver-qualified mysql+pymysql://): those
+            # are this pass's, on its terms.
+            driver = match.group("driver")
+            if family in skip and not glued and (driver is None or driver.lower() == "+srv"):
+                continue
+            password = _PERCENT.sub(lambda m: chr(int(m.group(1), 16)), match.group("password"))
+            if _generated(
+                password,
+                chars=MIN_URI_PASSWORD_CHARS,
+                entropy=MIN_URI_PASSWORD_ENTROPY,
+                cases=False,
+            ):
+                yield Finding(code, match.start(), match.end())
+    if "assignments" in skip:
+        return
+    yield from find_assignments(text, DEFAULT_ASSIGNMENTS)
+    if any(hint in text for hint in ENV_SECRET_HINTS):
+        yield from _env_secrets(text)
+    if "earer" in text:
+        for match in AUTHORIZATION_BEARER.finditer(text):
+            value = match.group("value")
+            if _generated(value, chars=32, entropy=MIN_BEARER_ENTROPY, cases=True):
+                yield Finding("secret_bearer_token", match.start("value"), match.end("value"))
+
+
+def _env_name_ok(text: str, start: int) -> bool:
+    """Whether the parts of a name before its last part (which starts at ``start``) make
+    it environment-style: upper-case letters and digits, each part followed by "_", not
+    starting with a digit, MAX_ENV_NAME_CHARS at most."""
+    cursor = start
+    while cursor > 0 and _word_char(text[cursor - 1]):
+        cursor -= 1
+        if start - cursor > MAX_ENV_NAME_CHARS:
+            return False
+    before = text[cursor:start]
+    if before and not before.endswith("_"):
+        return False  # the last part is glued to letters (MYPASSWORD, mytoken)
+    return not any(char.islower() for char in before) and not before[:1].isdigit()
+
+
+def _word_char(char: str) -> bool:
+    return char.isascii() and (char.isalnum() or char == "_")
+
+
+def _env_secrets(text: str) -> Iterator[Finding]:
+    for match in ENV_SECRET.finditer(text):
+        if not _env_name_ok(text, match.start()):
+            continue
+        group = next(name for name in ("double", "single", "bare") if match.group(name))
+        value = match.group(group)
+        if _generated(
+            value, chars=MIN_ENV_SECRET_CHARS, entropy=MIN_ENV_SECRET_ENTROPY, cases=True
+        ):
+            yield Finding("secret_credential_assignment", match.start(group), match.end(group))
 
 
 # ---------------------------------------------------------------------------
@@ -185,16 +380,19 @@ _ESCAPES = (
     r"|\\u(?P<u4>[0-9A-Fa-f]{4})"
     r"|\\U(?P<u8>[0-9A-Fa-f]{8})"
     r"|\\x(?P<x2>[0-9A-Fa-f]{2})"
+    # One more level of percent decoding, bounded: %25 then two hex digits (%255F).
+    r"|%25(?P<pct2>[0-7][0-9A-Fa-f])"
     r"|%(?P<pct>[0-7][0-9A-Fa-f])"
     r"|&#[xX](?P<hexref>[0-9A-Fa-f]{1,6});"
     r"|&#(?P<decref>[0-9]{1,7});"
+    r"|&(?P<named>" + "|".join(sorted(NAMED_ENTITIES, key=len, reverse=True)) + r");"
     r"|(?P<csi>\x1b\[[0-?]*[ -/]*[@-~])"
     r"|(?P<control>[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+)"
 )
 _SPECIAL_ASCII = re.compile(_ESCAPES)
-_SPECIAL_ANY = re.compile(_ESCAPES + r"|(?P<wide>[^\x00-\x7f]+)")
+_SPECIAL_ANY = LazyPattern(_ESCAPES + r"|(?P<wide>[^\x00-\x7f]+)")  # rarely needed
 MAX_LISTED_WIDE = 256  # distinct non-ASCII characters to fold before matching all of them
-_TRIGGER = re.compile(r"[^\t\n\r\x20-\x7e]|\\[uUx]|%[0-7][0-9A-Fa-f]|&#")
+_TRIGGER = re.compile(r"[^\t\n\r\x20-\x7e]|\\[uUx]|%[0-7][0-9A-Fa-f]|&(?:#|[A-Za-z]{2,16};)")
 _STRIP = frozenset({"Cf", "Mn", "Me", "Cc"})
 # ASCII characters that can start something the view changes (an escape, a reference,
 # a terminal sequence or a control character).
@@ -208,7 +406,7 @@ def _special_for(changing: frozenset[str]) -> re.Pattern[str]:
     if not changing:
         return _SPECIAL_ASCII
     if len(changing) > MAX_LISTED_WIDE:
-        return _SPECIAL_ANY
+        return _SPECIAL_ANY.compiled
     listed = "".join(re.escape(char) for char in sorted(changing))
     return re.compile(_ESCAPES + f"|(?P<wide>[{listed}]+)")
 
@@ -256,7 +454,12 @@ def _fold(char: str) -> str:
         return char
     if unicodedata.category(char) in _STRIP:
         return ""
-    return char if code < 0x80 else unicodedata.normalize("NFKC", char)
+    if code < 0x80:
+        return char
+    folded = unicodedata.normalize("NFKC", char)
+    # Decimal digits of every script read as ASCII digits (Arabic-Indic, Devanagari...).
+    digit = unicodedata.decimal(folded, None) if len(folded) == 1 else None
+    return folded if digit is None else str(digit)
 
 
 def _codepoint(digits: str, base: int) -> str | None:
@@ -304,7 +507,9 @@ def normalized_view(text: str) -> View:
     chars = set(text)
     changing = frozenset(c for c in chars if c > "\x7f" and _fold(c) != c)
     if not changing and chars.isdisjoint(_ASCII_TRIGGERS):
-        return View(text, (0,), (0,), (len(text),), (1,))
+        if chars.isdisjoint(_CONFUSABLES):
+            return View(text, (0,), (0,), (len(text),), (1,))
+        return View(_skeleton(text), (0,), (0,), (len(text),), (1,))
     # One pass over the special spans. Text between them, and any unit that maps one to
     # one, extends the open identity segment; a unit that changes length closes it and
     # gets a segment of its own; a removal just closes it. Compact arrays rather than
@@ -363,6 +568,8 @@ def normalized_view(text: str) -> View:
             continue
         if kind in ("csi", "control"):
             folded = ""
+        elif kind == "named":
+            folded = NAMED_ENTITIES[match.group(kind)]
         else:
             value = int(match.group(kind), 10 if kind == "decref" else 16)
             if value > 0x10FFFF:  # not a code point: keep the escape as written
@@ -395,7 +602,45 @@ def normalized_view(text: str) -> View:
         original_starts.append(open_start)
         original_ends.append(len(text))
         identity.append(1)
-    return View("".join(pieces), view_starts, original_starts, original_ends, identity)
+    view = "".join(pieces)
+    if not chars.isdisjoint(_CONFUSABLES):
+        view = _skeleton(view)  # one character for one: the offsets stay
+    return View(view, view_starts, original_starts, original_ends, identity)
+
+
+# A word mixing ASCII letters or digits with confusables (CONFUSABLES), as the token
+# patterns read words.
+_MIXED_WORD = LazyPattern(
+    "[A-Za-z0-9_\\-"
+    + "".join(_CONFUSABLES)
+    + "]*["
+    + "".join(_CONFUSABLES)
+    + "][A-Za-z0-9_\\-"
+    + "".join(_CONFUSABLES)
+    + "]*"
+)
+_SKELETON = str.maketrans(_CONFUSABLES)
+
+
+def _skeleton(text: str) -> str:
+    """``text`` with the confusables of each word that mixes them with ASCII and whose
+    skeleton starts like a token replaced by the ASCII letters they imitate."""
+    pieces: list[str] = []
+    cursor = 0
+    for match in _MIXED_WORD.finditer(text):
+        word = match.group()
+        if not any(char.isascii() and char.isalnum() for char in word):
+            continue  # Cyrillic or Greek on its own: prose, never folded
+        skeleton = word.translate(_SKELETON)
+        if TOKEN_START.match(skeleton) is None:
+            continue
+        pieces.append(text[cursor : match.start()])
+        pieces.append(skeleton)
+        cursor = match.end()
+    if not pieces:
+        return text
+    pieces.append(text[cursor:])
+    return "".join(pieces)
 
 
 _SHARED: ContextVar[list[tuple[str, View]] | None] = ContextVar(
@@ -553,9 +798,72 @@ class _Budget:
         return not self.exhausted
 
 
+# Hex and base32 runs that decode to text (detection boost): bytes.hex() or base32 of a
+# line holding a token. A hex run is decoded only when its first 16 bytes read as ASCII
+# text (each high nibble 2 to 7, or a tab or line break), so digests cost one regex test.
+# A plain character-class run (one fast scan); boundaries and length are checked after.
+_HEX_TEXT_START = re.compile(r"(?:[2-7][0-9a-fA-F]|0[9aAdD]){16}")
+_BASE32_RUN = re.compile(r"[A-Z2-7]{24,}=*")
+_BASE32_PADDING = frozenset({0, 1, 3, 4, 6})  # "=" counts after a whole base32 block
+
+
+def _isolated(text: str, start: int, end: int, alphabet: str) -> bool:
+    before = text[start - 1] if start else ""
+    after = text[end] if end < len(text) else ""
+    return not (before and before in alphabet) and not (after and after in alphabet)
+
+
+_BASE64_CHARS = string.ascii_letters + string.digits + "+/="
+
+
+def _hex_text(run: str) -> bytes | None:
+    """A hex run (found as a base64 run that is all hex digits) decoded, when it reads as
+    ASCII text from its start."""
+    if len(run) % 2 or len(run) < 40 or len(run) > MAX_ENCODED_CHARS:
+        return None
+    return bytes.fromhex(run) if _HEX_TEXT_START.match(run) else None
+
+
+def _other_encodings(text: str) -> Iterator[tuple[int, int, bytes]]:
+    """Base32 runs, decoded, in text order (hex runs come with the base64 runs)."""
+    for match in _BASE32_RUN.finditer(text):
+        run, (start, end) = match.group(), match.span()
+        body = run.rstrip("=")
+        padding = len(run) - len(body)
+        if (
+            len(run) % 8 == 0
+            and padding in _BASE32_PADDING
+            and len(run) <= MAX_ENCODED_CHARS
+            and _isolated(text, start, end, _BASE64_CHARS)
+        ):
+            try:
+                yield start, end, base64.b32decode(run)
+            except (binascii.Error, ValueError):
+                continue
+
+
 def _decoded_runs(text: str, budget: _Budget) -> Iterator[tuple[int, int, str]]:
+    yield from _base64_runs(text, budget)
+    if budget.exhausted:
+        return
+    for start, end, raw in _other_encodings(text):
+        decoded = _as_text(raw, final=True)
+        if decoded is None:
+            continue
+        if not budget.spend(len(decoded)):
+            return
+        yield start, end, decoded
+
+
+def _base64_runs(text: str, budget: _Budget) -> Iterator[tuple[int, int, str]]:
     for start, end, run in _blocks(text):
         if not _plausible(run):
+            hexed = _hex_text(run) if _HEX_ONLY.fullmatch(run) else None
+            decoded = None if hexed is None else _as_text(hexed, final=True)
+            if decoded is not None:
+                if not budget.spend(len(decoded)):
+                    return
+                yield start, end, decoded
             continue
         # Sniff the start of long runs: images and digests are skipped undecoded, unless
         # their start already shows a printable stretch (text after a short binary prefix).

@@ -48,6 +48,11 @@ DYNAMIC_SITES = {
     ("_connection_strings.py", "code"),  # _CODES values (URI_CODES)
     ("_stripe_keys.py", "_CODES[match.group()]"),  # STRIPE_CODES
     ("_secret_formats.py", "COVERAGE_PARTIAL_ENCODED"),
+    # The default pack's Stripe live keys and connection URIs: the opt-in families' codes
+    # (_STRIPE_LIVE values in STRIPE_CODES, _URI_FAMILIES codes in URI_CODES).
+    ("_secret_formats.py", "code"),
+    # Tokens found in joined string literals, mapped back: the direct pass's codes.
+    ("_secret_formats.py", "finding.code"),
     ("json_check.py", "str(problem)"),  # _JSONProblem literals
     ("guard.py", "code"),  # _error and fail literals at their call sites
     ("scanners.py", "finding.code"),  # view findings mapped back, codes unchanged
@@ -113,6 +118,13 @@ def _every_emittable_code() -> set[str]:
     codes |= {guard.OVER_CAP, guard.FINDING_LIMIT_EXCEEDED}
     codes |= {engine.SCANNER_ERROR, engine.SCAN_BUDGET_EXCEEDED}
     return codes
+
+
+def test_the_default_packs_codes_are_the_opt_in_families_codes():
+    from guardtrellis import _secret_formats as formats
+
+    assert set(formats._STRIPE_LIVE.values()) <= set(STRIPE_CODES)
+    assert {code for _, code in formats._URI_FAMILIES.values()} <= set(URI_CODES)
 
 
 def test_every_code_the_sdk_can_emit_is_catalogued_and_nothing_else_is():

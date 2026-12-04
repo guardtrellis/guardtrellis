@@ -191,10 +191,14 @@ def test_stripe_rejects_a_separator_suffix_whole_as_in_021():
     assert scanner.scan(f"{value}EXAMPLE", stage=Stage.INPUT).action == Action.BLOCK
 
 
-def test_a_word_glued_in_front_of_a_token_hides_it_as_in_021():
-    # Token starts need a non-identifier character before them (a known miss).
+def test_a_word_glued_in_front_hides_only_tokens_with_a_short_prefix():
+    # Token starts need a non-identifier character before them, as in 0.2.1, except for
+    # the longest vendor prefixes (sk-proj-, github_pat_...) since the detection boost: a
+    # word glued in front of those no longer hides them.
     value = next(v for n, v, _ in REAL if n == "openai")
-    assert SecretScanner().scan("EXAMPLE" + value, stage=Stage.INPUT).action == Action.ALLOW
+    assert SecretScanner().scan("EXAMPLE" + value, stage=Stage.INPUT).action == Action.BLOCK
+    github = "ghp_" + _r(36)
+    assert SecretScanner().scan("EXAMPLE" + github, stage=Stage.INPUT).action == Action.ALLOW
 
 
 # --- Placeholders found by triaging the real-file corpus (review, item 5) ----------------

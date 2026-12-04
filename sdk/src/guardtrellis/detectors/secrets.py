@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import re
 
+from .lazy import LazyPattern
+
 
 def _after(boundary: str, prefix: str) -> str:
     """``prefix`` (a literal), then a check behind it that ``boundary`` does not come just
@@ -181,7 +183,8 @@ VALUE_TAIL = re.compile(r"(?:[.:]|\\[nrt])+\Z", re.ASCII)
 MIN_ASSIGNMENT_ENTROPY = 3.0  # Shannon entropy, bits per character
 ASSIGNMENTS = {
     "aws_secret_access_key": re.compile(
-        r"(?i:aws_?secret_?access_?key|aws_?secret)[\"']?\s*[:=]\s*[\"']?"
+        # "(?i:aws_?secret_?access_?key|aws_?secret)", first letter first (as below).
+        r"[Aa](?i:ws_?secret_?access_?key|ws_?secret)[\"']?\s*[:=]\s*[\"']?"
         r"(?P<value>[A-Za-z0-9/+]{40})(?![A-Za-z0-9/+=])",
         re.ASCII,
     ),
@@ -204,11 +207,136 @@ ASSIGNMENTS = {
         re.ASCII,
     ),
     "datadog_api_key": re.compile(
-        r"(?i:dd_?api_?key|datadog_?api_?key)[\"']?\s*[:=]\s*[\"']?"
+        # "(?i:dd_?api_?key|datadog_?api_?key)", written first letter first: the same
+        # matches, but the regex engine jumps to a "d" instead of trying both at every
+        # position (on by default since the detection boost).
+        r"[Dd](?i:d_?api_?key|atadog_?api_?key)[\"']?\s*[:=]\s*[\"']?"
         r"(?P<value>[a-f0-9]{32})(?![a-f0-9])",
         re.ASCII,
     ),
 }
+
+# The default pack's precise forms of the opt-in families (detection boost). Each is
+# anchored on a vendor prefix, a URI scheme or an exact keyword, and its value must read
+# as generated rather than chosen; the opt-in detectors keep their frozen contracts.
+#
+# Stripe live keys: sk_live_ / rk_live_ and 24 or more letters and digits (test keys stay
+# opt-in: documentation and test suites use them freely). Codes as the opt-in family's.
+DEFAULT_STRIPE = LazyPattern(
+    r"[sr](?<![A-Za-z0-9_][sr])k_live_[A-Za-z0-9]{24,247}(?![A-Za-z0-9_])",
+    re.ASCII,
+)
+# Connection URIs with a password in their userinfo, for the opt-in families' schemes. The
+# password, percent-decoded, must be generated-looking (MIN_URI_PASSWORD_CHARS, letters
+# and digits, MIN_URI_PASSWORD_ENTROPY, no placeholder): "postgres://user:pass@localhost"
+# and its kin, 85 findings on the real-file corpus under the opt-in detectors, are not.
+DEFAULT_URI = LazyPattern(
+    r"(?<![_+.\-])"
+    # A driver after "+" (mongodb+srv, SQLAlchemy's postgresql+psycopg2) is the same family.
+    r"(?P<scheme>(?i:postgresql|postgres|mongodb|mysql|mariadb|rediss?|amqps?))"
+    r"(?P<driver>\+[A-Za-z0-9_]{1,32})?://"
+    r"[^\s:/?#@\"'`<>]{0,128}:(?P<password>[^\s/?#@\"'`<>]{1,256})@"
+    r"[^\s\"'`<>]{0,2048}",
+    re.ASCII,
+)
+MIN_URI_PASSWORD_CHARS = 12
+MIN_URI_PASSWORD_ENTROPY = 3.3  # bits per character
+# Keyword-anchored values whose keyword names one vendor's credential: on by default.
+DEFAULT_ASSIGNMENTS = ("aws_secret_access_key", "datadog_api_key")
+# An environment-style name for a credential (DB_PASSWORD, STRIPE_SECRET_KEY, API_TOKEN)
+# and a quoted or bare value; reported as credential_assignment when the value is long and
+# generated-looking (MIN_ENV_SECRET_CHARS, upper and lower case and digits,
+# MIN_ENV_SECRET_ENTROPY), so names in code and chosen passwords are not.
+# The pattern starts at the name's last part, so the regex engine jumps to those letters;
+# the matching code checks the rest of the name: upper-case parts joined by "_".
+ENV_SECRET = LazyPattern(
+    r"(?:PASSWORD|PASSWD|SECRET|SECRET_KEY|TOKEN|API_KEY|APIKEY|PRIVATE_KEY)"
+    r"(?![A-Za-z0-9_])[\"']?[ \t]*[:=][ \t]*"
+    r"(?:\"(?P<double>[^\"\s]{16,256})\"|'(?P<single>[^'\s]{16,256})'"
+    r"|(?P<bare>[^\s\"'`,;]{16,256})(?![^\s\"'`,;]))",
+    re.ASCII,
+)
+ENV_SECRET_HINTS = ("PASSWORD", "PASSWD", "SECRET", "TOKEN", "API_KEY", "APIKEY", "PRIVATE_KEY")
+MAX_ENV_NAME_CHARS = 64
+MIN_ENV_SECRET_CHARS = 16
+MIN_ENV_SECRET_ENTROPY = 3.5
+# An Authorization header's bearer token that is not a JWT (the JWT detector reads those)
+# and reads as generated: reported as bearer_token.
+AUTHORIZATION_BEARER = LazyPattern(
+    r"(?i:authorization)[\"']?[ \t]*[:=][ \t]*[\"']?(?i:bearer)[ \t]+"
+    r"(?P<value>[A-Za-z0-9_~+/\-]{32,4000}=*)(?![A-Za-z0-9._~+/\-=])",
+    re.ASCII,
+)
+MIN_BEARER_ENTROPY = 4.0
+
+# The longest vendor prefixes, read even when a word is glued in front (EXAMPLEsk-proj-...):
+# a token must otherwise start after a non-identifier character, so slugs such as
+# task-proj-... are not keys. Glued, the body must also look generated (both cases and
+# digits), and the finding covers the glued word too.
+GLUED = {
+    "openai_api_key": LazyPattern(
+        r"sk-(?:proj|svcacct|admin)-(?P<body>[A-Za-z0-9_\-]{40,250})(?![A-Za-z0-9_\-])",
+        re.ASCII,
+    ),
+    "anthropic_api_key": LazyPattern(
+        r"sk-ant-(?:api|admin|sid)[0-9]{2}-(?P<body>[A-Za-z0-9_\-]{32,250})(?![A-Za-z0-9_\-])",
+        re.ASCII,
+    ),
+    "github_fine_grained": LazyPattern(
+        r"github_pat_(?P<body>[A-Za-z0-9_]{82})(?![A-Za-z0-9_])", re.ASCII
+    ),
+    "pypi_token": LazyPattern(
+        r"pypi-AgEIcHlwaS5vcmc(?P<body>[A-Za-z0-9_\-]{50,500})(?![A-Za-z0-9_\-])", re.ASCII
+    ),
+}
+GLUED_HINTS = {
+    "openai_api_key": "sk-",
+    "anthropic_api_key": "sk-ant-",
+    "github_fine_grained": "github_pat_",
+    "pypi_token": "pypi-AgEIcHlwaS5vcmc",
+}
+MAX_GLUED_WORD_CHARS = 64  # how far back the glued word is followed
+# Adjacent string literals in code, joined (detection boost): "ghp_" + "rest", or Python's
+# and C's implicit "ghp_" "rest". A chain of up to MAX_JOINED_LITERALS literals of up to
+# 512 characters each, separated by spaces, one "+" and at most one line break.
+LITERAL_CHAIN = LazyPattern(
+    r"(?:\"[^\"\\\n]{0,512}\"|'[^'\\\n]{0,512}')"
+    r"(?:[ \t]*\+?[ \t]*(?:\\?\r?\n[ \t]*\+?[ \t]*)?"
+    r"(?:\"[^\"\\\n]{0,512}\"|'[^'\\\n]{0,512}')){1,31}"
+)
+LITERAL = LazyPattern(r"\"(?P<double>[^\"\\\n]{0,512})\"|'(?P<single>[^'\\\n]{0,512})'")
+
+# The normalised view's extra decodings (detection boost). Named HTML references for ASCII
+# punctuation (HTML 5 names), decoded like the numeric ones.
+NAMED_ENTITIES = {
+    "lowbar": "_", "UnderBar": "_", "commat": "@", "period": ".", "colon": ":", "sol": "/",
+    "bsol": "\\", "hyphen": "-", "dash": "-", "plus": "+", "equals": "=", "num": "#",
+    "excl": "!", "quest": "?", "percnt": "%", "amp": "&", "AMP": "&", "ast": "*",
+    "midast": "*", "comma": ",", "semi": ";", "lpar": "(", "rpar": ")", "lsqb": "[",
+    "lbrack": "[", "rsqb": "]", "rbrack": "]", "lcub": "{", "lbrace": "{", "rcub": "}",
+    "rbrace": "}", "verbar": "|", "vert": "|", "VerticalLine": "|", "tilde": "~",
+    "grave": "`", "DiacriticalGrave": "`", "Hat": "^", "dollar": "$", "quot": '"',
+    "QUOT": '"', "apos": "'", "lt": "<", "LT": "<", "gt": ">", "GT": ">",
+}  # fmt: skip
+# Letters of other scripts that look like ASCII ones (Unicode's confusables, UTS #39, for
+# Cyrillic and Greek). The view replaces them only inside a word that mixes them with
+# ASCII letters or digits and whose skeleton then starts like a token (TOKEN_START): a
+# homoglyph in a vendor prefix, never Cyrillic or Greek prose.
+CONFUSABLES = {
+    # Cyrillic
+    "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c",
+    "\u0443": "y", "\u0445": "x", "\u0455": "s", "\u0456": "i", "\u0458": "j",
+    "\u0501": "d", "\u051b": "q", "\u051d": "w", "\u04bb": "h", "\u04cf": "l",
+    "\u0410": "A", "\u0412": "B", "\u0415": "E", "\u041a": "K", "\u041c": "M",
+    "\u041d": "H", "\u041e": "O", "\u0420": "P", "\u0421": "C", "\u0422": "T",
+    "\u0425": "X", "\u0405": "S", "\u0406": "I", "\u0408": "J", "\u04ae": "Y",
+    "\u051a": "Q", "\u051c": "W",
+    # Greek
+    "\u03bf": "o", "\u03b1": "a", "\u03bd": "v", "\u03b9": "i", "\u03c1": "p",
+    "\u03c5": "u", "\u0391": "A", "\u0392": "B", "\u0395": "E", "\u0396": "Z",
+    "\u0397": "H", "\u0399": "I", "\u039a": "K", "\u039c": "M", "\u039d": "N",
+    "\u039f": "O", "\u03a1": "P", "\u03a4": "T", "\u03a5": "Y", "\u03a7": "X",
+}  # fmt: skip
 
 # Where a self-delimiting token above, or a connection string, can start: its literal
 # prefix and the first characters of its shape, so ordinary words ("SKU-1234") never
@@ -262,10 +390,10 @@ HINTS: dict[str, tuple[str, ...]] = {
     "twilio_api_key": ("SK",),
     "google_api_key": ("AIza",),
     "jwt": ("eyJ",),
-    "aws_secret_access_key": ("aws",),
+    "aws_secret_access_key": ("aws_secret", "awssecret"),
     "credential_assignment": ("pass", "pwd", "secret", "api", "token"),
     "bearer_token": ("bearer",),
-    "datadog_api_key": ("api",),
+    "datadog_api_key": ("dd_api", "ddapi", "datadog"),
 }
 CASE_INSENSITIVE = frozenset(
     {

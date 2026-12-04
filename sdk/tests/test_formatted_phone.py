@@ -27,6 +27,9 @@ NORMALISED_SHAPES = {
     "+1" + chr(0xA0) + "202" + chr(0xA0) + "555" + chr(0xA0) + "0123",
     "+1" + chr(0x200B) + "2025550123",
     "+1 " + _fullwidth("202") + " 555 0123",
+    # Since the detection boost the view reads decimal digits of every script as ASCII.
+    "+12025550123 " + "".join(chr(0x0660 + int(d)) for d in "4567"),
+    "+" + "".join(chr(0x0660 + int(d)) for d in "12025550123"),
 }
 
 
