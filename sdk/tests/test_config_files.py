@@ -525,8 +525,10 @@ def test_posix_managed_files_must_be_roots_and_unwritable_by_others(tmp_path):
     shared.chmod(0o1777)
     planted = shared / "config.toml"
     planted.write_text("schema_version = 1\n")
-    # Under a directory anyone can write to, nothing can be trusted, whoever owns the file.
-    assert "can be written by users other than root" in managed_problem(planted)
+    # Under a directory anyone can write to, nothing can be trusted, whoever owns the file:
+    # even root (CI runs as a user, so the test pretends).
+    assert "can be written by users other than root" in _posix_problem(planted, _as_root)
+    assert managed_problem(planted) is not None
     system = Path("/etc/passwd")
     if all(
         p.stat().st_uid == 0 and not p.stat().st_mode & 0o022 for p in (system, *system.parents)
@@ -754,6 +756,11 @@ class _Info:
         self.st_uid, self.st_mode, self.st_gid = uid, mode, gid
 
 
+def _as_root(entry):
+    """``os.lstat``, as if root had made the entry: CI runs the tests as a user."""
+    return _Info(0, os.lstat(entry).st_mode)
+
+
 def test_posix_managed_trust_checks_where_a_link_leads(monkeypatch):
     # The path as written is root's all the way, but it is a link into a directory others
     # can write: the resolved chain decides.
@@ -801,11 +808,11 @@ def test_posix_managed_trust_follows_a_real_link_into_a_shared_directory(tmp_pat
     etc.mkdir()
     link = etc / "config.toml"
     link.symlink_to(real)
-    # Pretend the directories holding the link are root's and closed, as /etc is.
+    # Pretend root made it all, and the directories holding the link are closed, as /etc is.
     clean = {etc, *etc.parents}
 
     def lstat(entry):
-        return _Info(0, 0o040755) if Path(entry) in clean else os.lstat(entry)
+        return _Info(0, 0o040755) if Path(entry) in clean else _as_root(entry)
 
     problem = _locations._posix_problem(link, lstat)
     assert problem is not None and f"{shared} can be written" in problem
