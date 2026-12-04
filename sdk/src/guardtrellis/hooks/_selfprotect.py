@@ -352,13 +352,15 @@ def protected(path: str, cwd: str | None, extra: Sequence[str] = ()) -> str | No
 
 
 def _unquote(command: str) -> str:
-    """The command with quotes and backslash escapes removed, keeping what they quoted."""
+    """The command with quotes and backslash escapes removed, keeping what they quoted; a
+    backslash-newline (a line continuation) goes, as the shell removes it."""
     out: list[str] = []
     index = 0
     while index < len(command):
         char = command[index]
-        if char == "\\" and index + 1 < len(command) and command[index + 1] != "\n":
-            out.append(command[index + 1])
+        if char == "\\" and index + 1 < len(command):
+            if command[index + 1] != "\n":
+                out.append(command[index + 1])
             index += 2
             continue
         if char not in "'\"":
