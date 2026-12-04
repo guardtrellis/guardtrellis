@@ -210,11 +210,12 @@ def test_every_file_the_workflow_reads_exists_or_is_a_named_merge_dependency():
 
 def test_every_build_uses_the_same_python_patch_release(workflow):
     """Review N2: only Linux named its Python exactly; macOS and Windows took whatever 3.12
-    setup-python had."""
+    setup-python had. Every target now builds with uv's managed release of the pinned patch
+    (setup-python has no such release for every runner image, so it only runs the tooling)."""
     script = MANYLINUX.read_text(encoding="utf-8")
     pinned = re.findall(r"^python_version=(\S+)$", script, re.MULTILINE)[0]
-    setups = [s for s in _build_steps(workflow) if "setup-python" in s.get("uses", "")]
-    assert [s["with"]["python-version"] for s in setups] == [pinned]
+    assert "export UV_PYTHON_PREFERENCE=only-managed" in script
     native = _step(workflow, "Build, conformance-test and archive")
+    assert native["env"]["UV_PYTHON_PREFERENCE"] == "only-managed"
     versions = re.findall(r"--python (\S+)", native["run"])
     assert versions and set(versions) == {pinned}, versions
