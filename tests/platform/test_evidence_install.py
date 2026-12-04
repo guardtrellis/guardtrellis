@@ -1,17 +1,24 @@
-"""scripts/evidence/install.py: install_to_block_seconds only for the OS the E2E run ran
-on, and only when every agent host's quickstart passed there; no_python_required is never
-claimed. OSes not measured are absent, so they count as not passing."""
+"""scripts/evidence/install.py: install evidence from a Python-free install of the frozen
+binary built from this commit (wave 2 review 1, N6).
+
+The build is faked: the runner leaves a release archive whose executable is a small shell
+stand-in for the frozen binary (version, install, hook). Everything after it is real: the
+release copy of install/install.sh, run offline with every Python hidden from PATH and the
+environment, then the hook install wrote. Each guard fails on a planted violation; nothing
+is written outside ``tmp_path``.
+"""
 
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import sys
+import tarfile
 from pathlib import Path
 from typing import Any
 
 import pytest
-from test_evidence_enforcement import NOW, PLANTED, SHA, FakeRun
 
 ROOT = Path(__file__).resolve().parents[2]
 EVIDENCE = ROOT / "scripts" / "evidence"
@@ -32,7 +39,25 @@ rs = sys.modules.get("readiness_score_for_enforcement") or _load(
     "readiness_score_for_install", ROOT / "scripts" / "readiness_score.py"
 )
 THRESHOLDS = ev.load_thresholds()
-TESTED = [h for h in inst.docs.QUICKSTARTS if h not in inst.docs.UNTESTABLE]
+SHA = "12" * 20
+VERSION = (ROOT / "VERSION").read_text().strip()
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="install.sh is the macOS and Linux installer")
+
+# A stand-in for the frozen binary: answers install.sh's version check, writes Claude Code's
+# hook on `install claude-code`, and answers the hook (blocks, or as a test plants).
+FAKE = """#!/bin/sh
+case "$1" in
+  version) printf '{"version": "@VERSION@", "protocols": [1]}\\n' ;;
+  install)
+    mkdir -p "$HOME/.claude"
+    entry='{"type": "command", "command": "%s hook claude-code"}'
+    printf "{\\"hooks\\": {\\"UserPromptSubmit\\": [{\\"hooks\\": [$entry]}]}}\\n" "$0" \\
+      > "$HOME/.claude/settings.json" ;;
+  hook) @HOOK@ ;;
+  *) exit 2 ;;
+esac
+"""
+BLOCKS = 'cat > /dev/null; printf \'{"decision": "block", "reason": "secret_github_classic (1)"}\\n\''
 
 
 @pytest.fixture(autouse=True)
@@ -46,61 +71,135 @@ def evidence_dir(monkeypatch, tmp_path) -> Path:
     return directory
 
 
-def produce(tmp_path: Path, run: FakeRun) -> tuple[int, dict[str, Any] | None]:
-    report = run.write(tmp_path / "e2e-report")
+def fake_build(hook: str = BLOCKS, build_status: int = 0, archive: bool = True):
+    def runner(step: ev.Step) -> int:
+        if step.name != "build-frozen-binary" or build_status:
+            return build_status if step.name == "build-frozen-binary" else 0
+        target = step.argv[step.argv.index("--target") + 1]
+        dist = Path(step.argv[step.argv.index("--dist") + 1])
+        dist.mkdir(parents=True)
+        if not archive:
+            return 0
+        root = f"guardtrellis-{VERSION}-{target}"
+        script = FAKE.replace("@VERSION@", VERSION).replace("@HOOK@", hook).encode()
+        packed = io.BytesIO()
+        with tarfile.open(fileobj=packed, mode="w:gz") as tar:
+            folder = tarfile.TarInfo(root)
+            folder.type, folder.mode = tarfile.DIRTYPE, 0o755
+            tar.addfile(folder)
+            member = tarfile.TarInfo(f"{root}/guardtrellis")
+            member.size, member.mode = len(script), 0o755
+            tar.addfile(member, io.BytesIO(script))
+        (dist / f"{root}.tar.gz").write_bytes(packed.getvalue())
+        return 0
+
+    return runner
+
+
+def produce(tmp_path: Path, runner) -> tuple[int, dict[str, Any] | None]:
     out = ev.EVIDENCE_DIR / "install.json"
-    code = inst.main(["--e2e-report", str(report), "--out", str(out)], now=NOW)
+    code = inst.main(["--out", str(out), "--work", str(tmp_path / "work"), "--uv", "uv"], runner=runner)
     return code, (json.loads(out.read_text()) if out.exists() else None)
 
 
-def with_quickstarts(**seconds: object) -> FakeRun:
-    run = FakeRun()
-    for index, host in enumerate(TESTED):
-        run.quickstart(host, seconds=seconds.get(host.replace("-", "_"), 1.0 + index))
-    return run
+def test_a_python_free_install_to_a_block_is_measured(tmp_path):
+    code, evidence = produce(tmp_path, fake_build())
+    assert code == 0, evidence
+    assert evidence["commit"] == SHA and evidence["details"]["product_failures"] == []
+    metrics = evidence["metrics"]
+    os_key = inst.OS_KEYS[sys.platform]
+    assert metrics["no_python_required"] is True and set(metrics["install_to_block_seconds"]) == {os_key}
+    assert evidence["details"]["run"]["blocked"] is True
+    # The other two OSes are not measured here and count as not passing.
+    assert rs.score_install(metrics, THRESHOLDS) == pytest.approx(round(7 / 3 + 3, 2))
 
 
-def test_linux_only_is_an_honest_partial(tmp_path):
-    code, evidence = produce(tmp_path, with_quickstarts())
-    assert code == 0 and evidence["commit"] == SHA
-    assert evidence["metrics"] == {
-        "install_to_block_seconds": {"linux": 1.0 + len(TESTED) - 1},
-        "no_python_required": False,
-    }
-    assert evidence["details"]["measured"]["not_measured"] == ["macos", "windows"]
-    # macOS and Windows count as not passing; no Python-free install is claimed.
-    assert rs.score_install(evidence["metrics"], THRESHOLDS) == pytest.approx(round(7 / 3, 2))
-    assert PLANTED not in json.dumps(evidence)
+@pytest.mark.parametrize(
+    ("hook", "failure"),
+    [
+        ("cat > /dev/null; printf '{}\\n'", "did not block"),
+        ('cat; printf \'{"decision": "block"}\\n\'', "carried the planted token"),
+        ("cat > /dev/null; exit 1", "did not block"),
+    ],
+    ids=["allows", "echoes-the-event", "crashes"],
+)
+def test_a_hook_that_does_not_block_cleanly_is_a_product_failure(tmp_path, hook, failure):
+    code, evidence = produce(tmp_path, fake_build(hook=hook))
+    assert code == 1
+    assert evidence["metrics"] == {"install_to_block_seconds": {}, "no_python_required": False}
+    assert any(failure in f for f in evidence["details"]["product_failures"])
+    assert "ghp_" not in json.dumps(evidence)
 
 
-def test_a_failed_quickstart_leaves_the_os_out(tmp_path):
-    run = FakeRun()
-    for host in TESTED:
-        run.quickstart(host, "fail" if host == "copilot" else "pass")
-    code, evidence = produce(tmp_path, run)
-    assert code == 1 and evidence["metrics"]["install_to_block_seconds"] == {}
-    assert rs.score_install(evidence["metrics"], THRESHOLDS) == 0.0
+def test_a_failed_build_is_a_product_failure(tmp_path):
+    code, evidence = produce(tmp_path, fake_build(build_status=1))
+    assert code == 1 and evidence["details"]["product_failures"] == ["build-frozen-binary exited 1"]
+    assert evidence["metrics"]["no_python_required"] is False
+    code, evidence = produce(tmp_path / "again", fake_build(archive=False))
+    assert code == 1 and evidence["details"]["product_failures"] == ["the build wrote no release archive"]
 
 
-def test_over_the_limit_is_written_and_fails(tmp_path):
-    limit = THRESHOLDS["install"]["max_seconds"]
-    code, evidence = produce(tmp_path, with_quickstarts(cursor=limit + 1))
-    assert code == 1 and evidence["metrics"]["install_to_block_seconds"] == {"linux": limit + 1}
-    assert rs.score_install(evidence["metrics"], THRESHOLDS) == 0.0
-
-
-@pytest.mark.parametrize("seconds", [None, "3", -1.0, float("nan"), True])
-def test_a_quickstart_without_a_time_writes_nothing(tmp_path, seconds):
+def test_python_is_hidden_and_a_reachable_one_breaks_the_measurement(tmp_path, monkeypatch):
+    planted = tmp_path / "planted-bin"
+    planted.mkdir()
+    for name in ("python3", "uv", "pip3", "true"):
+        (planted / name).write_text("#!/bin/sh\nexit 0\n")
+        (planted / name).chmod(0o755)
+    env, tools, hidden = inst.python_free(tmp_path / "work1", (str(planted), "/bin", "/usr/bin"))
+    assert {"python3", "uv", "pip3"} <= set(hidden) and not (tools / "python3").exists()
+    assert (tools / "true").is_symlink() and env["PATH"] == str(tools)
+    assert not any(key.startswith(("PYTHON", "UV_", "VIRTUAL")) for key in env)
+    # Not hidden (a broken filter): the probe finds Python and nothing is measured.
+    monkeypatch.setattr(inst, "HIDDEN", inst.re.compile(r"(?!)"))
+    monkeypatch.setattr(inst, "SYSTEM_BIN", (str(planted), "/bin", "/usr/bin"))
+    real = inst.python_free
+    monkeypatch.setattr(inst, "python_free", lambda work, system_bin=inst.SYSTEM_BIN: real(work, system_bin))
     stale = ev.EVIDENCE_DIR / "install.json"
     stale.write_text("{}")
-    code, evidence = produce(tmp_path, with_quickstarts(codex=seconds))
+    code, evidence = produce(tmp_path, fake_build())
     assert code == 2 and evidence is None and not stale.exists()
 
 
-def test_another_build_or_os_writes_nothing(tmp_path):
-    run = with_quickstarts()
-    run.meta["identity"] = "git:" + "0" * 40
-    assert produce(tmp_path, run) == (2, None)
-    run = with_quickstarts()
-    run.meta["platform"] = "sunos5"
-    assert produce(tmp_path, run) == (2, None)
+def test_a_dirty_checkout_writes_nothing(tmp_path, monkeypatch):
+    def dirty(root=ev.ROOT):
+        raise ev.ProtocolViolation("the checkout has 1 uncommitted or untracked paths")
+
+    monkeypatch.setattr(ev, "checkout", dirty)
+    assert produce(tmp_path, fake_build()) == (2, None)
+
+
+def test_a_step_that_cannot_start_writes_nothing(tmp_path):
+    out = ev.EVIDENCE_DIR / "install.json"
+    argv = ["--out", str(out), "--work", str(tmp_path / "w"), "--uv", str(tmp_path / "no-such-uv")]
+    assert inst.main(argv) == 2 and not out.exists()
+
+
+def test_install_sh_without_its_pins_or_an_unknown_target_is_a_definition_error(tmp_path):
+    root = tmp_path / "root"
+    (root / "install").mkdir(parents=True)
+    (root / "install" / "install.sh").write_text("#!/bin/sh\nGT_VERSION=''\n")
+    archive = tmp_path / "a.tar.gz"
+    archive.write_bytes(b"x")
+    (tmp_path / "w").mkdir()
+    with pytest.raises(ev.EvidenceDefinitionError, match="pin"):
+        inst.release(root, tmp_path / "w", VERSION, archive)
+    targets = tmp_path / "targets.toml"
+    targets.write_text('[targets.none]\nuname = ["Plan9/mips"]\n')
+    with pytest.raises(ev.EvidenceDefinitionError, match="no packaging target"):
+        inst.host_target(targets)
+
+
+def test_the_build_is_the_release_build_for_this_machine():
+    target, spec = inst.host_target(ROOT / "packaging" / "targets.toml")
+    steps = inst.plan(ROOT, "uv", Path("/w"), target)
+    assert steps[0].argv[1:] == [
+        "sync",
+        "--frozen",
+        "--no-default-groups",
+        "--group",
+        "binary",
+        "--python",
+        "3.12",
+    ]
+    assert steps[1].argv[1] == "packaging/binary/build.py" and steps[1].argv[3] == target
+    assert "--no-smoke" not in steps[1].argv, "the conformance suite runs on the build"
