@@ -3,8 +3,8 @@
 Precision first: a command is denied only when it could change a protected location, and
 reads are never denied. The command is tokenized as a shell does (quotes, ``$'…'`` and
 ``$"…"``, redirections, pipelines, ``;``/``&&``/``||``), ``cd`` is followed, known
-variables (``D=.claude; … $D``) are substituted, and an unknown ``$X`` inside a word is
-read as a wildcard. Then:
+variables (``D=.claude; … $D``) and an inline script's arguments (``sh -c 'rm "$1"' _ F``)
+are substituted, and an unknown ``$X`` inside a word is read as a wildcard. Then:
 
 - **Writes** are what writers name: redirection targets; every argument of a writer
   (``rm``, ``mv``, ``tee``, ``dd of=``, editors, any program not known to only read); the
@@ -159,6 +159,7 @@ class Context:
     before: list[str] = field(default_factory=list)  # words of the pipeline's earlier stages
     commands: Commands | None = None  # the caller's rule for whole commands
     dirs: Sequence[str] = ()  # more protected directories, for removers
+    args: Sequence[str] = ()  # an inline script's $1, $2, ..., for "$@" and $*
 
 
 # --- Tokens -------------------------------------------------------------------------------
@@ -171,12 +172,27 @@ def _ansi(body: str) -> str:
         return body
 
 
+_LITERAL = "\x02"  # a $ the shell takes literally ('$1', \$1): an inline script's, not ours
+_QUOTED = re.compile(r"\\.|\"(?:\\.|[^\"\\])*\"|'[^']*'", re.S)
+
+
+def _literal(match: re.Match[str]) -> str:
+    text = match.group()
+    if text[0] == "'":
+        return text.replace("$", _LITERAL)
+    return re.sub(
+        r"\\(.)", lambda m: _LITERAL if m.group(1) == "$" else m.group(), text, flags=re.S
+    )
+
+
 def _prepare(command: str) -> str:
     """``$'…'`` becomes its quoted content, ``$"…"`` a plain quote, line continuations go
-    (removed, as the shell does: ``sett\\<newline>ings.json`` is one word)."""
+    (removed, as the shell does: ``sett\\<newline>ings.json`` is one word), and a ``$`` the
+    shell takes literally is kept from expansion (_LITERAL)."""
     text = command.replace("\\\n", "")
     text = re.sub(r"\$'((?:[^'\\]|\\.)*)'", lambda m: shlex.quote(_ansi(m.group(1))), text)
-    return text.replace('$"', '"')
+    text = text.replace('$"', '"')
+    return _QUOTED.sub(_literal, text) if "$" in text else text
 
 
 def _tokens(line: str) -> list[str]:
@@ -250,7 +266,17 @@ def _expand(word: str, ctx: Context) -> str:
             return ctx.home
         return ctx.env.get(name, _WILD)
 
-    return _VAR.sub(value, word)
+    return _VAR.sub(value, word).replace(_LITERAL, "$")
+
+
+_ALL_ARGS = re.compile(r"\$(?:[@*]|\{[@*]\})")
+
+
+def _spread(word: str, ctx: Context) -> list[str]:
+    """``"$@"`` and ``$*`` in an inline script: one word per argument after it."""
+    if not ctx.args or not _ALL_ARGS.search(word):
+        return [word]
+    return [_ALL_ARGS.sub(arg.replace("\\", "\\\\"), word) for arg in ctx.args]
 
 
 _BRACE = re.compile(r"\{([^{}]*,[^{}]*)\}")
@@ -1302,10 +1328,11 @@ _SHELL_VALUED = frozenset(
 )
 
 
-def _shell_command(words: list[str]) -> str | None:
+def _shell_command(words: list[str]) -> tuple[str, list[str]] | None:
     """The command string a shell runs with ``-c`` (also inside a cluster: ``-lc``,
     ``-ec``, ``-xc``; after ``-o pipefail``; fish's ``--command``), _UNREADABLE when ``-c``
-    has nothing after it, or None for a script or stdin."""
+    has nothing after it, or None for a script or stdin; and the words after it, its
+    ``$0``, ``$1``, ...."""
     command = False
     index = 1
     while index < len(words):
@@ -1315,7 +1342,7 @@ def _shell_command(words: list[str]) -> str | None:
             break
         if word in ("--command", "-c") or word.startswith("--command="):
             if word.startswith("--command="):
-                return word.partition("=")[2]
+                return word.partition("=")[2], words[index + 1 :]
             command = True
             index += 1
             continue
@@ -1334,7 +1361,7 @@ def _shell_command(words: list[str]) -> str | None:
         break
     if not command:
         return None
-    return words[index] if index < len(words) else _UNREADABLE
+    return (words[index], words[index + 1 :]) if index < len(words) else (_UNREADABLE, [])
 
 
 def analyze(
@@ -1346,20 +1373,28 @@ def analyze(
     *,
     commands: Commands | None = None,
     dirs: Sequence[str] = (),
+    args: Sequence[str] = (),
 ) -> str | None:
     """The self-protection code for a shell command, or None. ``commands`` and ``dirs``:
-    the caller's rules (see the module's docstring)."""
+    the caller's rules (see the module's docstring). ``args``: an inline script's ``$0``,
+    ``$1``, ... (``sh -c 'rm "$1"' _ FILE``)."""
     home = _paths.expand("~")
     ctx = Context(cwd=cwd, check=check, extra=extra, home=home, commands=commands, dirs=dirs)
+    ctx.env.update((str(number), arg) for number, arg in enumerate(args))
+    ctx.args = args[1:]
     if re.search(r"\bshopt\s+-s\s+(?:\w+\s+)*dotglob\b", command):
         ctx.dotglob = True
     for pipeline in _pipelines(command):
         everything: list[str] = []
         pipeline_writes = False
         for position, stage in enumerate(pipeline):
-            expanded = [b for w in stage.words for b in _braces(_expand(w, ctx))]
+            expanded = [
+                b for w in stage.words for s in _spread(_expand(w, ctx), ctx) for b in _braces(s)
+            ]
             words, from_stdin = _unwrap(expanded, ctx)
-            writes = [b for w in stage.writes for b in _braces(_expand(w, ctx))]
+            writes = [
+                b for w in stage.writes for s in _spread(_expand(w, ctx), ctx) for b in _braces(s)
+            ]
             everything.extend([*words, *writes])
             here = ctx.cwd
             for target in writes:
@@ -1381,7 +1416,9 @@ def analyze(
                 )
                 if code:
                     return code
-            inner = _shell_command(words) if verb in SHELLS else None
+            if from_stdin and verb not in READERS:
+                pipeline_writes = True  # xargs rm, xargs sh -c '…' _: the piped words count
+            inner, positional = (_shell_command(words) if verb in SHELLS else None) or (None, [])
             if verb == "eval":
                 inner = " ".join(words[1:])
             if inner is not None:
@@ -1396,7 +1433,14 @@ def analyze(
                                 return code
                     continue
                 code = analyze(
-                    inner, ctx.cwd, check, extra, depth + 1, commands=commands, dirs=dirs
+                    inner,
+                    ctx.cwd,
+                    check,
+                    extra,
+                    depth + 1,
+                    commands=commands,
+                    dirs=dirs,
+                    args=positional,
                 )
                 if code:
                     return code
@@ -1405,8 +1449,6 @@ def analyze(
                 if position > 0:
                     pipeline_writes = True  # A program read from stdin.
                 continue
-            if from_stdin and verb not in READERS:
-                pipeline_writes = True
             if verb == "git":
                 ctx.command = command
                 ctx.stdin = [_expand(item, ctx) for item in stage.inputs]
