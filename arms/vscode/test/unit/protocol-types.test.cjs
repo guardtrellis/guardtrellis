@@ -54,5 +54,6 @@ test('the generator refuses a schema it cannot read faithfully', () => {
 });
 
 test('CRLF checkouts hash and compare the same as LF ones', () => {
-  assert.equal(render(schemaText.replace(/\n/g, '\r\n')), render(schemaText));
+  // lf first: on a CRLF checkout (Windows) schemaText already has CRLF.
+  assert.equal(render(lf(schemaText).replace(/\n/g, '\r\n')), render(schemaText));
 });
