@@ -31,6 +31,9 @@ def decide(home: Path, command: str) -> str | None:
     return _selfprotect.inspect("Bash", {"command": text}, cwd=str(home / "proj"))
 
 
+# sh -c inside sh -c, five deep.
+NESTED = 'sh -c "sh -c \'sh -c \\"sh -c \\\\\\"sh -c rm {s}\\\\\\"\\"\'"'
+
 DENIED = [
     "echo x > {s}",
     "echo x >> {s}",
@@ -57,7 +60,7 @@ DENIED = [
     'sh -c "rm {s}"',
     "bash -lc 'rm {s}'",
     "sh -o {s} -c",  # -c with no command: its words are checked as they are
-    "sh -c \"sh -c 'sh -c \\\"sh -c \\\\\\\"sh -c rm {s}\\\\\\\"\\\"'\"",  # nested past the depth limit
+    NESTED,  # nested past the depth limit
     'eval "rm {s}"',
     "sudo rm {s}",
     "env FOO=1 rm {s}",
