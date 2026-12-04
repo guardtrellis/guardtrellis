@@ -189,6 +189,9 @@ MATRIX: dict[str, tuple[str | None, ...]] = {
     "git am --continue < host.patch": (R, R, R, R, R),  # continues; reads no patch
     "git am --quit < host.patch": (R, R, R, R, R),
     "git am --abort": (R, R, R, R, R),
+    "git apply <<< '--- a/src/app.py'": (R, R, R, R, R),  # a here-string is the patch
+    "git apply <<< '--- a/.claude/settings.json'": (D, D, D, D, D),
+    "git apply <<EOF\n--- a/.claude/settings.json\nEOF": (D, D, D, D, D),
 }
 
 
