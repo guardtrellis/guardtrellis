@@ -43,6 +43,13 @@ a = Analysis(
 UNUSED_RUNTIME_HOOKS = {"pyi_rth_inspect", "pyi_rth_pkgutil", "pyi_rth_multiprocessing"}
 scripts = [entry for entry in a.scripts if entry[0] not in UNUSED_RUNTIME_HOOKS]
 
+# Windows' Universal C Runtime (ucrtbase.dll and its api-ms-win-* forwarders) is part of the OS
+# from Windows 10 on, which every supported host needs, and Windows uses its own copy even when
+# an app ships one. PyInstaller bundles them when it finds them on PATH; GuardTrellis has no
+# right to redistribute System32's files, so they stay out (vscode.yml's licence check).
+UCRT = ("api-ms-win-", "ucrtbase")
+a.binaries = [b for b in a.binaries if not os.path.basename(b[0]).lower().startswith(UCRT)]
+
 pyz = PYZ(a.pure, a.zipped_data)
 exe = EXE(pyz, scripts, [], exclude_binaries=True, name="guardtrellis", console=True, upx=False)
 coll = COLLECT(exe, a.binaries, a.zipfiles, a.datas, strip=False, upx=False, name="guardtrellis")
