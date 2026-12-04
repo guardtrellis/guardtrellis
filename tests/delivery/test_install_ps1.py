@@ -151,7 +151,13 @@ class Box:
             archive = offline / CONFIG.archive_name(version, HOST)  # type: ignore[arg-type]
             if archive.is_file():
                 args = (*args, "-ArchiveSha256", gt_targets.sha256_file(archive))
-        environ = dict(os.environ) if ON_WINDOWS else {"HOME": str(self.home), "LC_ALL": "C"}
+        # Windows PowerShell started from Python under PowerShell 7 (CI's shell) inherits 7's
+        # PSModulePath and cannot autoload Get-FileHash; a user's shell has its own default.
+        environ = (
+            {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+            if ON_WINDOWS
+            else {"HOME": str(self.home), "LC_ALL": "C"}
+        )
         path = [str(self.bin)]
         if ON_WINDOWS:
             path.append(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32"))
