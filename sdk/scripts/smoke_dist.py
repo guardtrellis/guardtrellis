@@ -69,9 +69,10 @@ assert ToolGuard({'search': {'type':'object'}}).validate('search', '{}').accepte
 calls = []
 rejected = Guard(input_scanners=[JSONScanner()]).run('invalid JSON', calls.append)
 assert not calls and rejected.text is None and rejected.action == Action.BLOCK
+# Chosen passwords: a generated-looking one is caught by default (test_detection_boost).
 for uri in (
     'postgresql://db.example.invalid/demo?password=SyntheticPackage42',
-    'mongodb+srv://app:SyntheticPackage43@cluster.example.invalid/demo',
+    'mongodb+srv://app:sup3rs3cretpw@cluster.example.invalid/demo',
 ):
     assert Guard(input_scanners=[SecretScanner()]).scan(uri).action == Action.ALLOW
     rejected = Guard(input_scanners=[SecretScanner(connection_strings=True)]).run(uri, calls.append)
