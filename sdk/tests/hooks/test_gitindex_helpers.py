@@ -31,6 +31,7 @@ from guardtrellis.hooks import _gitindex
         (b"a/.git /config", "refused"),
         (b"a/git~1/config", "refused"),
         (b"a/.git:stream/config", "refused"),
+        (b"\xff/git~1/config", "refused"),  # bytes that are not UTF-8 are still read
         (b".gitignore", None),
         (b"a/.github/x", None),
         (b"a/" + b"x" * 256, "too_large"),
