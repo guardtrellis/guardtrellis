@@ -42,8 +42,9 @@ vendor prefixes with a word glued in front (`EXAMPLEsk-proj-...`).
   only for Cyrillic and Greek letters, inside a word that also holds ASCII letters or
   digits and whose skeleton then starts like a token; a token written wholly in another
   script, or a homoglyph from another script, is missed. String literals are joined only
-  when adjacent (spaces, one `+`, at most one line break between them; 32 literals of 512
-  characters at most), not through variables, calls, `%`/`format` or template literals. A
+  when adjacent (up to 64 spaces or tabs and one `+` on each side of at most one line
+  break between them; 32 literals of 512 characters at most, without a backslash), not
+  through variables, calls, `%`/`format` or template literals. A
   hex run is decoded only when its first 16 bytes read as ASCII text, and only whole runs
   of 40 or more hex digits; base32 only in the standard alphabet with its padding. Percent
   encoding is decoded two levels deep, no more. A glued word is read in front of
@@ -60,9 +61,19 @@ vendor prefixes with a word glued in front (`EXAMPLEsk-proj-...`).
   characters with 4 bits per character. A chosen password (`hunter2`, `sup3rs3cretpw`), a
   lower-case name in code (`secret_key = ...`) and a hex-only value are left to the opt-in
   detectors.
+- An environment-style value is read up to 256 characters, like the other assignments: a
+  longer one (`AWS_SESSION_TOKEN=` and a 600-character token) is missed. A whole value of
+  words and digits (`YourApiTokenHere123`, `MyServiceAccountToken2`,
+  `Release-2024-11-Build-Alpha9`) is read as an `.env.example` placeholder and skipped; so
+  is about 0.2% of random 16-character values, and under 0.1% of longer ones, that split
+  into such words by chance.
 - Aadhaar, PAN and Indian mobile numbers are read by default only with their word within
-  32 characters before or 16 after (`Aadhaar`, `UID`, `PAN`, `mobile`, `phone`, `call`,
-  `number`, `+91`...); the bare shapes stay opt-in (`formats=[...]`).
+  32 characters before or 16 after (`Aadhaar`, `UID`, `PAN`; for a mobile, a word that
+  names a phone: `mobile`, `phone`, `cell`, `WhatsApp`, `SMS`, `contact number`, `call me`,
+  `my number`, `+91`, `0091`); the bare shapes stay opt-in (`formats=[...]`). A mobile
+  number next to only `number`, `call`, `contact` or `tel` (`Order number 9876543210`,
+  `Tel: 98765 43210`) is not read: such words name order, build and tracking numbers in
+  agent output far more often.
 
 - The opt-in Stripe detector (frozen 0.2.1 contract) never accepts a shorter match, so a
   key glued to `-` or `_` and more characters (`sk_live_...-EXAMPLE`) is a malformed

@@ -38,14 +38,16 @@ from .detectors.secrets import (
     DEFAULT_URI,
     ENV_SECRET,
     ENV_SECRET_HINTS,
+    ENV_WORD_CHARS,
     GLUED,
     GLUED_HINTS,
     HINTS,
     LITERAL,
-    LITERAL_CHAIN,
+    LITERAL_CHAINS,
     MAX_ENV_NAME_CHARS,
     MAX_GLUED_WORD_CHARS,
     MAX_PEM_CHARS,
+    MAX_URI_SCHEME_CHARS,
     MIN_ASSIGNMENT_ENTROPY,
     MIN_BEARER_ENTROPY,
     MIN_ENV_SECRET_CHARS,
@@ -57,7 +59,10 @@ from .detectors.secrets import (
     PEM_BODY,
     PREFIXED,
     TOKEN_START,
+    URI_SCHEME_END,
+    VALUE_SEGMENT,
     WEAK,
+    WORD_VOWEL,
 )
 from .detectors.secrets import CODE_VALUE as _CODE
 from .detectors.secrets import CONFUSABLES as _CONFUSABLES
@@ -90,14 +95,21 @@ class _Hints:
     def __init__(self, text: str) -> None:
         self.text = text
         self._lowered: str | None = None
+        self._found: dict[str, bool] = {}  # each fragment is looked for once per text
 
     def __call__(self, name: str) -> bool:
-        haystack = self.text
         if name in CASE_INSENSITIVE:
             if self._lowered is None:
                 self._lowered = self.text.lower()
-            haystack = self._lowered
-        return any(fragment in haystack for fragment in HINTS[name])
+            return any(fragment in self._lowered for fragment in HINTS[name])
+        return any(self.has(fragment) for fragment in HINTS[name])
+
+    def has(self, fragment: str) -> bool:
+        """Whether the text as written holds ``fragment``."""
+        found = self._found.get(fragment)
+        if found is None:
+            found = self._found[fragment] = fragment in self.text
+        return found
 
 
 def _near(text: str, start: int, end: int, keyword: re.Pattern[str]) -> bool:
@@ -105,9 +117,9 @@ def _near(text: str, start: int, end: int, keyword: re.Pattern[str]) -> bool:
     return window is not None
 
 
-def find_prefixed(text: str) -> Iterator[Finding]:
+def find_prefixed(text: str, *, hinted: _Hints | None = None) -> Iterator[Finding]:
     """Strong and context-anchored vendor formats, then weak ones."""
-    hinted = _Hints(text)
+    hinted = _Hints(text) if hinted is None else hinted
     for name, pattern in PREFIXED.items():
         if hinted(name):
             for match in pattern.finditer(text):
@@ -124,14 +136,14 @@ def find_prefixed(text: str) -> Iterator[Finding]:
             for match in pattern.finditer(text):
                 if not documented_secret(match.group()):
                     yield Finding(f"secret_{name}", match.start(), match.end())
-    yield from _glued(text)
+    yield from _glued(text, hinted)
 
 
-def _glued(text: str) -> Iterator[Finding]:
+def _glued(text: str, hinted: _Hints) -> Iterator[Finding]:
     """The longest vendor prefixes with a word glued in front (GLUED): the finding runs
     from the glued word's start, when the token's body looks generated."""
     for name, pattern in GLUED.items():
-        if GLUED_HINTS[name] not in text:
+        if not hinted.has(GLUED_HINTS[name]):
             continue
         for match in pattern.finditer(text):
             start = match.start()
@@ -156,34 +168,87 @@ def _glued(text: str) -> Iterator[Finding]:
 
 
 def find_joined_literals(text: str, find: Callable[[str], Iterable[Finding]]) -> Iterator[Finding]:
-    """Tokens split over adjacent string literals in code (LITERAL_CHAIN), found by
+    """Tokens split over adjacent string literals in code (LITERAL_CHAINS), found by
     ``find`` in the literals joined. A finding inside one literal is the direct pass's;
     one that crosses literals covers them from the first it touches to the last."""
     if '"' not in text and "'" not in text:
         return
-    for chain in LITERAL_CHAIN.finditer(text):
+    batch: list[list[re.Match[str]]] = []
+    for chain in _chains(text):
         literals = list(LITERAL.finditer(text, chain.start(), chain.end()))
         if len(literals) < 2:
             continue
-        starts: list[int] = []
-        pieces: list[str] = []
-        size = 0
-        for literal in literals:
-            content = literal.group("double")
-            if content is None:
-                content = literal.group("single")
+        if "PRIVATE KEY" in "".join(map(_content, literals)):
+            # A key's footer and material are searched for further than any separator.
+            yield from _read([literals], find)
+        else:
+            batch.append(literals)
+    yield from _read(batch, find)
+
+
+# Between chains read in one call of ``find`` (review 1, N2: one call per text, not per
+# chain): line breaks end every token, value and URI, and NULs, as many as CONTEXT_BEFORE,
+# end a keyword's whitespace and keep a keyword in one chain from being near the next.
+_CHAIN_SEPARATOR = "\n" + "\x00" * max(CONTEXT_BEFORE, CONTEXT_AFTER) + "\n"
+
+
+def _read(
+    chains: list[list[re.Match[str]]], find: Callable[[str], Iterable[Finding]]
+) -> Iterator[Finding]:
+    """The findings that cross literals in ``chains``, joined with _CHAIN_SEPARATOR."""
+    literals: list[re.Match[str]] = []
+    starts: list[int] = []  # where each literal's content starts in the joined text
+    bounds: list[tuple[int, int]] = []  # where each chain starts and ends in it
+    pieces: list[str] = []
+    size = 0
+    for chain in chains:
+        if pieces:
+            pieces.append(_CHAIN_SEPARATOR)
+            size += len(_CHAIN_SEPARATOR)
+        first = size
+        for literal in chain:
+            content = _content(literal)
+            literals.append(literal)
             starts.append(size)
             pieces.append(content)
             size += len(content)
-        joined = "".join(pieces)
-        for finding in find(joined):
-            if finding.start is None or finding.end is None:
-                continue
-            first = bisect_right(starts, finding.start) - 1
-            last = bisect_right(starts, finding.end - 1) - 1
-            if first == last:
-                continue
+        bounds.append((first, size))
+    if not bounds:
+        return
+    ends = [end for _, end in bounds]
+    for finding in find("".join(pieces)):
+        if finding.start is None or finding.end is None:
+            continue
+        index = bisect_right(ends, finding.start)  # the chain the finding starts in
+        if index == len(bounds) or finding.start < bounds[index][0]:
+            continue  # in a separator
+        first = bisect_right(starts, finding.start) - 1
+        last = bisect_right(starts, min(finding.end, ends[index]) - 1) - 1
+        if first != last:
             yield Finding(finding.code, literals[first].start(), literals[last].end())
+
+
+def _chains(text: str) -> Iterator[re.Match[str]]:
+    """The chains, in text order and not overlapping, as one pattern for both quote
+    characters would find them: the earliest next match of either LITERAL_CHAINS pattern,
+    each searched again from where the last chain ends if its own match started inside."""
+    pending = [pattern.search(text) for pattern in LITERAL_CHAINS]
+    while True:
+        found = [match for match in pending if match is not None]
+        if not found:
+            return
+        chain = min(found, key=lambda match: match.start())
+        yield chain
+        end = chain.end()
+        pending = [
+            match if match is None or match.start() >= end else pattern.search(text, end)
+            for pattern, match in zip(LITERAL_CHAINS, pending, strict=True)
+        ]
+
+
+def _content(literal: re.Match[str]) -> str:
+    content = literal.group("double")
+    return literal.group("single") if content is None else content
 
 
 def _entropy(value: str) -> float:
@@ -235,9 +300,11 @@ def secret_like(value: str) -> bool:
     return rest == core or secret_like(rest.strip("-_."))
 
 
-def find_assignments(text: str, names: Sequence[str] | None = None) -> Iterator[Finding]:
+def find_assignments(
+    text: str, names: Sequence[str] | None = None, *, hinted: _Hints | None = None
+) -> Iterator[Finding]:
     """Keyword-anchored values: every assignment family, or only ``names``."""
-    hinted = _Hints(text)
+    hinted = _Hints(text) if hinted is None else hinted
     for name, pattern in ASSIGNMENTS.items():
         if (names is not None and name not in names) or not hinted(name):
             continue
@@ -292,7 +359,19 @@ def _generated(value: str, *, chars: int, entropy: float, cases: bool) -> bool:
     return _entropy(value) >= entropy and secret_like(value) and not documented_secret(value)
 
 
-def find_default_pack(text: str, skip: frozenset[str] = frozenset()) -> Iterator[Finding]:
+def find_formats(text: str, skip: frozenset[str], *, assignments: bool) -> Iterator[Finding]:
+    """find_prefixed, find_default_pack and, when ``assignments``, every assignment family,
+    sharing one _Hints: the text is lower-cased once for all three (review 1, N2)."""
+    hinted = _Hints(text)
+    yield from find_prefixed(text, hinted=hinted)
+    yield from find_default_pack(text, skip, hinted=hinted)
+    if assignments:
+        yield from find_assignments(text, hinted=hinted)
+
+
+def find_default_pack(
+    text: str, skip: frozenset[str] = frozenset(), *, hinted: _Hints | None = None
+) -> Iterator[Finding]:
     """Stripe live keys, connection URIs with a generated password, the vendor-keyword
     assignments, environment-style credential values and Authorization bearer tokens, all
     read only where the value looks generated. ``skip`` names families another pass
@@ -303,28 +382,27 @@ def find_default_pack(text: str, skip: frozenset[str] = frozenset()) -> Iterator
             if not documented_secret(match.group()):
                 code = _STRIPE_LIVE[match.group()[0]]
                 yield Finding(code, match.start(), match.end())
-    if "://" in text:
-        for match in DEFAULT_URI.finditer(text):
-            family, code = _URI_FAMILIES[match.group("scheme").lower()]
-            start = match.start()
-            glued = start > 0 and text[start - 1].isascii() and text[start - 1].isalnum()
-            # An opted-in family's detector never reads a URI glued to a word
-            # (wordpostgres://u:p@h, W3-1; or a driver-qualified mysql+pymysql://): those
-            # are this pass's, on its terms.
-            driver = match.group("driver")
-            if family in skip and not glued and (driver is None or driver.lower() == "+srv"):
-                continue
-            password = _PERCENT.sub(lambda m: chr(int(m.group(1), 16)), match.group("password"))
-            if _generated(
-                password,
-                chars=MIN_URI_PASSWORD_CHARS,
-                entropy=MIN_URI_PASSWORD_ENTROPY,
-                cases=False,
-            ):
-                yield Finding(code, match.start(), match.end())
+    for match in _uri_matches(text):  # nothing to read without a "://"
+        family, code = _URI_FAMILIES[match.group("scheme").lower()]
+        start = match.start()
+        glued = start > 0 and text[start - 1].isascii() and text[start - 1].isalnum()
+        # An opted-in family's detector never reads a URI glued to a word
+        # (wordpostgres://u:p@h, W3-1; or a driver-qualified mysql+pymysql://): those
+        # are this pass's, on its terms.
+        driver = match.group("driver")
+        if family in skip and not glued and (driver is None or driver.lower() == "+srv"):
+            continue
+        password = _PERCENT.sub(lambda m: chr(int(m.group(1), 16)), match.group("password"))
+        if _generated(
+            password,
+            chars=MIN_URI_PASSWORD_CHARS,
+            entropy=MIN_URI_PASSWORD_ENTROPY,
+            cases=False,
+        ):
+            yield Finding(code, match.start(), match.end())
     if "assignments" in skip:
         return
-    yield from find_assignments(text, DEFAULT_ASSIGNMENTS)
+    yield from find_assignments(text, DEFAULT_ASSIGNMENTS, hinted=hinted)
     if any(hint in text for hint in ENV_SECRET_HINTS):
         yield from _env_secrets(text)
     if "earer" in text:
@@ -332,6 +410,24 @@ def find_default_pack(text: str, skip: frozenset[str] = frozenset()) -> Iterator
             value = match.group("value")
             if _generated(value, chars=32, entropy=MIN_BEARER_ENTROPY, cases=True):
                 yield Finding("secret_bearer_token", match.start("value"), match.end("value"))
+
+
+def _uri_matches(text: str) -> Iterator[re.Match[str]]:
+    """DEFAULT_URI's matches, the same as its finditer gives, read only at each "://" with
+    one of its schemes right before it (URI_SCHEME_END)."""
+    end = 0
+    position = text.find("://")
+    while position >= 0:
+        floor = max(end, position - MAX_URI_SCHEME_CHARS)
+        scheme = URI_SCHEME_END.search(text, floor, position)
+        if scheme is not None:
+            for start in range(scheme.start(), position):
+                match = DEFAULT_URI.match(text, start)
+                if match is not None:
+                    yield match
+                    end = match.end()
+                    break
+        position = text.find("://", max(position + 3, end))
 
 
 def _env_name_ok(text: str, start: int) -> bool:
@@ -359,10 +455,22 @@ def _env_secrets(text: str) -> Iterator[Finding]:
             continue
         group = next(name for name in ("double", "single", "bare") if match.group(name))
         value = match.group(group)
+        if _reads_as_words(value):
+            continue
         if _generated(
             value, chars=MIN_ENV_SECRET_CHARS, entropy=MIN_ENV_SECRET_ENTROPY, cases=True
         ):
             yield Finding("secret_credential_assignment", match.start(group), match.end(group))
+
+
+def _reads_as_words(value: str) -> bool:
+    """Whether a value is words and digits (MyServiceAccountToken2): split at case
+    changes, digits and punctuation, every run of letters has two or more letters and a
+    vowel, and the runs average ENV_WORD_CHARS letters or more."""
+    words = [part for part in VALUE_SEGMENT.findall(value) if part[0].isalpha()]
+    if not words or any(len(word) < 2 or not WORD_VOWEL.search(word) for word in words):
+        return False
+    return sum(map(len, words)) / len(words) >= ENV_WORD_CHARS
 
 
 # ---------------------------------------------------------------------------
@@ -615,12 +723,20 @@ def normalized_view(text: str) -> View:
 
 
 @lru_cache(maxsize=1)
-def _mixed_word() -> re.Pattern[str]:
-    """A word mixing ASCII letters or digits with confusables (CONFUSABLES), as the token
-    patterns read words; built from the table on first use."""
-    listed = "".join(_CONFUSABLES)
-    word = f"A-Za-z0-9_\\-{listed}"
-    return re.compile(f"[{word}]*[{listed}][{word}]*")
+def _confusable() -> re.Pattern[str]:
+    """One confusable (CONFUSABLES); built from the table on first use."""
+    return re.compile("[" + "".join(_CONFUSABLES) + "]")
+
+
+@lru_cache(maxsize=1)
+def _word_run() -> re.Pattern[str]:
+    """The rest of a word from a position, as the token patterns read words: ASCII letters,
+    digits, "_" and "-", and confusables. Possessive: read once."""
+    return re.compile("[A-Za-z0-9_\\-" + "".join(_CONFUSABLES) + "]*+")
+
+
+def _token_char(char: str) -> bool:
+    return (char.isascii() and (char.isalnum() or char in "_-")) or char in _CONFUSABLES
 
 
 _SKELETON = str.maketrans(_CONFUSABLES)
@@ -628,19 +744,27 @@ _SKELETON = str.maketrans(_CONFUSABLES)
 
 def _skeleton(text: str) -> str:
     """``text`` with the confusables of each word that mixes them with ASCII and whose
-    skeleton starts like a token replaced by the ASCII letters they imitate."""
+    skeleton starts like a token replaced by the ASCII letters they imitate. Each word is
+    found from a confusable in it and read once, so the work is linear (review 1, B1)."""
     pieces: list[str] = []
-    cursor = 0
-    for match in _mixed_word().finditer(text):
-        word = match.group()
+    cursor = position = 0
+    find, rest = _confusable().search, _word_run().match
+    while (hit := find(text, position)) is not None:
+        start = hit.start()
+        while start > position and _token_char(text[start - 1]):
+            start -= 1
+        word_end = rest(text, hit.start())
+        end = word_end.end() if word_end is not None else hit.end()
+        position = end
+        word = text[start:end]
         if not any(char.isascii() and char.isalnum() for char in word):
             continue  # Cyrillic or Greek on its own: prose, never folded
         skeleton = word.translate(_SKELETON)
         if TOKEN_START.match(skeleton) is None:
             continue
-        pieces.append(text[cursor : match.start()])
+        pieces.append(text[cursor:start])
         pieces.append(skeleton)
-        cursor = match.end()
+        cursor = end
     if not pieces:
         return text
     pieces.append(text[cursor:])
@@ -699,9 +823,14 @@ _BASE64_RUN = re.compile(
     r"(?![A-Za-z0-9+/_\-=])"
 )
 # The next line of a wrapped block: one line break, optional indentation, a whole line.
-_CONTINUATION = re.compile(r"[ \t]*\r?\n[ \t]*([A-Za-z0-9+/]+={0,2})(?=[ \t]*(?:\r?\n|$)|[\"'`,;])")
+# Both are read right after a base64 run, the lookbehind says so.
+_CONTINUATION = re.compile(
+    r"(?<=[A-Za-z0-9+/=])[ \t]*\r?\n[ \t]*([A-Za-z0-9+/]+={0,2})(?=[ \t]*(?:\r?\n|$)|[\"'`,;])"
+)
 # A padded last line ends a block even with more text after it on the same line.
-_PADDED_TAIL = re.compile(r"[ \t]*\r?\n[ \t]*([A-Za-z0-9+/]+={1,2})(?![A-Za-z0-9+/=_\-])")
+_PADDED_TAIL = re.compile(
+    r"(?<=[A-Za-z0-9+/=])[ \t]*\r?\n[ \t]*([A-Za-z0-9+/]+={1,2})(?![A-Za-z0-9+/=_\-])"
+)
 _HEX_ONLY = re.compile(r"[0-9a-fA-F]+")
 _SNIFF_CHARS = 64
 _PRINTABLE_RUN = re.compile(rb"[\x20-\x7e\t\r\n]{16,}")
@@ -808,6 +937,9 @@ class _Budget:
 # A plain character-class run (one fast scan); boundaries and length are checked after.
 _HEX_TEXT_START = re.compile(r"(?:[2-7][0-9a-fA-F]|0[9aAdD]){16}")
 _BASE32_RUN = re.compile(r"[A-Z2-7]{24,}=*")
+# Base32 letters as "A" in a text's UTF-8 bytes: a text without 24 in a row has no run to
+# scan for (bytes.translate and find are far faster than the regex; review 1, N2).
+_BASE32_BYTES = bytes.maketrans(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", b"A" * 32)
 _BASE32_PADDING = frozenset({0, 1, 3, 4, 6})  # "=" counts after a whole base32 block
 
 
@@ -830,6 +962,8 @@ def _hex_text(run: str) -> bytes | None:
 
 def _other_encodings(text: str) -> Iterator[tuple[int, int, bytes]]:
     """Base32 runs, decoded, in text order (hex runs come with the base64 runs)."""
+    if b"A" * 24 not in text.encode("utf-8", "surrogatepass").translate(_BASE32_BYTES):
+        return
     for match in _BASE32_RUN.finditer(text):
         run, (start, end) = match.group(), match.span()
         body = run.rstrip("=")

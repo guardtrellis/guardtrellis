@@ -63,9 +63,13 @@ CONTEXT_FORMATS = {
     "pan": LazyPattern(
         r"(?<![A-Za-z])(?:PAN|(?i:permanent\s+account\s+number))(?![A-Za-z])", re.ASCII
     ),
+    # Words that name a phone, or "number", "contact" and "call" only where they do (review
+    # 1, S1: "Order number 9876543210", "Call ID ..." and "contact_id=..." are not phones).
+    # A two-word phrase is written with one space, so its hint can be the whole phrase.
     "in_mobile": LazyPattern(
-        r"(?<![A-Za-z])(?i:mobile|phone|cell|whatsapp|contact|call|sms|tel|number)"
-        r"(?![A-Za-z])|\+91(?![0-9])",
+        r"(?<![A-Za-z])(?i:mobile|phone|cell(?:phone)?|whatsapp|sms"
+        r"|contact no\.?|contact number|call me|my number)(?![A-Za-z])"
+        r"|\+91(?![0-9])|(?<![0-9])0091(?![0-9])",
         re.ASCII,
     ),
 }
@@ -76,9 +80,17 @@ CONTEXT_HINTS = {
     "aadhaar": (("UID",), ("aadha", "uidai")),
     "pan": (("PAN",), ("permanent",)),
     "in_mobile": (
-        ("+91",),
-        ("mobile", "phone", "cell", "whatsapp", "contact", "call", "sms", "tel", "number"),
+        ("+91", "0091"),
+        ("mobile", "phone", "cell", "whatsapp", "sms", "contact n", "call me", "my number"),
     ),
+}
+# The shapes every match of a context format has, each ASCII digit written 0, upper-case
+# ASCII letter A and space or "-" s: a text without one skips the format before its words
+# are looked for (review 1, N2). Found with bytes.translate and find.
+CONTEXT_SHAPES = {
+    "aadhaar": (b"000000000000", b"0000s0000s0000"),
+    "pan": (b"AAAAA0000A",),
+    "in_mobile": (b"0000000000", b"00000s00000"),
 }
 # A character every match of a format contains; a format whose hint is absent is skipped.
 HINTS = {"email": "@", "phone": "+", "ssn": "-"}

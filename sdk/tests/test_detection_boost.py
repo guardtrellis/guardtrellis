@@ -154,6 +154,61 @@ def test_assignments_that_are_names_short_or_owned_by_a_vendor_are_not_doubled(t
     assert "secret_credential_assignment" not in found and "secret_bearer_token" not in found
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        # Review 1, N1: whole values an .env.example holds in place of a secret.
+        "YourApiTokenHere123",
+        "ChangeMe1234567890",
+        "MyServiceAccountToken2",
+        "Release-2024-11-Build-Alpha9",
+        "replace-with-Token-2024",
+        "<YourTokenValue12345>",
+        "${SERVICE_TOKEN_V2_Abc123}",
+    ],
+)
+def test_environment_assignments_skip_whole_value_placeholders(value):
+    for text in (f"API_TOKEN={value}", f'SECRET_KEY="{value}"', f"export DB_PASSWORD='{value}'"):
+        assert codes(text) == [], text
+
+
+@pytest.mark.parametrize("word", ["xxxxxxxx", "fake_", "-test", "Example", "your"])
+def test_a_real_value_next_to_a_placeholder_word_is_still_found(word):
+    value = "".join(random.Random(3).choices(AN, k=24))
+    for text in (f"API_TOKEN={word}{value}", f"API_TOKEN={value}{word}"):
+        assert codes(text) == ["secret_credential_assignment"], text
+
+
+def test_environment_assignments_still_read_generated_values():
+    rng = random.Random(4)  # its own seed: the count below does not depend on test order
+    values = []
+    shapes = [(n, AN) for n in (16, 20, 24, 32, 48, 64)] + [(n, AN + "-_") for n in (20, 40)]
+    for length, alphabet in shapes * 100:
+        value = "".join(rng.choice(alphabet) for _ in range(length))
+        if all(any(test(c) for c in value) for test in (str.isupper, str.islower, str.isdigit)):
+            values.append(value)
+    missed = [v for v in values if codes(f"API_TOKEN={v}") != ["secret_credential_assignment"]]
+    # The entropy rule sets aside a few short values (2 of 786 here), the words-and-digits
+    # rule about 0.1% of random ones (none here).
+    assert len(missed) <= 0.01 * len(values)
+
+
+@pytest.mark.parametrize(
+    "alphabet",
+    [string.printable, AN + "+/=_-. \n", AN, string.ascii_uppercase + "234567=", "0123456789 -+"],
+    ids=["printable", "base64 and separators", "letters and digits", "base32", "digits"],
+)
+def test_random_text_holds_no_secret(alphabet):
+    # Review 1: random_seed_1 #249 of the scan differential went past the 256-finding cap.
+    # That text is one 2,497-character fragment repeated 40 times, with eight generated
+    # credentials in each copy: 320 findings, against 240 on ad4fc3d, because an
+    # Authorization bearer token and an OpenAI key glued to a digit are now read. No
+    # detector fires on random text itself.
+    rng = random.Random(len(alphabet))
+    text = "".join(rng.choice(alphabet) for _ in range(100_000))
+    assert codes(text) == []
+
+
 # --- Context-anchored Indian PII -------------------------------------------------------------
 
 
@@ -167,6 +222,71 @@ def test_indian_formats_need_their_word_by_default_but_not_when_selected():
     assert not PIIScanner().scan(f"hotel {mobile}", stage=Stage.INPUT).findings
     assert not PIIScanner().scan("spanner ABCPE1234F", stage=Stage.INPUT).findings
     assert PIIScanner().scan("PAN ABCPE1234F", stage=Stage.INPUT).findings
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("aadhaar", "234567890123"),
+        ("aadhaar", "2345 6789 0123"),
+        ("aadhaar", "2345-6789-0123"),
+        ("pan", "ABCPE1234F"),
+        ("in_mobile", "9876543210"),
+        ("in_mobile", "98765 43210"),
+        ("in_mobile", "98765-43210"),
+    ],
+)
+def test_a_context_format_match_has_one_of_its_shapes(name, value):
+    # The scanner skips a format whose shapes (pii.CONTEXT_SHAPES) the text lacks.
+    from guardtrellis import scanners
+    from guardtrellis.detectors import pii
+
+    assert pii.PATTERNS[name].fullmatch(value)
+    shape = value.encode().translate(scanners._SHAPE_BYTES)
+    assert any(needle in shape for needle in pii.CONTEXT_SHAPES[name])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Review 1, S1: numbers next to "number", "call" or "contact" that name no phone.
+        "Order number 9876543210 shipped",
+        "Build number: 7012345678",
+        "Tracking number 8123456789",
+        "issue number 9000000001",
+        "Call ID 6234567890 completed",
+        "serial number 7777777777",
+        "contact_id=8800112233&status=ok",
+        "The number of rows is 9999999999",
+    ],
+)
+def test_everyday_numbers_are_not_indian_mobiles_under_privacy(text):
+    for kind in ("prompt", "tool_args", "tool_output", "tool_error", "file_read_content"):
+        decision = engine.decide(text, policy="privacy", kind=kind)
+        assert decision.findings == () and decision.text == text, kind
+    assert not PIIScanner().scan(text, stage=Stage.INPUT).findings
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "mobile: 98765 43210",
+        "Phone 9876543210",
+        "WhatsApp me on 9876543210",
+        "cell 98765-43210",
+        "contact number 9876543210",
+        "Contact No. 98765 43210",
+        "SMS 9876543210",
+        "cellphone: 98765-43210",
+        "call me at 9876543210",
+        "my number is 9876543210",
+        "reach me at +91 9876543210",
+        "0091 9876543210",
+    ],
+)
+def test_words_that_name_a_phone_still_anchor_an_indian_mobile(text):
+    found = PIIScanner().scan(text, stage=Stage.INPUT).findings
+    assert [f.code for f in found] == ["pii_in_mobile"]
 
 
 # --- Views ---------------------------------------------------------------------------------
@@ -227,6 +347,24 @@ def test_adjacent_string_literals_are_joined():
         text = f'token = "{TOKEN[:4]}"{join}"{TOKEN[4:20]}"{join}"{TOKEN[20:]}"'
         start = text.index('"')
         assert spans(text) == [("secret_github_classic", start, len(text))], repr(join)
+
+
+def test_the_chain_patterns_find_what_one_pattern_for_both_quotes_would():
+    # LITERAL_CHAINS has one pattern per opening quote, for speed (review 1, N2); the
+    # chains must be those of the one pattern, in the same order, never overlapping.
+    import re
+
+    from guardtrellis._secret_formats import _chains
+    from guardtrellis.detectors import secrets
+
+    literal, join = secrets._LITERAL, secrets._LITERAL_JOIN
+    combined = re.compile(literal + r"(?:" + join + literal + r"){1,31}+")
+    rng = random.Random(5)
+    parts = ['"', "'", '"a"', "'b'", " ", "+", " + ", "\n", "\r\n", "\t", "\\", "x", '""', "''"]
+    parts += ['"""', "'x \"y\" z'"]
+    for _ in range(5000):
+        text = "".join(rng.choice(parts) for _ in range(rng.randrange(1, 40)))
+        assert [m.span() for m in _chains(text)] == [m.span() for m in combined.finditer(text)]
 
 
 def test_literals_that_are_not_adjacent_are_not_joined():

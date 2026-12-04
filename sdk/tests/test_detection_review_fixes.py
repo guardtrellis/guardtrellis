@@ -403,10 +403,11 @@ def test_grouped_card_numbers_need_no_context(separator):
 
 
 def test_default_secret_path_turns_an_internal_error_into_an_error_decision(monkeypatch):
-    def broken(text: str):
+    def broken(text: str, *args: object, **kwargs: object):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(scanners_module, "find_prefixed", broken)
+    # find_formats runs find_prefixed and the default pack with one hint check.
+    monkeypatch.setattr(scanners_module, "find_formats", broken)
     check = SecretScanner().scan("anything", stage=Stage.INPUT)
     assert check.action == Action.ERROR
     assert [f.code for f in check.findings] == ["scanner_error"]
