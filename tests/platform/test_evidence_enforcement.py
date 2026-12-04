@@ -153,7 +153,9 @@ class FakeRun:
             }
         )
 
-    def quickstart(self, host: str, status: str = "pass", outcome: str | None = None) -> str:
+    def quickstart(
+        self, host: str, status: str = "pass", outcome: str | None = None, seconds: object = 2.5
+    ) -> str:
         outcome = outcome or ("passed" if status == "pass" else "failed")
         test = self.case(
             "tests/test_quickstarts.py", "test_quickstart_runs_as_written_and_blocks_the_secret", outcome
@@ -167,6 +169,7 @@ class FakeRun:
                 "status": status,
                 "test": test,
                 "note": PLANTED,
+                "seconds": seconds,
             }
         )
         return test

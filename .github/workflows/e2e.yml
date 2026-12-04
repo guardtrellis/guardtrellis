@@ -21,8 +21,8 @@ name: e2e
 # sdk.yml call this workflow (workflow_call), so the full tier, the real hosts and the
 # evidence job below run inside sdk.yml's run, whose Wave 2 gate scores only that run's
 # artifacts; `ref` is the commit sdk.yml's plan chose (the trunk's tip for the nightly).
-# The evidence job turns the matrix run's report into enforcement and docs evidence
-# (scripts/evidence/enforcement.py, docs.py).
+# The evidence job turns the matrix run's report into enforcement, docs and install evidence
+# (scripts/evidence/enforcement.py, docs.py, install.py).
 
 on:
   pull_request:
@@ -191,7 +191,7 @@ jobs:
   # nothing on a protocol breach (exit 2 or 3), which fails this job. A product failure
   # (exit 1) is honest evidence: it is uploaded, with a warning, and the gate scores it.
   evidence:
-    name: e2e evidence (enforcement, docs)
+    name: e2e evidence (enforcement, docs, install)
     needs: [fast, full]
     if: >-
       ${{ !cancelled() && (contains(fromJSON('["success", "failure"]'), needs.fast.result)
@@ -244,5 +244,21 @@ jobs:
         with:
           name: evidence-docs
           path: ${{ runner.temp }}/evidence/docs.json
+          if-no-files-found: error
+          retention-days: 30
+      # Install (Linux only, an honest partial: macOS and Windows count as not passing,
+      # and no Python-free install is claimed; scripts/evidence/install.py).
+      - name: Install evidence (scripts/evidence/install.py)
+        run: |
+          status=0
+          python scripts/evidence/install.py --e2e-report "$RUNNER_TEMP/e2e-report" \
+            --out "$RUNNER_TEMP/evidence/install.json" || status=$?
+          if [ "$status" -gt 1 ]; then exit "$status"; fi
+          if [ "$status" -eq 1 ]; then echo "::warning::the install evidence records a failed or slow quickstart"; fi
+      - name: Upload the install evidence
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: evidence-install
+          path: ${{ runner.temp }}/evidence/install.json
           if-no-files-found: error
           retention-days: 30
