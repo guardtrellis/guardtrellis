@@ -10,3 +10,6 @@ build/
 .DS_Store
 gates/evidence/*.json
 !gates/evidence/.gitkeep
+# Real-host evidence is written by the E2E real-hosts tier (e2e/evidence/README.md); never committed.
+e2e/evidence/*
+!e2e/evidence/README.md

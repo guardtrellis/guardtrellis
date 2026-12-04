@@ -231,7 +231,10 @@ class FakeRun:
 def produce(tmp_path: Path, run: FakeRun, *extra: str, **write: Any) -> tuple[int, dict[str, Any] | None]:
     report = run.write(tmp_path / "e2e-report", **write)
     out = ev.EVIDENCE_DIR / "enforcement.json"
-    code = en.main(["--e2e-report", str(report), "--out", str(out), *extra], now=NOW)
+    own = tmp_path / "checkout-e2e-evidence"  # never this checkout's own e2e/evidence
+    own.mkdir(exist_ok=True)
+    argv = ["--e2e-report", str(report), "--out", str(out), "--real-host-dir", str(own), *extra]
+    code = en.main(argv, now=NOW)
     return code, (json.loads(out.read_text()) if out.exists() else None)
 
 
@@ -315,6 +318,24 @@ def test_real_host_files_count_only_for_this_build(tmp_path):
     sources = evidence["details"]["real_hosts"]
     assert sources["used"] == ["codex-install-2026-12-04-linux-x86_64.json"]
     assert set(sources["ignored"].values()) == {"another build"}
+
+
+def test_the_checkouts_own_real_host_files_are_read_by_default(tmp_path):
+    # The real-hosts tier writes into the checkout's e2e/evidence (gitignored); a file of
+    # this build there verifies, without naming it.
+    own = tmp_path / "checkout-e2e-evidence"
+    passed = [{"channel": "tool_args", "status": "pass", "control": "pass"}]
+    _evidence_file(own, "copilot", f"git:{SHA}", passed, "2026-12-04T05:00:00+00:00")
+    (own / "README.md").write_text("what goes here")
+    code, evidence = produce(tmp_path, FakeRun())
+    assert code == 0 and evidence["metrics"]["matrix"]["copilot"]["tool_args"] == "verified"
+    assert evidence["details"]["real_hosts"]["used"] == ["copilot-install-2026-12-04-linux-x86_64.json"]
+    root = tmp_path / "checkout"
+    (root / "e2e" / "evidence").mkdir(parents=True)
+    assert en.real_host_sources(root, None, []) == [root / "e2e" / "evidence"]
+    given = root / "e2e" / "evidence"
+    assert en.real_host_sources(root, None, [given]) == [given], "read once"
+    assert en.real_host_sources(tmp_path / "no-checkout", None, []) == []
 
 
 def test_a_real_host_file_that_is_not_one_is_an_incomplete_result(tmp_path):
