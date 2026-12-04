@@ -172,8 +172,9 @@ def _ansi(body: str) -> str:
 
 
 def _prepare(command: str) -> str:
-    """``$'…'`` becomes its quoted content, ``$"…"`` a plain quote, line continuations go."""
-    text = command.replace("\\\n", " ")
+    """``$'…'`` becomes its quoted content, ``$"…"`` a plain quote, line continuations go
+    (removed, as the shell does: ``sett\\<newline>ings.json`` is one word)."""
+    text = command.replace("\\\n", "")
     text = re.sub(r"\$'((?:[^'\\]|\\.)*)'", lambda m: shlex.quote(_ansi(m.group(1))), text)
     return text.replace('$"', '"')
 
@@ -446,7 +447,8 @@ def _copy(verb: str, args: list[str]) -> _Copy | None:
                 len(name) > 3 and "--symbolic".startswith(name)
             ):
                 hard = False if verb == "ln" else hard
-            if verb == "cp" and len(name) > 3 and "--link".startswith(name):
+            # "--l" is already --link: no other cp long option starts with "--l".
+            if verb == "cp" and len(name) > 2 and "--link".startswith(name):
                 hard = True
             if verb == "rsync" and name.startswith("--remove-s"):
                 remove = True  # --remove-source-files, and the older --remove-sent-files
@@ -1192,6 +1194,12 @@ def _extraction(verb: str, stage: Stage, cwd: str, ctx: Context) -> str | None:
     for word in args:
         if word.startswith("--directory="):
             target = _absolute(word.partition("=")[2], cwd)
+        elif verb in ("7z", "7za") and word.startswith("-o") and len(word) > 2:
+            target = _absolute(word[2:], cwd)  # 7z's output directory: -o<dir>, attached
+    if verb == "cpio" and "-D" in args and args.index("-D") + 1 < len(args):
+        target = _absolute(args[args.index("-D") + 1], cwd)
+    if verb == "unrar" and len(plain) > 2 and plain[-1].endswith(("/", "\\")):
+        target = _absolute(plain[-1], cwd)  # unrar x <archive> [files] <path_to_extract/>
     folded = _paths.fold(target)
     if ctx.check(target, cwd) or any(
         re.search(rf"(?:^|/){re.escape(name)}(?:/|$)", folded) for name in _CONFIG_DIRS

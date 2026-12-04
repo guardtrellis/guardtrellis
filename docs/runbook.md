@@ -93,6 +93,7 @@ three-OS, four-Python matrix.
 | Push to the trunk (`feat/platform`, and `main`) | Linux, macOS and Windows on Python 3.11 to 3.14 (`sdk`, 12 cells); the guards (`scripts`) |
 | Nightly, only if the trunk's tip is less than 30 hours old | The trunk on the same 12 cells |
 | Run the `sdk` workflow by hand on a branch | The same 12 cells, on demand |
+| Weekly (Sunday), and by hand | Mutation testing of the gate's targets, every mutant, in four shards (`mutation`) |
 
 The `sdk` workflow's steps live in the repo: `scripts/ci_plan.sh` picks the matrix and
 `scripts/ci_full.sh` runs a cell. GitHub starts scheduled runs only from the default branch's
@@ -132,6 +133,39 @@ on a planted violation in `tests/structure/`:
   is listed under its suite's `varies`, which also needs a new reason.
 
 The end-to-end suite runs from one entry point, `python e2e/run.py`: see [e2e/README.md](../e2e/README.md).
+
+## Mutation testing
+
+The code_quality dimension's last fifth is `mutation_score`: the share of mutants of the
+`[mutation]` targets in `gates/thresholds.toml` (the detectors, `engine.py`, the hooks) that
+the SDK suite kills. `scripts/mutation/run.py` runs mutmut on a copy of the checkout,
+configured for exactly those targets; mutmut records which tests call which function and
+runs each mutant against those tests only. The protocol (sample, verdicts, score, what a
+report must hold) is in `scripts/evidence/gt_mutation.py`.
+
+- **CI** (`mutation.yml`, weekly and by hand): every mutant, in four shards, merged into one
+  report; the merge job writes the code-quality evidence with its `mutation_score`.
+- **Locally** a full run takes many hours on two cores, so measure the documented sample: a
+  fixed seed, stratified per target file, at least 1,000 mutants. On a clean commit:
+
+      uv run --frozen --project sdk --group mutation python scripts/mutation/run.py --method sample \
+        --max-children 1 --out gates/evidence/mutation.json
+      python scripts/evidence/code_quality.py --mutation gates/evidence/mutation.json
+
+  The evidence's `details.mutation` records the method, the sample and the score per target.
+  Surviving mutants' diffs go to `survivors.txt` in the run's work directory. The sample
+  (about 1,025 mutants of 10,881) took 1 h 45 min with `--max-children 2` on two shared
+  cores: about 20 minutes to run the suite twice (which tests reach which function, then
+  unmutated), the rest for the mutants.
+- **Raising the score:** kill survivors with tests that assert behaviour. Never delete or
+  weaken code to kill a mutant, never exclude code from the targets, and never use mutmut's
+  `pragma: no mutate`.
+- **Equivalent mutants** (no test can tell them apart) go in
+  `scripts/mutation/equivalents.toml`, one entry per mutant with its diff and its own reason.
+  An entry whose mutant is killed, or whose diff no longer matches, stops the run.
+- **Deselected tests** (`DESELECTED` in `run.py`) are only tests that cannot pass against
+  mutmut's instrumented copy (they read the SDK's source, or compare source digests with a
+  child process); each still runs in the normal suite.
 
 A wave gate needs a green nightly run on the gate commit. During the local phase, the
 integrator runs the same steps locally and records the result in the gate issue draft.
