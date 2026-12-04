@@ -55,6 +55,8 @@ source of detection and policy; agent hosts and editors reach it through one com
   binaries, checks Linux against glibc 2.17, and refuses stand-ins); `docs/security-model.md`
   states what is and is not protected, drift-tested against the spec; `SECURITY.md` and
   `SUPPORT.md`.
+- **Quickstarts.** `docs/quickstart/` has one page each for Claude Code, Codex, Copilot,
+  Cursor and VS Code; the agent pages are run as written against the real host CLIs.
 
 Upgrade note: every 0.2.1 name imports and resolves as before, and `guardtrellis check`
 without `--protocol` behaves exactly as in 0.2.1. The default detector pack finds more than
