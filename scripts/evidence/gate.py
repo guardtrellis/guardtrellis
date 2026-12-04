@@ -10,8 +10,10 @@ must have a file. Then it runs readiness_score.py with the same arguments and re
 status.
 
 Exit status: readiness_score.py's (0 pass, 1 the gate fails, 2 malformed evidence), or 2
-when the checkout is dirty, a file names another commit, or a dimension the gate needs has
-no file (nothing is scored).
+when the checkout is dirty, a file names another commit, a dimension the gate needs has no
+file, or any file records a product failure (details.product_failures, or what its metrics
+alone show: a failed test, a host that fails open, a red matrix cell): honest evidence of a
+failure is kept, but no gate passes on it. Nothing is scored then.
 
     python scripts/evidence/gate.py --wave 2                     # gates/evidence/
     python scripts/evidence/gate.py --wave 2 --evidence-dir DIR --format markdown
@@ -31,6 +33,7 @@ SCORER = ev.ROOT / "scripts" / "readiness_score.py"
 MISSING = "missing: no evidence file"
 OTHER_COMMIT = "a different commit"
 UNREADABLE = "cannot be read"
+PRODUCT_FAILURE = "records a product failure"
 
 
 def _scorer():  # type: ignore[no-untyped-def]
@@ -62,15 +65,32 @@ def check(evidence_dir: Path, wave: int, sha: str, thresholds: dict) -> list[str
                 problems.append(f"{name}: {MISSING} (the gate must measure it)")
             continue
         try:
-            commit = json.loads(path.read_text(encoding="utf-8")).get("commit")
-        except (OSError, ValueError, AttributeError):
+            data = json.loads(path.read_text(encoding="utf-8"))
+            commit = data.get("commit")
+            failures = product_failures(name, data)
+        except (OSError, ValueError, AttributeError, TypeError):
             problems.append(f"{name}.json {UNREADABLE}")
             continue
         if commit != sha:
             problems.append(
                 f"{name}.json: {OTHER_COMMIT}, {str(commit)[:12]!r}, not the checked-out {sha[:12]}"
             )
+        if failures:
+            problems.append(f"{name}.json {PRODUCT_FAILURE}: {'; '.join(failures[:5])}")
     return problems
+
+
+def product_failures(name: str, data: dict) -> list[str]:  # type: ignore[type-arg]
+    """What failed in the product, as the evidence records it (details.product_failures)
+    and as its metrics alone show (gt_evidence.metric_failures): honest evidence of a
+    failure scores, but no gate passes on it (wave 2 review 1, S1)."""
+    details, metrics = data.get("details") or {}, data.get("metrics") or {}
+    recorded = details.get("product_failures", [])
+    if not isinstance(recorded, list):
+        raise TypeError("product_failures is not a list")
+    found = [str(item) for item in recorded]
+    found += [item for item in ev.metric_failures(name, metrics) if item not in found]
+    return found
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -97,6 +117,8 @@ def main(argv: list[str] | None = None) -> int:
             kinds.append("the evidence files name different commits")
         if any(UNREADABLE in p for p in problems):
             kinds.append("an evidence file cannot be read")
+        if any(PRODUCT_FAILURE in p for p in problems):
+            kinds.append("the evidence records a product failure: no gate passes on it")
         print(f"gate: {'; '.join(kinds)}. Measure on {sha[:12]}; nothing scored", file=sys.stderr)
         return 2
     return int(

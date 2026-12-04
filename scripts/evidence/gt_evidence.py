@@ -142,6 +142,47 @@ def checkout(root: Path = ROOT) -> str:
     return head
 
 
+def commit_time(root: Path = ROOT) -> dt.datetime:
+    """When HEAD was committed (its committer date); ProtocolViolation if git cannot say."""
+    out = (_git(root, "show", "-s", "--format=%cI", "HEAD") or "").strip()
+    try:
+        when = dt.datetime.fromisoformat(out)
+    except ValueError:
+        raise ProtocolViolation("git cannot say when HEAD was committed") from None
+    return when
+
+
+# What a dimension's metrics alone say failed (gate.py reads it when a file's details carry
+# no product_failures list, and adds it to any list they carry).
+def metric_failures(dimension: str, metrics: Mapping[str, Any]) -> list[str]:
+    found: list[str] = []
+
+    def false(key: str, what: str) -> None:
+        if metrics.get(key) is False:
+            found.append(what)
+
+    if dimension == "code_quality":
+        failed = metrics.get("tests_failed")
+        if isinstance(failed, (int, float)) and not isinstance(failed, bool) and failed > 0:
+            found.append(f"{failed:g} test(s) failed")
+        false("typecheck_ok", "the type check failed")
+        false("lint_ok", "lint failed")
+    elif dimension == "robustness":
+        false("large_input_ok", "a large-input test failed")
+        false("fuzz_ok", "a fuzz target failed")
+        false("property_tests_ok", "a property test failed")
+        closed, total = metrics.get("hosts_fail_closed"), metrics.get("hosts_total")
+        if isinstance(closed, int) and isinstance(total, int) and closed < total:
+            found.append(f"{total - closed} host(s) not fail-closed")
+    elif dimension == "platform":
+        green, required = metrics.get("cells_green"), metrics.get("cells_required")
+        if isinstance(green, int) and isinstance(required, int) and green < required:
+            found.append(f"{required - green} of {required} matrix cells not green")
+    elif dimension == "docs":
+        false("security_model_page", "the security-model page or its drift test failed")
+    return found
+
+
 def identity(tests_python: str) -> dict[str, str]:
     return {"tests_python": tests_python, "platform": sys.platform}
 
@@ -371,8 +412,20 @@ def junit_cases(path: Path) -> list[JUnitCase]:
                 reason = skipped.get("message") or ""
             else:
                 outcome = "passed"
-            cases.append(JUnitCase(classname.replace(".", "/") + ".py", name, outcome, reason))
+            file, classes = split_classname(classname)
+            cases.append(JUnitCase(file, "::".join([*classes, name]), outcome, reason))
     return cases
+
+
+def split_classname(classname: str) -> tuple[str, list[str]]:
+    """pytest's dotted classname as (test file, test classes): "tests.test_x.TestC" is
+    tests/test_x.py and class TestC (a test class's name starts with an upper-case
+    letter; a module's does not), so its case is "tests/test_x.py::TestC::test_y"."""
+    parts = classname.split(".")
+    first_class = next((i for i, part in enumerate(parts) if part[:1].isupper()), len(parts))
+    if first_class == 0:
+        raise IncompleteResult("a JUnit classname names no test file")
+    return "/".join(parts[:first_class]) + ".py", parts[first_class:]
 
 
 # --- the per-test record (plugin/gt_evidence_plugin.py) ------------------------------------

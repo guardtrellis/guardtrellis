@@ -195,6 +195,8 @@ def main(argv: list[str] | None = None) -> int:
     except ev.ProtocolViolation as error:
         print(f"platform: {error}; no evidence written", file=sys.stderr)
         return 2
+    # What failed in the product, for scripts/evidence/gate.py (no gate passes on it).
+    details["product_failures"] = ev.metric_failures(DIMENSION, metrics)
     ev.write_json(args.out, ev.envelope(metrics, details, measured_on=ev.today(), sha=sha))
     print(f"platform: {metrics}")
     return 0 if metrics["cells_green"] == metrics["cells_required"] else 1

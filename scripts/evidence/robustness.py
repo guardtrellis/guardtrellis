@@ -486,6 +486,8 @@ def main(argv: list[str] | None = None, runner: Callable[[ev.Step], int] = ev.ru
         print(f"robustness: {error}; no evidence written", file=sys.stderr)
         return 2
     details["command"] = step.describe()["command"]
+    # What failed in the product, for scripts/evidence/gate.py (no gate passes on it).
+    details["product_failures"] = ev.metric_failures(DIMENSION, metrics)
     ev.write_json(args.out, ev.envelope(metrics, details, measured_on=ev.today(), sha=sha))
     print(f"robustness: {metrics}")
     holds = (

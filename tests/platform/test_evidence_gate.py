@@ -81,7 +81,9 @@ def test_one_commits_evidence_is_scored(isolated, capsys):
 
 def test_a_failing_gate_on_one_commit_exits_1(isolated, capsys):
     for name, metrics in WAVE1.items():
-        write(isolated, name, {**metrics, "tests_failed": 3} if name == "code_quality" else metrics)
+        # A low score with no product failure in it: detection misses formats.
+        low = {**metrics, "secret_formats_caught_default": 1}
+        write(isolated, name, low if name == "detection" else metrics)
     code, out, _ = run(isolated, capsys)
     assert code == 1 and "Gate wave1: FAIL" in out
 
@@ -141,3 +143,52 @@ def test_a_linked_or_unreadable_file_is_refused(isolated, capsys, tmp_path):
     (isolated / "robustness.json").unlink()
     (isolated / "robustness.json").write_text("not json")
     assert run(isolated, capsys)[0] == 2
+
+
+@pytest.mark.parametrize(
+    ("name", "metrics", "details"),
+    [
+        ("enforcement", {"matrix": {}}, {"product_failures": ["claude-code tool_args: 1 result(s) failed"]}),
+        ("code_quality", {**WAVE1["code_quality"], "tests_failed": 2}, {}),
+        ("robustness", {**WAVE1["robustness"], "hosts_fail_closed": 3}, {}),
+        ("platform", {"cells_green": 11, "cells_required": 12}, {}),
+        (
+            "install",
+            {"install_to_block_seconds": {}, "no_python_required": False},
+            {"product_failures": ["x"]},
+        ),
+    ],
+    ids=["enforcement-leak", "a-failed-test", "a-host-fails-open", "a-red-cell", "install"],
+)
+def test_no_gate_passes_on_evidence_that_records_a_product_failure(isolated, capsys, name, metrics, details):
+    # Wave 2 review 1, S1: honest evidence of a failure scores, but no gate passes on it,
+    # even where the score would (the reviewer's repro: one leaking verified cell, 6.1).
+    for dimension, good in WAVE1.items():
+        write(isolated, dimension, good)
+    path = write(isolated, name, metrics)
+    data = json.loads(path.read_text())
+    data["details"] = details
+    path.write_text(json.dumps(data))
+    code, out, err = run(isolated, capsys)
+    assert code == 2 and out == ""
+    assert f"{name}.json records a product failure" in err and "no gate passes on it" in err
+
+
+def test_a_malformed_failure_list_is_refused(isolated, capsys):
+    for dimension, good in WAVE1.items():
+        write(isolated, dimension, good)
+    path = isolated / "robustness.json"
+    data = json.loads(path.read_text())
+    data["details"] = {"product_failures": "none"}
+    path.write_text(json.dumps(data))
+    code, _, err = run(isolated, capsys)
+    assert code == 2 and "cannot be read" in err
+
+
+def test_metric_failures_read_each_dimension():
+    assert ev.metric_failures(
+        "code_quality", {"tests_failed": 0, "typecheck_ok": True, "lint_ok": False}
+    ) == ["lint failed"]
+    assert ev.metric_failures("docs", {"security_model_page": False})
+    assert ev.metric_failures("detection", {"benign_false_positives": 3}) == []
+    assert ev.metric_failures("platform", {"cells_green": 12, "cells_required": 12}) == []
