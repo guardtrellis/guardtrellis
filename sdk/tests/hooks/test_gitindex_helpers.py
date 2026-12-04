@@ -208,3 +208,20 @@ def test_a_deleted_or_unreadable_file_differs_and_no_entry_is_unknown(tmp_path):
     (tmp_path / "dir").mkdir()
     assert _gitindex.worktree_differs(str(tmp_path), "dir", _report("dir", _blob_id(b""))) is True
     assert _gitindex.worktree_differs(str(tmp_path), "f", _report("f", None)) is None
+
+
+@pytest.mark.parametrize(
+    ("config", "size"),
+    [
+        (
+            b"[extensions]\n\tworktreeConfig = true\n\tobjectformat = sha256\n",
+            32,
+        ),  # after another key
+        (b"[core]\n\tbare = false\n[extensions]\n\tobjectformat = sha256\n", 32),
+        (b"[extensions] objectformat = sha256\n", 32),  # on the header's line
+        (b"[extensions]\n; objectformat = sha256\n# objectformat = sha256\n", 20),
+        (b"[extensions]\n\tobjectformat\n", None),  # a key without a value
+    ],
+)
+def test_the_object_format_is_found_among_other_lines(config, size):
+    assert _gitindex.object_format(config) == size
