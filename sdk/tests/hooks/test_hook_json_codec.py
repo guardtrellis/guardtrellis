@@ -96,22 +96,22 @@ def test_int_and_float_subclasses_are_written_as_numbers():
 
 
 @pytest.mark.parametrize(
-    "value",
+    ("value", "reason"),
     [
-        float("nan"),
-        float("inf"),
-        [float("-inf")],
-        {1: "x"},
-        {"a": object()},
-        Number("01"),
-        Number("1.e5"),
-        Number("NaN"),
-        b"bytes",
-        {"x"},
+        (float("nan"), "non-finite number"),
+        (float("inf"), "non-finite number"),
+        ([float("-inf")], "non-finite number"),
+        ({1: "x"}, "non-string key"),
+        ({"a": object()}, "not JSON"),
+        (Number("01"), "not a JSON number"),
+        (Number("1.e5"), "not a JSON number"),
+        (Number("NaN"), "not a JSON number"),
+        (b"bytes", "not JSON"),
+        ({"x"}, "not JSON"),
     ],
 )
-def test_anything_it_cannot_write_exactly_raises(value):
-    with pytest.raises(ValueError):
+def test_anything_it_cannot_write_exactly_raises(value, reason):
+    with pytest.raises(ValueError, match=f"^{reason}$"):
         _json.dumps(value)
 
 
@@ -122,3 +122,12 @@ def test_output_deeper_than_the_input_limit_allows_raises():
     _json.dumps(nested)  # the limit's margin
     with pytest.raises(ValueError):
         _json.dumps([nested])
+
+
+def test_the_output_depth_limit_counts_objects_too():
+    nested: dict = {}
+    for _ in range(MAX_DEPTH + 16):
+        nested = {"k": nested}
+    _json.dumps(nested)
+    with pytest.raises(ValueError, match="^nested too deeply$"):
+        _json.dumps({"k": nested})
