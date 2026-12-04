@@ -134,6 +134,36 @@ on a planted violation in `tests/structure/`:
 
 The end-to-end suite runs from one entry point, `python e2e/run.py`: see [e2e/README.md](../e2e/README.md).
 
+## Mutation testing
+
+The code_quality dimension's last fifth is `mutation_score`: the share of mutants of the
+`[mutation]` targets in `gates/thresholds.toml` (the detectors, `engine.py`, the hooks) that
+the SDK suite kills. `scripts/mutation/run.py` runs mutmut on a copy of the checkout,
+configured for exactly those targets; mutmut records which tests call which function and
+runs each mutant against those tests only. The protocol (sample, verdicts, score, what a
+report must hold) is in `scripts/evidence/gt_mutation.py`.
+
+- **CI** (`mutation.yml`, weekly and by hand): every mutant, in four shards, merged into one
+  report; the merge job writes the code-quality evidence with its `mutation_score`.
+- **Locally** a full run takes many hours on two cores, so measure the documented sample: a
+  fixed seed, stratified per target file, at least 1,000 mutants. On a clean commit:
+
+      uv run --frozen --project sdk python scripts/mutation/run.py --method sample \
+        --max-children 1 --out gates/evidence/mutation.json
+      python scripts/evidence/code_quality.py --mutation gates/evidence/mutation.json
+
+  The evidence's `details.mutation` records the method, the sample and the score per target.
+  Surviving mutants' diffs go to `survivors.txt` in the run's work directory.
+- **Raising the score:** kill survivors with tests that assert behaviour. Never delete or
+  weaken code to kill a mutant, never exclude code from the targets, and never use mutmut's
+  `pragma: no mutate`.
+- **Equivalent mutants** (no test can tell them apart) go in
+  `scripts/mutation/equivalents.toml`, one entry per mutant with its diff and its own reason.
+  An entry whose mutant is killed, or whose diff no longer matches, stops the run.
+- **Deselected tests** (`DESELECTED` in `run.py`) are only tests that cannot pass against
+  mutmut's instrumented copy (they read the SDK's source, or compare source digests with a
+  child process); each still runs in the normal suite.
+
 A wave gate needs a green nightly run on the gate commit. During the local phase, the
 integrator runs the same steps locally and records the result in the gate issue draft.
 
