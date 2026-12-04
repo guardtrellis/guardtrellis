@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import re
 
+from .lazy import LazyPattern
+
 # Shapes by format name; codes are pii_<name>. Card, IBAN and Aadhaar matches must also
 # pass their validator.
 PATTERNS = {
@@ -48,8 +50,49 @@ PATTERNS = {
         re.ASCII,
     ),
     "in_mobile": re.compile(
-        r"[6-9](?<![\w+\-.][6-9])[0-9]{4}[ \-]?[0-9]{5}(?![\w\-]|\.[0-9])", re.ASCII
+        r"[6-9](?:(?<![\w+\-.][6-9])|(?<=\+91-[6-9]))[0-9]{4}[ \-]?[0-9]{5}(?![\w\-]|\.[0-9])",
+        re.ASCII,
     ),
+}
+# Formats the default profile reads only with their own word nearby (detection boost). On
+# their own (``formats=[...]``) the shapes match any number of that length; on the pinned
+# real-file corpus they matched 57 (resource IDs, byte counts, coordinates, timestamps),
+# none next to such a word. A match needs one within CONTEXT_FORMAT_BEFORE characters
+# before it or CONTEXT_FORMAT_AFTER after it. Compiled on first use (``lazy``).
+CONTEXT_FORMATS = {
+    "aadhaar": LazyPattern(r"(?<![A-Za-z])(?:(?i:aadhaa?r|uidai)|UID)(?![A-Za-z])", re.ASCII),
+    "pan": LazyPattern(
+        r"(?<![A-Za-z])(?:PAN|(?i:permanent\s+account\s+number))(?![A-Za-z])", re.ASCII
+    ),
+    # Words that name a phone, or "number", "contact" and "call" only where they do (review
+    # 1, S1: "Order number 9876543210", "Call ID ..." and "contact_id=..." are not phones).
+    # A two-word phrase is written with one space, so its hint can be the whole phrase.
+    # "cell" before a spreadsheet reference (cell A1) is not a phone (review 2).
+    "in_mobile": LazyPattern(
+        r"(?<![A-Za-z])(?i:mob(?:ile)?|phone|cell(?:phone)?(?![ \t]*[A-Za-z]{1,3}[0-9])"
+        r"|whatsapp|sms|contact no\.?|contact number|call me|my number)(?![A-Za-z])"
+        r"|\+91(?![0-9])|(?<![0-9])0091(?![0-9])",
+        re.ASCII,
+    ),
+}
+CONTEXT_FORMAT_BEFORE = 32
+CONTEXT_FORMAT_AFTER = 16
+# Substrings every word of a format's context contains: (case-sensitive, lower-cased).
+CONTEXT_HINTS = {
+    "aadhaar": (("UID",), ("aadha", "uidai")),
+    "pan": (("PAN",), ("permanent",)),
+    "in_mobile": (
+        ("+91", "0091"),
+        ("mob", "phone", "cell", "whatsapp", "sms", "contact n", "call me", "my number"),
+    ),
+}
+# The shapes every match of a context format has, each ASCII digit written 0, upper-case
+# ASCII letter A and space or "-" s: a text without one skips the format before its words
+# are looked for (review 1, N2). Found with bytes.translate and find.
+CONTEXT_SHAPES = {
+    "aadhaar": (b"000000000000", b"0000s0000s0000"),
+    "pan": (b"AAAAA0000A",),
+    "in_mobile": (b"0000000000", b"00000s00000"),
 }
 # A character every match of a format contains; a format whose hint is absent is skipped.
 HINTS = {"email": "@", "phone": "+", "ssn": "-"}

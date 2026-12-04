@@ -12,9 +12,9 @@ from ._connection_strings import ConnectionStringLimitError, find_connection_str
 from ._pii_checksums import aadhaar_ok, card_ok, iban_ok
 from ._secret_formats import (
     WEAK_CODES,
-    find_assignments,
     find_encoded,
-    find_prefixed,
+    find_formats,
+    find_joined_literals,
     needs_view,
     private_key_spans,
     shared_view,
@@ -23,6 +23,7 @@ from ._secret_formats import shared_views as shared_views  # re-exported
 from ._stripe_keys import StripeKeyLimitError, find_stripe_keys
 from .detectors import pii, secrets
 from .detectors.allowlist import documented_pii, documented_secret
+from .detectors.lazy import LazyPattern
 from .detectors.pii import CARD_CONTEXT as _CARD_CONTEXT
 from .detectors.pii import CARD_CONTEXT_AFTER, CARD_CONTEXT_BEFORE
 from .detectors.pii import PHONE_START as _PHONE_START
@@ -178,6 +179,24 @@ def _in_view(text: str, find: Callable[[str], Iterable[Finding]]) -> Iterable[Fi
         yield Finding(finding.code, start, end)
 
 
+# pii.CONTEXT_SHAPES' letters: an ASCII digit 0, an upper-case ASCII letter A, " " or "-" s.
+_SHAPE_BYTES = bytes.maketrans(
+    b"0123456789 -ABCDEFGHIJKLMNOPQRSTUVWXYZ", b"0" * 10 + b"ss" + b"A" * 26
+)
+
+
+def _starts_word(haystack: str, hints: Sequence[str], word: LazyPattern) -> bool:
+    """Whether a hint occurs in ``haystack`` where ``word`` matches: found with str.find,
+    which is far cheaper than searching for ``word`` everywhere."""
+    for hint in hints:
+        position = haystack.find(hint)
+        while position >= 0:
+            if word.match(haystack, position):
+                return True
+            position = haystack.find(hint, position + 1)
+    return False
+
+
 def _formatted_phone_end(text: str, start: int) -> int | None:
     """Read whole ASCII groups without normalizing text or accepting a shorter prefix."""
     cursor, digits, parentheses = start + 1, 0, False
@@ -233,8 +252,9 @@ class PIIScanner:
 
     Card numbers must pass Luhn and a known issuer prefix, and a bare digit run needs a
     payment word nearby; IBANs must pass ISO 13616 mod-97 with the country's length.
-    Aadhaar (Verhoeff), Indian PAN and Indian mobile shapes are opt-in through
-    ``formats``. Phone formatting is opt-in; the default accepts only contiguous digits.
+    Aadhaar (Verhoeff), Indian PAN and Indian mobile shapes are read by default only with
+    their own word nearby (``pii.CONTEXT_FORMATS``); selected through ``formats``, their
+    bare shapes are. Phone formatting is opt-in; the default accepts only contiguous digits.
     With ``normalize`` (the default profile's default) the same shapes are also matched
     in the normalised view the secret scanner uses; spans refer to the original text.
     This does not identify people, validate issuance, or cover all PII formats.
@@ -260,6 +280,7 @@ class PIIScanner:
         legacy = check_profile(profile) == LEGACY
         if normalize is None:
             normalize = not legacy
+        selected = formats
         if formats is None:
             formats = LEGACY_PII_FORMATS if legacy else DEFAULT_PII_FORMATS
         supported = LEGACY_PII_FORMATS if legacy else self._patterns
@@ -271,6 +292,13 @@ class PIIScanner:
             raise ValueError("normalize must be a boolean")
         if legacy and normalize:
             raise ValueError("The legacy-0.2 profile has only the 0.2.1 detectors")
+        # The default selection also reads the context-anchored formats (pii.CONTEXT_FORMATS)
+        # it does not select outright.
+        self._in_context = (
+            tuple(name for name in pii.CONTEXT_FORMATS if name not in formats)
+            if selected is None and not legacy
+            else ()
+        )
         self._formats = tuple(dict.fromkeys(formats))
         self.action = action
         self._phone_mode = phone_mode
@@ -299,6 +327,35 @@ class PIIScanner:
                         ):
                             continue
                         yield Finding(f"pii_{name}", match.start(), match.end())
+        if not self._in_context:
+            return
+        # One translate and a find per shape, far cheaper than a format's word searches.
+        shape = text.encode("utf-8", "surrogatepass").translate(_SHAPE_BYTES)
+        lowered = None
+        for name in self._in_context:
+            if any(needle in shape for needle in pii.CONTEXT_SHAPES[name]):
+                lowered = text.lower() if lowered is None else lowered
+                yield from self._near_context(text, name, lowered)
+
+    def _near_context(self, text: str, name: str, lowered: str) -> Iterator[Finding]:
+        """A context-anchored format: skipped unless one of its words occurs (a substring
+        test, pii.CONTEXT_HINTS), else read as any format and kept with a word nearby."""
+        sensitive, insensitive = pii.CONTEXT_HINTS[name]
+        context = pii.CONTEXT_FORMATS[name]
+        if not _starts_word(text, sensitive, context) and not _starts_word(
+            lowered, insensitive, context
+        ):
+            return
+        valid = self._validators.get(name)
+        for match in self._patterns[name].finditer(text):
+            if valid is not None and not valid(match.group()):
+                continue
+            start, end = match.span()
+            window_start = max(0, start - pii.CONTEXT_FORMAT_BEFORE)
+            if context.search(text, window_start, end + pii.CONTEXT_FORMAT_AFTER) is None:
+                continue
+            if not documented_pii(name, match.group()):
+                yield Finding(f"pii_{name}", start, end)
 
     def _card_in_context(self, text: str, match: re.Match[str]) -> bool:
         if self._legacy or any(char in " -" for char in match.group()):
@@ -331,14 +388,22 @@ class SecretScanner:
     Telegram, Hugging Face, DigitalOcean, Shopify, Azure storage), Twilio API keys with
     the word Twilio nearby, and the weak formats (Google API keys, JWTs), which are
     reported with ``weak_action`` (WARN by default) when nothing stronger is found.
+    The default pack also reads the opt-in families where their value looks generated
+    (``_secret_formats.find_default_pack``): Stripe live keys, connection URIs with a
+    generated password, the AWS and Datadog keyword assignments, environment-style
+    credential names and Authorization bearer tokens (the last four weak).
     With ``normalize`` (the default profile's default) the same signatures are also
-    matched in a normalised view (NFKC; format, combining and control characters and
-    terminal escapes removed; backslash, percent and HTML escapes decoded) and inside
-    bounded base64 runs; spans always refer to the original text. If the base64 pass
-    runs out of budget, a span-less ``coverage_partial_encoded`` finding is added.
+    matched in a normalised view (NFKC, decimal digits of every script, Cyrillic and
+    Greek homoglyphs in a mixed word that starts like a token; format, combining and
+    control characters and terminal escapes removed; backslash escapes, two levels of
+    percent encoding, numeric and ASCII-punctuation named HTML references decoded), in
+    adjacent string literals joined, and inside bounded base64, hex and base32 runs;
+    spans always refer to the original text. If the encoded pass runs out of budget, a
+    span-less ``coverage_partial_encoded`` finding is added.
     Opt-in: ``connection_strings`` (PostgreSQL/MongoDB), ``extended_uris``
     (MySQL/MariaDB/Redis/AMQP), ``stripe_keys`` and ``credential_assignments``
-    (keyword-anchored values such as ``password=`` or ``Authorization: Bearer``, weak).
+    (keyword-anchored values such as ``password=`` or ``Authorization: Bearer``, weak),
+    each replacing its precise default form with the full family.
     Connection strings and Stripe keys refuse inputs over 100,000 characters.
     """
 
@@ -348,6 +413,9 @@ class SecretScanner:
     name = "secrets"
     _patterns = secrets.CORE
     _pem = secrets.PRIVATE_KEY_HEADER
+    # Default-pack families another pass covers (``find_default_pack``'s ``skip``): the
+    # engine runs the PostgreSQL/MongoDB URI and Stripe passes apart, in budgeted windows.
+    _elsewhere: frozenset[str] = frozenset()
 
     def __init__(
         self,
@@ -390,6 +458,14 @@ class SecretScanner:
         self._legacy = legacy
         self.weak_action = weak_action
         self.profile = profile
+        # An opt-in family that is on replaces its precise default form.
+        opted = {
+            "connection": connection_strings,
+            "extended_uris": extended_uris,
+            "stripe": stripe_keys,
+            "assignments": credential_assignments,
+        }
+        self._default_skip = self._elsewhere | {name for name, on in opted.items() if on}
 
     def _legacy_find(self, text: str) -> Iterable[Finding]:
         # The 0.2.1 detectors, unchanged: no prefixed formats, views or envelope bound.
@@ -414,9 +490,7 @@ class SecretScanner:
                 if not documented_secret(match.group()):
                     yield Finding(f"secret_{name}", match.start(), match.end())
         yield from self._private_keys(text)
-        yield from find_prefixed(text)
-        if self._assignments:
-            yield from find_assignments(text)
+        yield from find_formats(text, self._default_skip, assignments=self._assignments)
 
     def _find(self, text: str) -> Iterable[Finding]:
         if self._legacy:
@@ -428,6 +502,7 @@ class SecretScanner:
                 self._direct(text),
                 _in_view(text, self._direct),
                 find_encoded(text, legacy=self._patterns),
+                find_joined_literals(text, self._direct),
             )
         )
 

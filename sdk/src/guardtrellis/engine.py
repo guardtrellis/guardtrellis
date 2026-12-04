@@ -473,6 +473,14 @@ class _StripeKeys:
         return Check(Action.BLOCK, findings) if findings else Check()
 
 
+class _Secrets(SecretScanner):
+    """SecretScanner without the default pack's PostgreSQL/MongoDB URI and Stripe forms:
+    the engine runs those families' full passes apart (``_ConnectionStrings``,
+    ``_StripeKeys``), so the same key is not reported twice."""
+
+    _elsewhere = frozenset({"connection", "stripe"})
+
+
 def _family(prefix: str) -> frozenset[str]:
     """The classes the catalogue gives codes starting with ``prefix``, and the class it
     falls back to for a code of that family it does not list."""
@@ -494,7 +502,7 @@ def default_detectors() -> tuple[Detector, ...]:
     # their 256-candidate budgets cover 32,800 characters each rather than 100,000.
     budgeted = 2 * OVERLAP_CHARS
     return (
-        Detector("secrets", secrets, lambda: SecretScanner(action=Action.BLOCK)),
+        Detector("secrets", secrets, lambda: _Secrets(action=Action.BLOCK)),
         Detector("connection_strings", secrets, _ConnectionStrings, window_chars=budgeted),
         Detector("stripe_keys", secrets, _StripeKeys, window_chars=budgeted),
         Detector("pii", pii, lambda: PIIScanner(action=Action.BLOCK)),

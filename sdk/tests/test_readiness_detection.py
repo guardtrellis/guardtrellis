@@ -84,8 +84,52 @@ def test_redaction_never_leaves_the_secret_behind(case):
 @pytest.mark.parametrize(
     "case", [c for c in secret_cases() if c.profile != "default"], ids=lambda c: c.id
 )
-def test_opt_in_families_stay_out_of_the_defaults(case):
-    assert SecretScanner().scan(case.text, stage=Stage.INPUT).action == Action.ALLOW
+def test_opt_in_families_are_caught_by_default_in_their_precise_form(case):
+    # Detection boost: the default pack reads each opt-in family where its value looks
+    # generated (Stripe live keys, URIs with a generated password, vendor-keyword and
+    # environment-style assignments, Authorization bearer tokens).
+    check = SecretScanner().scan(case.text, stage=Stage.INPUT)
+    assert check.action != Action.ALLOW, case.id
+    start = case.text.index(case.secret)
+    assert any(
+        f.start is not None
+        and f.end is not None
+        and f.start <= start
+        and start + len(case.secret) <= f.end
+        for f in check.findings
+    ), case.id
+
+
+# What the default pack's precise forms leave to the opt-in detectors: chosen, placeholder,
+# local or test values (the real-file corpus's connection URIs among them), test-mode
+# Stripe keys, code that names a credential, and a JWT (the JWT detector's).
+NOT_GENERATED = [
+    "postgres://user:pass@localhost:5432/app",
+    "postgresql://postgres:postgres@localhost/test",
+    "mysql://root:password@127.0.0.1:3306/db",
+    "redis://:{SECRET_PLACEHOLDER}@host:6379/0",
+    "postgres://user:sup3rs3cretpw@db.example.com:5432/app",
+    "postgresql://app:p%40ss%2Fword%3F%23__@example.com/db",
+    "amqp://guest:guest@localhost:5672/",
+    "STRIPE_KEY=sk_test_" + "aB3" * 10,
+    "sk_live_" + "x" * 24,
+    "DB_PASSWORD=changeme",
+    "DB_PASSWORD=correct-horse-battery-staple",
+    "SECRET_KEY = os.environ['SECRET_KEY']",
+    "API_TOKEN=${API_TOKEN}",
+    "export API_TOKEN=$(vault read -field=token secret/app)",
+    'SECRET_KEY = "09d25e094faa6ca2556c818166b7a9563b93f7099f6f0f4caa6cf63b88e8d3e7"',
+    "secret_key = 'aB3dE5fG7hJ9kL1mN2qR'  # lower-case names are code, not the environment",
+    "Authorization: Bearer <token>",
+    "Authorization: Bearer openai-access-token-1",
+    "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    "DD_API_KEY=<your-datadog-api-key>",
+]
+
+
+@pytest.mark.parametrize("text", NOT_GENERATED)
+def test_the_default_pack_leaves_values_that_do_not_look_generated(text):
+    assert SecretScanner().scan(text, stage=Stage.INPUT).action == Action.ALLOW, text
 
 
 # --- Evasion -----------------------------------------------------------------
@@ -135,10 +179,32 @@ def test_every_pii_format_is_caught_and_redacted(case):
 
 
 @pytest.mark.parametrize("case", pii_cases(), ids=lambda c: c.id)
-def test_default_pii_formats_are_exactly_the_documented_set(case):
-    expected = case.profile in ("email", "phone", "ssn", "card", "iban")
+def test_default_pii_formats_are_the_documented_set_and_the_indian_ones_in_context(case):
+    # Detection boost: Aadhaar, PAN and Indian mobile numbers are read by default next to
+    # their own word (every case here has one).
     caught = PIIScanner().scan(case.text, stage=Stage.INPUT).action != Action.ALLOW
-    assert caught is expected, case.id
+    assert caught, case.id
+
+
+# The Indian formats' bare shapes match any number of their length; without their word
+# the default leaves them (these are the real-file corpus's matches, rewritten).
+BARE_INDIAN_SHAPES = [
+    "name='projects/964831358985/locations/us-central1'",
+    "assert batch_job_name(client, name) == '9876543210'",
+    "mem_bytes=8589934592,",
+    '"expiration_time": 9999999999,',
+    "poly 2450 2575 2775 2500 2700 2650 2800 2700",
+    "assert ffi.integer_const('BIGPOS') == 420000000000",
+    "ref ABCPE1234F in the ledger",
+    "order 98765 43210 shipped from the hotel",  # "hotel" holds "tel", not the word
+    "the number of retries is set far above, " + "x" * 20 + " 98765 43210",
+]
+
+
+@pytest.mark.parametrize("text", BARE_INDIAN_SHAPES)
+def test_bare_indian_shapes_are_not_pii_by_default(text):
+    found = {f.code for f in PIIScanner().scan(text, stage=Stage.INPUT).findings}
+    assert not found & {"pii_aadhaar", "pii_pan", "pii_in_mobile"}, text
 
 
 # --- False positives ---------------------------------------------------------
