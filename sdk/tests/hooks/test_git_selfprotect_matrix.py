@@ -125,6 +125,8 @@ MATRIX: dict[str, tuple[str | None, ...]] = {
     "git stash save -u": (D, R, D, R, D),
     "git stash --include-untracked": (D, R, D, R, D),
     "git stash -a": (D, R, D, D, D),  # ignored ones too
+    "git stash --all": (D, R, D, D, D),
+    "git stash push --al": (D, R, D, D, D),
     "git stash push -m msg": (D, R, R, R, R),
     "git stash push -mu": (D, R, R, R, R),  # "u" is the message, not --include-untracked
     "git stash push -m -u": (D, R, R, R, R),
@@ -134,6 +136,7 @@ MATRIX: dict[str, tuple[str | None, ...]] = {
     "git read-tree -u -m HEAD": (D, R, R, R, R),
     "git read-tree HEAD": (D, D, R, R, R),  # replaces the index entry of a tracked file
     "git read-tree -n HEAD": (R, R, R, R, R),
+    "git read-tree --dry-run HEAD": (R, R, R, R, R),
     "git checkout-index -a": (R, R, R, R, R),  # never overwrites without -f
     "git checkout-index -f -a": (D, R, R, R, R),
     "git checkout-index -f .claude/settings.json": (D, D, D, D, D),
