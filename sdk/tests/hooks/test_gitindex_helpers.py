@@ -257,3 +257,10 @@ def test_a_file_is_read_up_to_its_limit_and_refused_past_it(tmp_path):
     assert _gitindex._read(str(path), 9) is None
     assert _gitindex._read(str(tmp_path / "missing"), 10) is None
     assert _gitindex._read(str(tmp_path), 10) is None  # a directory
+
+
+def test_a_file_larger_than_one_read_is_read_whole(tmp_path):
+    path = tmp_path / "big"
+    data = bytes(range(256)) * 4097 + b"tail"  # just over 1 MiB: two reads
+    path.write_bytes(data)
+    assert _gitindex._read(str(path), 2 << 20) == data
