@@ -62,7 +62,7 @@ typed `int | None`, but code that assumed a span on every secret finding should 
 | --- | --- | --- |
 | Default formats | email, phone, SSN | also `card` (issuer prefix and Luhn) and `iban` (country length and mod-97) |
 | A bare 13 to 19 digit run that passes the card checks | not a format | a card only with a payment word (card, visa, cc, cvv, ...) within 32 characters before or 16 after; grouped numbers (`4xxx xxxx ...`) need none |
-| Opt-in formats | none | `aadhaar` (Verhoeff), `pan`, `in_mobile` |
+| Opt-in formats | none | `aadhaar` (Verhoeff), `pan`, `in_mobile`; since the detection boost the default also reads them with their word nearby (`Aadhaar`, `PAN`, `mobile`...), and `formats=[...]` reads the bare shapes |
 | Disguises | none | Matched again in the same normalised view as secrets: `mira\u0040corp.io`, `mira%40corp.io`, a zero-width space inside an address, fullwidth digits and no-break spaces in a formatted phone number |
 | Published test cards (`4242 4242 4242 4242`, ...) and example IBANs (`GB82 WEST ...`) | n/a | not reported |
 | `formats=` default | `("email", "phone", "ssn")` | `None`, meaning the profile's defaults |

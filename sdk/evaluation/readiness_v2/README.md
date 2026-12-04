@@ -29,10 +29,10 @@ Opt-in coverage is reported next to them under its own keys.
 
 | Metric | Gated | Corpus | Configuration |
 | --- | --- | --- | --- |
-| `secret_formats_caught_default` / `secret_formats_total` | yes | `corpus.secret_cases()`, 32 formats (10 of them opt-in) | The default `SecretScanner()` |
+| `secret_formats_caught_default` / `secret_formats_total` | yes | `corpus.secret_cases()`, 32 formats (10 of them from opt-in families, read by default in their precise form since the detection boost) | The default `SecretScanner()` |
 | `secret_formats_caught_opt_in` / `secret_formats_opt_in_total` | no | The 10 opt-in formats | Each under its own option (`stripe_keys`, `connection_strings`, `extended_uris`, `credential_assignments`) |
 | `disguises_caught_default` / `disguises_total` | yes | `evasion_cases()`, `pii_evasion_cases()` (expected caught) and `known_miss_cases()`, `pii_known_miss_cases()` (expected missed, listed in [known_misses.md](known_misses.md)) | The default `SecretScanner()` / `PIIScanner()`; caught means a covering finding of the right class and a redaction that removes the disguised value |
-| `pii_cases_caught_default` / `pii_cases_total` | yes | `pii_cases()`, 11 cases (3 opt-in formats) | The default `PIIScanner()` |
+| `pii_cases_caught_default` / `pii_cases_total` | yes | `pii_cases()`, 11 cases (3 Indian formats, read by default next to their own word since the detection boost) | The default `PIIScanner()` |
 | `pii_cases_caught_opt_in` / `pii_cases_opt_in_total` | no | Aadhaar, PAN, Indian mobile | `PIIScanner(formats=[format])` |
 | `benign_false_positives` | yes | `benign_cases()`: hashes, lockfiles, images, certificates, code that names credentials, documented examples | Every secret family, every PII format, invisible characters; any finding counts |
 | `real_file_blocking_per_100k_lines` | yes | The pinned real-file corpus below | Default detectors; every finding whose class agent-default blocks on a file read (`secret`, `over_cap`, `scan_error`), true positives included |
@@ -78,6 +78,15 @@ and under every opt-in family, checked by hand. Results at the time of pinning (
 | Default detectors (gated) | 0.93 | 30 | All true positives: private-key material in test fixtures and documentation (24), AWS key IDs recorded in HTTP cassettes (6) |
 | Default, false-positive controls off | 2.67 | 86 | Adds 26 JWTs (19 in recorded cassettes), 25 private-key markers and placeholder envelopes, 2 `ghp_` x-placeholders, the AWS documentation key ID and 2 Slack zero-ID webhooks |
 | Every opt-in family | 3.57 | 115 | Adds 85 example or test connection URIs with placeholder or local passwords, all false positives of the frozen connection-string contract |
+
+After the detection boost (the default pack's precise forms of the opt-in families, the
+context-anchored Indian PII formats and the new views): formats 32/32, disguises 39/48,
+PII 11/11, benign false positives 0, and the same 30 blocking findings on the real-file
+corpus (0.93 per 100k lines). The new defaults add no blocking finding there, and one
+non-blocking one: a webhook signing secret in a test (`TEST_SECRET = "whsec_..."`, openai
+`tests/lib/test_webhooks.py`), reported as `secret_credential_assignment`. AWS's documented
+example session token, which the environment-style rule read in google-auth's tests, is now
+a documented example.
 
 The rate counts true positives: a private key in a test fixture is a private key, and
 agent-default blocks it. `real_file_false_positive_per_100k_lines` is 0.0.
