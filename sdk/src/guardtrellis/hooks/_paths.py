@@ -88,6 +88,8 @@ def _home() -> str:
 
 def expand(path: str) -> str:
     """``~``, ``$HOME`` and ``${HOME}`` expanded; nothing else."""
+    if not path.startswith("~") and "HOME" not in path:
+        return path
     home = _home()
     if path == "~" or path.startswith(("~/", "~\\")):
         path = home + path[1:]
