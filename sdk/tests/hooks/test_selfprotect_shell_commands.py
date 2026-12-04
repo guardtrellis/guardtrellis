@@ -189,3 +189,25 @@ def test_an_extraction_into_a_host_config_directory_is_denied(home, command, den
 )
 def test_each_program_writes_what_it_names_as_output(home, command, denied):
     assert decide(home, command) == (CODE if denied else None)
+
+
+@pytest.mark.parametrize(
+    ("command", "denied"),
+    [
+        ("git -c alias.del='!rm' del {s}", True),  # a shell alias runs with the words after it
+        ("git -c alias.x='!rm {s}' x", True),
+        ("git -c alias.a=b -c alias.b='!rm {s}' a", True),  # an alias's config stays in force
+        ("git -c alias.st=status -c user.name=x st", False),
+        ("git -c core.editor=vim status", False),
+        ("git -c core.editor='rm {s}' commit", True),  # a program git would run
+        ("git -c core.pager='rm {s}' log", True),
+        ("git --config-env=core.editor=UNSET commit", True),  # a program the command hides
+        ("git log --output={s}", True),
+        ("git log -o {s}", True),
+        ("git commit -o {s}", False),  # commit's -o is --only, a pathspec
+        ("git -C {d} rm settings.json", True),
+        ("git status", False),
+    ],
+)
+def test_git_aliases_programs_and_outputs_are_read(home, command, denied):
+    assert decide(home, command) == (CODE if denied else None)
