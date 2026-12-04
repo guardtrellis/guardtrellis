@@ -268,3 +268,17 @@ def test_copilot_refuses_an_event_it_cannot_tell(payload, flag, outcome):
     with pytest.raises(BadEvent) as raised:
         contract("copilot").identify(payload, flag)
     assert raised.value.outcome == outcome
+
+
+@pytest.mark.parametrize("host", ["claude-code", "codex", "copilot", "cursor"])
+def test_each_host_has_its_contract(host):
+    module = contract(host)
+    assert module.NAME == host
+    for name in ("EVENTS", "identify", "hint", "handle", "fail_closed", "unchecked"):
+        assert hasattr(module, name), name
+
+
+@pytest.mark.parametrize("host", ["", "claude", "Codex", "vscode"])
+def test_an_unknown_host_is_refused(host):
+    with pytest.raises(ValueError, match="^Unknown host$"):
+        contract(host)
