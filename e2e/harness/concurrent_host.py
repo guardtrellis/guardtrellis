@@ -9,10 +9,13 @@ SPEC: ``{"mode": "parallel" | "kill", "calls": [{"argv": [...], "stdin": BASE64}
 - ``parallel``: every call is started first, each waiting on its stdin; then every event is
   written and every stdin closed at once, so the calls run together and meet at the audit
   log's lock. Each is then read to the end.
-- ``kill``: one call at a time; as soon as its stdout has anything to read (the answer has
-  begun), the process gets SIGKILL, as a host that stops a hook once it has its answer.
-  hook-cli.md: "The audit record is written before the answer, so a host that kills the hook
-  after reading the answer does not lose it."
+- ``kill``: one call at a time; the process gets SIGKILL while it answers, as a host that
+  stops a hook once it has its answer. hook-cli.md: "The audit record is written before the
+  answer, so a host that kills the hook after reading the answer does not lose it." The hook
+  ends with ``os._exit`` the moment its answer is out, so on an idle machine a kill sent when
+  the answer becomes readable usually finds it gone. On Linux its stdout is therefore a pipe
+  that is already full: the answer's write(2) blocks, and the kill lands there, every time.
+  Elsewhere the kill is sent when stdout becomes readable, and may find nothing to kill.
 
 The report lists, per call: ``returncode`` (negative for a signal), ``killed`` (it died of
 the SIGKILL sent here), ``stdout`` and ``stderr`` (base64). Standard library only; it never
@@ -23,6 +26,7 @@ audit records) is made by the suite from the sandbox afterwards.
 from __future__ import annotations
 
 import base64
+import fcntl
 import json
 import os
 import select
@@ -30,6 +34,12 @@ import signal
 import subprocess
 import sys
 import threading
+import time
+from pathlib import Path
+
+_FILLER = b"\n"
+# write(2) on x86-64 and arm64; /proc/PID/syscall gives the number, then fd 1 as 0x1
+_WRITE = {"1", "64"}
 
 
 def _drain(stream, into: list[bytes]) -> None:
@@ -75,8 +85,39 @@ def parallel(calls: list[dict]) -> list[dict]:
     ]
 
 
+def _full_pipe() -> tuple[int, int]:
+    """A pipe at its smallest size, already full of newlines: a write to it blocks."""
+    read, write = os.pipe()
+    fcntl.fcntl(write, fcntl.F_SETPIPE_SZ, 4096)
+    os.set_blocking(write, False)
+    for size in (4096, 1):  # whole pages, then byte by byte: no room left for any answer
+        try:
+            while True:
+                os.write(write, _FILLER * size)
+        except BlockingIOError:
+            pass
+    os.set_blocking(write, True)
+    return read, write
+
+
+def _writing_answer(pid: int) -> bool:
+    try:
+        fields = Path(f"/proc/{pid}/syscall").read_text().split()  # fs-ok: procfs, not the sandbox
+    except OSError:
+        return False
+    return len(fields) > 1 and fields[0] in _WRITE and fields[1] == "0x1"
+
+
 def kill_on_answer(call: dict) -> dict:
-    proc = subprocess.Popen(call["argv"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    blocking = sys.platform.startswith("linux") and Path("/proc/self/syscall").exists()
+    if blocking:
+        read, write = _full_pipe()
+        proc = subprocess.Popen(call["argv"], stdin=subprocess.PIPE, stdout=write, stderr=subprocess.PIPE)
+        os.close(write)
+        stdout = os.fdopen(read, "rb")
+    else:
+        proc = subprocess.Popen(call["argv"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        stdout = proc.stdout
     err: list[bytes] = []
     reader = threading.Thread(target=_drain, args=(proc.stderr, err), daemon=True)
     reader.start()
@@ -85,18 +126,27 @@ def kill_on_answer(call: dict) -> dict:
         proc.stdin.close()
     except OSError:
         pass
-    poller = select.poll()
-    poller.register(proc.stdout.fileno(), select.POLLIN | select.POLLHUP)
-    killed = False
-    if poller.poll(60_000):
+    if blocking:
+        stop = time.monotonic() + 60
+        while proc.poll() is None and not _writing_answer(proc.pid) and time.monotonic() < stop:
+            time.sleep(0.002)
+        answering = proc.poll() is None and _writing_answer(proc.pid)
+    else:
+        poller = select.poll()
+        poller.register(stdout.fileno(), select.POLLIN | select.POLLHUP)
+        answering = bool(poller.poll(60_000))
+    if answering:
         try:
-            os.kill(proc.pid, signal.SIGKILL)  # this script's own child, the moment it answers
+            os.kill(proc.pid, signal.SIGKILL)  # this script's own child, while it answers
         except ProcessLookupError:
             pass
     code = proc.wait()
     killed = code == -signal.SIGKILL
-    out = proc.stdout.read()
+    out = stdout.read()
+    stdout.close()
     reader.join()
+    if blocking:
+        out = out.lstrip(_FILLER)
     return {
         "returncode": code,
         "killed": killed,

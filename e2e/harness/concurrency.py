@@ -8,7 +8,7 @@ record").
   call must leave exactly one record, whole: no torn or extra lines. hook-cli.md lets a
   call that waited more than 50 ms for the log's lock answer without its record, saying
   ``lock_timeout`` on stderr: such a call may have none, and the note says how many did.
-- **Killed.** Each call is killed with SIGKILL as soon as its stdout has anything to read:
+- **Killed.** Each call is killed with SIGKILL while it answers (``concurrent_host.py`` says how):
   "The audit record is written before the answer, so a host that kills the hook after
   reading the answer does not lose it." A call killed that way must still have its record.
 
