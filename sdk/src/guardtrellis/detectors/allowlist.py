@@ -24,7 +24,7 @@ VENDOR_PREFIX: Final = re.compile(
     r"|gl(?:pat|dt|ptt)-|npm_|pypi-AgEIcHlwaS5vcmc|SG\.|do[opr]_v1_|shp(?:at|ss|ca|pa)_"
     r"|AIza|[rs]k_(?:live|test)_|AKIA|ASIA|SK"
 )
-PLACEHOLDER_BODY: Final = re.compile(r"(?=(?:[._\-]*[xX]){8})[xX._\-]+")
+PLACEHOLDER_BODY: Final = re.compile(r"\A(?=(?:[._\-]*[xX]){8})[xX._\-]+")
 # Slack's documented incoming-webhook placeholder: all-zero workspace and channel IDs,
 # which no real workspace has, whatever the token part says.
 SLACK_WEBHOOK_PLACEHOLDER: Final = re.compile(
@@ -38,7 +38,7 @@ KEY_MATERIAL: Final = re.compile(r"[A-Za-z0-9+/]{40,}")
 KEY_MATERIAL_WINDOW: Final = 256
 # A header closing a literal, possibly after escaped line ends (b"-----BEGIN ...-----\n"),
 # or trailing off.
-MARKER_AFTER: Final = re.compile(r"(?:\\[rn])*(?:[\"'`]|\.\.\.|\u2026)")
+MARKER_AFTER: Final = re.compile(r"(?<=-)(?:\\[rn])*(?:[\"'`]|\.\.\.|\u2026)")
 BODY_PLACEHOLDER: Final = re.compile(r"<[^<>\n]{1,40}>|\.\.\.|\u2026|x{4,}|X{4,}|REDACTED")
 
 # SHA-256 of example credentials that carry no marker.
@@ -54,6 +54,12 @@ SECRET_EXAMPLE_DIGESTS: Final = {
     ),
     "e21b597ba6b9cafa59d9ebc4d65c0385f5eb3fa56abab2607fa76589ad849a33": (
         "AWS documentation's example secret access key (STS)"
+    ),
+    "6c4bdd45bcf532df3a6b4dcd59d916d548a28b9a138b5a7e119828ab90eface7": (
+        "AWS documentation's example session token (STS, AQoEXAMPLE...)"
+    ),
+    "e8a0614b6747a06ff9a2728dd2250bf13068310cd2550ebc3cecd4d287a4e259": (
+        "AWS Signature Version 4 test suite's example secret access key"
     ),
 }
 
@@ -102,7 +108,7 @@ def documented_secret(value: str) -> bool:
     if AWS_EXAMPLE_KEY_ID.fullmatch(value) or SLACK_WEBHOOK_PLACEHOLDER.fullmatch(value):
         return True
     prefix = VENDOR_PREFIX.match(value)
-    if prefix is not None and PLACEHOLDER_BODY.fullmatch(value, prefix.end()):
+    if prefix is not None and PLACEHOLDER_BODY.fullmatch(value[prefix.end() :]):
         return True
     # surrogatepass: a lone surrogate (from a decoded escape) is data, not an error.
     digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()

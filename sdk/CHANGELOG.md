@@ -30,6 +30,12 @@ source of detection and policy; agent hosts and editors reach it through one com
   connection strings and Stripe keys; one engine with bounded chunking up to 1,000,000
   characters. Past 256 findings every finding is still masked (bounded; otherwise
   `mask_limit_exceeded`). Keys in structured tool output are scanned and masked like values.
+  On by default now, each only where the value looks generated or its word is nearby: Stripe
+  live keys, connection URIs with a generated password, AWS secret keys (including the
+  `SecretAccessKey` field of AWS CLI and SDK JSON) and Datadog keys after their keyword,
+  environment-style secrets (`API_TOKEN=`), `Authorization: Bearer` tokens, and, with their
+  word, Aadhaar, PAN and Indian mobile numbers. Every detector pattern is tested to run in
+  linear time. Known misses: `evaluation/readiness_v2/known_misses.md`.
 - **Config and audit.** User, project and managed config files with managed > user >
   project precedence; a project can only tighten. A local audit log in JSON lines with
   codes and counts only, never matched text.

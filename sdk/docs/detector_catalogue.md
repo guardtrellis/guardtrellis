@@ -19,7 +19,7 @@ A credential in a high-confidence format. agent-default blocks it going out and 
 | Code | Class | Where | What it matches |
 | --- | --- | --- | --- |
 | `literal_match` | secret | `LiteralScanner` | A literal the caller chose to block |
-| `secret_amqp_uri` | secret | `extended_uris` | AMQP URI with a password |
+| `secret_amqp_uri` | secret | `extended_uris`, default | AMQP URI with a password (default: when the password looks generated, glued or with a driver too) |
 | `secret_anthropic_api_key` | secret | default | Anthropic API key (`sk-ant-api03-` and kin) |
 | `secret_aws_access_key_id` | secret | default | AWS access key ID (`AKIA`, `ASIA`) |
 | `secret_azure_storage_key` | secret | default | Azure storage account key (`AccountKey=`) |
@@ -46,35 +46,35 @@ A credential in a high-confidence format. agent-default blocks it going out and 
 | `secret_github_fine_grained` | secret | default | GitHub fine-grained token (`github_pat_`) |
 | `secret_gitlab_token` | secret | default | GitLab token (`glpat-`, `gldt-`, `glptt-`) |
 | `secret_huggingface_token` | secret | default | Hugging Face token (`hf_`) |
-| `secret_mongodb_uri` | secret | `connection_strings` | MongoDB URI with a password |
-| `secret_mysql_uri` | secret | `extended_uris` | MySQL or MariaDB URI with a password |
+| `secret_mongodb_uri` | secret | `connection_strings`, default | MongoDB URI with a password (default: when the password looks generated, glued or with a driver too) |
+| `secret_mysql_uri` | secret | `extended_uris`, default | MySQL or MariaDB URI with a password (default: when the password looks generated, glued or with a driver too) |
 | `secret_npm_token` | secret | default | npm token (`npm_`) |
 | `secret_openai_api_key` | secret | default | OpenAI API key (`sk-proj-`, `sk-svcacct-`, `sk-admin-`, legacy `T3BlbkFJ`) |
-| `secret_postgresql_uri` | secret | `connection_strings` | PostgreSQL URI with a password |
+| `secret_postgresql_uri` | secret | `connection_strings`, default | PostgreSQL URI with a password (default: when the password looks generated, glued or with a driver too) |
 | `secret_private_key` | secret | default | PEM private-key envelope (RSA, EC, DSA, OpenSSH, encrypted, PKCS #8) |
 | `secret_pypi_token` | secret | default | PyPI API token (`pypi-AgEIcHlwaS5vcmc`) |
-| `secret_redis_uri` | secret | `extended_uris` | Redis URI with a password |
+| `secret_redis_uri` | secret | `extended_uris`, default | Redis URI with a password (default: when the password looks generated, glued or with a driver too) |
 | `secret_sendgrid_api_key` | secret | default | SendGrid API key (`SG.`) |
 | `secret_shopify_token` | secret | default | Shopify token (`shpat_`, `shpss_`, `shpca_`, `shppa_`) |
 | `secret_slack_token` | secret | default | Slack token (`xoxb-`, `xoxp-`, `xapp-` and kin) |
 | `secret_slack_webhook` | secret | default | Slack incoming-webhook URL |
-| `secret_stripe_restricted_live` | secret | `stripe_keys` | Stripe restricted key, live mode |
+| `secret_stripe_restricted_live` | secret | `stripe_keys`, default | Stripe restricted key, live mode (default: `rk_live_` and 24 or more letters and digits) |
 | `secret_stripe_restricted_test` | secret | `stripe_keys` | Stripe restricted key, test mode |
-| `secret_stripe_secret_live` | secret | `stripe_keys` | Stripe secret key, live mode |
+| `secret_stripe_secret_live` | secret | `stripe_keys`, default | Stripe secret key, live mode (default: `sk_live_` and 24 or more letters and digits) |
 | `secret_stripe_secret_test` | secret | `stripe_keys` | Stripe secret key, test mode |
 | `secret_telegram_bot_token` | secret | default | Telegram bot token (`<id>:AA...`) |
 | `secret_twilio_api_key` | secret | default | Twilio API key SID (`SK` + 32 hex) with the word Twilio within 80 characters |
 
 ## secret_weak
 
-A credential shape with weaker evidence. agent-default warns going out and redacts coming back. `SecretScanner` reports these with `weak_action` (WARN by default) when nothing stronger is found.
+A credential shape with weaker evidence. Only `SecretScanner` treats these as warnings: it reports them with `weak_action` (WARN by default) when nothing stronger is found. In hooks and `engine.decide` they follow the decision table's `secret_weak` rows, the same under agent-default, `secrets` and `privacy`: a warning on `prompt`, `tool_args` and `file_read_content` (so an AWS secret key in a command is warned on, not blocked), and redacted in `tool_output` and `tool_error`. Under `audit` they warn everywhere. This holds for the four codes on by default since the detection boost too: `secret_aws_secret_access_key`, `secret_datadog_api_key`, `secret_credential_assignment` and `secret_bearer_token`.
 
 | Code | Class | Where | What it matches |
 | --- | --- | --- | --- |
-| `secret_aws_secret_access_key` | secret_weak | `credential_assignments` | 40-character value assigned to `aws_secret_access_key` |
-| `secret_bearer_token` | secret_weak | `credential_assignments` | Literal value after `Bearer` |
-| `secret_credential_assignment` | secret_weak | `credential_assignments` | Literal value assigned to `password`, `secret`, `api_key`, `access_token` and kin (code, code references, placeholders, word phrases with a placeholder or credential word such as `test-api-key`, a placeholder word with a weak remainder such as `password123`, and low-entropy values skipped; a passphrase such as `correct-horse-battery-staple` is reported) |
-| `secret_datadog_api_key` | secret_weak | `credential_assignments` | 32-hex value assigned to `DD_API_KEY` |
+| `secret_aws_secret_access_key` | secret_weak | default | 40-character value assigned to `aws_secret_access_key`, or to the `SecretAccessKey` field of AWS CLI and SDK JSON |
+| `secret_bearer_token` | secret_weak | `credential_assignments`, default | Literal value after `Bearer` (default: after `Authorization: Bearer`, 32 or more characters in both cases and digits, not a JWT) |
+| `secret_credential_assignment` | secret_weak | `credential_assignments`, default | (Default: a value of 16 to 256 characters in both cases and digits assigned to an environment-style name such as `DB_PASSWORD` or `API_TOKEN`; a whole value that is a placeholder (`<...>`, `${...}`) or words and digits (`YourApiTokenHere123`, `ChangeMe1234567890`, `MyServiceAccountToken2`) is skipped; a generated value next to a placeholder word is not.) Literal value assigned to `password`, `secret`, `api_key`, `access_token` and kin (code, code references, placeholders, word phrases with a placeholder or credential word such as `test-api-key`, a placeholder word with a weak remainder such as `password123`, and low-entropy values skipped; a passphrase such as `correct-horse-battery-staple` is reported) |
+| `secret_datadog_api_key` | secret_weak | default | 32-hex value assigned to `DD_API_KEY` |
 | `secret_encoded_google_api_key` | secret_weak | default | `secret_google_api_key` found inside base64 (wrapped, nested once, UTF-16LE) |
 | `secret_encoded_jwt` | secret_weak | default | `secret_jwt` found inside base64 (wrapped, nested once, UTF-16LE) |
 | `secret_google_api_key` | secret_weak | default | Google API key (`AIza`); public by design in many apps |
@@ -86,12 +86,12 @@ Personal data. agent-default warns on prompts only; privacy blocks going out and
 
 | Code | Class | Where | What it matches |
 | --- | --- | --- | --- |
-| `pii_aadhaar` | pii | `formats` | Aadhaar number (Verhoeff check digit) |
+| `pii_aadhaar` | pii | `formats`, default | Aadhaar number (Verhoeff check digit; default: with `Aadhaar`, `UIDAI` or `UID` nearby) |
 | `pii_card` | pii | default | Payment card (issuer prefix and Luhn; a bare digit run needs a payment word nearby) |
 | `pii_email` | pii | default | E-mail address |
 | `pii_iban` | pii | default | IBAN (country length and ISO 13616 mod-97) |
-| `pii_in_mobile` | pii | `formats` | Indian mobile number |
-| `pii_pan` | pii | `formats` | Indian PAN |
+| `pii_in_mobile` | pii | `formats`, default | Indian mobile number (default: with a word that names a phone nearby: `mobile`, `mob`, `phone`, `cell` (not before a spreadsheet reference such as `A1`), `WhatsApp`, `SMS`, `contact number`, `call me`, `my number`, `+91` or `0091`; not `number`, `call` or `contact` alone) |
+| `pii_pan` | pii | `formats`, default | Indian PAN (default: with `PAN` or `permanent account number` nearby) |
 | `pii_phone` | pii | default | International `+` phone number (contiguous, or grouped with `phone_mode="formatted"`) |
 | `pii_ssn` | pii | default | US Social Security number shape |
 

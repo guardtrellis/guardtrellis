@@ -368,7 +368,7 @@ def _in_function(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
 
 
 def compiled_patterns(path: Path) -> Iterator[tuple[str, str, int]]:
-    """(name, pattern, flags) for each re.compile in a module.
+    """(name, pattern, flags) for each re.compile (or LazyPattern) in a module.
 
     A compile at module or class level is pattern data, and must fold to a string: one the
     guard cannot read raises GuardError, so a reshape of the SDK's data never drops a
@@ -379,11 +379,17 @@ def compiled_patterns(path: Path) -> Iterator[tuple[str, str, int]]:
     for node in ast.walk(tree):
         if not (
             isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "compile"
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "re"
             and node.args
+            and (
+                (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "compile"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "re"
+                )
+                # detectors.lazy.LazyPattern: a pattern compiled on first use, read alike
+                or (isinstance(node.func, ast.Name) and node.func.id == "LazyPattern")
+            )
         ):
             continue
         first = node.args[0]
