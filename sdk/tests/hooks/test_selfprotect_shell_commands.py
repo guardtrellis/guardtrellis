@@ -221,3 +221,26 @@ def test_each_program_writes_what_it_names_as_output(home, command, denied):
 )
 def test_git_aliases_programs_and_outputs_are_read(home, command, denied):
     assert decide(home, command) == (CODE if denied else None)
+
+
+BINARY = "self_protection_binary"
+
+
+@pytest.mark.parametrize(
+    ("command", "code"),
+    [
+        ("guardtrellis uninstall", BINARY),
+        ("g\\uardtrellis uninstall", BINARY),  # however it is escaped or quoted
+        ("'guardtrellis' uninstall", BINARY),
+        ("guard'trellis' uninstall", BINARY),
+        ("guardtrellis install claude-code", BINARY),
+        ("guardtrellis upgrade", BINARY),
+        ("pip uninstall guardtrellis", BINARY),
+        ("uv tool uninstall guardtrellis", BINARY),
+        ("C:\\tools\\guardtrellis.exe uninstall", BINARY),
+        ("echo guardtrellis", None),
+        ("guardtrellis scan file.txt", None),
+    ],
+)
+def test_guardtrellis_own_install_and_removal_are_denied(home, command, code):
+    assert decide(home, command) == code
