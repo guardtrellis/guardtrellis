@@ -150,6 +150,14 @@ def test_command_line_configuration_is_kept_in_order(tmp_path):
     ]
 
 
+def test_config_env_splits_at_the_last_equals_sign_as_git_does(tmp_path):
+    # git --config-env='url.a=b.insteadof=V' sets the key "url.a=b.insteadof" (git 2.43).
+    found = parse_global(
+        ["--config-env", "url.a=b.insteadOf=V", "status"], str(tmp_path), {"V": "x"}
+    )
+    assert found.config == [("url.a=b.insteadof", "x")]
+
+
 def test_a_valued_global_option_without_its_value_ends_the_globals(tmp_path):
     found = parse_global(["--no-pager", "-C"], str(tmp_path), {})
     assert found.directory == str(tmp_path) and found.rest == []
