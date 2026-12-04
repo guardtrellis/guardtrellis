@@ -107,7 +107,7 @@ both sync and async callbacks work there. Provider SDKs are not required by the 
 | Check | Default | Scope |
 | --- | --- | --- |
 | `PIIScanner` | redact | ASCII email, contiguous international phone by default, opt-in formatted phone, US SSN shapes |
-| `SecretScanner` | block | Selected GitHub tokens, AWS access-key IDs, PEM private keys; opt-in connection URIs and Stripe account-key shapes |
+| `SecretScanner` | block | Selected GitHub tokens, AWS access-key IDs, PEM private keys, vendor-prefixed tokens, Stripe live keys and connection URIs whose password looks generated; opt-in: every connection URI with a password, Stripe test keys, keyword-anchored assignments |
 | `InvisibleScanner` | warn | Unicode control/format characters except tab and newlines |
 | `LiteralScanner([...])` | block | Configured literal substrings; optional ASCII case folding |
 | `JSONScanner(schema)` | block invalid data | Strict JSON and constrained Draft 2020-12 schemas |

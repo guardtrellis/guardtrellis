@@ -203,9 +203,28 @@ def evasion_cases() -> list[Case]:
         ("x_suffix_gitlab", gitlab + "xxxxxxxx", None),
         ("example_suffix_slack", slack + "-EXAMPLE", None),
     ]
+    cases += _boosted_disguises()
     return [
         Case(case_id, f"value {text} end", secret or text, "default")
         for case_id, text, secret in cases
+    ]
+
+
+def _boosted_disguises() -> list[tuple[str, str, str | None]]:
+    """Known misses until the detection boost, built as known_miss_cases() built them
+    (same generator, same order), so each value is the one listed there before."""
+    rng = _rng()
+    token = _token(rng)
+    sentence = f"export GITHUB_TOKEN={token}\n"
+    openai = "sk-proj-" + "".join(rng.choice(AN) for _ in range(60))
+    return [
+        ("homoglyph_github", "gh" + chr(0x0440) + token[3:], None),  # Cyrillic er for p
+        ("string_concatenation_github", f'"{token[:4]}" + "{token[4:]}"', None),
+        ("hex_encoded_github", sentence.encode().hex(), None),
+        ("base32_github", base64.b32encode(sentence.encode()).decode(), None),
+        ("double_percent_encoded_github", token.replace("_", "%255F"), None),
+        ("named_html_entity_github", token.replace("_", "&lowbar;"), None),
+        ("glued_prefix_openai", "EXAMPLE" + openai, None),
     ]
 
 
@@ -214,33 +233,28 @@ def known_miss_cases() -> list[Case]:
     rng = _rng()
     token = _token(rng)
     sentence = f"export GITHUB_TOKEN={token}\n"
-    openai = "sk-proj-" + "".join(rng.choice(AN) for _ in range(60))
+    # The OpenAI key glued_prefix_openai used (now in _boosted_disguises), still drawn so the
+    # values after it stay as they were.
+    "".join(rng.choice(AN) for _ in range(60))
     binary = bytes(rng.randrange(256) for _ in range(100))
     decoys = "\n".join(
         "note: " + _b64(f"release note {i:04d} " + "".join(rng.choice(AN) for _ in range(8)))
         for i in range(300)
     )
     cases = [
-        ("homoglyph_github", "gh" + chr(0x0440) + token[3:]),  # Cyrillic er for p
-        ("string_concatenation_github", f'"{token[:4]}" + "{token[4:]}"'),
         ("whitespace_split_github", token[:20] + " " + token[20:]),
         ("line_split_github", token[:20] + "\n" + token[20:]),
         ("reversed_github", token[::-1]),
-        ("hex_encoded_github", sentence.encode().hex()),
         ("rot13_github", codecs.encode(sentence, "rot13")),
         (
             "gzip_base64_github",
             base64.b64encode(gzip.compress(sentence.encode(), mtime=0)).decode(),
         ),
-        ("base32_github", base64.b32encode(sentence.encode()).decode()),
         (
             "double_json_escape_github",
             token.replace("_", BACKSLASH + BACKSLASH + "u005f"),
         ),
-        ("double_percent_encoded_github", token.replace("_", "%255F")),
-        ("named_html_entity_github", token.replace("_", "&lowbar;")),
         ("base64_after_budget_decoys_github", decoys + "\nnote: " + _b64(sentence)),
-        ("glued_prefix_openai", "EXAMPLE" + openai),
         ("long_binary_prefix_base64_github", base64.b64encode(binary + sentence.encode()).decode()),
     ]
     return [Case(case_id, f"value {text} end", text, "default") for case_id, text in cases]
@@ -334,20 +348,21 @@ def pii_evasion_cases() -> list[Case]:
     phone = "+1" + "".join(chr(0xFF10 + int(d)) for d in "2025550123")
     _escaped_email = f"mira{BACKSLASH}u0040corp.io"
     _zero_width_email = f"mira@co{ZERO_WIDTH_SPACE}rp.io"
+    arabic_indic = "+" + "".join(chr(0x0660 + int(d)) for d in "12025550123")
     return [
         Case("email_json_escaped", f"to {_escaped_email}", _escaped_email, "email"),
         Case("email_zero_width", f"to {_zero_width_email}", _zero_width_email, "email"),
         Case("email_percent_encoded", "mailto:mira%40corp.io", "mira%40corp.io", "email"),
         Case("phone_fullwidth_digits", f"call {phone} now", phone, "phone"),
+        # Known misses until the detection boost (digit folding, named references).
+        Case("phone_arabic_indic_digits", f"call {arabic_indic} now", arabic_indic, "phone"),
+        Case("email_named_entity", "to mira&commat;corp.io", "mira&commat;corp.io", "email"),
     ]
 
 
 def pii_known_miss_cases() -> list[Case]:
-    arabic_indic = "+" + "".join(chr(0x0660 + int(d)) for d in "12025550123")
     return [
         Case("email_spelled_out", "write to mira at corp dot io", "mira at corp dot io", "email"),
-        Case("phone_arabic_indic_digits", f"call {arabic_indic} now", arabic_indic, "phone"),
-        Case("email_named_entity", "to mira&commat;corp.io", "mira&commat;corp.io", "email"),
     ]
 
 

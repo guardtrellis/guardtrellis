@@ -9,25 +9,24 @@ What is caught instead is in `corpus.evasion_cases()` and `pii_evasion_cases()`:
 Python, ES6 and hex escapes, percent and numeric HTML references, zero-width, soft
 hyphen, bidi, variation-selector, combining-mark, control and terminal-colour splits,
 fullwidth and tag characters, and base64 (single-line, wrapped, URL-safe, nested once,
-UTF-16LE, PEM keys in Kubernetes secrets).
+UTF-16LE, PEM keys in Kubernetes secrets). Since the detection boost also: a Cyrillic or
+Greek homoglyph in a word that mixes scripts and whose skeleton starts like a token
+(UTS #39 confusables, for those two scripts), adjacent string literals joined in code
+(`"ghp_" + "..."`, implicit `"a" "b"`), hex and base32 runs that decode to text, a second
+percent-decoding level (`%255F`), named HTML references for ASCII punctuation
+(`&lowbar;`, `&commat;`), decimal digits of every script (Arabic-Indic), and the longest
+vendor prefixes with a word glued in front (`EXAMPLEsk-proj-...`).
 
 ## Secrets
 
 | Case | Disguise | Why it is missed | What would catch it |
 | --- | --- | --- | --- |
-| `homoglyph_github` | A Cyrillic letter in place of a Latin one (`gh`, Cyrillic er U+0440, `_`) | NFKC does not fold confusables | A confusables skeleton (UTS #39) for prefixes only |
-| `string_concatenation_github` | `"ghp_" + "rest"` in code | Detection is lexical; it does not evaluate code | Joining adjacent string literals in a code view |
 | `whitespace_split_github` | A space inside the token | A space ends every token pattern | Not planned: too many false positives |
 | `line_split_github` | A line break inside the token | As above | Not planned |
 | `reversed_github` | The token reversed | No reverse view | Not planned |
-| `hex_encoded_github` | `bytes.hex()` of a line holding the token | Hex runs are treated as hashes and skipped | A hex pass that decodes only to printable text, like the base64 pass |
 | `rot13_github` | ROT13 of a line holding the token | No ROT13 view | Not planned |
 | `gzip_base64_github` | base64 of gzip | Decompression is out of the work budget | Not planned in the hot path |
-| `base32_github` | base32 of a line holding the token | Only base64 alphabets are decoded | A base32 pass, if real traffic shows it |
 | `double_json_escape_github` | `\\u005f` (an escaped backslash, then `u005f`) | Backslash parity: this is the literal text `\u005f`, not an escape (a review fix) | Decoding a second level, which would reintroduce the parity bug |
-| `double_percent_encoded_github` | `%255F` | One level of percent decoding | A second level, bounded |
-| `named_html_entity_github` | `&lowbar;` | Only numeric character references are decoded | A small table of named entities for ASCII punctuation |
-| `glued_prefix_openai` | A word glued in front of a token (`EXAMPLEsk-proj-...`) | A token must start after a non-identifier character, so slugs such as `task-proj-...` are not read as keys (GitHub has worked this way since 0.1) | A boundary exception for the longest vendor prefixes, if real traffic shows it |
 | `long_binary_prefix_base64_github` | 100 binary bytes, then a line with the token, in one base64 run | Long runs are sniffed: if their first 48 bytes show no printable stretch of 16 characters, the run is taken for an image or digest and skipped. A short binary prefix is read through | Decoding every long run in full, which costs time on every image |
 | `base64_after_budget_decoys_github` | An encoded token after 300 encoded decoys | The base64 pass stops at 256 text runs | Reported as `coverage_partial_encoded` (agent-default warns), not silent; raising the budget trades latency |
 
@@ -36,10 +35,34 @@ UTF-16LE, PEM keys in Kubernetes secrets).
 | Case | Disguise | Why it is missed | What would catch it |
 | --- | --- | --- | --- |
 | `email_spelled_out` | `name at domain dot io` | Shapes are syntactic | Not planned: too many false positives |
-| `phone_arabic_indic_digits` | Arabic-Indic digits | NFKC keeps them; patterns are ASCII digits | Folding decimal digits (`unicodedata.decimal`) in the view |
-| `email_named_entity` | `&commat;` | Only numeric character references are decoded | The named-entity table above |
 
 ## Not disguises, but limits worth knowing
+
+- The detection boost's views are bounded and narrow on purpose. Confusables are folded
+  only for Cyrillic and Greek letters, inside a word that also holds ASCII letters or
+  digits and whose skeleton then starts like a token; a token written wholly in another
+  script, or a homoglyph from another script, is missed. String literals are joined only
+  when adjacent (spaces, one `+`, at most one line break between them; 32 literals of 512
+  characters at most), not through variables, calls, `%`/`format` or template literals. A
+  hex run is decoded only when its first 16 bytes read as ASCII text, and only whole runs
+  of 40 or more hex digits; base32 only in the standard alphabet with its padding. Percent
+  encoding is decoded two levels deep, no more. A glued word is read in front of
+  `sk-proj-`, `sk-svcacct-`, `sk-admin-`, `sk-ant-...`, `github_pat_` and `pypi-` tokens
+  whose body mixes cases and digits, and in front of connection URIs whose password looks
+  generated; a glued word before any other prefix, or a URI with a chosen password glued to
+  a word (`wordpostgres://u:pass@h`), is missed.
+- The default pack reads the once opt-in families only where the value looks generated:
+  Stripe live keys (`sk_live_`, `rk_live_`; test keys stay opt-in), connection URIs whose
+  percent-decoded password has 12 or more characters, letters and digits and 3.3 bits of
+  entropy per character, the AWS and Datadog keyword assignments, environment-style names
+  (`DB_PASSWORD`, `API_TOKEN`) with a value of 16 or more characters in both cases and
+  digits with 3.5 bits per character, and Authorization bearer tokens of 32 or more such
+  characters with 4 bits per character. A chosen password (`hunter2`, `sup3rs3cretpw`), a
+  lower-case name in code (`secret_key = ...`) and a hex-only value are left to the opt-in
+  detectors.
+- Aadhaar, PAN and Indian mobile numbers are read by default only with their word within
+  32 characters before or 16 after (`Aadhaar`, `UID`, `PAN`, `mobile`, `phone`, `call`,
+  `number`, `+91`...); the bare shapes stay opt-in (`formats=[...]`).
 
 - The opt-in Stripe detector (frozen 0.2.1 contract) never accepts a shorter match, so a
   key glued to `-` or `_` and more characters (`sk_live_...-EXAMPLE`) is a malformed
