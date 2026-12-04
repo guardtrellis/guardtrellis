@@ -83,3 +83,27 @@ def test_read_only_tools_are_never_denied(home, tool):
 def test_an_oversized_argument_is_denied_unread(home):
     assert _selfprotect.inspect("mcp__fs__write", {"note": "x" * 1_000_001}, cwd=str(home)) == CODE
     assert _selfprotect.inspect("mcp__fs__write", {"note": "x" * 1_000_000}, cwd=str(home)) is None
+
+
+# --- Copiers that hard-link a protected source ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("options", "denied"),
+    [
+        ("", False),  # a copy only reads its source
+        ("-l", True),
+        ("-al", True),
+        ("--link", True),
+        ("--li", True),
+        ("--l", True),  # getopt takes any unique abbreviation: cp --l a b makes a hard link
+        ("--le", False),  # not an abbreviation of --link
+        ("-s", False),
+    ],
+)
+def test_a_copy_that_hard_links_a_protected_source_is_denied(home, options, denied):
+    source = home / ".claude" / "settings.json"
+    source.write_text("{}")
+    command = f"cp {options} {source} copy.json".replace("  ", " ")
+    code = _selfprotect.inspect("Bash", {"command": command}, cwd=str(home / "proj"))
+    assert code == (CODE if denied else None)
