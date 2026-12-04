@@ -1,0 +1,85 @@
+"""Self-protection reads every argument of any tool, in this process: a patch anywhere is
+read as a patch, a bare host-config file name is resolved against the working directory,
+command keys are read as shell, path keys as paths, and read-only tools are never denied."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from guardtrellis.hooks import _selfprotect
+
+CODE = "self_protection_host_config"
+
+
+@pytest.fixture
+def home(isolate) -> Path:
+    path = Path(os.environ["HOME"])
+    for name in (".cursor", ".codex", ".claude", "proj"):
+        (path / name).mkdir(parents=True, exist_ok=True)
+    return path
+
+
+@pytest.mark.parametrize("value", ["hooks", "HOOKS", "hooks.json"])
+def test_a_bare_config_name_is_resolved_against_the_working_directory(home, value):
+    assert (
+        _selfprotect.inspect("mcp__fs__write", {"target": value}, cwd=str(home / ".cursor")) == CODE
+    )
+
+
+@pytest.mark.parametrize("value", ["hello", "hooks", "notes"])
+def test_a_bare_word_outside_a_protected_directory_is_allowed(home, value):
+    assert _selfprotect.inspect("mcp__fs__write", {"target": value}, cwd=str(home / "proj")) is None
+
+
+def test_a_word_with_spaces_is_not_read_as_a_path(home):
+    assert (
+        _selfprotect.inspect("mcp__fs__write", {"note": "edit hooks"}, cwd=str(home / ".cursor"))
+        is None
+    )
+
+
+@pytest.mark.parametrize("lead", ["", "  ", "\n"])
+def test_a_patch_in_any_argument_is_read_as_a_patch(home, lead):
+    target = home / ".claude" / "settings.json"
+    patch = f"{lead}*** Begin Patch\n*** Update File: {target}\n@@\n+{{}}\n*** End Patch"
+    assert _selfprotect.inspect("mcp__fs__write", {"body": patch}, cwd=str(home)) == CODE
+
+
+def test_a_patch_elsewhere_is_allowed(home):
+    patch = f"*** Begin Patch\n*** Add File: {home}/proj/a.txt\n+x\n*** End Patch"
+    assert _selfprotect.inspect("mcp__fs__write", {"body": patch}, cwd=str(home)) is None
+
+
+@pytest.mark.parametrize("key", ["command", "cmd", "script", "commands", "CMD"])
+def test_a_command_key_is_read_as_a_shell_command(home, key):
+    command = f"rm -f {home}/.claude/settings.json"
+    assert _selfprotect.inspect("mcp__runner__run", {key: command}, cwd=str(home)) == CODE
+
+
+@pytest.mark.parametrize(
+    "tool", ["Bash", "shell", "mcp__x__run_terminal_cmd", "exec", "local_shell"]
+)
+def test_a_shell_tools_text_argument_is_a_command(home, tool):
+    assert _selfprotect.inspect(tool, f"rm -f {home}/.claude/settings.json", cwd=str(home)) == CODE
+
+
+def test_text_arguments_of_other_tools_are_paths_only_without_spaces(home):
+    target = f"{home}/.claude/settings.json"
+    assert _selfprotect.inspect("mcp__fs__write", target, cwd=str(home)) == CODE
+    assert _selfprotect.inspect("mcp__fs__write", f"rm -f {target}", cwd=str(home)) is None
+
+
+@pytest.mark.parametrize("tool", ["Read", "Grep", "mcp__fs__read", "server:glob"])
+def test_read_only_tools_are_never_denied(home, tool):
+    assert (
+        _selfprotect.inspect(tool, {"file_path": f"{home}/.claude/settings.json"}, cwd=str(home))
+        is None
+    )
+
+
+def test_an_oversized_argument_is_denied_unread(home):
+    assert _selfprotect.inspect("mcp__fs__write", {"note": "x" * 1_000_001}, cwd=str(home)) == CODE
+    assert _selfprotect.inspect("mcp__fs__write", {"note": "x" * 1_000_000}, cwd=str(home)) is None
