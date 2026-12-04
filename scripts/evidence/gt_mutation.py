@@ -266,8 +266,8 @@ def score(report: Mapping[str, Any]) -> Score:
         t = Tally(population=len(names))
         for name in names:
             verdict = verdicts.get(name)
-            if verdict is None:
-                continue
+            if verdict is None or verdict in INCOMPLETE:
+                continue  # not measured (a protocol check refuses such a report)
             by_verdict[verdict] = by_verdict.get(verdict, 0) + 1
             t.measured += 1
             if verdict in DETECTED:
