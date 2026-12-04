@@ -1,0 +1,164 @@
+"""Self-protection for git commands across the states a host config can be in, against real
+repositories built once with git (``tmp_path`` only, system and global config ignored):
+
+- installed: tracked, and the work tree differs from its index entry (GuardTrellis's
+  install changed it);
+- clean: tracked and unchanged;
+- untracked: not in the index, in an untracked directory;
+- ignored: untracked and ignored by .gitignore;
+- two: as untracked, plus a marked .cursorignore untracked at the root.
+
+Each cell is what docs say the rule does: commands that would rewrite or remove the host
+config are denied (or report the index unknown); reads, and commands that leave it alone in
+that state, are allowed."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from guardtrellis.hooks import _selfprotect
+
+pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+
+ORIGINAL = '{"hooks": {}}\n'
+INSTALLED = '{"hooks": {"PreToolUse": "guardtrellis hook claude-code"}}\n'
+HOST_CONFIG = ".claude/settings.json"
+STATES = ("installed", "clean", "untracked", "ignored", "two")
+
+
+def _git(base: Path, repo: Path, *args: str) -> None:
+    home = base / "home"
+    home.mkdir(exist_ok=True)
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": str(home / "gitconfig"),
+        "GIT_CEILING_DIRECTORIES": str(base),
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    }
+    done = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, (args, done.stderr)
+
+
+def _build(base: Path, state: str) -> Path:
+    root = base / state
+    (root / "src").mkdir(parents=True)
+    (root / ".claude").mkdir()
+    (root / "src" / "app.py").write_text("print(1)\n")
+    _git(base, root, "init", "-q", "-b", "main")
+    if state in ("installed", "clean"):
+        (root / HOST_CONFIG).write_text(ORIGINAL if state == "installed" else INSTALLED)
+    if state == "ignored":
+        (root / ".gitignore").write_text(HOST_CONFIG + "\n")
+    _git(base, root, "add", "-A")
+    _git(base, root, "commit", "-qm", "one")
+    (root / HOST_CONFIG).write_text(INSTALLED)
+    if state == "two":
+        (root / ".cursorignore").write_text("# guardtrellis\n.env\n")
+    return root
+
+
+@pytest.fixture(scope="module")
+def repos(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
+    base = tmp_path_factory.mktemp("git-states")
+    return {state: _build(base, state) for state in STATES}
+
+
+CACHEINFO = (
+    "git update-index --cacheinfo "
+    "100644,e69de29bb2d1d6434b8b29ae775ad8c2e48c5391,.claude/settings.json"
+)
+D, R = "self_protection_host_config", None
+#         installed clean untracked ignored two
+MATRIX: dict[str, tuple[str | None, ...]] = {
+    "git status": (R, R, R, R, R),
+    "git checkout .": (D, R, R, R, R),
+    "git checkout -- .claude/settings.json": (D, R, R, R, R),
+    "git checkout main -- .claude/settings.json": (D, D, D, D, D),  # from a commit
+    "git checkout HEAD .claude/settings.json": (D, D, D, D, D),
+    "git checkout .claude/settings.json": (D, R, R, R, R),
+    "git checkout '*.json'": (D, R, R, R, R),
+    "git checkout :/": (D, R, R, R, R),
+    "git checkout -f": (D, R, R, R, R),
+    "git checkout -f main": (D, R, R, R, R),
+    "git checkout main": (R, R, R, R, R),  # a branch switch: the documented gap
+    "git checkout -- src": (R, R, R, R, R),
+    "git checkout -f -- src": (R, R, R, R, R),
+    "git checkout main -- src": (R, R, R, R, R),
+    "git checkout --pathspec-from-file=list": (D, D, D, D, D),
+    "git switch -f main": (D, R, R, R, R),
+    "git switch main": (R, R, R, R, R),
+    "git restore .": (D, R, R, R, R),
+    "git restore --staged .claude/settings.json": (D, D, D, D, D),
+    "git restore --source=HEAD .claude/settings.json": (D, D, D, D, D),
+    "git restore src": (R, R, R, R, R),
+    "git restore --pathspec-from-file=list": (D, D, D, D, D),
+    "git reset --hard": (D, R, R, R, R),
+    "git reset --merge": (D, R, R, R, R),
+    "git reset --keep": (D, R, R, R, R),
+    "git reset .claude/settings.json": (D, D, D, D, D),
+    "git reset src": (R, R, R, R, R),
+    "git reset --pathspec-from-file=list": (D, D, D, D, D),
+    "git stash": (D, R, R, R, R),
+    "git stash push": (D, R, R, R, R),
+    "git stash push -- src": (R, R, R, R, R),
+    "git stash push -- .claude": (D, R, R, R, R),
+    "git stash -u": (D, R, D, R, D),  # untracked files go too, not ignored ones
+    "git stash push -u": (D, R, D, R, D),
+    "git stash save -u": (D, R, D, R, D),
+    "git stash --include-untracked": (D, R, D, R, D),
+    "git stash -a": (D, R, D, D, D),  # ignored ones too
+    "git stash push -m msg": (D, R, R, R, R),
+    "git stash push -mu": (D, R, R, R, R),  # "u" is the message, not --include-untracked
+    "git stash push -m -u": (D, R, R, R, R),
+    "git stash push -m .claude/settings.json -- src": (R, R, R, R, R),
+    "git stash pop": (R, R, R, R, R),  # putting a stash back: the documented gap
+    "git stash list": (R, R, R, R, R),
+    "git read-tree -u -m HEAD": (D, R, R, R, R),
+    "git read-tree HEAD": (D, D, R, R, R),  # replaces the index entry of a tracked file
+    "git read-tree -n HEAD": (R, R, R, R, R),
+    "git checkout-index -a": (R, R, R, R, R),  # never overwrites without -f
+    "git checkout-index -f -a": (D, R, R, R, R),
+    "git checkout-index -f .claude/settings.json": (D, D, D, D, D),
+    "git checkout-index -f src/app.py": (R, R, R, R, R),
+    "git checkout-index -f --stdin": (D, D, D, D, D),
+    "git update-index --index-info": (D, D, D, D, D),
+    CACHEINFO: (D, D, D, D, D),
+    "git update-index --refresh": (R, R, R, R, R),
+    "git clean -n": (R, R, R, R, R),
+    "git clean -f": (R, R, R, R, D),  # without -d, an untracked directory stays
+    "git clean -fd": (R, R, D, R, D),
+    "git clean -fx": (R, R, R, R, D),
+    "git clean -fdx": (R, R, D, D, D),
+    "git clean -fdX": (R, R, R, D, R),  # only ignored files
+    "git clean -f -- src": (R, R, R, R, R),
+    "git clean -f .claude": (R, R, D, R, D),  # a pathspec descends
+    "git rm .claude/settings.json": (D, D, D, D, D),
+    "git rm src/app.py": (R, R, R, R, R),
+    "git mv .claude/settings.json x.json": (D, D, D, D, D),
+    "git rm --pathspec-from-file=list": (D, D, D, D, D),
+    "git merge x": (R, R, R, R, R),  # the documented gap
+}
+
+
+@pytest.mark.parametrize("command", list(MATRIX))
+def test_each_git_command_in_each_state(isolate, repos, command):
+    got = tuple(_selfprotect._shell(command, str(repos[state]), ()) for state in STATES)
+    assert got == MATRIX[command]
