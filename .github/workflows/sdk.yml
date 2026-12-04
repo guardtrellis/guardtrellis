@@ -225,11 +225,22 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Download this run's evidence
+      # Only the three jobs this gate needs: other evidence of the run may still be on its
+      # way, and gate.py refuses any file that records a product failure.
+      - name: Download this run's detection evidence
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
-          pattern: evidence-*
-          merge-multiple: true
+          name: evidence-detection
+          path: ${{ runner.temp }}/run-evidence
+      - name: Download this run's code-quality evidence
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: evidence-code-quality
+          path: ${{ runner.temp }}/run-evidence
+      - name: Download this run's robustness evidence
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: evidence-robustness
           path: ${{ runner.temp }}/run-evidence
       # The table for the gate issue goes to the run's summary; the step fails with the gate.
       - name: Readiness score, Wave 1 gate
@@ -283,6 +294,41 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # Install evidence: the frozen binary built from this commit, installed with install.sh
+  # from locally served release assets, connected and blocking, with every Python hidden
+  # (scripts/evidence/install.py). Linux only here: macOS and Windows count as not passing.
+  evidence-install:
+    name: evidence (install)
+    needs: plan
+    if: ${{ needs.plan.outputs.skip != 'true' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.plan.outputs.ref }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install uv (pinned, with hashes)
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
+      # A product failure (exit 1) is honest evidence: uploaded, and gate.py refuses to pass
+      # on it. A protocol breach (2, 3) writes nothing and fails the job.
+      - name: Install evidence (frozen binary, no Python reachable)
+        run: |
+          status=0
+          python scripts/evidence/install.py --out "$RUNNER_TEMP/evidence/install.json" || status=$?
+          if [ "$status" -gt 1 ]; then exit "$status"; fi
+      - name: Upload the install evidence
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: evidence-install
+          path: ${{ runner.temp }}/evidence/install.json
+          if-no-files-found: error
+          retention-days: 30
+
   # The E2E suite inside this run: the full tier with real Claude Code, Codex and Copilot
   # CLIs, then its enforcement and docs evidence (.github/workflows/e2e.yml).
   e2e:
@@ -298,7 +344,7 @@ jobs:
   # scripts/evidence/gate.py (every file must name this checkout's commit).
   readiness-gate-wave2:
     name: readiness gate (wave 2)
-    needs: [plan, evidence-detection, evidence-code-quality, evidence-robustness, evidence-platform, e2e]
+    needs: [plan, evidence-detection, evidence-code-quality, evidence-robustness, evidence-platform, evidence-install, e2e]
     if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -316,10 +362,18 @@ jobs:
           pattern: evidence-*
           merge-multiple: true
           path: ${{ runner.temp }}/run-evidence
+      # No gate passes on a run whose E2E suite failed (wave 2 review 1, S1), whatever its
+      # evidence scores; gate.py also refuses evidence that records a product failure.
       - name: Readiness score, Wave 2 gate
+        env:
+          E2E_RESULT: ${{ needs.e2e.result }}
         run: |
           status=0
           python scripts/evidence/gate.py --wave 2 --format markdown --evidence-dir "$RUNNER_TEMP/run-evidence" > "$RUNNER_TEMP/gate.md" || status=$?
           tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/gate.md"
+          if [ "$E2E_RESULT" != success ]; then
+            echo "::error::the e2e job ended '$E2E_RESULT': the Wave 2 gate fails"
+            exit 1
+          fi
           exit "$status"
 

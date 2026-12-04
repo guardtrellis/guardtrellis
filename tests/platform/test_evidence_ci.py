@@ -8,8 +8,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 NOT_A_PR = "github.event_name != 'pull_request'"
@@ -17,6 +15,7 @@ NOT_A_PR = "github.event_name != 'pull_request'"
 
 def load(name: str) -> dict[str, Any]:
     import yaml
+
     data = yaml.safe_load((WORKFLOWS / name).read_text())
     data["on"] = data.pop(True, data.get("on"))
     return data
@@ -46,12 +45,12 @@ def test_the_e2e_workflow_is_called_by_sdk_for_the_trunk_nightly_and_manual_runs
     assert e2e["permissions"] == {"contents": "read"}
 
 
-def test_the_e2e_evidence_job_writes_enforcement_docs_and_install_from_the_matrix_report():
+def test_the_e2e_evidence_job_writes_enforcement_and_docs_from_the_matrix_report():
     job = load("e2e.yml")["jobs"]["evidence"]
     assert job["needs"] == ["fast", "full"] and "!cancelled()" in job["if"]
     download = step(job, "actions/download-artifact@")
     assert download["with"]["pattern"] == "e2e-f*" and download["with"]["merge-multiple"] is True
-    for dimension in ("enforcement", "docs", "install"):
+    for dimension in ("enforcement", "docs"):
         run = step(job, f"scripts/evidence/{dimension}.py")["run"]
         assert '--e2e-report "$RUNNER_TEMP/e2e-report"' in run
         assert f'--out "$RUNNER_TEMP/evidence/{dimension}.json"' in run
@@ -90,6 +89,7 @@ def test_the_wave2_gate_scores_only_this_runs_evidence_of_one_commit():
         "evidence-code-quality",
         "evidence-robustness",
         "evidence-platform",
+        "evidence-install",
         "e2e",
     }
     assert "!cancelled()" in gate["if"] and NOT_A_PR in gate["if"]
@@ -101,6 +101,9 @@ def test_the_wave2_gate_scores_only_this_runs_evidence_of_one_commit():
     }
     score = gate["steps"][-1]["run"]
     assert "python scripts/evidence/gate.py --wave 2" in score
+    # Review 1, S1: no gate passes on a run whose E2E suite failed.
+    assert gate["steps"][-1]["env"] == {"E2E_RESULT": "${{ needs.e2e.result }}"}
+    assert 'if [ "$E2E_RESULT" != success ]; then' in score
     assert '--evidence-dir "$RUNNER_TEMP/run-evidence"' in score and 'exit "$status"' in score
     assert "gates/evidence" not in score and "|| true" not in score
     # Wave 1's gate goes through the same wrapper (gate evidence review 2, N1).
@@ -119,7 +122,7 @@ def test_codeql_scans_the_sdk_scripts_and_the_vscode_arm_with_least_privilege():
     assert cron.split()[2:4] == ["*", "*"] and cron.split()[4] != "*", "weekly"
     assert codeql["permissions"] == {"contents": "read"}
     (job,) = codeql["jobs"].values()
-    assert job["permissions"] == {"contents": "read", "security-events": "write"}
+    assert job["permissions"] == {"actions": "read", "contents": "read", "security-events": "write"}
     paths = {cell["language"]: cell["paths"] for cell in job["strategy"]["matrix"]["include"]}
     assert paths["python"] == '["sdk", "scripts"]'
     assert paths["javascript-typescript"] == '["arms/vscode"]'
@@ -132,3 +135,35 @@ def test_codeql_scans_the_sdk_scripts_and_the_vscode_arm_with_least_privilege():
         uses = s.get("uses", "")
         assert not uses or len(uses.split("@", 1)[1]) == 40, uses
     assert step(job, "actions/checkout@")["with"]["persist-credentials"] is False
+
+
+def test_the_install_job_builds_the_frozen_binary_and_uploads_honest_evidence():
+    sdk = load("sdk.yml")
+    job = sdk["jobs"]["evidence-install"]
+    assert job["needs"] == "plan" and NOT_A_PR in job["if"]
+    run = step(job, "scripts/evidence/install.py")["run"]
+    assert '--out "$RUNNER_TEMP/evidence/install.json"' in run
+    assert 'if [ "$status" -gt 1 ]; then exit "$status"; fi' in run
+    assert job["steps"][-1]["with"]["name"] == "evidence-install"
+    assert all("if" not in s and "continue-on-error" not in s for s in job["steps"])
+
+
+def test_the_host_clis_are_installed_from_a_lockfile():
+    # Review 1, N7: pinned with their integrity, no install scripts, never npm install -g.
+    import json
+
+    text = (WORKFLOWS / "e2e.yml").read_text()
+    assert "npm install" not in text
+    e2e = load("e2e.yml")
+    for name in ("full", "real-hosts"):
+        install = step(e2e["jobs"][name], "npm ci")
+        assert install["working-directory"] == "e2e/host-clis"
+        assert "npm ci --ignore-scripts --no-audit --no-fund" in install["run"]
+    folder = ROOT / "e2e" / "host-clis"
+    wanted = json.loads((folder / "package.json").read_text())["dependencies"]
+    assert all(version[0].isdigit() for version in wanted.values()), "exact versions"
+    lock = json.loads((folder / "package-lock.json").read_text())["packages"]
+    for name, version in wanted.items():
+        entry = lock[f"node_modules/{name}"]
+        assert entry["version"] == version and entry["integrity"].startswith("sha512-")
+        assert not entry.get("hasInstallScript")

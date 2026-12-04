@@ -13,3 +13,4 @@ gates/evidence/*.json
 # Real-host evidence is written by the E2E real-hosts tier (e2e/evidence/README.md); never committed.
 e2e/evidence/*
 !e2e/evidence/README.md
+e2e/host-clis/node_modules/
