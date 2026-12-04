@@ -153,7 +153,10 @@ report must hold) is in `scripts/evidence/gt_mutation.py`.
       python scripts/evidence/code_quality.py --mutation gates/evidence/mutation.json
 
   The evidence's `details.mutation` records the method, the sample and the score per target.
-  Surviving mutants' diffs go to `survivors.txt` in the run's work directory.
+  Surviving mutants' diffs go to `survivors.txt` in the run's work directory. The sample
+  (about 1,025 mutants of 10,881) took 1 h 45 min with `--max-children 2` on two shared
+  cores: about 20 minutes to run the suite twice (which tests reach which function, then
+  unmutated), the rest for the mutants.
 - **Raising the score:** kill survivors with tests that assert behaviour. Never delete or
   weaken code to kill a mutant, never exclude code from the targets, and never use mutmut's
   `pragma: no mutate`.

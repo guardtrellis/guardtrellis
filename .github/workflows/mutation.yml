@@ -47,7 +47,8 @@ jobs:
     name: mutation (shard ${{ matrix.shard }})
     needs: plan
     runs-on: ubuntu-latest
-    # The stats and clean runs take about 20 minutes; a quarter of the mutants, a few hours.
+    # The two suite runs take about 20 minutes; a quarter of the 10,881 mutants about three
+    # to five hours (a local sample of 1,025 took 1 h 45 min on two shared cores).
     timeout-minutes: 360
     strategy:
       fail-fast: false
