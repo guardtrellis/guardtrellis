@@ -12,9 +12,9 @@
       "reason": "Hook tests run no real agent host CLI: a planted Copilot on PATH never runs (1 test)."
     },
     "platform": {
-      "count": 404,
+      "count": 420,
       "skipped": 0,
-      "reason": "Wave 2 evidence: enforcement, docs, install and platform producers, the gate wrapper and their CI checks add 102 (gate review 2's N2 and N3 among them)."
+      "reason": "Wave 2 evidence review 1: product failures refused by gate.py, real-host verdict and date checks, fail-open caps, the Python-free install, the Codex trust step's accounting and the locked host CLIs add 16."
     },
     "structure": {
       "count": 210,
