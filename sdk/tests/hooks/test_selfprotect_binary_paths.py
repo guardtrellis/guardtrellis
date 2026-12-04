@@ -47,3 +47,45 @@ def test_the_binary_as_invoked_is_guarded_only_under_its_own_name(argv0, kept):
     found = _selfprotect.binary_paths(argv0, False, "/usr/bin/python3", "/nope/pkg")
     assert (argv0 in found) is kept
     assert "/nope/pkg" in found
+
+
+# --- Claude Code's CLI removing GuardTrellis's plugin -------------------------------------------
+
+DENY = "self_protection_host_config"
+
+
+@pytest.mark.parametrize(
+    ("words", "from_stdin", "before", "code"),
+    [
+        (["claude", "plugin", "disable", "guardtrellis@guardtrellis"], False, [], DENY),
+        (["claude", "plugins", "uninstall", "GuardTrellis"], False, [], DENY),
+        (["claude", "plugin", "remove", "guardtrellis"], False, [], DENY),
+        (["claude", "plugin", "rm", "guardtrellis"], False, [], DENY),
+        (["claude", "plugin", "disable", "--all"], False, [], DENY),
+        (["claude", "plugin", "disable", "-a"], False, [], DENY),
+        (["claude", "plugin", "disable", "other"], False, [], None),
+        (["claude", "plugin", "install", "guardtrellis"], False, [], None),
+        (["claude", "plugin", "list"], False, [], None),
+        (["claude", "plugin", "marketplace", "remove", "guardtrellis"], False, [], DENY),
+        (["claude", "plugin", "marketplace", "rm", "guardtrellis"], False, [], DENY),
+        (["claude", "plugins", "marketplaces", "remove", "guardtrellis"], False, [], DENY),
+        (["claude", "plugin", "marketplace", "remove", "other"], False, [], None),
+        (["claude", "plugin", "marketplace", "add", "guardtrellis"], False, [], None),
+        (["claude", "plugin", "marketplace"], False, [], None),
+        (["/usr/bin/claude-code", "plugin", "uninstall", "guardtrellis"], False, [], DENY),
+        (["npx", "claude", "plugin", "uninstall", "guardtrellis"], False, [], DENY),
+        (["npx", "-y", "claude", "plugin", "uninstall", "guardtrellis"], False, [], DENY),
+        (["npx", "-p", "pkg", "claude", "plugin", "uninstall", "guardtrellis"], False, [], DENY),
+        (["bunx", "claude-code", "plugin", "uninstall", "guardtrellis"], False, [], DENY),
+        (["npx"], False, [], None),
+        (["npx", "-y"], False, [], None),
+        (["claude"], False, [], None),
+        (["echo", "claude", "plugin", "uninstall", "guardtrellis"], False, [], None),
+        (["claude", "plugin", "uninstall"], True, ["echo", "guardtrellis"], DENY),  # via xargs
+        (["claude", "plugin", "uninstall"], False, ["echo", "guardtrellis"], None),
+        (["claude", "plugin", "marketplace", "remove"], True, ["guardtrellis"], DENY),
+        (["claude", "plugin", "marketplace", "remove"], False, ["guardtrellis"], None),
+    ],
+)
+def test_the_claude_cli_may_not_remove_guardtrellis_plugin(words, from_stdin, before, code):
+    assert _selfprotect._plugin_argv(words, from_stdin, before) == code
