@@ -391,6 +391,7 @@ def test_windows_refuses_a_junction_it_did_not_make(
     command = [pwsh, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]
     command += ["-File", str(INSTALL / "install.ps1"), "-Version", VERSION]
     command += ["-Offline", str(release.directory), "-SkipAttestation", "-Prefix", str(prefix)]
+    command += ["-ArchiveSha256", gt_targets.sha256_file(release.archives["windows-x64"])]
     result = subprocess.run(command, capture_output=True, text=True, timeout=300)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "junction" in result.stderr
