@@ -111,6 +111,22 @@ def junit(cases: list[tuple[str, str]], *, declared: dict[str, int] | None = Non
     return f'<?xml version="1.0" encoding="utf-8"?><testsuites>{suite}</testsuites>'
 
 
+def test_a_class_based_case_maps_to_its_file_and_class(tmp_path):
+    # Wave 2 review 1, N7: "tests.test_x.TestC" is tests/test_x.py, class TestC.
+    xml = (
+        '<testsuites><testsuite name="pytest" tests="2" failures="0" errors="0" skipped="0">'
+        '<testcase classname="tests.test_x.TestC" name="test_y[a]"/>'
+        '<testcase classname="tests.sub.test_z" name="test_w"/>'
+        "</testsuite></testsuites>"
+    )
+    path = tmp_path / "r.xml"
+    path.write_text(xml)
+    cases = ev.junit_cases(path)
+    assert [c.test for c in cases] == ["tests/test_x.py::TestC::test_y[a]", "tests/sub/test_z.py::test_w"]
+    with pytest.raises(ev.IncompleteResult):
+        ev.split_classname("TestOnly")
+
+
 def test_junit_counts_each_outcome(tmp_path):
     path = tmp_path / "r.xml"
     path.write_text(
@@ -553,10 +569,17 @@ def test_the_baseline_and_allowed_skips_name_real_suites_and_tests():
     assert all(name in counts for s in suites for name in s.suites)
     for suite, nodes in cq.ALLOWED_SKIPS.items():
         assert suite in counts
+        base = ROOT / "sdk" if suite == "sdk" else ROOT  # the platform suites run from the root
         for node, (count, reason) in nodes.items():
             file, function = node.split("::")
-            assert f"def {function}(" in (ROOT / "sdk" / file).read_text(encoding="utf-8"), node
+            assert f"def {function}(" in (base / file).read_text(encoding="utf-8"), node
             assert count > 0 and reason
+    # The one platform skip allowed here (no PowerShell on the machine) cannot hide in CI:
+    # platform.yml runs that suite with GT_REQUIRE_TOOLS=1, which fails it instead.
+    assert set(cq.ALLOWED_SKIPS["platform"]) == {
+        "tests/platform/test_release_dry_run.py::test_with_real_pwsh_a_script_is_parsed_and_never_run"
+    }
+    assert _workflow("platform.yml")["jobs"]["scripts"]["env"]["GT_REQUIRE_TOOLS"] == "1"
 
 
 def test_code_quality_runs_the_ci_commands():
@@ -886,21 +909,36 @@ def given_tests(path: Path) -> dict[str, tuple[str, ...] | None]:
             except ValueError:
                 pass
     found: dict[str, tuple[str, ...] | None] = {}
-    for node in tree.body:
-        if not isinstance(node, ast.FunctionDef) or not any(_is_given(d) for d in node.decorator_list):
-            continue
-        hosts = None
-        for d in node.decorator_list:
-            if (
-                isinstance(d, ast.Call)
-                and isinstance(d.func, ast.Attribute)
-                and d.func.attr == "parametrize"
-                and d.args
-                and isinstance(d.args[0], ast.Constant)
-                and d.args[0].value == "host"
+
+    def visit(body: list[ast.stmt], prefix: str) -> None:
+        # Test classes too (gate review 2, N3), and a test built by assignment
+        # (`test_x = given(...)(f)`), which counts with no hosts it can be read for.
+        for node in body:
+            if isinstance(node, ast.ClassDef):
+                visit(node.body, f"{prefix}{node.name}.")
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                if any(isinstance(n, ast.Call) and _is_given(n) for n in ast.walk(node.value)):
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    for target in targets:
+                        if isinstance(target, ast.Name):
+                            found[prefix + target.id] = None
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+                _is_given(d) for d in node.decorator_list
             ):
-                hosts = _resolve(d.args[1], constants)
-        found[node.name] = hosts
+                hosts = None
+                for d in node.decorator_list:
+                    if (
+                        isinstance(d, ast.Call)
+                        and isinstance(d.func, ast.Attribute)
+                        and d.func.attr == "parametrize"
+                        and d.args
+                        and isinstance(d.args[0], ast.Constant)
+                        and d.args[0].value == "host"
+                    ):
+                        hosts = _resolve(d.args[1], constants)
+                found[prefix + node.name] = hosts
+
+    visit(tree.body, "")
     return found
 
 
@@ -916,6 +954,39 @@ def test_the_expected_lists_match_the_sdks_suites():
         assert _normal(given_tests(ROOT / "sdk" / file)) == _normal(targets), file
     assert len(rb.hypothesis_rows(rb.FUZZ_FILE, rb.FUZZ_TARGETS)) == 14
     assert len(rb.hypothesis_rows(rb.PROPERTY_FILE, rb.PROPERTIES)) == 4
+
+
+@pytest.mark.parametrize(
+    ("extra", "name"),
+    [
+        (
+            "\n\nclass TestMore:\n    @given(st.binary())\n"
+            "    def test_in_class(self, data):\n        pass\n",
+            "TestMore.test_in_class",
+        ),
+        ("\n\ntest_assigned = seed(1)(given(st.binary())(lambda data: None))\n", "test_assigned"),
+    ],
+    ids=["in-a-class", "by-assignment"],
+)
+def test_the_static_reader_sees_a_target_in_a_class_or_by_assignment(tmp_path, extra, name):
+    # Gate review 2, N3: the run refuses both; the drift test must too, one step earlier.
+    source = (ROOT / "sdk" / rb.FUZZ_FILE).read_text(encoding="utf-8")
+    planted = tmp_path / "test_fuzz_parsers.py"
+    planted.write_text(source + extra)
+    found = given_tests(planted)
+    assert name in found
+    assert _normal(found) != _normal(rb.FUZZ_TARGETS)
+
+
+def test_a_step_that_cannot_start_is_a_protocol_breach(tmp_path):
+    # Gate review 2, N2: a missing uv is not a product failure; nothing is measured.
+    step = ev.Step("missing", [str(tmp_path / "no-such-uv"), "run"], tmp_path)
+    with pytest.raises(ev.ProtocolViolation, match="could not run"):
+        ev.run_step(step)
+    out = ev.EVIDENCE_DIR / "robustness.json"
+    out.write_text("{}")
+    assert rb.main(["--uv", str(tmp_path / "no-such-uv"), "--out", str(out), "--work", str(tmp_path)]) == 2
+    assert not out.exists()
 
 
 def test_the_static_reader_sees_a_planted_new_target(tmp_path):
@@ -1328,12 +1399,13 @@ def test_the_gate_scores_only_this_runs_evidence():
     gate = workflow["jobs"]["readiness-gate"]
     assert set(gate["needs"]) == {"plan", *EVIDENCE_JOBS}
     assert gate["if"] == "${{ !cancelled() && needs.plan.outputs.skip != 'true' }}"
-    download = next(s for s in gate["steps"] if s.get("uses", "").startswith("actions/download-artifact@"))
-    assert download["with"] == {
-        "pattern": "evidence-*",
-        "merge-multiple": True,
-        "path": "${{ runner.temp }}/run-evidence",
-    }
+    downloads = [s for s in gate["steps"] if s.get("uses", "").startswith("actions/download-artifact@")]
+    # Only the artifacts of the jobs this gate needs (wave 2 review 1: other evidence of the
+    # run may still be on its way, and gate.py refuses a file that records a failure).
+    assert [d["with"] for d in downloads] == [
+        {"name": f"evidence-{dimension.replace('_', '-')}", "path": "${{ runner.temp }}/run-evidence"}
+        for dimension, _ in EVIDENCE_JOBS.values()
+    ]
     score = gate["steps"][-1]["run"]
     assert score.count("--wave 1") == 1 and '--evidence-dir "$RUNNER_TEMP/run-evidence"' in score
     assert 'exit "$status"' in score and "|| true" not in score

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hookutil import REPO, Streams, hook_args
+from hookutil import REPO, Streams, hook_args, host_free_path
 
 
 def _real_home() -> Path:
@@ -104,10 +104,12 @@ def nothing_outside_the_temp_roots_changes() -> Iterator[None]:
 
 @pytest.fixture
 def env(tmp_path: Path) -> dict[str, str]:
-    """An environment whose every per-user location is under ``tmp_path``."""
+    """An environment whose every per-user location is under ``tmp_path``, and whose PATH
+    finds no real agent host CLI (``host_free_path``)."""
     home = tmp_path / "home"
     home.mkdir()
     values = dict(os.environ)
+    values["PATH"] = host_free_path(tmp_path / "no-host-clis", os.environ.get("PATH", ""))
     values.update(
         HOME=str(home),
         USERPROFILE=str(home),
@@ -136,6 +138,7 @@ def isolate(monkeypatch: pytest.MonkeyPatch, env: dict[str, str]) -> dict[str, s
     monkeypatch.setenv("LOCALAPPDATA", env["LOCALAPPDATA"])
     monkeypatch.setenv("CODEX_HOME", env["CODEX_HOME"])
     monkeypatch.setenv("COPILOT_HOME", env["COPILOT_HOME"])
+    monkeypatch.setenv("PATH", env["PATH"])
     return env
 
 

@@ -138,17 +138,27 @@ integrator runs the same steps locally and records the result in the gate issue 
 
 ## Wave gates
 
-Each wave has one gate issue with its checklist. The gate job (`readiness gate (wave 1)` in
-`sdk.yml`) scores only the evidence its own run produced and posts the output of
-`python scripts/readiness_score.py --wave <n> --format markdown`. The next wave starts only
-after the owner approves the gate issue in a comment.
+Each wave has one gate issue with its checklist. The gate jobs (`readiness gate (wave 1)` and
+`readiness gate (wave 2)` in `sdk.yml`) score only the evidence their own run produced, through
+`python scripts/evidence/gate.py --wave <n> --format markdown`, which refuses evidence that does
+not all name the run's commit, and post the table. The Wave 2 gate runs on the trunk, the
+nightly and by hand: it needs the full matrix (platform) and the E2E full tier with real hosts
+(enforcement), which sdk.yml calls from `e2e.yml`. The next wave starts only after the owner
+approves the gate issue in a comment.
 
-Locally, evidence is never committed (`gates/evidence/*.json` is gitignored). Measure fresh on
-the clean commit being judged (`scripts/evidence/code_quality.py`, `scripts/evidence/
-robustness.py`, `sdk/evaluation/readiness_v2/run.py --out gates/evidence/detection.json`),
-then run `readiness_score.py --wave <n>` and record the result and the commit in the gate
-issue. A run that breaks the measurement protocol (deselected or skipped tests, too few
-examples, a dirty tree) writes nothing; a product failure writes honest failing evidence.
+Locally, evidence is never committed (`gates/evidence/*.json` is gitignored). Measure every
+dimension fresh on the clean commit being judged (`scripts/evidence/code_quality.py`,
+`scripts/evidence/robustness.py`, `sdk/evaluation/readiness_v2/run.py --out
+gates/evidence/detection.json`; for Wave 2 also an E2E run, `python e2e/run.py --tier fast
+--with-real-hosts --junit R/junit.xml --report R/matrix.md --readiness R/enforcement.json` as
+root, then `scripts/evidence/enforcement.py --e2e-report R`, `scripts/evidence/docs.py
+--e2e-report R`; and `scripts/evidence/install.py`, which builds the frozen binary and
+installs it with no Python reachable), then run
+`python scripts/evidence/gate.py --wave <n>` and record the result and the commit in the gate
+issue. Platform evidence (`scripts/evidence/platform_matrix.py`)
+comes only from CI's three-OS matrix. A run that breaks the measurement protocol (deselected
+or skipped tests, too few examples, another build, a dirty tree) writes nothing; a product
+failure writes honest failing evidence, which `gate.py` refuses to pass a gate on.
 
 ## Test quarantine
 
@@ -165,8 +175,10 @@ The owner decides when. Until then this list grows; the integrator works through
    required checks. Decide how protected changes are approved, given that agents' pull
    requests show as the owner's. Replace the `protected paths` check, or allow
    `pull_request_target` in the org's Actions event policy and put the workflow on `main`.
-2. **CodeQL.** Bring `codeql.yml` back to `.github/workflows/`, adapted to `sdk/`, so pull
-   requests into `feat/platform` are scanned as `main`'s are.
+2. **CodeQL.** `.github/workflows/codeql.yml` is back (Python for `sdk/` and `scripts/`,
+   JavaScript/TypeScript for `arms/vscode`, and the workflows), for pull requests into
+   `feat/platform` and `main`. Switch the repository from default setup to it (default setup
+   blocks advanced uploads; see `sdk/CONTRIBUTING.md`), then require its checks.
 3. **Branch shape.** Push `feat/platform` first, then the workstream branches. Open their pull
    requests with the local review summaries, and link the plan.
 4. **Issues.** Recreate the Wave 1 issues here, or transfer them from the private platform repo
