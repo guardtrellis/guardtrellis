@@ -195,6 +195,26 @@ def test_check_vsix_catches_a_lost_executable_bit(tmp_path: Path) -> None:
         bpv.check_vsix(vsix, folder, CONFIG.target("linux-x64"), BINARY_DIR)
 
 
+@pytest.mark.parametrize("kind", ["file", "directory"])
+def test_a_one_folder_build_with_a_link_is_refused(tmp_path: Path, kind: str) -> None:
+    # As a framework Python's build has (_internal/Python, Python.framework/Versions/Current):
+    # vsce would ship a linked file as a copy and fails on a linked directory (EISDIR).
+    folder = tmp_path / "guardtrellis"
+    real = folder / "_internal" / "Versions" / "3.12"
+    real.mkdir(parents=True)
+    (real / "Python").write_bytes(b"lib")
+    (folder / "guardtrellis").write_text("#!/bin/sh\n")
+    (folder / "guardtrellis").chmod(0o755)
+    target = CONFIG.target("darwin-arm64")
+    assert bpv.one_folder(folder, target, tmp_path / "s") == folder
+    if kind == "file":
+        (folder / "_internal" / "Python").symlink_to("Versions/3.12/Python")
+    else:
+        (folder / "_internal" / "Versions" / "Current").symlink_to("3.12")
+    with pytest.raises(gt_targets.ReleaseError, match="symbolic link, which a VSIX cannot carry"):
+        bpv.one_folder(folder, target, tmp_path / "s")
+
+
 @pytest.mark.parametrize(
     ("args", "message"),
     [

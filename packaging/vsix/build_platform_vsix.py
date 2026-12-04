@@ -106,6 +106,14 @@ def one_folder(path: Path, target: Target, scratch: Path) -> Path:
         raise ReleaseError(f"{path} has no {target.executable}")
     if not target.is_windows and not os.access(exe, os.X_OK):
         raise ReleaseError(f"{target.executable} in {path} is not executable")
+    # A VSIX is a zip: vsce ships a linked file as a copy and fails on a linked directory,
+    # hiding why on GitHub Actions. A framework Python's build has both; build without one.
+    for entry in folder.rglob("*"):
+        if entry.is_symlink():
+            raise ReleaseError(
+                f"{entry.relative_to(folder)} in {path} is a symbolic link, "
+                "which a VSIX cannot carry"
+            )
     return folder
 
 
