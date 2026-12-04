@@ -107,3 +107,44 @@ def test_a_copy_that_hard_links_a_protected_source_is_denied(home, options, deni
     command = f"cp {options} {source} copy.json".replace("  ", " ")
     code = _selfprotect.inspect("Bash", {"command": command}, cwd=str(home / "proj"))
     assert code == (CODE if denied else None)
+
+
+@pytest.mark.parametrize(
+    ("command", "denied"),
+    [
+        ("rsync {s} x", False),
+        ("rsync --remove-source-files {s} x", True),  # removes its sources
+        ("rsync --remove-sent-files {s} x", True),
+        ("rsync --link-dest={d} {s} x", True),  # hard-links from there
+        ("rsync --link-dest {d} a x", True),
+        ("rsync --log-file={s} a x", True),  # writes its log there
+        ("install {s} x", False),
+        ("install --mode=644 {s} x", False),
+        ("install -m 644 {s} x", False),
+        ("install --owner root {s} x", False),
+        ("install -d {s} x", True),  # creates every operand
+        ("install --directory {s} x", True),
+        ("install --dir {s} x", True),
+        ("ln {s} x", True),  # a hard link by default
+        ("ln {s}", True),
+        ("ln -s {s} x", False),
+        ("ln --symbolic {s} x", False),
+        ("ln --sym {s} x", False),
+        ("cp -t x {s}", False),
+        ("cp --target-directory x {s}", False),
+        ("cp --target-directory={d} a", False),  # ~/.claude/a is not protected
+        ("cp a {d}", False),
+        ("cp ./settings.json {d}", True),  # a directory counts as the file copied into it
+        ("cp -t {d} ./settings.json", True),
+        ("cp --suffix=.bak a x", False),
+        ("cp --unknown={s} a x", True),  # an unknown option's value: as for any program
+        ("cp a --link {s} x", True),  # an option after an operand: every word counts
+        ("mv {s} x", True),
+    ],
+)
+def test_copiers_write_only_what_they_write(home, command, denied):
+    source = home / ".claude" / "settings.json"
+    source.write_text("{}")
+    text = command.format(s=source, d=home / ".claude")
+    code = _selfprotect.inspect("Bash", {"command": text}, cwd=str(home / "proj"))
+    assert code == (CODE if denied else None)
