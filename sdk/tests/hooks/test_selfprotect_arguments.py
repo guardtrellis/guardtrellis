@@ -120,6 +120,9 @@ def test_a_copy_that_hard_links_a_protected_source_is_denied(home, options, deni
         ("rsync --link-dest={d} {s} x", True),  # hard-links from there
         ("rsync --link-dest {d} a x", True),
         ("rsync --log-file={s} a x", True),  # writes its log there
+        ("rsync -e 'rm {s}' a x", True),  # its remote shell is a command
+        ("rsync --rsh='rm {s}' a x", True),
+        ("rsync --exclude={s} a x", False),  # a pattern, not a path it writes
         ("install {s} x", False),
         ("install --mode=644 {s} x", False),
         ("install -m 644 {s} x", False),
@@ -142,6 +145,8 @@ def test_a_copy_that_hard_links_a_protected_source_is_denied(home, options, deni
         ("cp --unknown={s} a x", True),  # an unknown option's value: as for any program
         ("cp a --link {s} x", True),  # an option after an operand: every word counts
         ("mv {s} x", True),
+        ("cp {s}", True),  # a lone operand is taken as the destination
+        ("install {s}", True),
     ],
 )
 def test_copiers_write_only_what_they_write(home, command, denied):
