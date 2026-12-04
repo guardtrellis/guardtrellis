@@ -262,7 +262,8 @@ test('a frozen binary places itself at the stable path, and hooks name that path
   const planned = await hooks.plan(runStable, action, project, signal());
   assert.equal((await hooks.apply(runStable, action, project, planned.preview, signal())).ok, true);
   const written = fs.readFileSync(path.join(home, '.copilot', 'hooks', 'guardtrellis.json'), 'utf8');
-  assert.ok(written.includes(stable), 'the hooks name the stable path');
-  assert.equal(written.includes(`${path.sep}versions${path.sep}`), false, 'never the versioned copy');
-  assert.equal(written.includes(path.dirname(BINARY)), false, 'never the extension\'s folder');
+  const inJson = text => JSON.stringify(text).slice(1, -1); // Windows paths: \ becomes \\
+  assert.ok(written.includes(inJson(stable)), 'the hooks name the stable path');
+  assert.equal(written.includes(inJson(`${path.sep}versions${path.sep}`)), false, 'never the versioned copy');
+  assert.equal(written.includes(inJson(path.dirname(BINARY))), false, 'never the extension\'s folder');
 });
