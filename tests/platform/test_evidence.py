@@ -511,6 +511,12 @@ def test_listed_skips_are_allowed_and_recorded_by_function(tmp_path):
     counts = {**COUNTS, "sdk": {**COUNTS["sdk"], "skipped": 1}}
     sdk = [*SDK_ROWS, row("tests/test_b.py", "test_d", "skipped")]
     assert run_cq(tmp_path, fake_code_quality(sdk=sdk), counts=counts)[0] == 0
+    # A listed case of a parametrized test allows one skip of its function (PR #148).
+    cases = {"tests/test_p.py::test_p[1]": "as root", "tests/test_p.py::test_p[2]": "as root"}
+    counts = {**COUNTS, "sdk": {**COUNTS["sdk"], "varies": cases}}
+    sdk = [*SDK_ROWS, *[row("tests/test_p.py", "test_p", "skipped")] * 2]
+    assert run_cq(tmp_path, fake_code_quality(sdk=sdk), counts=counts)[0] == 0
+    assert run_cq(tmp_path, fake_code_quality(sdk=[*sdk, sdk[-1]]), counts=counts)[0] == 2
 
 
 @pytest.mark.parametrize("error", [OSError("uv not found"), KeyboardInterrupt()], ids=["crash", "interrupt"])

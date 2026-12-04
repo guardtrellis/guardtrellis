@@ -172,7 +172,8 @@ def check_suite(
     allowed: dict[str, int] = {}
     for name in suite.suites:
         for node in counts[name].get("varies", {}):
-            allowed[node] = allowed.get(node, 0) + 1
+            function = node.split("[", 1)[0]  # skips are counted by function, not case
+            allowed[function] = allowed.get(function, 0) + 1
         for node, (count, _reason) in ALLOWED_SKIPS.get(name, {}).items():
             allowed[node] = allowed.get(node, 0) + count
     spare = sum(int(counts[name].get("skipped", 0)) for name in suite.suites)
