@@ -4,8 +4,9 @@
 
 Input: the report directory of one run of `python e2e/run.py --tier fast|full --junit
 DIR/junit.xml --report DIR/matrix.md --readiness DIR/enforcement.json` (CI: the e2e
-workflow's `e2e-report/` artifact), and optionally real-host evidence files (e2e/evidence/
-format) from a real-hosts run of the same build. Nothing here runs the suite or reads the
+workflow's `e2e-report/` artifact), and real-host evidence files: the ones real-host runs
+wrote into this checkout's e2e/evidence/ (gitignored; --real-host-dir), and any given with
+--real-host-evidence. Only files of this build count. Nothing here runs the suite or reads the
 SDK: the matrix comes from the suite's results and the spec, never by hand.
 
 metrics.matrix = {host: {channel: tier}} for every host in thresholds.toml and every
@@ -42,7 +43,7 @@ holds tiers, counts and spec rows only: no test parameter, note or message, so n
 planted can reach it. ``measured_on`` is the day the E2E run ended.
 
     python scripts/evidence/enforcement.py --e2e-report e2e-report \\
-        [--real-host-evidence e2e/evidence] [--out gates/evidence/enforcement.json]
+        [--real-host-evidence FILE_OR_DIR] [--out gates/evidence/enforcement.json]
 """
 
 from __future__ import annotations
@@ -586,6 +587,16 @@ def build(
     return {"matrix": matrix}, details, failure, measured
 
 
+def real_host_sources(root: Path, own: Path | None, given: Sequence[Path]) -> list[Path]:
+    """Where real-host evidence is read from: the paths given, and the directory real-host
+    runs write in this checkout (``own``, default ``<root>/e2e/evidence``), once."""
+    own = own if own is not None else root / "e2e" / "evidence"
+    sources = list(given)
+    if own.is_dir() and not own.is_symlink() and own.resolve() not in {p.resolve() for p in sources}:
+        sources.append(own)
+    return sources
+
+
 def report_files(paths: Sequence[Path]) -> list[Path]:
     """Real-host evidence files: each path a file, or a directory's *.json."""
     files: list[Path] = []
@@ -614,10 +625,16 @@ def main(argv: list[str] | None = None, now: dt.datetime | None = None) -> int:
         help="evidence JSON (default gates/evidence/enforcement.json), written only from a complete run",
     )
     parser.add_argument("--root", type=Path, default=ev.ROOT, help="the checkout (default: this one)")
+    parser.add_argument(
+        "--real-host-dir",
+        type=Path,
+        help="where real-host runs wrote their evidence (default: the checkout's e2e/evidence)",
+    )
     parser.add_argument("--thresholds", type=Path, default=ev.THRESHOLDS)
     args = parser.parse_args(argv)
     now = now or dt.datetime.now(dt.UTC)
     root = args.root.resolve()
+    sources = real_host_sources(root, args.real_host_dir, args.real_host_evidence)
     try:
         ev.claim_output(args.out)
         sha = ev.checkout(root)
@@ -627,7 +644,7 @@ def main(argv: list[str] | None = None, now: dt.datetime | None = None) -> int:
             run,
             sha,
             thresholds,
-            report_files(args.real_host_evidence),
+            report_files(sources),
             now,
             root / "docs" / "spec" / "decision-table.md",
         )

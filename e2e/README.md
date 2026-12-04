@@ -198,7 +198,8 @@ commands). `scripts/evidence/docs.py` counts the pages whose test passed.
 The real-host tests run only when asked for (`--tier real-hosts`, `--with-real-hosts`),
 and a host CLI that is not on PATH then fails. Each installs an arm's route in a sandbox,
 runs the host's own CLI against the loopback recorder with a benign control beside every
-scenario, and writes `e2e/evidence/<host>-<route>-<date>-<os>.json`:
+scenario, and writes `e2e/evidence/<host>-<route>-<date>-<os>.json` (gitignored; see
+`e2e/evidence/README.md`):
 
 | File | Host and route |
 | --- | --- |
@@ -283,7 +284,7 @@ From e2e review 6; each is hardening, none a known escape:
 | `harness/safefs.py` | The only way the harness touches sandbox files (no links followed) |
 | `hosts/` | One emulator per host |
 | `tests/` | The suite; `test_emulators.py` and `test_judge.py` test the harness itself |
-| `evidence/` | Real-host evidence files |
+| `evidence/` | Real-host evidence files, written by real-host runs; never committed (gitignored but for its README, which says what goes there); CI uploads them as artifacts |
 
 ## Extending it
 
