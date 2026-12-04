@@ -104,6 +104,8 @@ ALLOWED = [
     "find {d} -exec cat {} \\;",
     "tar -cf {d}/out.tar a",
     "$(cat {s})",  # a command substitution's words are a command
+    "/bin/cat {s}",  # a program is known by its base name
+    "/usr/bin/sort {s}",
     "x=$(cat {s})",
 ]
 
