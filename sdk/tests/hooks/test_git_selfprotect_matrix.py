@@ -72,7 +72,23 @@ def _build(base: Path, state: str) -> Path:
     (root / HOST_CONFIG).write_text(INSTALLED)
     if state == "two":
         (root / ".cursorignore").write_text("# guardtrellis\n.env\n")
+    for name, path in PATCHES.items():
+        (root / name).write_text(_patch(path))
     return root
+
+
+def _patch(path: str) -> str:
+    return f"--- {path}\n+++ {path}\n@@ -1 +1 @@\n-old\n+new\n"
+
+
+# Patches the rules read (untracked files beside the repository's own).
+PATCHES = {
+    "host.patch": "a/.claude/settings.json",
+    "host0.patch": ".claude/settings.json",
+    "name.patch": "settings.json",
+    "src.patch": "a/src/app.py",
+    "deep.patch": "x/y/.cursorignore",
+}
 
 
 @pytest.fixture(scope="module")
@@ -158,6 +174,21 @@ MATRIX: dict[str, tuple[str | None, ...]] = {
     "git mv .claude/settings.json x.json": (D, D, D, D, D),
     "git rm --pathspec-from-file=list": (D, D, D, D, D),
     "git merge x": (R, R, R, R, R),  # the documented gap
+    "git apply host.patch": (D, D, D, D, D),
+    "git apply < host.patch": (D, D, D, D, D),
+    "cat host.patch | git apply": (D, D, D, D, D),
+    "git apply -p0 < host0.patch": (D, D, D, D, D),
+    "git apply -p0 host0.patch": (D, D, D, D, D),
+    "git apply host0.patch": (D, D, D, D, D),  # the name as written counts too
+    "git apply -p0 --directory=.claude name.patch": (D, D, D, D, D),
+    "git apply src.patch": (R, R, R, R, R),
+    "git apply -p2 < deep.patch": (D, D, D, D, D),  # a host-config name at any depth
+    "git apply -p2 deep.patch": (D, D, D, D, D),
+    "git apply --cached host.patch": (D, D, D, D, D),
+    "git am host.patch": (D, D, D, D, D),
+    "git am --continue < host.patch": (R, R, R, R, R),  # continues; reads no patch
+    "git am --quit < host.patch": (R, R, R, R, R),
+    "git am --abort": (R, R, R, R, R),
 }
 
 
