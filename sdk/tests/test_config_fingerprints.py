@@ -245,9 +245,11 @@ def listing(path):
 
 @pytest.fixture
 def victim(tmp_path):
-    """A directory standing for one GuardTrellis must never write into."""
+    """A directory standing for one GuardTrellis must never write into: others can write it.
+    (A user's own private directory is followed, as dotfile managers link ~/.config.)"""
     directory = tmp_path / "victim"
     directory.mkdir()
+    directory.chmod(0o777)
     (directory / "keep.txt").write_text("keep")
     return directory
 
@@ -288,10 +290,12 @@ def test_a_planted_salt_link_is_never_written_through(tmp_path, dangling):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
-def test_a_salt_directory_another_user_owns_is_refused(tmp_path):
+def test_a_salt_directory_another_user_owns_is_refused(tmp_path, monkeypatch):
     user_dir = tmp_path / "someone-elses"
     user_dir.mkdir(mode=0o755)
-    os.chown(user_dir, os.getuid() + 1, -1)  # a directory this test created
+    # Run as another user rather than chown, which only root may (CI runs as a user).
+    other = os.getuid() + 1
+    monkeypatch.setattr(fp.os, "getuid", lambda: other)
     with pytest.raises(FingerprintError, match="belong to the current user"):
         fingerprint(token(), user_dir=user_dir)
     assert list(user_dir.iterdir()) == []
