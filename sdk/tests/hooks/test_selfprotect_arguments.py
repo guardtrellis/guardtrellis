@@ -147,6 +147,10 @@ def test_a_copy_that_hard_links_a_protected_source_is_denied(home, options, deni
         ("mv {s} x", True),
         ("cp {s}", True),  # a lone operand is taken as the destination
         ("ln /", False),  # a link named after "/" has no name: nothing to check
+        ("cp ./settings.json ../other/.claude/", True),  # a trailing slash names a directory
+        ("cp ./settings.json ../other/.claude", False),  # a file named .claude
+        ("mv ./settings.json ../other/.claude/", True),
+        ("mv ./settings.json ../other/.claude", False),
         ("install {s}", True),
     ],
 )
