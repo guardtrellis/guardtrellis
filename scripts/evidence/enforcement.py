@@ -89,6 +89,9 @@ class SpecRow:
     phrase: str
     unprotected: tuple[str, ...]
     why: str
+    # Channels on which the row documents a fail-open path: they count at most
+    # contract-tested, whatever real hosts show (wave 2 review 1, N4: integrator's decision).
+    fail_open: tuple[str, ...] = ()
 
 
 # Every gap row must match exactly one of these, and each of these exactly one row: a new,
@@ -96,16 +99,30 @@ class SpecRow:
 SPEC_ROWS: tuple[SpecRow, ...] = (
     SpecRow("claude-code", "failed tool's error text", (), "tool error text, not a weighed channel"),
     SpecRow("claude-code", "judged after it is read", (), "a limit: content is masked after the read"),
-    SpecRow("claude-code", "does not match a built-in tool's output shape", (), "a limit of the replacement"),
+    SpecRow(
+        "claude-code",
+        "does not match a built-in tool's output shape",
+        (),
+        "a replacement Claude Code ignores leaves a built-in tool's output as it was",
+        ("tool_output",),
+    ),
     SpecRow(
         "codex",
         "reads through Codex's own file tools are not seen",
         ("file_read",),
-        "no hook sees Codex's own file reads; reads through the shell are tool calls",
+        "no hook sees Codex's own file reads (reads through the shell are tool calls); hosted tools "
+        "such as web search are not gated",
+        ("tool_args", "tool_output"),
     ),
     SpecRow("copilot", "Prompts are not checked", ("prompt",), "the prompt hook's output is dropped"),
     SpecRow("copilot", "failed tool's error text", (), "tool error text, not a weighed channel"),
-    SpecRow("copilot", "hook timeout lets the tool call through", (), "a failure mode (fail-closed results)"),
+    SpecRow(
+        "copilot",
+        "hook timeout lets the tool call through",
+        (),
+        "a hook that times out fails open on every event",
+        ("tool_args", "tool_output", "file_read"),
+    ),
     SpecRow(
         "cursor", "non-MCP tool output is not redacted", ("tool_output",), "only MCP output can be replaced"
     ),
@@ -130,6 +147,8 @@ REQUIRED_FILES = (
     "tests/test_leaks.py",
 )
 REAL_HOST_FILE = re.compile(r"tests/test_real_hosts\w*\.py")
+# A commit's time and a run's clock may differ by this much (one machine in CI and here).
+CLOCK_SKEW = dt.timedelta(minutes=5)
 # Skips the tiers make by design (e2e/conftest.py), each allowed only for its reason (and,
 # where named, only in its file); any other skip (a missing command or host with
 # --allow-missing, a platform skip) breaks the protocol.
@@ -187,17 +206,32 @@ def _table_rows(text: str, heading: str) -> list[list[str]]:
     return rows
 
 
+def spec_rows(
+    hosts: Sequence[str], table: Path = DECISION_TABLE, rules: Sequence[SpecRow] = SPEC_ROWS
+) -> tuple[dict[tuple[str, str], list[str]], dict[tuple[str, str], list[str]]]:
+    """``(open, fail_open)``: ``{(host, channel): [gap row texts]}`` for the channels the
+    spec leaves open, and for those with a documented fail-open path (spec_gaps)."""
+    return _read_spec_rows(hosts, table, rules)
+
+
 def spec_gaps(
     hosts: Sequence[str], table: Path = DECISION_TABLE, rules: Sequence[SpecRow] = SPEC_ROWS
 ) -> dict[tuple[str, str], list[str]]:
     """``{(host, channel): [gap row texts]}`` for the channels the spec leaves open;
     EvidenceDefinitionError unless every row and every rule match exactly once."""
+    return _read_spec_rows(hosts, table, rules)[0]
+
+
+def _read_spec_rows(
+    hosts: Sequence[str], table: Path, rules: Sequence[SpecRow]
+) -> tuple[dict[tuple[str, str], list[str]], dict[tuple[str, str], list[str]]]:
     try:
         text = table.read_text(encoding="utf-8")
     except OSError as error:
         raise ev.EvidenceDefinitionError(f"cannot read {table.name} ({error})") from None
     used: Counter[SpecRow] = Counter()
     found: dict[tuple[str, str], list[str]] = defaultdict(list)
+    fail_open: dict[tuple[str, str], list[str]] = defaultdict(list)
     for cells in _table_rows(text, GAP_HEADING):
         if len(cells) < 2 or cells[0] not in HOST_LABELS:
             raise ev.EvidenceDefinitionError(f"a gap row names an unknown host: {cells[0]!r}")
@@ -209,13 +243,15 @@ def spec_gaps(
             )
         rule = matched[0]
         used[rule] += 1
-        for channel in rule.unprotected:
-            for target in hosts if host == "*" else (host,):
+        for target in hosts if host == "*" else (host,):
+            for channel in rule.unprotected:
                 found[(target, channel)].append(gap)
+            for channel in rule.fail_open:
+                fail_open[(target, channel)].append(gap)
     unused = [rule.phrase for rule in rules if used[rule] != 1]
     if unused:
         raise ev.EvidenceDefinitionError(f"SPEC_ROWS rules that match no gap row: {unused}")
-    return dict(found)
+    return dict(found), dict(fail_open)
 
 
 # --- the run ----------------------------------------------------------------------------------
@@ -292,6 +328,7 @@ def check_build(run: Run, sha: str, now: dt.datetime) -> None:
 @dataclass
 class Consistency:
     failed_tests: set[str] = field(default_factory=set)
+    passed_tests: set[str] = field(default_factory=set)
     skips: dict[str, int] = field(default_factory=dict)
     gaps: int = 0
     counts: dict[str, int] = field(default_factory=dict)
@@ -309,6 +346,7 @@ def check_cases(run: Run) -> Consistency:
     if any(not ev.SAFE_FILE.fullmatch(case.file) for case in cases):
         raise ev.IncompleteResult("a JUnit test case's file is not a plain relative path")
     out = Consistency(counts=dict(Counter(case.outcome for case in cases)))
+    out.passed_tests = {case.test for case in cases if case.outcome == "passed"}
     skips: Counter[str] = Counter()
     for case in cases:
         rows = by_test.get(case.test, [])
@@ -372,31 +410,52 @@ def _real_entries(rows: Iterable[Mapping[str, Any]], host: str | None) -> Iterab
 
 
 def real_hosts(
-    run: Run, files: Sequence[Path], identity: str, measured: dt.date, max_age: int
+    run: Run,
+    files: Sequence[Path],
+    identity: str,
+    measured: dt.date,
+    max_age: int,
+    committed: dt.datetime,
+    passed_tests: set[str] | None = None,
 ) -> tuple[dict[tuple[str, str], RealHost], dict[str, Any]]:
     """Real-host results for this build, by host and channel: the run's own, and evidence
-    files whose binary_identity is this build's (others are listed, never used)."""
+    files whose binary_identity is this build's (others are listed, never used).
+
+    A run's own row counts as passed only when its JUnit case passed too (review 1, N1); a
+    file has no case to check, so a cell the run's own rows cover reads only those (the
+    run's own files hold the same results). A run or a file of this build dated before the
+    commit was made is a protocol breach (N2)."""
     found: dict[tuple[str, str], RealHost] = defaultdict(RealHost)
     used: list[str] = []
     ignored: dict[str, str] = {}
+    if run.ended < committed - CLOCK_SKEW:
+        raise ev.ProtocolViolation("the E2E run ended before its commit was made")
 
-    def add(source: str, entries: Iterable[tuple[str, str, str, str]]) -> None:
-        for host, channel, status, control in entries:
+    def add(source: str, entries: Iterable[tuple[str, str, str, str, bool]]) -> None:
+        for host, channel, status, control, case_passed in entries:
             cell = found[(host, channel)]
             cell.entries += 1
             cell.sources.add(source)
-            if status == "pass" and control == "pass":
+            if status == "pass" and control == "pass" and case_passed:
                 cell.passed += 1
             elif status == "fail" and control == "pass":
                 cell.leaked += 1
-            elif status == "fail":
-                cell.inconclusive += 1
+            elif status in ("fail", "pass"):
+                cell.inconclusive += 1  # a failed control, or a case that failed after its verdict
             # "gap" and "documented": a documented condition, which verifies nothing
 
     live = [r for r in run.results if r.get("kind") == "real-host"]
+    covered = {(str(r.get("host")), str(r.get("channel"))) for r in live}
     if live:
         used.append("this run")
-        add("this run", _real_entries(live, None))
+        add(
+            "this run",
+            (
+                (*entry, passed_tests is None or str(row.get("test")) in passed_tests)
+                for row in live
+                for entry in _real_entries([row], None)
+            ),
+        )
     for path in files:
         name = path.name
         if path.is_symlink() or not path.is_file():
@@ -415,6 +474,14 @@ def real_hosts(
             day = dt.datetime.fromisoformat(str(data["date"])).date()
         except (KeyError, ValueError):
             raise ev.IncompleteResult(f"{name}: no date") from None
+        try:
+            stamped = dt.datetime.fromisoformat(str(data["date"]))
+        except ValueError:
+            raise ev.IncompleteResult(f"{name}: no date") from None
+        if stamped.tzinfo is None:
+            raise ev.IncompleteResult(f"{name}: its date has no time zone")
+        if stamped < committed - CLOCK_SKEW:
+            raise ev.ProtocolViolation(f"{name} names this build but is dated before its commit")
         if day > measured + dt.timedelta(days=1) or (measured - day).days > max_age:
             ignored[name] = "not fresh"
             continue
@@ -422,7 +489,8 @@ def real_hosts(
         if not isinstance(host, str) or not ev.SAFE_HOST.fullmatch(host):
             raise ev.IncompleteResult(f"{name}: no host")
         used.append(name)
-        add(name, _real_entries([r for r in data["results"] if isinstance(r, dict)], host))
+        rows = [r for r in data["results"] if isinstance(r, dict)]
+        add(name, ((*e, True) for e in _real_entries(rows, host) if (e[0], e[1]) not in covered))
     return dict(found), {"used": used, "ignored": dict(sorted(ignored.items()))}
 
 
@@ -435,8 +503,10 @@ def judge(
     hosts: Sequence[str],
     gaps: Mapping[tuple[str, str], list[str]],
     real: Mapping[tuple[str, str], RealHost],
-) -> tuple[dict[str, dict[str, str]], dict[str, Any], bool]:
-    """(matrix, coverage details, whether any product failure was seen)."""
+    fail_open: Mapping[tuple[str, str], list[str]] | None = None,
+) -> tuple[dict[str, dict[str, str]], dict[str, Any], list[str]]:
+    """(matrix, coverage details, the product failures seen)."""
+    fail_open = fail_open or {}
     rows: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for result in run.results:
         if result.get("kind") in CHANNEL_KINDS and result.get("channel") in CHANNELS:
@@ -450,7 +520,7 @@ def judge(
                 raise ev.ProtocolViolation(f"a required category did not run: {kind} results for {host}")
     matrix: dict[str, dict[str, str]] = {}
     coverage: dict[str, dict[str, Any]] = {}
-    product_failure = False
+    failures: list[str] = []
     for host in hosts:
         matrix[host], coverage[host] = {}, {}
         for channel in CHANNELS:
@@ -467,7 +537,11 @@ def judge(
             )
             open_rows = gaps.get((host, channel), [])
             live = real.get((host, channel), RealHost())
-            product_failure = product_failure or failed > 0 or live.leaked > 0
+            partial = fail_open.get((host, channel), [])
+            if failed:
+                failures.append(f"{host} {channel}: {failed} result(s) failed")
+            if live.leaked:
+                failures.append(f"{host} {channel}: a real host let a planted value through")
             if open_rows:
                 tier, why = "none", "the spec leaves this channel open on this host"
             elif not cell:
@@ -482,6 +556,9 @@ def judge(
                 tier, why = "none", "no matrix scenario passed protected"
             elif live.leaked:
                 tier, why = "none", "a real host let a planted value through"
+            elif live.passed and not live.inconclusive and partial:
+                tier = "contract-tested"
+                why = "a real host passed, but the spec documents a fail-open path (at most contract-tested)"
             elif live.passed and not live.inconclusive:
                 tier, why = "verified", "contract-tested, and a real host passed with its control"
             else:
@@ -501,6 +578,7 @@ def judge(
                 "outside_unchecked": unchecked,
                 "protecting_passes": protecting,
                 "spec_gaps": list(open_rows),
+                "partial_gaps": list(partial),
                 "real_host": {
                     "entries": live.entries,
                     "passed_with_control": live.passed,
@@ -509,7 +587,7 @@ def judge(
                     "sources": sorted(live.sources),
                 },
             }
-    return matrix, coverage, product_failure
+    return matrix, coverage, failures
 
 
 def cross_check(
@@ -540,9 +618,11 @@ def build(
     real_files: Sequence[Path],
     now: dt.datetime,
     table: Path = DECISION_TABLE,
-) -> tuple[dict[str, Any], dict[str, Any], bool, dt.date]:
-    """Metrics, details, whether a product failure was seen, and the day measured;
-    ProtocolViolation if the run broke the protocol."""
+    committed: dt.datetime | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], list[str], dt.date]:
+    """Metrics, details, the product failures seen, and the day measured; ProtocolViolation
+    if the run broke the protocol. ``committed``: when HEAD was committed (its run and
+    real-host files cannot be older)."""
     hosts = list(thresholds["enforcement"]["hosts"])
     check_build(run, sha, now)
     measured = run.ended.astimezone(dt.UTC).date()
@@ -550,11 +630,17 @@ def build(
     if (now.date() - measured).days > max_age:
         raise ev.ProtocolViolation(f"the E2E run ended {measured}, more than {max_age} days ago")
     consistency = check_cases(run)
-    gaps = spec_gaps(hosts, table)
+    gaps, fail_open = spec_rows(hosts, table)
     cross_check(run.suite, gaps, hosts)
-    real, sources = real_hosts(run, real_files, f"git:{sha}", measured, max_age)
-    matrix, coverage, failure = judge(run, consistency, hosts, gaps, real)
-    failure = failure or bool(consistency.failed_tests)
+    committed = committed or dt.datetime.min.replace(tzinfo=dt.UTC)
+    real, sources = real_hosts(
+        run, real_files, f"git:{sha}", measured, max_age, committed, consistency.passed_tests
+    )
+    matrix, coverage, failures = judge(run, consistency, hosts, gaps, real, fail_open)
+    failures += [
+        f"{file}: {count} failed test(s)"
+        for file, count in sorted(Counter(t.split("::", 1)[0] for t in consistency.failed_tests).items())
+    ]
     meta = run.meta
     details = {
         "source": "e2e/run.py results (matrix.json, junit.xml, enforcement.json)",
@@ -578,13 +664,20 @@ def build(
         },
         "real_hosts": sources,
         "coverage": coverage,
+        "product_failures": failures,
         "spec_rows": [
-            {"host": r.host, "phrase": r.phrase, "unprotected": list(r.unprotected), "why": r.why}
+            {
+                "host": r.host,
+                "phrase": r.phrase,
+                "unprotected": list(r.unprotected),
+                "fail_open": list(r.fail_open),
+                "why": r.why,
+            }
             for r in SPEC_ROWS
         ],
         "rules": __doc__.split("Input:", 1)[0].strip() if __doc__ else "",
     }
-    return {"matrix": matrix}, details, failure, measured
+    return {"matrix": matrix}, details, failures, measured
 
 
 def real_host_sources(root: Path, own: Path | None, given: Sequence[Path]) -> list[Path]:
@@ -640,13 +733,15 @@ def main(argv: list[str] | None = None, now: dt.datetime | None = None) -> int:
         sha = ev.checkout(root)
         thresholds = ev.load_thresholds(args.thresholds)
         run = read_run(args.e2e_report)
-        metrics, details, failure, measured = build(
+        committed = ev.commit_time(root)
+        metrics, details, failures, measured = build(
             run,
             sha,
             thresholds,
             report_files(sources),
             now,
             root / "docs" / "spec" / "decision-table.md",
+            committed,
         )
         if ev.checkout(root) != sha:
             raise ev.ProtocolViolation("HEAD moved during the run")
@@ -661,7 +756,7 @@ def main(argv: list[str] | None = None, now: dt.datetime | None = None) -> int:
         return 2
     ev.write_json(args.out, ev.envelope(metrics, details, measured_on=measured, sha=sha))
     print(f"enforcement: {json.dumps(metrics['matrix'], sort_keys=True)}")
-    return 1 if failure else 0
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":
