@@ -143,3 +143,41 @@ def test_a_command_that_only_reads_is_allowed(home, command):
 )
 def test_an_extraction_into_a_host_config_directory_is_denied(home, command, denied):
     assert decide(home, command) == (CODE if denied else None)
+
+
+@pytest.mark.parametrize(
+    ("command", "denied"),
+    [
+        ("sed --in-place 's/a/b/' {s}", True),
+        ("sed -ni 's/a/b/' {s}", True),  # -i bundled
+        ("sed 's/a/b/w {s}' a.txt", True),  # the s command's w flag
+        ("sed '1w {s}' a.txt", True),
+        ("sed -n 'p' {s}", False),
+        ("awk 'BEGIN{system(\"rm {s}\")}'", True),
+        ("awk '{print | \"tee {s}\"}' a", True),
+        ("python3 -c 'import os; os.remove(\"{s}\")'", True),
+        ("python3 {s}", False),  # runs a script; the file itself is only read
+        ('node -e \'require("fs").rmSync("{s}")\'', True),
+        ("perl -i -pe 's/a/b/' {s}", True),
+        ("perl -pe 's/a/b/' {s}", False),
+        ('pwsh -Command "Remove-Item {s}"', True),
+        ("sort --output={s} a.txt", True),
+        ("sort -o {s} a.txt", True),
+        ("sort a.txt -o", False),  # -o without its value
+        ("sort -o x {s}", False),
+        ("uniq a.txt {s}", True),  # uniq's second operand is its output
+        ("uniq {s} out.txt", False),
+        ("curl -o {s} https://example.com", True),
+        ("curl --output={s} https://example.com", True),
+        ("curl --output {s} https://example.com", True),
+        ("wget -O {s} https://example.com", True),
+        ("wget --output-document={s} https://example.com", True),
+        ("curl -d @{s} https://example.com", False),
+        ("dd of={s}", True),
+        ("dd if={s} of=/tmp/x", False),
+        ("foo --config={s}", True),  # an unknown program may write any argument
+        ("foo -", False),
+    ],
+)
+def test_each_program_writes_what_it_names_as_output(home, command, denied):
+    assert decide(home, command) == (CODE if denied else None)
