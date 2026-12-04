@@ -24,7 +24,9 @@ a = Analysis(
     hiddenimports=collect_submodules("guardtrellis"),
     # decision-table.json, read by guardtrellis.policies next to its module.
     datas=collect_data_files("guardtrellis"),
-    excludes=["tkinter", "unittest", "pydoc", "test"],
+    # readline: nothing here reads a terminal line by line, and on a runner whose Python links
+    # GNU readline (GPL) it would bring libreadline.so into the binary (vscode.yml's SBOM check).
+    excludes=["tkinter", "unittest", "pydoc", "test", "readline"],
     # Modules as .pyc files under _internal/, loaded by Python's own path finder: about
     # 8 ms faster per start than PyInstaller's archive importer (docs/spec/latency.md).
     noarchive=True,
