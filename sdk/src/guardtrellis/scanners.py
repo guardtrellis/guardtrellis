@@ -12,11 +12,9 @@ from ._connection_strings import ConnectionStringLimitError, find_connection_str
 from ._pii_checksums import aadhaar_ok, card_ok, iban_ok
 from ._secret_formats import (
     WEAK_CODES,
-    find_assignments,
-    find_default_pack,
     find_encoded,
+    find_formats,
     find_joined_literals,
-    find_prefixed,
     needs_view,
     private_key_spans,
     shared_view,
@@ -181,6 +179,12 @@ def _in_view(text: str, find: Callable[[str], Iterable[Finding]]) -> Iterable[Fi
         yield Finding(finding.code, start, end)
 
 
+# pii.CONTEXT_SHAPES' letters: an ASCII digit 0, an upper-case ASCII letter A, " " or "-" s.
+_SHAPE_BYTES = bytes.maketrans(
+    b"0123456789 -ABCDEFGHIJKLMNOPQRSTUVWXYZ", b"0" * 10 + b"ss" + b"A" * 26
+)
+
+
 def _starts_word(haystack: str, hints: Sequence[str], word: LazyPattern) -> bool:
     """Whether a hint occurs in ``haystack`` where ``word`` matches: found with str.find,
     which is far cheaper than searching for ``word`` everywhere."""
@@ -323,9 +327,15 @@ class PIIScanner:
                         ):
                             continue
                         yield Finding(f"pii_{name}", match.start(), match.end())
-        lowered = text.lower() if self._in_context else ""
+        if not self._in_context:
+            return
+        # One translate and a find per shape, far cheaper than a format's word searches.
+        shape = text.encode("utf-8", "surrogatepass").translate(_SHAPE_BYTES)
+        lowered = None
         for name in self._in_context:
-            yield from self._near_context(text, name, lowered)
+            if any(needle in shape for needle in pii.CONTEXT_SHAPES[name]):
+                lowered = text.lower() if lowered is None else lowered
+                yield from self._near_context(text, name, lowered)
 
     def _near_context(self, text: str, name: str, lowered: str) -> Iterator[Finding]:
         """A context-anchored format: skipped unless one of its words occurs (a substring
@@ -480,10 +490,7 @@ class SecretScanner:
                 if not documented_secret(match.group()):
                     yield Finding(f"secret_{name}", match.start(), match.end())
         yield from self._private_keys(text)
-        yield from find_prefixed(text)
-        yield from find_default_pack(text, self._default_skip)
-        if self._assignments:
-            yield from find_assignments(text)
+        yield from find_formats(text, self._default_skip, assignments=self._assignments)
 
     def _find(self, text: str) -> Iterable[Finding]:
         if self._legacy:

@@ -24,7 +24,7 @@ VENDOR_PREFIX: Final = re.compile(
     r"|gl(?:pat|dt|ptt)-|npm_|pypi-AgEIcHlwaS5vcmc|SG\.|do[opr]_v1_|shp(?:at|ss|ca|pa)_"
     r"|AIza|[rs]k_(?:live|test)_|AKIA|ASIA|SK"
 )
-PLACEHOLDER_BODY: Final = re.compile(r"(?=(?:[._\-]*[xX]){8})[xX._\-]+")
+PLACEHOLDER_BODY: Final = re.compile(r"\A(?=(?:[._\-]*[xX]){8})[xX._\-]+")
 # Slack's documented incoming-webhook placeholder: all-zero workspace and channel IDs,
 # which no real workspace has, whatever the token part says.
 SLACK_WEBHOOK_PLACEHOLDER: Final = re.compile(
@@ -105,7 +105,7 @@ def documented_secret(value: str) -> bool:
     if AWS_EXAMPLE_KEY_ID.fullmatch(value) or SLACK_WEBHOOK_PLACEHOLDER.fullmatch(value):
         return True
     prefix = VENDOR_PREFIX.match(value)
-    if prefix is not None and PLACEHOLDER_BODY.fullmatch(value, prefix.end()):
+    if prefix is not None and PLACEHOLDER_BODY.fullmatch(value[prefix.end() :]):
         return True
     # surrogatepass: a lone surrogate (from a decoded escape) is data, not an error.
     digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()

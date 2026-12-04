@@ -38,8 +38,8 @@ ANY_PRIVATE_KEY_HEADER = re.compile(r"-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)---
 # A private-key envelope without its footer covers the base64 body that follows the
 # header, never the rest of the input. The footer is searched for this far.
 MAX_PEM_CHARS = 16_384
-PEM_BODY = re.compile(
-    r"(?:(?:[ \t]|\r?\n|\\[rn])+"
+PEM_BODY = re.compile(  # read right after a header's closing dashes
+    r"(?<=-)(?:(?:[ \t]|\r?\n|\\[rn])+"
     r"(?:Proc-Type:[^\r\n\\]{0,80}|DEK-Info:[^\r\n\\]{0,120}|[A-Za-z0-9+/=]{16,}"
     r"|[A-Za-z0-9+/=]{1,15}(?=[ \t]*(?:\r?\n|\\[rn]|[\"'`]|$))))*"
 )
@@ -124,14 +124,14 @@ WEAK = {
 # A whole value that is a placeholder, template or reference rather than a secret. Matched
 # against the entire value, so a real secret with one of these words attached still counts.
 PLACEHOLDER_VALUE = re.compile(
-    r"\$\{\{.*\}\}|\$\{[^}]*\}|\$\([^)]*\)|\$[A-Z_][A-Z0-9_]*|<[^<>]*>|\{\{.*\}\}"
+    r"\A(?:\$\{\{.*\}\}|\$\{[^}]*\}|\$\([^)]*\)|\$[A-Z_][A-Z0-9_]*|<[^<>]*>|\{\{.*\}\}"
     r"|\{[a-z_][\w.]*\}|%\([a-z_]\w*\)s|#\{[^}]*\}|\*+|x+|X+|\.{3,}|-{3,}|_{3,}"
     r"|(?i:change_?me|password|passwd|secret|example|sample|dummy|fake|mock|test|demo"
     r"|redacted|hidden|masked|null|nil|none|undefined|true|false|todo|tbd|fixme"
     r"|placeholder|insert|replace|required|optional|string|str|env)"
     r"|(?:your|my|the)[_\-][a-z_\-]+"
     # The parameters of a password hash, without salt or hash ($argon2id$v=19$m=65536).
-    r"|\$[a-z][a-z0-9-]{1,31}(?:\$[a-z]=[0-9]{1,10})+",
+    r"|\$[a-z][a-z0-9-]{1,31}(?:\$[a-z]=[0-9]{1,10})+)",
     re.ASCII,
 )
 # Code rather than a literal value: calls, indexing, interpolation, paths and URLs.
@@ -140,24 +140,24 @@ CODE_VALUE = re.compile(r"[()\[\]{}<>]|\$\{|\$\(|^(?:[~.]?/|[A-Za-z]:\\|[A-Za-z]
 # (DB_PASSWORD, POSTGRES_PASSWORD_2), camelCase names (apiKeyValue) and dotted paths
 # (settings.db.password).
 IDENTIFIER_VALUE = re.compile(
-    r"[A-Z]+[0-9]*(?:_[A-Z]+[0-9]*)+(?:_[0-9]{1,3})?|[a-z]+(?:[A-Z][a-z]+)+"
-    r"|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+",
+    r"\A(?:[A-Z]+[0-9]*(?:_[A-Z]+[0-9]*)+(?:_[0-9]{1,3})?|[a-z]+(?:[A-Z][a-z]+)+"
+    r"|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)",
     re.ASCII,
 )
 # Words joined by "-", "_" or "." (test-api-key, correct-horse-battery-staple). A phrase
 # with a placeholder or credential word in it is a placeholder; any other may be a
 # passphrase, and is reported.
-WORD_PHRASE = re.compile(r"[A-Za-z]+(?:[-_.][A-Za-z]+)+", re.ASCII)
+WORD_PHRASE = re.compile(r"\A[A-Za-z]+(?:[-_.][A-Za-z]+)+", re.ASCII)
 # Two or three plain words (lower case or capitalised) are a test value or prose
 # (should-not-propagate); a passphrase has four or more, or a word in mixed case.
 PLAIN_WORD = re.compile(r"[a-z]+|[A-Z][a-z]+", re.ASCII)
 MIN_PASSPHRASE_WORDS = 4
 # Unquoted, a snake_case name is a variable in code (api_key=async_provider); quoted, it
 # may be a passphrase.
-UNQUOTED_NAME = re.compile(r"[a-z]+(?:_[a-z]+)+", re.ASCII)
+UNQUOTED_NAME = re.compile(r"\A[a-z]+(?:_[a-z]+)+", re.ASCII)
 # Unquoted, a phrase with more words after it on the line is prose ("api_key:
 # Explicitly-provided API key, or None").
-PROSE_AFTER = re.compile(r"[ \t]+[A-Za-z]", re.ASCII)
+PROSE_AFTER = re.compile(r"(?<=\S)[ \t]+[A-Za-z]", re.ASCII)  # read right after a value
 PLACEHOLDER_WORD = re.compile(
     r"(?<![A-Za-z])(?i:your|my|our|example|sample|test(?:ing)?|fake|dummy|mock|demo"
     r"|change[-_.]?me|here|todo|tbd|fixme|x{3,}|placeholder|replace(?:ment)?|insert"
@@ -239,6 +239,14 @@ DEFAULT_URI = LazyPattern(
     r"[^\s\"'`<>]{0,2048}",
     re.ASCII,
 )
+# A scheme (and driver) of DEFAULT_URI that ends at a "://": the pass reads DEFAULT_URI only
+# where one does, found with str.find, instead of trying the schemes at every position of
+# the text (review 1, N2). MAX_URI_SCHEME_CHARS is the longest: postgresql, "+", 32.
+URI_SCHEME_END = re.compile(
+    r"(?i:postgresql|postgres|mongodb|mysql|mariadb|rediss?|amqps?)(?:\+[A-Za-z0-9_]{1,32})?\Z",
+    re.ASCII,
+)
+MAX_URI_SCHEME_CHARS = 43
 MIN_URI_PASSWORD_CHARS = 12
 MIN_URI_PASSWORD_ENTROPY = 3.3  # bits per character
 # Keyword-anchored values whose keyword names one vendor's credential: on by default.
@@ -252,14 +260,27 @@ DEFAULT_ASSIGNMENTS = ("aws_secret_access_key", "datadog_api_key")
 ENV_SECRET = LazyPattern(
     r"(?:PASSWORD|PASSWD|SECRET|SECRET_KEY|TOKEN|API_KEY|APIKEY|PRIVATE_KEY)"
     r"(?![A-Za-z0-9_])[\"']?[ \t]*[:=][ \t]*"
-    # The value holds a digit, an upper-case and a lower-case letter (checked again with
-    # the rest of the generated-value rule; here so the pattern alone says as much).
-    r"(?=[\"']?[^\s\"'`,;]*[0-9])(?=[\"']?[^\s\"'`,;]*[A-Z])(?=[\"']?[^\s\"'`,;]*[a-z])"
-    r"(?:\"(?P<double>[^\"\s]{16,256})\"|'(?P<single>[^'\s]{16,256})'"
-    r"|(?P<bare>[^\s\"'`,;]{16,256})(?![^\s\"'`,;]))",
+    # The value holds an upper-case letter (its digits and lower case are checked with the
+    # rest of the generated-value rule; this much is here so the pattern alone does not
+    # read a lower-case phrase as a value). The lookahead reads no further than the value
+    # can be long, and the value is possessive: a repeated keyword never rescans the rest
+    # of the text (review 1, B1).
+    r"(?=[\"']?[^\s\"'`,;]{0,256}[A-Z])"
+    r"(?:\"(?P<double>[^\"\s]{16,256}+)\"|'(?P<single>[^'\s]{16,256}+)'"
+    r"|(?P<bare>[^\s\"'`,;]{16,256}+)(?![^\s\"'`,;]))",
     re.ASCII,
 )
-ENV_SECRET_HINTS = ("PASSWORD", "PASSWD", "SECRET", "TOKEN", "API_KEY", "APIKEY", "PRIVATE_KEY")
+# Fragments every ENV_SECRET match holds (its keywords, shortened: PASSW for PASSWORD and
+# PASSWD, KEY for SECRET_KEY, API_KEY, APIKEY and PRIVATE_KEY): four substring scans.
+ENV_SECRET_HINTS = ("PASSW", "SECRET", "TOKEN", "KEY")
+# A whole value of words and digits is what an .env.example holds in place of a secret
+# (review 1, N1: YourApiTokenHere123, ChangeMe1234567890, MyServiceAccountToken2,
+# Release-2024-11-Build-Alpha9): split at case changes, digits and punctuation, every run
+# of letters has two or more, a vowel, and the runs average ENV_WORD_CHARS letters or more.
+# A generated value seldom splits so (0.2% of random 16-character values, none from 32).
+VALUE_SEGMENT = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|[0-9]+|[^A-Za-z0-9]", re.ASCII)
+WORD_VOWEL = re.compile(r"[AEIOUYaeiouy]", re.ASCII)
+ENV_WORD_CHARS = 3.5
 MAX_ENV_NAME_CHARS = 64
 MIN_ENV_SECRET_CHARS = 16
 MIN_ENV_SECRET_ENTROPY = 3.5
@@ -300,14 +321,22 @@ GLUED_HINTS = {
 }
 MAX_GLUED_WORD_CHARS = 64  # how far back the glued word is followed
 # Adjacent string literals in code, joined (detection boost): "ghp_" + "rest", or Python's
-# and C's implicit "ghp_" "rest". A chain of up to MAX_JOINED_LITERALS literals of up to
-# 512 characters each, separated by spaces, one "+" and at most one line break.
-LITERAL_CHAIN = LazyPattern(
-    r"(?:\"[^\"\\\n]{0,512}\"|'[^'\\\n]{0,512}')"
-    r"(?:[ \t]*\+?[ \t]*(?:\\?\r?\n[ \t]*\+?[ \t]*)?"
-    r"(?:\"[^\"\\\n]{0,512}\"|'[^'\\\n]{0,512}')){1,31}"
+# and C's implicit "ghp_" "rest". A chain of up to 32 literals of up to 512 characters
+# each, separated by at most one "+" with up to 64 spaces or tabs on each side, and at
+# most one line break.
+# Every quantifier is bounded and possessive (Python 3.11+), so a long run of spaces after
+# a literal is read once, never split between the separator's parts (review 1, B1).
+_LITERAL = r"(?:\"[^\"\\\n]{0,512}+\"|'[^'\\\n]{0,512}+')"
+_LITERAL_JOIN = r"[ \t]{0,64}+\+?+[ \t]{0,64}+(?:\\?+\r?+\n[ \t]{0,64}+\+?+[ \t]{0,64}+)?+"
+# One pattern per quote character that opens the chain's first literal, rather than one
+# for both: a pattern that starts with one literal character lets the regex engine skip
+# to it, where a choice of two is tested at every position (review 1, N2). A match of
+# either is a match of _LITERAL + (_LITERAL_JOIN + _LITERAL){1,31}.
+LITERAL_CHAINS = (
+    LazyPattern(r"\"[^\"\\\n]{0,512}+\"(?:" + _LITERAL_JOIN + _LITERAL + r"){1,31}+"),
+    LazyPattern(r"'[^'\\\n]{0,512}+'(?:" + _LITERAL_JOIN + _LITERAL + r"){1,31}+"),
 )
-LITERAL = LazyPattern(r"\"(?P<double>[^\"\\\n]{0,512})\"|'(?P<single>[^'\\\n]{0,512})'")
+LITERAL = LazyPattern(r"\"(?P<double>[^\"\\\n]{0,512}+)\"|'(?P<single>[^'\\\n]{0,512}+)'")
 
 # The normalised view's extra decodings (detection boost). Named HTML references for ASCII
 # punctuation (HTML 5 names), decoded like the numeric ones.

@@ -107,7 +107,7 @@ both sync and async callbacks work there. Provider SDKs are not required by the 
 | Check | Default | Scope |
 | --- | --- | --- |
 | `PIIScanner` | redact | ASCII email, contiguous international phone by default, opt-in formatted phone, US SSN shapes |
-| `SecretScanner` | block | Selected GitHub tokens, AWS access-key IDs, PEM private keys, vendor-prefixed tokens, Stripe live keys and connection URIs whose password looks generated; opt-in: every connection URI with a password, Stripe test keys, keyword-anchored assignments |
+| `SecretScanner` | block | Selected GitHub tokens, AWS access-key IDs, PEM private keys, vendor-prefixed tokens, Stripe live keys and connection URIs whose password looks generated; weak (WARN by default): AWS secret keys and Datadog keys after their keyword, generated values of environment-style names such as `API_TOKEN`, `Authorization: Bearer` tokens; opt-in: every connection URI with a password, Stripe test keys, keyword-anchored assignments |
 | `InvisibleScanner` | warn | Unicode control/format characters except tab and newlines |
 | `LiteralScanner([...])` | block | Configured literal substrings; optional ASCII case folding |
 | `JSONScanner(schema)` | block invalid data | Strict JSON and constrained Draft 2020-12 schemas |
@@ -115,6 +115,11 @@ both sync and async callbacks work there. Provider SDKs are not required by the 
 
 No scanners are installed implicitly: `Guard()` permits bounded text. Choose policies for each
 boundary. Heuristic matches are signals, not probabilities or comprehensive protection.
+
+Weak findings warn only in `SecretScanner`. The hooks and `engine.decide` follow the decision
+table's `secret_weak` rows instead: they warn on prompts, tool arguments and file contents,
+and redact tool output and tool errors (`audit` warns everywhere). See the
+[detector catalogue](https://github.com/guardtrellis/guardtrellis/blob/main/docs/detector_catalogue.md#secret_weak).
 
 Select `PIIScanner(formats=["phone"], phone_mode="formatted")` to redact supported
 forms such as `+1 (202) 555-0123` as one complete span. Malformed or overlong candidates
