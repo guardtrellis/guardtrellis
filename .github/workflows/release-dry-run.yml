@@ -89,9 +89,11 @@ jobs:
         run: uv sync --frozen --all-extras --group dev --group build --group release --python 3.12
       - name: Binary build environment (runtime dependencies and PyInstaller only)
         working-directory: sdk
+        env:
+          UV_PYTHON_PREFERENCE: only-managed  # the release binaries' Python (binaries.yml)
         run: |
           UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/venv-binary" \
-            uv sync --frozen --no-default-groups --group binary --python 3.12
+            uv sync --frozen --no-default-groups --group binary --python 3.12.11
       - name: Claude Code for its plugin validator (pinned, no install scripts), with the arms
         run: |
           if [ -f tests/arms/host-clis/package-lock.json ]; then
