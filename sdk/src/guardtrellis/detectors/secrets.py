@@ -252,6 +252,9 @@ DEFAULT_ASSIGNMENTS = ("aws_secret_access_key", "datadog_api_key")
 ENV_SECRET = LazyPattern(
     r"(?:PASSWORD|PASSWD|SECRET|SECRET_KEY|TOKEN|API_KEY|APIKEY|PRIVATE_KEY)"
     r"(?![A-Za-z0-9_])[\"']?[ \t]*[:=][ \t]*"
+    # The value holds a digit, an upper-case and a lower-case letter (checked again with
+    # the rest of the generated-value rule; here so the pattern alone says as much).
+    r"(?=[\"']?[^\s\"'`,;]*[0-9])(?=[\"']?[^\s\"'`,;]*[A-Z])(?=[\"']?[^\s\"'`,;]*[a-z])"
     r"(?:\"(?P<double>[^\"\s]{16,256})\"|'(?P<single>[^'\s]{16,256})'"
     r"|(?P<bare>[^\s\"'`,;]{16,256})(?![^\s\"'`,;]))",
     re.ASCII,
