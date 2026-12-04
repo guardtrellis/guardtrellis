@@ -51,6 +51,7 @@ THRESHOLDS = ev.load_thresholds()
 HOSTS = list(THRESHOLDS["enforcement"]["hosts"])
 SHA = "cd" * 20
 NOW = dt.datetime(2026, 12, 4, 6, 0, tzinfo=dt.UTC)
+COMMITTED = dt.datetime(2026, 12, 4, 1, 0, tzinfo=dt.UTC)  # when HEAD was committed
 PLANTED = "ghp_" + "".join(
     random.SystemRandom().choice(string.ascii_letters + string.digits) for _ in range(36)
 )
@@ -66,6 +67,7 @@ def evidence_dir(monkeypatch, tmp_path) -> Path:
     directory.mkdir(parents=True)
     monkeypatch.setattr(ev, "EVIDENCE_DIR", directory)
     monkeypatch.setattr(ev, "checkout", lambda root=ev.ROOT: SHA)
+    monkeypatch.setattr(ev, "commit_time", lambda root=ev.ROOT: COMMITTED)
     return directory
 
 
@@ -140,8 +142,11 @@ class FakeRun:
             **fields,
         )
 
-    def real_host(self, host: str, channel: str, status: str, control: str) -> None:
-        test = self.case("tests/test_real_hosts.py", "test_real", "passed" if status == "pass" else "failed")
+    def real_host(
+        self, host: str, channel: str, status: str, control: str, outcome: str | None = None
+    ) -> None:
+        outcome = outcome or ("passed" if status in ("pass", "gap") else "failed")
+        test = self.case("tests/test_real_hosts.py", "test_real", outcome)
         self.results.append(
             {
                 "kind": "real-host",
@@ -172,6 +177,18 @@ class FakeRun:
                 "seconds": seconds,
             }
         )
+        return test
+
+    def quickstart_trust(self, host: str, status: str = "pass", outcome: str | None = None) -> str:
+        outcome = outcome or {"pass": "passed", "fail": "failed"}.get(status, status)
+        test = self.case(
+            "tests/test_quickstarts.py",
+            "test_codex_quickstart_blocks_on_real_codex_after_its_trust_step",
+            outcome,
+        )
+        if outcome != "skipped":
+            row = {"kind": "quickstart-trust", "host": host, "status": status, "test": test, "note": PLANTED}
+            self.results.append(row)
         return test
 
     def suite(self) -> dict[str, Any]:
@@ -271,6 +288,15 @@ def test_the_channels_are_the_ones_the_score_weighs():
 def test_the_spec_rows_match_the_decision_table_exactly():
     gaps = en.spec_gaps(HOSTS)
     assert set(gaps) == OPEN
+    _, fail_open = en.spec_rows(HOSTS)
+    assert set(fail_open) == {
+        ("claude-code", "tool_output"),
+        ("codex", "tool_args"),
+        ("codex", "tool_output"),
+        ("copilot", "tool_args"),
+        ("copilot", "tool_output"),
+        ("copilot", "file_read"),
+    }
 
 
 def test_a_real_host_that_passed_with_its_control_verifies_its_channel(tmp_path):
@@ -305,17 +331,63 @@ def _evidence_file(directory: Path, host: str, identity: str, rows: list[dict[st
     return path
 
 
+def test_a_real_host_row_counts_only_when_its_case_passed(tmp_path):
+    # Review 1, N1: a row that says pass, from a case that failed after its verdict.
+    run = FakeRun()
+    run.real_host("claude-code", "prompt", "pass", "pass", outcome="failed")
+    files = tmp_path / "real"
+    rows = [{"channel": "prompt", "status": "pass", "control": "pass"}]
+    _evidence_file(files, "claude-code", f"git:{SHA}", rows, "2026-12-04T05:00:00+00:00")
+    code, evidence = produce(tmp_path, run, "--real-host-evidence", str(files))
+    assert code == 1
+    # The run's own rows cover the cell; a file (no case to check) does not override them.
+    assert evidence["metrics"]["matrix"]["claude-code"]["prompt"] == "contract-tested"
+    assert evidence["details"]["coverage"]["claude-code"]["prompt"]["real_host"]["inconclusive"] == 1
+
+
+@pytest.mark.parametrize("where", ["file", "run"])
+def test_a_run_or_file_of_this_build_dated_before_its_commit_writes_nothing(tmp_path, where):
+    # Review 1, N2: only a hand-edited or relabelled file (or run) can look like this.
+    run = FakeRun()
+    extra: list[str] = []
+    if where == "run":
+        run.meta["date"] = "2026-12-03T20:00:00+00:00"
+    else:
+        files = tmp_path / "real"
+        rows = [{"channel": "prompt", "status": "pass", "control": "pass"}]
+        _evidence_file(files, "codex", f"git:{SHA}", rows, "2026-12-03T20:00:00+00:00")
+        extra = ["--real-host-evidence", str(files)]
+    _breach(tmp_path, run, *extra)
+
+
+def test_a_documented_fail_open_path_caps_a_channel_at_contract_tested(tmp_path):
+    # Review 1, N4 (integrator): Copilot hook timeouts fail open, Codex's hosted tools are
+    # not gated, Claude Code ignores a replacement of the wrong shape.
+    run = FakeRun()
+    for host, channel in (("copilot", "tool_args"), ("codex", "tool_output"), ("claude-code", "tool_output")):
+        run.real_host(host, channel, "pass", "pass")
+    run.real_host("codex", "prompt", "pass", "pass")
+    code, evidence = produce(tmp_path, run)
+    assert code == 0
+    matrix, coverage = evidence["metrics"]["matrix"], evidence["details"]["coverage"]
+    for host, channel in (("copilot", "tool_args"), ("codex", "tool_output"), ("claude-code", "tool_output")):
+        assert matrix[host][channel] == "contract-tested", (host, channel)
+        assert coverage[host][channel]["partial_gaps"] and "fail-open" in coverage[host][channel]["why"]
+    assert matrix["codex"]["prompt"] == "verified" and coverage["codex"]["prompt"]["partial_gaps"] == []
+
+
 def test_real_host_files_count_only_for_this_build(tmp_path):
     files = tmp_path / "real"
     passed = [{"channel": "tool_output", "status": "pass", "control": "pass", "name": PLANTED}]
-    _evidence_file(files, "codex", f"git:{SHA}", passed, "2026-12-04T05:00:00+00:00")
+    prompt = [{"channel": "prompt", "status": "pass", "control": "pass", "name": PLANTED}]
+    _evidence_file(files, "codex", f"git:{SHA}", prompt, "2026-12-04T05:00:00+00:00")
     _evidence_file(files, "copilot", "git:" + "0" * 40, passed, "2026-12-04T05:00:00+00:00")
     _evidence_file(files, "claude-code", f"git:{SHA}+dirty:abc", passed, "2026-12-04T05:00:00+00:00")
     (files / "matrix.json").write_text("{}")  # not an evidence file: not read from a directory
     code, evidence = produce(tmp_path, FakeRun(), "--real-host-evidence", str(files))
     assert code == 0
     matrix = evidence["metrics"]["matrix"]
-    assert matrix["codex"]["tool_output"] == "verified"
+    assert matrix["codex"]["prompt"] == "verified"
     assert matrix["copilot"]["tool_output"] == "contract-tested"
     assert matrix["claude-code"]["tool_output"] == "contract-tested"
     sources = evidence["details"]["real_hosts"]
@@ -328,11 +400,11 @@ def test_the_checkouts_own_real_host_files_are_read_by_default(tmp_path):
     # this build there verifies, without naming it.
     own = tmp_path / "checkout-e2e-evidence"
     passed = [{"channel": "tool_args", "status": "pass", "control": "pass"}]
-    _evidence_file(own, "copilot", f"git:{SHA}", passed, "2026-12-04T05:00:00+00:00")
+    _evidence_file(own, "claude-code", f"git:{SHA}", passed, "2026-12-04T05:00:00+00:00")
     (own / "README.md").write_text("what goes here")
     code, evidence = produce(tmp_path, FakeRun())
-    assert code == 0 and evidence["metrics"]["matrix"]["copilot"]["tool_args"] == "verified"
-    assert evidence["details"]["real_hosts"]["used"] == ["copilot-install-2026-12-04-linux-x86_64.json"]
+    assert code == 0 and evidence["metrics"]["matrix"]["claude-code"]["tool_args"] == "verified"
+    assert evidence["details"]["real_hosts"]["used"] == ["claude-code-install-2026-12-04-linux-x86_64.json"]
     root = tmp_path / "checkout"
     (root / "e2e" / "evidence").mkdir(parents=True)
     assert en.real_host_sources(root, None, []) == [root / "e2e" / "evidence"]
@@ -359,6 +431,10 @@ def test_a_failed_scenario_leaves_its_channel_none_and_exits_1(tmp_path):
     assert evidence["metrics"]["matrix"]["codex"]["tool_output"] == "none"
     assert evidence["details"]["coverage"]["codex"]["tool_output"]["fail"] == 1
     assert evidence["details"]["junit"]["failed_by_file"] == {"tests/test_matrix.py": 1}
+    assert evidence["details"]["product_failures"] == [
+        "codex tool_output: 1 result(s) failed",
+        "tests/test_matrix.py: 1 failed test(s)",
+    ]
 
 
 def test_a_case_that_failed_after_its_verdict_counts_against_its_channel(tmp_path):
