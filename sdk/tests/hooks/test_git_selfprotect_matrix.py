@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from guardtrellis.hooks import _selfprotect
+from guardtrellis.hooks import _selfprotect, _shell
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -196,3 +196,25 @@ MATRIX: dict[str, tuple[str | None, ...]] = {
 def test_each_git_command_in_each_state(isolate, repos, command):
     got = tuple(_selfprotect._shell(command, str(repos[state]), ()) for state in STATES)
     assert got == MATRIX[command]
+
+
+# --- Host configs GuardTrellis wrote in a repository ------------------------------------------
+
+
+def test_a_repository_host_config_is_ours_only_when_its_first_mib_names_guardtrellis(tmp_path):
+    root = tmp_path / "repo"
+    (root / ".claude").mkdir(parents=True)
+    (root / ".cursor").mkdir()
+    (root / ".github" / "hooks").mkdir(parents=True)
+    (root / ".claude" / "settings.json").write_text('{"hooks": "GuardTrellis hook"}')
+    (root / ".claude" / "settings.local.json").write_bytes(b" " * (1 << 20) + b"guardtrellis")
+    (root / ".cursor" / "hooks.json").write_text("{}")
+    (root / ".github" / "hooks" / "b.json").write_text("guardtrellis")
+    (root / ".github" / "hooks" / "a.json").write_text("guardtrellis")
+    (root / ".github" / "hooks" / "c.txt").write_text("guardtrellis")
+    os.mkfifo(root / ".cursorignore")  # never waited on
+    assert _shell.guardtrellis_files(str(root)) == [
+        ".claude/settings.json",
+        ".github/hooks/a.json",
+        ".github/hooks/b.json",
+    ]
