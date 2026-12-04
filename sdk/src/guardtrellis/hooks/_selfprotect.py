@@ -272,7 +272,9 @@ def _claude_plugin_dirs(home: str) -> list[str]:
         )
         items = manifest.get("plugins") if isinstance(manifest, dict) else None
         for item in items if isinstance(items, list) else []:
-            relative = item.get("source") if isinstance(item, dict) else None
+            if not isinstance(item, dict):
+                continue  # a malformed entry must not hide the others
+            relative = item.get("source")
             if item.get("name") == "guardtrellis" and isinstance(relative, str):
                 parts = relative.split("/")
                 if relative.startswith("./") and ".." not in parts and isinstance(root, str):
@@ -350,13 +352,15 @@ def protected(path: str, cwd: str | None, extra: Sequence[str] = ()) -> str | No
 
 
 def _unquote(command: str) -> str:
-    """The command with quotes and backslash escapes removed, keeping what they quoted."""
+    """The command with quotes and backslash escapes removed, keeping what they quoted; a
+    backslash-newline (a line continuation) goes, as the shell removes it."""
     out: list[str] = []
     index = 0
     while index < len(command):
         char = command[index]
-        if char == "\\" and index + 1 < len(command) and command[index + 1] != "\n":
-            out.append(command[index + 1])
+        if char == "\\" and index + 1 < len(command):
+            if command[index + 1] != "\n":
+                out.append(command[index + 1])
             index += 2
             continue
         if char not in "'\"":

@@ -12,11 +12,16 @@ Runs, on the checked-out commit, with the locked environment (`uv run --frozen`)
 - mypy on the SDK and on the typed examples, as scripts/ci_full.sh runs it;
 - `ruff check .` and `ruff format --check .` on the SDK.
 
-Metrics (mutation_score arrives in Wave 3 and is left out):
+Metrics:
 
 - tests_passed / tests_failed: test cases passed, and failed or errored;
 - typecheck_ok: every mypy run exited 0;
-- lint_ok: both ruff runs exited 0.
+- lint_ok: both ruff runs exited 0;
+- mutation_score: only with --mutation REPORT, a report of scripts/mutation/run.py that
+  scripts/evidence/gt_mutation.py accepts: every mutant of the `[mutation]` targets, or
+  exactly the documented sample, measured on this commit with a clean tree, each with a
+  verdict. The details record the method, the sample's size and rule, and the score per
+  target. Without --mutation the metric is left out (the formula then caps the score at 8).
 
 The protocol (any breach writes nothing and exits 2):
 
@@ -27,7 +32,8 @@ The protocol (any breach writes nothing and exits 2):
   tests as gates/test_counts.json collects for its suites (a missing extra would skip
   whole modules);
 - a test may skip (or carry an xfail mark) only if gates/test_counts.json lists it under
-  its suite's `varies`, ALLOWED_SKIPS below names it, or within the suite's `skipped`.
+  its suite's `varies`, ALLOWED_SKIPS below names it, or within the suite's `skipped`;
+- a mutation report, when given, is checked before anything runs.
 
 A complete run writes the evidence, product failures included (failing tests, a type
 error, a lint finding), and exits 0 when everything passed and 1 otherwise; the gate
@@ -35,6 +41,7 @@ scores it. Any earlier file at --out is removed (in gates/evidence/) or refused
 (elsewhere) before anything runs, so a crashed or interrupted run leaves no evidence.
 
     python scripts/evidence/code_quality.py          # gates/evidence/code_quality.json
+    python scripts/evidence/code_quality.py --mutation mutation.json
 """
 
 from __future__ import annotations
@@ -50,6 +57,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gt_evidence as ev  # noqa: E402
+import gt_mutation as gm  # noqa: E402
 
 DIMENSION = "code_quality"
 # mypy runs exactly as scripts/ci_full.sh's "Check lint, formatting, and types".
@@ -180,11 +188,29 @@ def check_suite(
     return junit, detail
 
 
+@dataclass
+class Mutation:
+    """A mutation report that gt_mutation.check_report accepted, and its score."""
+
+    report: dict[str, Any]
+    score: gm.Score
+    min_score: float
+
+
+def check_mutation(path: Path, head: str, thresholds: Mapping[str, Any]) -> Mutation:
+    """The report at ``path`` if it measured ``head`` by the protocol; ProtocolViolation if not."""
+    mutation = thresholds["mutation"]
+    report = gm.load_report(path)
+    result = gm.check_report(report, targets=list(mutation["targets"]), head=head)
+    return Mutation(report, result, float(mutation["min_score"]))
+
+
 def build(
     suites: list[tuple[Suite, int]],
     mypy: list[tuple[ev.Step, int]],
     ruff: list[tuple[ev.Step, int]],
     counts: Mapping[str, Any],
+    mutation: Mutation | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Metrics and details from finished runs; ProtocolViolation if any is not a result."""
     total = ev.JUnitCounts()
@@ -202,13 +228,20 @@ def build(
         "typecheck_ok": all(status == 0 for _, status in mypy),
         "lint_ok": all(status == 0 for _, status in ruff),
     }
+    if mutation is not None:
+        metrics["mutation_score"] = round(mutation.score.overall, 4)
     details = {
         "definitions": {
             "tests_passed": "test cases that passed, summed over the suites' JUnit XML",
             "tests_failed": "test cases that failed or errored (setup, teardown or collection)",
             "typecheck_ok": "every mypy run exited 0",
             "lint_ok": "ruff check and ruff format --check exited 0",
-            "mutation_score": "not measured until Wave 3 (left out; the formula caps the score at 8.0)",
+            "mutation_score": (
+                "detected / (mutants - equivalent) over the [mutation] targets, from a full mutmut "
+                "run or the documented stratified sample (gt_mutation.py); see mutation"
+                if mutation is not None
+                else "not measured in this run (no --mutation report; the formula caps the score at 8.0)"
+            ),
         },
         "suites": suite_details,
         "allowed_skips": {
@@ -220,6 +253,8 @@ def build(
         "lint": [{**step.describe(), "exit_status": status} for step, status in ruff],
         **ev.identity(suite_details[0]["tests_python"] if suite_details else ""),
     }
+    if mutation is not None:
+        details["mutation"] = gm.details(mutation.report, mutation.score, min_score=mutation.min_score)
     return metrics, details
 
 
@@ -238,6 +273,12 @@ def main(
     parser.add_argument("--uv", default=os.environ.get("UV") or shutil.which("uv") or "uv")
     parser.add_argument("--work", type=Path, help="where to make the run's report directory (default: temp)")
     parser.add_argument("--counts", type=Path, default=ev.TEST_COUNTS)
+    parser.add_argument(
+        "--mutation",
+        type=Path,
+        help="a scripts/mutation/run.py report of this commit: adds mutation_score (default: left out)",
+    )
+    parser.add_argument("--thresholds", type=Path, default=ev.THRESHOLDS, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     ev.reset_interrupt()
     root = args.root.resolve()
@@ -245,6 +286,9 @@ def main(
         ev.claim_output(args.out)
         sha = ev.checkout(root)
         counts = ev.load_test_counts(args.counts)
+        mutation = None
+        if args.mutation is not None:
+            mutation = check_mutation(args.mutation, sha, ev.load_thresholds(args.thresholds))
         work = ev.work_dir(args.work, "gt-code-quality-")
         suites, mypy, ruff = plan(root, args.uv, work)
         ignored = ev.ignored_settings([s.step for s in suites])
@@ -253,7 +297,7 @@ def main(
         ran_suites = [(suite, runner(suite.step)) for suite in suites]
         ran_mypy = [(step, runner(step)) for step in mypy]
         ran_ruff = [(step, runner(step)) for step in ruff]
-        metrics, details = build(ran_suites, ran_mypy, ran_ruff, counts)
+        metrics, details = build(ran_suites, ran_mypy, ran_ruff, counts, mutation)
         if ev.checkout(root) != sha:
             raise ev.ProtocolViolation("HEAD moved during the run")
     except ev.ProtocolViolation as error:

@@ -51,6 +51,8 @@ observability = ["opentelemetry-api>=1.45.2,<2", "opentelemetry-sdk>=1.45.2,<2"]
 release = ["twine>=7,<8"]
 # Standalone CLI binaries (WS1.4b); kept out of dev so ordinary test runs stay light.
 binary = ["pyinstaller>=6.11,<7"]
+# Mutation testing (scripts/mutation/run.py, .github/workflows/mutation.yml); kept out of dev too.
+mutation = ["mutmut==3.10.0"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/guardtrellis"]
