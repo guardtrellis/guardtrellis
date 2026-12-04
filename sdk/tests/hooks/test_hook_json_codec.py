@@ -23,7 +23,8 @@ def test_numbers_are_kept_as_written():
 
 @pytest.mark.parametrize("text", ["NaN", "[Infinity]", '{"a": -Infinity}', "{", "[1,]", "", "'x'"])
 def test_anything_but_standard_json_is_refused(text):
-    with pytest.raises(JSONError):
+    # The error carries no event text: only what kind of refusal it is.
+    with pytest.raises(JSONError, match="^(invalid JSON|non-standard constant)$"):
         _json.loads(text)
 
 
@@ -56,7 +57,7 @@ def test_depth_is_counted_without_recursion_and_stops_past_the_limit():
 
 def test_the_depth_limit_is_inclusive():
     _json.loads("[" * MAX_DEPTH + "]" * MAX_DEPTH)
-    with pytest.raises(JSONTooDeep):
+    with pytest.raises(JSONTooDeep, match="^nested too deeply$"):
         _json.loads("[" * (MAX_DEPTH + 1) + "]" * (MAX_DEPTH + 1))
     with pytest.raises(JSONTooDeep):  # refused before parsing, valid or not
         _json.loads("[" * (MAX_DEPTH + 1))
