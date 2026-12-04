@@ -155,3 +155,89 @@ def test_one_hit_survives_per_finding():
         ("a", 20, 25, "other", False),
         ("b", 0, 5, "d", False),
     ]
+
+
+# --- The masking pass past the cap ----------------------------------------------------------------
+
+
+class _Listing:
+    """A scanner that promises to list every finding, answering ``answer`` when it must."""
+
+    lists_every_finding = True
+
+    def __init__(self, answer):
+        self.answer = answer
+
+    def scan(self, text, *, stage):
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+CAPPED = Check(Action.BLOCK, (Finding("secret_jwt", 2, 4), Finding("over_cap")))
+
+
+def _mask(scanner, window: str = "abcdefghij", start: int = 100):
+    found = engine.Found([], [])
+    accounted = engine._mask_window(
+        scanner,
+        "d",
+        window,
+        Stage.INPUT,
+        CAPPED,
+        start,
+        start + len(window),
+        len(window),
+        lambda a, b: (a, b),
+        engine._KeyBlocks(window),
+        found,
+    )
+    return accounted, found
+
+
+def test_a_scanner_that_does_not_list_every_finding_is_masked_whole():
+    class Plain:
+        def scan(self, text, *, stage):  # pragma: no cover - never asked
+            raise AssertionError
+
+    assert _mask(Plain())[0] is False
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        RuntimeError("failed"),
+        Check(Action.ERROR, (Finding("scanner_error"),)),
+        Check(Action.BLOCK, (Finding("secret_jwt", 2, 4), Finding("over_cap"))),  # still capped
+        Check(Action.BLOCK, (Finding("secret_jwt", 2, 4),)),  # no more than the capped answer
+        Check(Action.BLOCK, (Finding("secret_jwt", 5, 9),)),  # does not hold it
+    ],
+)
+def test_an_answer_that_cannot_be_trusted_leaves_the_window_to_be_masked_whole(answer):
+    accounted, found = _mask(_Listing(answer))
+    assert accounted is False
+    assert found.hits == [] and len(found.masks) == 0
+
+
+def test_past_the_masking_bound_the_window_fails_closed():
+    accounted, found = _mask(_Listing(Check(Action.ERROR, (Finding("mask_limit_exceeded"),))))
+    assert accounted is True
+    assert [(h.finding.code, h.detector, h.failed) for h in found.hits] == [
+        ("mask_limit_exceeded", "d", True)
+    ]
+
+
+def test_a_trusted_answer_is_kept_as_masks_in_original_positions():
+    answer = Check(
+        Action.BLOCK,
+        (
+            Finding("secret_jwt", 6, 9),
+            Finding("secret_jwt", 1, 5),
+            Finding("pii_email", 3, 3),
+            Finding("x"),
+        ),
+    )
+    accounted, found = _mask(_Listing(answer))
+    assert accounted is True
+    assert list(found.masks) == [(101, 105, "secret_jwt"), (106, 109, "secret_jwt")]
+    assert found.hits == []
