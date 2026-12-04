@@ -56,6 +56,8 @@ DENIED = [
     "cat {s} | sh",
     'sh -c "rm {s}"',
     "bash -lc 'rm {s}'",
+    "sh -o {s} -c",  # -c with no command: its words are checked as they are
+    "sh -c \"sh -c 'sh -c \\\"sh -c \\\\\\\"sh -c rm {s}\\\\\\\"\\\"'\"",  # nested past the depth limit
     'eval "rm {s}"',
     "sudo rm {s}",
     "env FOO=1 rm {s}",
@@ -97,6 +99,8 @@ ALLOWED = [
     "cd {d}; cat settings.json",
     "ls | xargs rm",
     "echo hi | sh -c 'cat'",
+    "bash -c",
+    "sh -x -c",
     "sed 's/a/b/' {s}",
     "awk '{print}' {s}",
     "sort {s}",
