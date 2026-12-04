@@ -46,12 +46,12 @@ def test_the_e2e_workflow_is_called_by_sdk_for_the_trunk_nightly_and_manual_runs
     assert e2e["permissions"] == {"contents": "read"}
 
 
-def test_the_e2e_evidence_job_writes_enforcement_and_docs_from_the_matrix_report():
+def test_the_e2e_evidence_job_writes_enforcement_docs_and_install_from_the_matrix_report():
     job = load("e2e.yml")["jobs"]["evidence"]
     assert job["needs"] == ["fast", "full"] and "!cancelled()" in job["if"]
     download = step(job, "actions/download-artifact@")
     assert download["with"]["pattern"] == "e2e-f*" and download["with"]["merge-multiple"] is True
-    for dimension in ("enforcement", "docs"):
+    for dimension in ("enforcement", "docs", "install"):
         run = step(job, f"scripts/evidence/{dimension}.py")["run"]
         assert '--e2e-report "$RUNNER_TEMP/e2e-report"' in run
         assert f'--out "$RUNNER_TEMP/evidence/{dimension}.json"' in run

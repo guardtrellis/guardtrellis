@@ -40,6 +40,7 @@ import platform
 import re
 import shlex
 import tarfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -243,9 +244,9 @@ def _present(sandbox, path: Path) -> bool:
         return False
 
 
-def run_quickstart(host: str, page: Page, binary, sandbox) -> tuple[list[str], bool]:
+def run_quickstart(host: str, page: Page, binary, sandbox) -> tuple[list[str], bool, float]:
     """Run ``page`` in ``sandbox`` and fire its try step: (problems, whether the run was
-    confined)."""
+    confined, seconds from the page's first command to the block checked)."""
     version = str((binary.version_info or {}).get("version"))
     problems: list[str] = []
     if page.version != version:
@@ -253,6 +254,7 @@ def run_quickstart(host: str, page: Page, binary, sandbox) -> tuple[list[str], b
     _, standins = make_release(sandbox, binary, version)
     env = sandbox.env({"PATH": f"{standins}:/usr/local/bin:/usr/bin:/bin"})
     script = "set -eu\n" + "\n".join(page.run) + "\n"
+    started = time.monotonic()
     ran = spawn(["sh", "-c", script], env=env, cwd=sandbox.project, timeout=600, confine_to=sandbox.root)
     if ran.returncode != 0:
         problems.append(f"the page's commands exited {ran.returncode}: {ran.err.strip()[-400:]}")
@@ -261,7 +263,7 @@ def run_quickstart(host: str, page: Page, binary, sandbox) -> tuple[list[str], b
     if not problems and not (_present(sandbox, stable) and _present(sandbox, config)):
         problems.append("the binary or the host's hooks are not where the page says")
     if problems:
-        return problems, ran.capture is not None
+        return problems, ran.capture is not None, time.monotonic() - started
     if page.try_kind == "prompt":
         material = page.try_text
         variant = next(v for v in payloads.variants(host) if v.channel == "prompt")
@@ -272,6 +274,7 @@ def run_quickstart(host: str, page: Page, binary, sandbox) -> tuple[list[str], b
         variant = next(v for v in payloads.variants(host, key) if v.name == name)
     canary = _canary(host, material)
     egress = emulator(host, sandbox).fire(payloads.build(variant, sandbox, material))
+    seconds = time.monotonic() - started
     if page.try_kind == "prompt" and not egress.blocked:
         problems.append("the prompt was not blocked")
     if page.try_kind == "tool_output" and (egress.blocked or egress.output is None):
@@ -282,19 +285,22 @@ def run_quickstart(host: str, page: Page, binary, sandbox) -> tuple[list[str], b
     found += leaks.search(canary, "the audit log", sandbox.read_texts(audit))
     found += leaks.search(canary, "the page's command output", [ran.text, ran.err])
     problems += [f"leak: {line}" for line in leaks.summary(found)]
-    return problems, ran.capture is not None
+    return problems, ran.capture is not None, seconds
 
 
 @pytest.mark.parametrize("host", sorted(PAGES))
 def test_quickstart_runs_as_written_and_blocks_the_secret(host, binary, sandbox, need, record) -> None:
     need("version", f"install:{host}", f"hook:{host}", "doctor")
-    problems, confined = run_quickstart(host, read_page(PAGES[host]), binary, sandbox)
+    problems, confined, seconds = run_quickstart(host, read_page(PAGES[host]), binary, sandbox)
     record(
         kind="quickstart",
         name=f"{host}: docs/quickstart/{PAGES[host]}",
         host=host,
         page=f"docs/quickstart/{PAGES[host]}",
         status="fail" if problems else "pass",
+        # From an empty home to the block checked: the page's commands (release assets
+        # served locally, so no download time) and the try step. scripts/evidence/install.py.
+        seconds=round(seconds, 2),
         outside_check="confined" if confined else "unchecked",
         note="; ".join(problems[:3]),
     )
@@ -320,5 +326,5 @@ def _broken(page: Page, change: str) -> Page:
 @pytest.mark.parametrize("change", ["no-connect-step", "another-version", "wrong-tag"])
 def test_a_broken_quickstart_fails(change, binary, sandbox, need) -> None:
     need("version", "install:claude-code", "hook:claude-code", "doctor")
-    problems, _ = run_quickstart("claude-code", _broken(read_page(PAGES["claude-code"]), change), binary, sandbox)
+    problems, _, _ = run_quickstart("claude-code", _broken(read_page(PAGES["claude-code"]), change), binary, sandbox)
     assert problems, f"a page with {change} passed"

@@ -151,8 +151,8 @@ dimension fresh on the clean commit being judged (`scripts/evidence/code_quality
 `scripts/evidence/robustness.py`, `sdk/evaluation/readiness_v2/run.py --out
 gates/evidence/detection.json`; for Wave 2 also an E2E run, `python e2e/run.py --tier fast
 --with-real-hosts --junit R/junit.xml --report R/matrix.md --readiness R/enforcement.json` as
-root, then `scripts/evidence/enforcement.py --e2e-report R` and `scripts/evidence/docs.py
---e2e-report R`), then run `python scripts/evidence/gate.py --wave <n>` and record the result
+root, then `scripts/evidence/enforcement.py --e2e-report R`, `scripts/evidence/docs.py
+--e2e-report R` and `scripts/evidence/install.py --e2e-report R`), then run `python scripts/evidence/gate.py --wave <n>` and record the result
 and the commit in the gate issue. Platform evidence (`scripts/evidence/platform_matrix.py`)
 comes only from CI's three-OS matrix. A run that breaks the measurement protocol (deselected
 or skipped tests, too few examples, another build, a dirty tree) writes nothing; a product
