@@ -226,6 +226,33 @@ def test_git_aliases_programs_and_outputs_are_read(home, command, denied):
     assert decide(home, command) == (CODE if denied else None)
 
 
+@pytest.mark.parametrize(
+    ("command", "denied"),
+    [
+        # The words after an inline script are its $0, $1, ... (wave 3).
+        ("sh -c 'rm \"$1\"' _ {s}", True),
+        ("bash -c 'rm \"$@\"' _ {s}", True),
+        ("zsh -c 'rm $*' _ a.txt {s}", True),
+        ("dash -c 'rm \"${1}\"' _ {s}", True),
+        ("sh -ec 'rm \"$1\"' _ {s}", True),
+        ("bash -xc 'rm \"$1\"' _ {s}", True),
+        ("bash -o pipefail -c 'rm \"$2\"' _ a.txt {s}", True),
+        ("sh -c 'rm \"$0\"' {s}", True),
+        ("sh -c 'echo x > \"$1\"' _ {s}", True),
+        ('sh -c \'cat "$1" > "$2"\' _ a.txt {s}', True),
+        ("echo {s} | xargs sh -c 'rm \"$1\"' _", True),  # $1 comes from the pipe
+        ("sh -c 'echo \"$1\"' _ hello", False),
+        ("sh -c 'echo \"$1\"' _ {s}", False),
+        ("sh -c 'cat \"$@\"' _ {s}", False),
+        ('sh -c \'cat "$1" > "$2"\' _ {s} out.txt', False),
+        ("bash -c 'rm \"$2\"' _ {s} a.txt", False),
+        ("ls | xargs sh -c 'wc -l \"$@\"' _", False),
+    ],
+)
+def test_an_inline_script_reads_the_words_after_it_as_its_arguments(home, command, denied):
+    assert decide(home, command) == (CODE if denied else None)
+
+
 BINARY = "self_protection_binary"
 
 
