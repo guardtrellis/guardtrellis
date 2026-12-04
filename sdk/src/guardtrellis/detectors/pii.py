@@ -50,7 +50,8 @@ PATTERNS = {
         re.ASCII,
     ),
     "in_mobile": re.compile(
-        r"[6-9](?<![\w+\-.][6-9])[0-9]{4}[ \-]?[0-9]{5}(?![\w\-]|\.[0-9])", re.ASCII
+        r"[6-9](?:(?<![\w+\-.][6-9])|(?<=\+91-[6-9]))[0-9]{4}[ \-]?[0-9]{5}(?![\w\-]|\.[0-9])",
+        re.ASCII,
     ),
 }
 # Formats the default profile reads only with their own word nearby (detection boost). On
@@ -66,9 +67,10 @@ CONTEXT_FORMATS = {
     # Words that name a phone, or "number", "contact" and "call" only where they do (review
     # 1, S1: "Order number 9876543210", "Call ID ..." and "contact_id=..." are not phones).
     # A two-word phrase is written with one space, so its hint can be the whole phrase.
+    # "cell" before a spreadsheet reference (cell A1) is not a phone (review 2).
     "in_mobile": LazyPattern(
-        r"(?<![A-Za-z])(?i:mobile|phone|cell(?:phone)?|whatsapp|sms"
-        r"|contact no\.?|contact number|call me|my number)(?![A-Za-z])"
+        r"(?<![A-Za-z])(?i:mob(?:ile)?|phone|cell(?:phone)?(?![ \t]*[A-Za-z]{1,3}[0-9])"
+        r"|whatsapp|sms|contact no\.?|contact number|call me|my number)(?![A-Za-z])"
         r"|\+91(?![0-9])|(?<![0-9])0091(?![0-9])",
         re.ASCII,
     ),
@@ -81,7 +83,7 @@ CONTEXT_HINTS = {
     "pan": (("PAN",), ("permanent",)),
     "in_mobile": (
         ("+91", "0091"),
-        ("mobile", "phone", "cell", "whatsapp", "sms", "contact n", "call me", "my number"),
+        ("mob", "phone", "cell", "whatsapp", "sms", "contact n", "call me", "my number"),
     ),
 }
 # The shapes every match of a context format has, each ASCII digit written 0, upper-case

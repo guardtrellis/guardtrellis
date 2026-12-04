@@ -39,7 +39,7 @@ MODULES = (
 # a Cyrillic letter then a long ASCII word.
 UNITS = (
     " |a|A|7|_|-|\"|'|{|<a|aB3|a.|AB27|QUJD==|%25|&lowbar;|\\u00|а|аaο0_|TOKEN=|password="
-    "|bearer |postgresql://u:|ghp_|-----BEGIN PRIVATE KEY-----\n|AAAA\n|+1 202 |mobile 9876 "
+    "|bearer |postgresql://u:|ghp_|-----BEGIN PRIVATE KEY-----\n|AAAA\n|\\r\\n|+1 202 |mobile 9876 "
 ).split("|")
 INPUTS = {unit: (lambda n, unit=unit: (unit * n)[:n]) for unit in UNITS} | {
     "literal then spaces": lambda n: '"a"' + " " * (n - 4) + "x",
@@ -72,11 +72,12 @@ def _patterns() -> dict[str, re.Pattern[Any]]:
     return dict(found.values())
 
 
-def _time(pattern: re.Pattern[Any], text: Any, runs: int) -> float:
+def _time(pattern: re.Pattern[Any], text: str, runs: int) -> float:
+    data = text.encode("utf-8") if isinstance(pattern.pattern, bytes) else text
     best = float("inf")
     for _ in range(runs):
         started = time.perf_counter()
-        for _ in pattern.finditer(text):
+        for _ in pattern.finditer(data):
             pass
         best = min(best, time.perf_counter() - started)
     return best
@@ -86,10 +87,7 @@ def _slow(pattern: re.Pattern[Any], make: Any) -> str | None:
     """Why ``pattern`` is too slow on the texts ``make`` builds, or None."""
     times: list[float] = []
     for size in SIZES:
-        text = make(size)
-        if isinstance(pattern.pattern, bytes):
-            text = text.encode("utf-8")
-        times.append(_time(pattern, text, 1))
+        times.append(_time(pattern, make(size), 1))
         if times[-1] > CEILING_S:
             return f"{times[-1]:.1f} s at {size:,} characters"
     if times[-1] > FLOOR_S and times[-1] > GROWTH * times[-2]:
@@ -108,3 +106,12 @@ def test_pattern_is_linear(name):
     pattern = PATTERNS[name]
     slow = {kind: _slow(pattern, make) for kind, make in INPUTS.items()}
     assert {kind: why for kind, why in slow.items() if why} == {}
+
+
+def test_the_guard_flags_a_quadratic_pattern():
+    # Round 1's LITERAL_CHAIN: its separator splits a run of spaces in quadratic ways.
+    literal = r"(?:\"[^\"\\\n]{0,512}\"|'[^'\\\n]{0,512}')"
+    chain = re.compile(
+        literal + r"(?:[ \t]*\+?[ \t]*(?:\\?\r?\n[ \t]*\+?[ \t]*)?" + literal + "){1,31}"
+    )
+    assert _slow(chain, INPUTS["literal then spaces"]) is not None

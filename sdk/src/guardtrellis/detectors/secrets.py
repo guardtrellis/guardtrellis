@@ -183,9 +183,10 @@ VALUE_TAIL = re.compile(r"(?:[.:]|\\[nrt])+\Z", re.ASCII)
 MIN_ASSIGNMENT_ENTROPY = 3.0  # Shannon entropy, bits per character
 ASSIGNMENTS = {
     "aws_secret_access_key": re.compile(
-        # "(?i:aws_?secret_?access_?key|aws_?secret)", first letter first (as below).
-        r"[Aa](?i:ws_?secret_?access_?key|ws_?secret)[\"']?\s*[:=]\s*[\"']?"
-        r"(?P<value>[A-Za-z0-9/+]{40})(?![A-Za-z0-9/+=])",
+        # "(?i:aws_?secret_?access_?key|aws_?secret)", first letter first (as below), and
+        # the SecretAccessKey field of AWS CLI and SDK JSON.
+        r"(?:[Aa](?i:ws_?secret_?access_?key|ws_?secret)|[Ss]ecretAccessKey)"
+        r"[\"']?\s*[:=]\s*[\"']?(?P<value>[A-Za-z0-9/+]{40})(?![A-Za-z0-9/+=])",
         re.ASCII,
     ),
     # The keyword (password|passwd|pwd|secret|secret_?key|client_?secret|api_?key|apikey
@@ -422,7 +423,7 @@ HINTS: dict[str, tuple[str, ...]] = {
     "twilio_api_key": ("SK",),
     "google_api_key": ("AIza",),
     "jwt": ("eyJ",),
-    "aws_secret_access_key": ("aws_secret", "awssecret"),
+    "aws_secret_access_key": ("aws_secret", "awssecret", "secretaccesskey"),
     "credential_assignment": ("pass", "pwd", "secret", "api", "token"),
     "bearer_token": ("bearer",),
     "datadog_api_key": ("dd_api", "ddapi", "datadog"),

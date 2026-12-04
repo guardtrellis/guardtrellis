@@ -18,6 +18,7 @@ from guardtrellis import Action, Guard, PIIScanner, SecretScanner, Stage, engine
 from guardtrellis._secret_formats import normalized_view
 
 AN = string.ascii_letters + string.digits
+UP = string.ascii_uppercase + string.digits
 RNG = random.Random(20261204)
 
 
@@ -130,6 +131,29 @@ def test_vendor_and_environment_assignments_are_default_and_weak(text, code):
     check = SecretScanner().scan(text, stage=Stage.INPUT)
     assert [f.code for f in check.findings] == [code]
     assert check.action == Action.WARN  # weak: reported with weak_action
+
+
+def test_the_secret_key_in_aws_cli_json_is_redacted_in_tool_output():
+    # Review 2: what "aws sts assume-role" prints; the key ID alone was caught before.
+    secret = generated(40, AN + "+/")
+    output = f"""{{
+    "Credentials": {{
+        "AccessKeyId": "ASIA{generated(16, UP)}",
+        "SecretAccessKey": "{secret}",
+        "SessionToken": "{generated(300, AN + "+/")}",
+        "Expiration": "2026-12-04T18:00:00+00:00"
+    }},
+    "AssumedRoleUser": {{
+        "AssumedRoleId": "AROA{generated(17, UP)}:deploy",
+        "Arn": "arn:aws:sts::123456789012:assumed-role/deploy/deploy"
+    }}
+}}"""
+    decision = engine.decide(output, host="claude-code", event="PostToolUse")
+    assert "secret_aws_secret_access_key" in [f.code for f in decision.findings]
+    assert decision.text is not None and secret not in decision.text
+    # AWS's SigV4 test-suite key, in openai's tests/fixtures/bedrock/v1/sigv4.json.
+    sigv4 = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"
+    assert codes(f'"secretAccessKey": "{sigv4}"') == []
 
 
 @pytest.mark.parametrize(
@@ -258,6 +282,9 @@ def test_a_context_format_match_has_one_of_its_shapes(name, value):
         "serial number 7777777777",
         "contact_id=8800112233&status=ok",
         "The number of rows is 9999999999",
+        # Review 2: a spreadsheet cell and a word that only starts like "mob".
+        "cell A1 = 9876543210 in the sheet",
+        "mobx store 9876543210",
     ],
 )
 def test_everyday_numbers_are_not_indian_mobiles_under_privacy(text):
@@ -282,6 +309,13 @@ def test_everyday_numbers_are_not_indian_mobiles_under_privacy(text):
         "my number is 9876543210",
         "reach me at +91 9876543210",
         "0091 9876543210",
+        # Review 2: "+91-" before the number, and "Mob".
+        "Mobile: +91-9876543210",
+        "Mobile No. +91-98765-43210",
+        "+91-9876543210",
+        "Mob: 9876543210",
+        "Mob. 98765 43210",
+        "cell: 98765 43210",
     ],
 )
 def test_words_that_name_a_phone_still_anchor_an_indian_mobile(text):
@@ -347,6 +381,21 @@ def test_adjacent_string_literals_are_joined():
         text = f'token = "{TOKEN[:4]}"{join}"{TOKEN[4:20]}"{join}"{TOKEN[20:]}"'
         start = text.index('"')
         assert spans(text) == [("secret_github_classic", start, len(text))], repr(join)
+
+
+def test_the_uri_pass_finds_what_default_uri_finditer_would():
+    # _uri_matches reads DEFAULT_URI only at each "://" (review 1, N2); a driver of 32
+    # characters is the longest the scheme window must reach back over (review 2).
+    from guardtrellis._secret_formats import _uri_matches
+    from guardtrellis.detectors.secrets import DEFAULT_URI
+
+    rng = random.Random(6)
+    parts = ["postgresql", "mysql", "redis", "MongoDB", "+srv", "+" + "a" * 32, "+" + "a" * 33]
+    parts += ["://", ":", "@", "/", "u", "pw1Xy9", "_", ".", " ", "h" * 40]
+    for _ in range(5000):
+        text = "".join(rng.choice(parts) for _ in range(rng.randrange(1, 30)))
+        expected = [m.span() for m in DEFAULT_URI.finditer(text)]
+        assert [m.span() for m in _uri_matches(text)] == expected
 
 
 def test_the_chain_patterns_find_what_one_pattern_for_both_quotes_would():
