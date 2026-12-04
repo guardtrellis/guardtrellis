@@ -93,7 +93,12 @@ ALLOWED_SKIPS: dict[str, dict[str, tuple[int, str]]] = {
             "Copilot's camelCase payload names no event to contradict --event",
         ),
     },
-    "platform": {},
+    "platform": {
+        "tests/platform/test_release_dry_run.py::test_with_real_pwsh_a_script_is_parsed_and_never_run": (
+            1,
+            "needs PowerShell 7; platform.yml runs it with GT_REQUIRE_TOOLS=1",
+        ),
+    },
     "structure": {},
 }
 
@@ -254,6 +259,8 @@ def main(
     except ev.ProtocolViolation as error:
         print(f"code_quality: {error}; no evidence written", file=sys.stderr)
         return 2
+    # What failed in the product, for scripts/evidence/gate.py (no gate passes on it).
+    details["product_failures"] = ev.metric_failures(DIMENSION, metrics)
     ev.write_json(args.out, ev.envelope(metrics, details, measured_on=ev.today(), sha=sha))
     print(f"code_quality: {metrics}")
     clean = metrics["tests_failed"] == 0 and metrics["typecheck_ok"] and metrics["lint_ok"]

@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+from hookutil import host_free_path
 from pluginutil import claude_plugin, cursor_plugin, settings, stable_binary
 
 from guardtrellis.cli import _hostconfig as hc
@@ -278,6 +279,45 @@ def test_doctor_is_read_only_and_exits_1_on_a_warning(env, tmp_path):
     warned = [c for c in body["checks"] if not c["ok"] and not c["info"]]
     assert warned and all(c["fix"] for c in warned)
     assert gt("doctor", "--host", "notepad").returncode == 2
+
+
+def test_a_real_host_cli_on_the_machines_path_never_runs_from_a_test(tmp_path):
+    """A host CLI installed on the machine (here a planted Copilot that writes its start-up
+    state into HOME, as the real one does) is shadowed by the fixtures' stand-ins: doctor
+    reports it not found and nothing is written."""
+    machine = tmp_path / "machine-bin"
+    machine.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    planted = machine / ("copilot.cmd" if sys.platform == "win32" else "copilot")
+    if sys.platform == "win32":
+        planted.write_text(
+            '@mkdir "%HOME%\\.cache\\copilot"\r\n@echo 1.0.119\r\n', encoding="utf-8"
+        )
+    else:
+        planted.write_text(
+            '#!/bin/sh\nmkdir -p "$HOME/.cache/copilot"\necho 1.0.119\n', encoding="utf-8"
+        )
+        planted.chmod(0o755)
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
+    env["PATH"] = host_free_path(
+        tmp_path / "stubs", os.pathsep.join([str(machine), os.environ.get("PATH", "")])
+    )
+    code = (
+        "from guardtrellis.cli import doctor; import sys; "
+        "sys.stdout.write(str(doctor.run_version(['copilot', '--version'])))"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=60
+    )
+    assert out.stdout == "None", out.stderr
+    assert not (home / ".cache").exists()
+    # Without the stand-ins, the planted CLI would have run (the guard has teeth).
+    env["PATH"] = os.pathsep.join([str(machine), os.environ.get("PATH", "")])
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=60
+    )
+    assert out.stdout == "1.0.119" and (home / ".cache" / "copilot").is_dir()
 
 
 def test_doctor_accepts_the_policy_install_was_given_and_no_other(loc):

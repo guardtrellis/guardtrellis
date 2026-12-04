@@ -148,7 +148,7 @@ def test_the_nightly_checks_out_the_trunk_and_runs_its_scripts(sdk):
     test = sdk["jobs"]["test"]
     assert test["if"] == "needs.plan.outputs.skip != 'true'"
     assert test["strategy"]["matrix"] == "${{ fromJSON(needs.plan.outputs.matrix) }}"
-    checkout, setup, run_all = test["steps"]
+    checkout, setup, run_all, mark, upload = test["steps"]
     assert checkout["uses"].startswith(CHECKOUT)
     assert checkout["with"]["ref"] == "${{ needs.plan.outputs.ref }}"
     assert setup["uses"].startswith(SETUP_PYTHON)
@@ -156,6 +156,12 @@ def test_the_nightly_checks_out_the_trunk_and_runs_its_scripts(sdk):
     assert run_all["run"] == "bash scripts/ci_full.sh"
     assert run_all["env"] == {"GT_OS": "${{ matrix.os }}", "GT_PYTHON": "${{ matrix.python }}"}
     assert "continue-on-error" not in run_all and "continue-on-error" not in test
+    # Platform evidence (wave 2): only a green cell, whose every earlier step passed,
+    # marks itself and uploads the marker; neither step may run after a failure.
+    assert mark["run"].startswith("python scripts/evidence/platform_matrix.py --mark ")
+    assert upload["uses"].startswith("actions/upload-artifact@")
+    assert upload["with"]["name"] == "platform-cell-${{ matrix.os }}-${{ matrix.python }}"
+    assert all("if" not in step and "continue-on-error" not in step for step in (mark, upload))
 
 
 def test_ci_full_runs_every_check_and_stops_on_the_first_failure():
@@ -269,6 +275,8 @@ def test_every_action_is_pinned_to_a_commit_and_uv_to_hashes():
     for path in sorted(WORKFLOWS.glob("*.yml")):
         text = path.read_text()
         for ref in re.findall(r"uses:\s*([^\s#]+)", text):
+            if re.fullmatch(r"\./\.github/workflows/[\w.-]+\.yml", ref):
+                continue  # a reusable workflow of this repository, at the caller's own commit
             assert re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", ref), f"{path.name}: {ref}"
         assert "pip install 'uv" not in text, path.name
         for line in text.splitlines():

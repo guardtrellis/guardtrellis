@@ -1,0 +1,709 @@
+"""scripts/evidence/enforcement.py: the enforcement matrix comes only from a complete E2E
+run of this build, and from the spec.
+
+Each test writes a fake E2E report directory (junit.xml, matrix.json, enforcement.json) in
+``tmp_path`` and proves one guard on a planted violation:
+
+- a protocol breach (another build, an unconfined run, a disallowed skip, a missing
+  category, a short matrix, a result without its case) writes no evidence and leaves none
+  from before;
+- a product failure (a failed scenario, a real host that leaked) writes evidence that says
+  so, and exits 1;
+- a change in the spec's gap table that SPEC_ROWS does not follow is a definition error;
+- a credential planted in test names, notes and skip reasons never reaches the evidence.
+
+Nothing is written outside ``tmp_path``.
+"""
+
+from __future__ import annotations
+
+import copy
+import datetime as dt
+import importlib.util
+import json
+import random
+import string
+import sys
+from pathlib import Path
+from typing import Any
+from xml.sax.saxutils import quoteattr
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+EVIDENCE = ROOT / "scripts" / "evidence"
+sys.path.insert(0, str(EVIDENCE))
+import gt_evidence as ev  # noqa: E402
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+en = _load("gt_evidence_enforcement", EVIDENCE / "enforcement.py")
+rs = _load("readiness_score_for_enforcement", ROOT / "scripts" / "readiness_score.py")
+
+THRESHOLDS = ev.load_thresholds()
+HOSTS = list(THRESHOLDS["enforcement"]["hosts"])
+SHA = "cd" * 20
+NOW = dt.datetime(2026, 12, 4, 6, 0, tzinfo=dt.UTC)
+COMMITTED = dt.datetime(2026, 12, 4, 1, 0, tzinfo=dt.UTC)  # when HEAD was committed
+PLANTED = "ghp_" + "".join(
+    random.SystemRandom().choice(string.ascii_letters + string.digits) for _ in range(36)
+)
+# What the spec leaves open (decision-table.md), and Codex's file reads, which no hook sees.
+OPEN = {("copilot", "prompt"), ("cursor", "file_read"), ("cursor", "tool_output"), ("codex", "file_read")}
+
+
+@pytest.fixture(autouse=True)
+def evidence_dir(monkeypatch, tmp_path) -> Path:
+    for name in ("HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+        monkeypatch.setenv(name, str(tmp_path / "home" / name.lower()))
+    directory = tmp_path / "gates" / "evidence"
+    directory.mkdir(parents=True)
+    monkeypatch.setattr(ev, "EVIDENCE_DIR", directory)
+    monkeypatch.setattr(ev, "checkout", lambda root=ev.ROOT: SHA)
+    monkeypatch.setattr(ev, "commit_time", lambda root=ev.ROOT: COMMITTED)
+    return directory
+
+
+# --- a fake E2E run --------------------------------------------------------------------------------
+
+
+class FakeRun:
+    """One E2E run's report: results (as matrix.json holds them), JUnit cases and the
+    suite's own readiness file, kept consistent unless a test breaks them on purpose."""
+
+    def __init__(self) -> None:
+        self.meta: dict[str, Any] = {
+            "date": "2026-12-04T05:30:00+00:00",
+            "tier": "fast",
+            "seed": 7,
+            "binary": f"uv run --frozen --project sdk guardtrellis {PLANTED}",
+            "features": {"version": True, "hook:claude-code": True, "install:cursor": True},
+            "version": "0.3.0",
+            "identity": f"git:{SHA}",
+            "platform": "linux",
+            "outside_check": "confined (overlay capture, uid 61234)",
+        }
+        self.results: list[dict[str, Any]] = []
+        self.cases: list[tuple[str, str, str, str]] = []  # (file, name, outcome, reason)
+        self.scenarios = 0
+        for host in HOSTS:
+            for channel in en.CHANNELS:
+                if (host, channel) == ("codex", "file_read"):
+                    continue  # no event: nothing runs
+                status = "gap" if (host, channel) in OPEN else "pass"
+                self.scenario(host, channel, status=status)
+                self.add(
+                    "fail-closed", host, channel, "pass", "tests/test_fail_closed.py", "test_fail_closed"
+                )
+        self.add("robustness", "claude-code", "tool_output", "pass", "tests/test_robustness.py", "test_large")
+        for file in ("test_selftest", "test_isolation", "test_emulators", "test_oracle", "test_leaks"):
+            self.case(f"tests/{file}.py", "test_it", "passed")
+        self.case(
+            "tests/test_matrix.py", "test_fast_tier_is_a_stratified_sample_of_the_full_matrix", "passed"
+        )
+        for _ in range(3):
+            self.case("tests/test_real_hosts.py", "test_drive", "skipped", next(iter(en.ALLOWED_SKIPS)))
+
+    def case(self, file: str, name: str, outcome: str, reason: str = "") -> str:
+        name = f"{name}[{len(self.cases)}-{PLANTED}]"
+        self.cases.append((file, name, outcome, reason))
+        return f"{file}::{name}"
+
+    def add(
+        self, kind: str, host: str, channel: str, status: str, file: str, name: str, **fields: Any
+    ) -> str:
+        outcome = {"pass": "passed", "fail": "failed", "gap": "xfailed", "xfail": "xfailed"}[status]
+        test = self.case(file, name, outcome, f"documented gap: {PLANTED}" if outcome == "xfailed" else "")
+        row = {"kind": kind, "host": host, "channel": channel, "status": status, "test": test}
+        row.update({"outside_check": "confined", "note": f"note {PLANTED}", "name": f"{host} {PLANTED}"})
+        row.update(fields)
+        self.results.append(row)
+        return test
+
+    def scenario(
+        self, host: str, channel: str, status: str = "pass", protected: bool = True, **fields: Any
+    ) -> str:
+        self.scenarios += 1
+        return self.add(
+            "matrix",
+            host,
+            channel,
+            status,
+            "tests/test_matrix.py",
+            "test_scenario",
+            protected=protected,
+            **fields,
+        )
+
+    def real_host(
+        self, host: str, channel: str, status: str, control: str, outcome: str | None = None
+    ) -> None:
+        outcome = outcome or ("passed" if status in ("pass", "gap") else "failed")
+        test = self.case("tests/test_real_hosts.py", "test_real", outcome)
+        self.results.append(
+            {
+                "kind": "real-host",
+                "host": host,
+                "channel": channel,
+                "status": status,
+                "control": control,
+                "test": test,
+            }
+        )
+
+    def quickstart(
+        self, host: str, status: str = "pass", outcome: str | None = None, seconds: object = 2.5
+    ) -> str:
+        outcome = outcome or ("passed" if status == "pass" else "failed")
+        test = self.case(
+            "tests/test_quickstarts.py", "test_quickstart_runs_as_written_and_blocks_the_secret", outcome
+        )
+        page = f"docs/quickstart/{host}.md"
+        self.results.append(
+            {
+                "kind": "quickstart",
+                "host": host,
+                "page": page,
+                "status": status,
+                "test": test,
+                "note": PLANTED,
+                "seconds": seconds,
+            }
+        )
+        return test
+
+    def quickstart_trust(self, host: str, status: str = "pass", outcome: str | None = None) -> str:
+        outcome = outcome or {"pass": "passed", "fail": "failed"}.get(status, status)
+        test = self.case(
+            "tests/test_quickstarts.py",
+            "test_codex_quickstart_blocks_on_real_codex_after_its_trust_step",
+            outcome,
+        )
+        if outcome != "skipped":
+            row = {"kind": "quickstart-trust", "host": host, "status": status, "test": test, "note": PLANTED}
+            self.results.append(row)
+        return test
+
+    def suite(self) -> dict[str, Any]:
+        coverage = {
+            host: {
+                channel: {
+                    "hard_gaps": ["a row"] if (host, channel) in OPEN - {("codex", "file_read")} else [],
+                    "scenarios": sum(
+                        1 for r in self.results if r.get("host") == host and r.get("channel") == channel
+                    ),
+                }
+                for channel in en.CHANNELS
+            }
+            for host in HOSTS
+        }
+        return {"commit": SHA[:7], "binary_identity": self.meta["identity"], "coverage": coverage}
+
+    def write(
+        self, directory: Path, *, junit: str | None = None, suite: dict[str, Any] | None = None
+    ) -> Path:
+        directory.mkdir(parents=True, exist_ok=True)
+        results = [*self.results]
+        test = self.case("tests/test_matrix.py", "test_matrix_size_is_reported", "passed")
+        results.append(
+            {
+                "kind": "matrix-size",
+                "status": "pass",
+                "note": f"full 999, fast {self.scenarios}",
+                "test": test,
+            }
+        )
+        (directory / "matrix.json").write_text(json.dumps({"meta": self.meta, "results": results}))
+        (directory / "enforcement.json").write_text(json.dumps(suite if suite is not None else self.suite()))
+        (directory / "junit.xml").write_text(junit if junit is not None else self.junit())
+        self.cases.pop()
+        return directory
+
+    def junit(self) -> str:
+        body, counts = [], {"failure": 0, "error": 0, "skipped": 0}
+        for file, name, outcome, reason in self.cases:
+            inner = ""
+            if outcome == "failed":
+                counts["failure"] += 1
+                inner = f'<failure message="assert {PLANTED}">{PLANTED}</failure>'
+            elif outcome in ("skipped", "xfailed"):
+                counts["skipped"] += 1
+                kind = "pytest.xfail" if outcome == "xfailed" else "pytest.skip"
+                inner = f'<skipped type="{kind}" message={quoteattr(reason)}>{PLANTED}</skipped>'
+            classname = file.removesuffix(".py").replace("/", ".")
+            attrs = f"classname={quoteattr(classname)} name={quoteattr(name)}"
+            body.append(f"<testcase {attrs} time='0.1'>{inner}</testcase>")
+        head = (
+            f'tests="{len(self.cases)}" failures="{counts["failure"]}" errors="0" '
+            f'skipped="{counts["skipped"]}"'
+        )
+        suite = f'<testsuite name="pytest" {head}>{"".join(body)}</testsuite>'
+        return f'<?xml version="1.0"?><testsuites>{suite}</testsuites>'
+
+
+def produce(tmp_path: Path, run: FakeRun, *extra: str, **write: Any) -> tuple[int, dict[str, Any] | None]:
+    report = run.write(tmp_path / "e2e-report", **write)
+    out = ev.EVIDENCE_DIR / "enforcement.json"
+    own = tmp_path / "checkout-e2e-evidence"  # never this checkout's own e2e/evidence
+    own.mkdir(exist_ok=True)
+    argv = ["--e2e-report", str(report), "--out", str(out), "--real-host-dir", str(own), *extra]
+    code = en.main(argv, now=NOW)
+    return code, (json.loads(out.read_text()) if out.exists() else None)
+
+
+def score(evidence: dict[str, Any]) -> float:
+    return rs.score_enforcement(evidence["metrics"], THRESHOLDS)
+
+
+# --- a complete run -------------------------------------------------------------------------------
+
+
+def test_a_clean_run_is_contract_tested_wherever_the_spec_protects(tmp_path):
+    code, evidence = produce(tmp_path, FakeRun())
+    assert code == 0 and evidence is not None
+    assert evidence["commit"] == SHA and evidence["measured_on"] == "2026-12-04"
+    matrix = evidence["metrics"]["matrix"]
+    assert set(matrix) == set(HOSTS)
+    for host in HOSTS:
+        for channel in en.CHANNELS:
+            expected = "none" if (host, channel) in OPEN else "contract-tested"
+            assert matrix[host][channel] == expected, (host, channel)
+    assert evidence["details"]["coverage"]["codex"]["file_read"]["results"] == 0
+    assert evidence["details"]["coverage"]["cursor"]["tool_output"]["spec_gaps"]
+    assert score(evidence) == pytest.approx(10 * 0.6 * 12 / 16)
+
+
+def test_the_channels_are_the_ones_the_score_weighs():
+    assert tuple(rs.ENFORCEMENT_CHANNELS) == en.CHANNELS
+    assert set(en.TIERS) <= set(rs.ENFORCEMENT_TIERS)
+
+
+def test_the_spec_rows_match_the_decision_table_exactly():
+    gaps = en.spec_gaps(HOSTS)
+    assert set(gaps) == OPEN
+    _, fail_open = en.spec_rows(HOSTS)
+    assert set(fail_open) == {
+        ("claude-code", "tool_output"),
+        ("codex", "tool_args"),
+        ("codex", "tool_output"),
+        ("copilot", "tool_args"),
+        ("copilot", "tool_output"),
+        ("copilot", "file_read"),
+    }
+
+
+def test_a_real_host_that_passed_with_its_control_verifies_its_channel(tmp_path):
+    run = FakeRun()
+    run.real_host("claude-code", "prompt", "pass", "pass")
+    run.real_host("codex", "tool_args", "fail", "fail")  # control failed: inconclusive
+    run.real_host("copilot", "prompt", "gap", "n/a")  # the documented gap: verifies nothing
+    code, evidence = produce(tmp_path, run)
+    assert code == 1, "a failed real-host test is a failure"
+    matrix = evidence["metrics"]["matrix"]
+    assert matrix["claude-code"]["prompt"] == "verified"
+    assert matrix["codex"]["tool_args"] == "contract-tested"
+    assert matrix["copilot"]["prompt"] == "none"
+    assert "inconclusive" in evidence["details"]["coverage"]["codex"]["tool_args"]["why"]
+
+
+def test_a_real_host_that_leaked_makes_its_channel_none(tmp_path):
+    run = FakeRun()
+    run.real_host("claude-code", "tool_args", "pass", "pass")
+    run.real_host("claude-code", "tool_args", "fail", "pass")
+    code, evidence = produce(tmp_path, run)
+    assert code == 1
+    assert evidence["metrics"]["matrix"]["claude-code"]["tool_args"] == "none"
+    assert evidence["details"]["coverage"]["claude-code"]["tool_args"]["real_host"]["leaked"] == 1
+
+
+def _evidence_file(directory: Path, host: str, identity: str, rows: list[dict[str, Any]], date: str) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{host}-install-{date[:10]}-linux-x86_64.json"
+    payload = {"host": host, "route": "install", "binary_identity": identity, "date": date, "results": rows}
+    path.write_text(json.dumps(payload))
+    return path
+
+
+def test_a_real_host_row_counts_only_when_its_case_passed(tmp_path):
+    # Review 1, N1: a row that says pass, from a case that failed after its verdict.
+    run = FakeRun()
+    run.real_host("claude-code", "prompt", "pass", "pass", outcome="failed")
+    files = tmp_path / "real"
+    rows = [{"channel": "prompt", "status": "pass", "control": "pass"}]
+    _evidence_file(files, "claude-code", f"git:{SHA}", rows, "2026-12-04T05:00:00+00:00")
+    code, evidence = produce(tmp_path, run, "--real-host-evidence", str(files))
+    assert code == 1
+    # The run's own rows cover the cell; a file (no case to check) does not override them.
+    assert evidence["metrics"]["matrix"]["claude-code"]["prompt"] == "contract-tested"
+    assert evidence["details"]["coverage"]["claude-code"]["prompt"]["real_host"]["inconclusive"] == 1
+
+
+@pytest.mark.parametrize("where", ["file", "run"])
+def test_a_run_or_file_of_this_build_dated_before_its_commit_writes_nothing(tmp_path, where):
+    # Review 1, N2: only a hand-edited or relabelled file (or run) can look like this.
+    run = FakeRun()
+    extra: list[str] = []
+    if where == "run":
+        run.meta["date"] = "2026-12-03T20:00:00+00:00"
+    else:
+        files = tmp_path / "real"
+        rows = [{"channel": "prompt", "status": "pass", "control": "pass"}]
+        _evidence_file(files, "codex", f"git:{SHA}", rows, "2026-12-03T20:00:00+00:00")
+        extra = ["--real-host-evidence", str(files)]
+    _breach(tmp_path, run, *extra)
+
+
+def test_a_documented_fail_open_path_caps_a_channel_at_contract_tested(tmp_path):
+    # Review 1, N4 (integrator): Copilot hook timeouts fail open, Codex's hosted tools are
+    # not gated, Claude Code ignores a replacement of the wrong shape.
+    run = FakeRun()
+    for host, channel in (("copilot", "tool_args"), ("codex", "tool_output"), ("claude-code", "tool_output")):
+        run.real_host(host, channel, "pass", "pass")
+    run.real_host("codex", "prompt", "pass", "pass")
+    code, evidence = produce(tmp_path, run)
+    assert code == 0
+    matrix, coverage = evidence["metrics"]["matrix"], evidence["details"]["coverage"]
+    for host, channel in (("copilot", "tool_args"), ("codex", "tool_output"), ("claude-code", "tool_output")):
+        assert matrix[host][channel] == "contract-tested", (host, channel)
+        assert coverage[host][channel]["partial_gaps"] and "fail-open" in coverage[host][channel]["why"]
+    assert matrix["codex"]["prompt"] == "verified" and coverage["codex"]["prompt"]["partial_gaps"] == []
+
+
+def test_real_host_files_count_only_for_this_build(tmp_path):
+    files = tmp_path / "real"
+    passed = [{"channel": "tool_output", "status": "pass", "control": "pass", "name": PLANTED}]
+    prompt = [{"channel": "prompt", "status": "pass", "control": "pass", "name": PLANTED}]
+    _evidence_file(files, "codex", f"git:{SHA}", prompt, "2026-12-04T05:00:00+00:00")
+    _evidence_file(files, "copilot", "git:" + "0" * 40, passed, "2026-12-04T05:00:00+00:00")
+    _evidence_file(files, "claude-code", f"git:{SHA}+dirty:abc", passed, "2026-12-04T05:00:00+00:00")
+    (files / "matrix.json").write_text("{}")  # not an evidence file: not read from a directory
+    code, evidence = produce(tmp_path, FakeRun(), "--real-host-evidence", str(files))
+    assert code == 0
+    matrix = evidence["metrics"]["matrix"]
+    assert matrix["codex"]["prompt"] == "verified"
+    assert matrix["copilot"]["tool_output"] == "contract-tested"
+    assert matrix["claude-code"]["tool_output"] == "contract-tested"
+    sources = evidence["details"]["real_hosts"]
+    assert sources["used"] == ["codex-install-2026-12-04-linux-x86_64.json"]
+    assert set(sources["ignored"].values()) == {"another build"}
+
+
+def test_the_checkouts_own_real_host_files_are_read_by_default(tmp_path):
+    # The real-hosts tier writes into the checkout's e2e/evidence (gitignored); a file of
+    # this build there verifies, without naming it.
+    own = tmp_path / "checkout-e2e-evidence"
+    passed = [{"channel": "tool_args", "status": "pass", "control": "pass"}]
+    _evidence_file(own, "claude-code", f"git:{SHA}", passed, "2026-12-04T05:00:00+00:00")
+    (own / "README.md").write_text("what goes here")
+    code, evidence = produce(tmp_path, FakeRun())
+    assert code == 0 and evidence["metrics"]["matrix"]["claude-code"]["tool_args"] == "verified"
+    assert evidence["details"]["real_hosts"]["used"] == ["claude-code-install-2026-12-04-linux-x86_64.json"]
+    root = tmp_path / "checkout"
+    (root / "e2e" / "evidence").mkdir(parents=True)
+    assert en.real_host_sources(root, None, []) == [root / "e2e" / "evidence"]
+    given = root / "e2e" / "evidence"
+    assert en.real_host_sources(root, None, [given]) == [given], "read once"
+    assert en.real_host_sources(tmp_path / "no-checkout", None, []) == []
+
+
+def test_a_real_host_file_that_is_not_one_is_an_incomplete_result(tmp_path):
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps({"results": []}))
+    code, evidence = produce(tmp_path, FakeRun(), "--real-host-evidence", str(bad))
+    assert code == 2 and evidence is None
+
+
+# --- product failures: honest evidence -----------------------------------------------------------
+
+
+def test_a_failed_scenario_leaves_its_channel_none_and_exits_1(tmp_path):
+    run = FakeRun()
+    run.scenario("codex", "tool_output", status="fail")
+    code, evidence = produce(tmp_path, run)
+    assert code == 1
+    assert evidence["metrics"]["matrix"]["codex"]["tool_output"] == "none"
+    assert evidence["details"]["coverage"]["codex"]["tool_output"]["fail"] == 1
+    assert evidence["details"]["junit"]["failed_by_file"] == {"tests/test_matrix.py": 1}
+    assert evidence["details"]["product_failures"] == [
+        "codex tool_output: 1 result(s) failed",
+        "tests/test_matrix.py: 1 failed test(s)",
+    ]
+
+
+def test_a_case_that_failed_after_its_verdict_counts_against_its_channel(tmp_path):
+    run = FakeRun()
+    test = run.scenario("cursor", "prompt")
+    index = next(i for i, c in enumerate(run.cases) if f"{c[0]}::{c[1]}" == test)
+    file, name, _, reason = run.cases[index]
+    run.cases[index] = (file, name, "failed", reason)  # e.g. the isolation guard, at teardown
+    code, evidence = produce(tmp_path, run)
+    assert code == 1 and evidence["metrics"]["matrix"]["cursor"]["prompt"] == "none"
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        (lambda run: run.scenario("copilot", "tool_args", outside_check="unchecked"), "outside-write"),
+        (lambda run: run.scenario("copilot", "tool_args", status="xfail"), "pending"),
+    ],
+    ids=["outside-unchecked", "pending"],
+)
+def test_an_unproven_result_leaves_its_channel_none(tmp_path, change, why):
+    run = FakeRun()
+    change(run)
+    if "pending" in why:
+        # A pending xfail is not a documented gap: the protocol forbids it outright.
+        code, evidence = produce(tmp_path, run)
+        assert code == 2 and evidence is None
+        return
+    code, evidence = produce(tmp_path, run)
+    assert evidence["metrics"]["matrix"]["copilot"]["tool_args"] == "none"
+    assert why in evidence["details"]["coverage"]["copilot"]["tool_args"]["why"]
+
+
+def test_a_channel_with_no_protecting_scenario_is_none(tmp_path):
+    run = FakeRun()
+    for row in run.results:
+        if row["host"] == "claude-code" and row["channel"] == "prompt" and row["kind"] == "matrix":
+            row["protected"] = False
+    code, evidence = produce(tmp_path, run)
+    assert code == 0 and evidence["metrics"]["matrix"]["claude-code"]["prompt"] == "none"
+
+
+# --- protocol breaches: nothing written ----------------------------------------------------------
+
+
+def _breach(tmp_path, run: FakeRun, *extra: str, **write: Any) -> None:
+    stale = ev.EVIDENCE_DIR / "enforcement.json"
+    stale.write_text('{"stale": true}')
+    code, evidence = produce(tmp_path, run, *extra, **write)
+    assert code == 2, code
+    assert evidence is None and not stale.exists(), "a breach must leave no evidence, old or new"
+
+
+@pytest.mark.parametrize(
+    "meta",
+    [
+        {"identity": "git:" + "0" * 40},
+        {"identity": f"git:{SHA}+dirty:0123456789abcdef"},
+        {"identity": "sha256:" + "a" * 64},
+        {"identity": None},
+        {"tier": "real-hosts"},
+        {"outside_check": "best effort, unconfined (not root)"},
+        {"features": {"version": True, "hook:codex": False}},
+        {"date": "2026-12-04T07:30:00+00:00"},  # ends after now
+        {"date": "2026-10-01T05:30:00+00:00"},  # older than max_age_days
+        {"date": "2026-12-04T05:30:00"},  # no time zone
+    ],
+    ids=[
+        "another-commit",
+        "dirty",
+        "frozen-binary",
+        "no-identity",
+        "real-hosts-tier",
+        "unconfined",
+        "missing-command",
+        "future",
+        "stale",
+        "naive-time",
+    ],
+)
+def test_a_run_of_another_build_or_mode_writes_nothing(tmp_path, meta):
+    run = FakeRun()
+    run.meta.update(meta)
+    _breach(tmp_path, run)
+
+
+def test_the_suites_own_checkout_must_be_this_commit(tmp_path):
+    run = FakeRun()
+    suite = run.suite()
+    suite["commit"] = "0" * 7
+    _breach(tmp_path, run, suite=suite)
+
+
+def test_a_dirty_checkout_writes_nothing(tmp_path, monkeypatch):
+    def dirty(root=ev.ROOT):
+        raise ev.ProtocolViolation("the checkout has 1 uncommitted or untracked paths")
+
+    monkeypatch.setattr(ev, "checkout", dirty)
+    _breach(tmp_path, FakeRun())
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "the binary under test is missing or cannot run: hook:cursor (--e2e-allow-missing)",
+        "no release target for this machine",
+        "",
+    ],
+)
+def test_a_skip_the_tiers_do_not_make_writes_nothing(tmp_path, reason):
+    run = FakeRun()
+    run.case("tests/test_delivery.py", "test_offline", "skipped", reason)
+    _breach(tmp_path, run)
+
+
+def test_a_skip_allowed_in_one_file_only_is_refused_elsewhere(tmp_path):
+    run = FakeRun()
+    run.case("tests/test_real_hosts_copilot.py", "test_user_hooks", "skipped", "user scope only")
+    code, evidence = produce(tmp_path, run)
+    assert code == 0 and evidence["details"]["junit"]["skipped_by_design"]
+    run.case("tests/test_lifecycle.py", "test_round_trip", "skipped", "user scope only")
+    _breach(tmp_path, run)
+
+
+def test_an_xfail_that_is_not_a_documented_gap_writes_nothing(tmp_path):
+    run = FakeRun()
+    run.case("tests/test_lifecycle.py", "test_upgrade", "xfailed", "awaiting WS1.x")
+    _breach(tmp_path, run)
+
+
+@pytest.mark.parametrize("file", en.REQUIRED_FILES)
+def test_a_missing_category_writes_nothing(tmp_path, file):
+    run = FakeRun()
+    keep = [c for c in run.cases if c[0] != file]
+    dropped = {f"{c[0]}::{c[1]}" for c in run.cases if c[0] == file}
+    run.cases = keep
+    run.results = [r for r in run.results if r["test"] not in dropped]
+    if file == "tests/test_matrix.py":
+        run.scenarios = 0
+    _breach(tmp_path, run)
+
+
+def test_a_host_without_fail_closed_results_writes_nothing(tmp_path):
+    run = FakeRun()
+    dropped = {r["test"] for r in run.results if r["host"] == "cursor" and r["kind"] == "fail-closed"}
+    run.results = [r for r in run.results if r["test"] not in dropped]
+    run.cases = [c for c in run.cases if f"{c[0]}::{c[1]}" not in dropped]
+    _breach(tmp_path, run)
+
+
+def test_a_matrix_short_of_its_tier_writes_nothing(tmp_path):
+    run = FakeRun()
+    run.scenarios += 1  # the tier holds one more scenario than ran (a -k filter, say)
+    _breach(tmp_path, run)
+
+
+def test_results_and_cases_must_be_one_run(tmp_path):
+    run = FakeRun()
+    run.results.append(
+        {"kind": "matrix", "host": "codex", "channel": "prompt", "status": "pass", "test": "tests/x.py::y"}
+    )
+    _breach(tmp_path, run)
+
+
+def test_a_case_that_passed_while_its_result_failed_writes_nothing(tmp_path):
+    run = FakeRun()
+    test = run.scenario("codex", "prompt", status="fail")
+    index = next(i for i, c in enumerate(run.cases) if f"{c[0]}::{c[1]}" == test)
+    file, name, _, reason = run.cases[index]
+    run.cases[index] = (file, name, "passed", reason)
+    _breach(tmp_path, run)
+
+
+def test_a_channel_case_that_failed_without_a_result_writes_nothing(tmp_path):
+    run = FakeRun()
+    run.case("tests/test_fail_closed.py", "test_failure_semantics_follow_the_spec_tables", "failed")
+    _breach(tmp_path, run)
+
+
+@pytest.mark.parametrize("missing", ["junit.xml", "matrix.json", "enforcement.json"])
+def test_a_missing_report_file_writes_nothing(tmp_path, missing):
+    run = FakeRun()
+    report = run.write(tmp_path / "e2e-report")
+    (report / missing).unlink()
+    stale = ev.EVIDENCE_DIR / "enforcement.json"
+    stale.write_text("{}")
+    code = en.main(["--e2e-report", str(report), "--out", str(stale)], now=NOW)
+    assert code == 2 and not stale.exists()
+
+
+def test_a_truncated_junit_writes_nothing(tmp_path):
+    run = FakeRun()
+    _breach(tmp_path, run, junit=run.junit()[:-60])
+
+
+# --- the spec: a definition error -----------------------------------------------------------------
+
+
+def _table(tmp_path: Path, change) -> Path:
+    text = (ROOT / "docs" / "spec" / "decision-table.md").read_text(encoding="utf-8")
+    path = tmp_path / "decision-table.md"
+    path.write_text(change(text), encoding="utf-8")
+    return path
+
+
+def test_a_new_gap_row_is_a_definition_error(tmp_path):
+    table = _table(
+        tmp_path,
+        lambda t: t.replace(
+            "| All hosts | Text inside images",
+            "| Codex | Tool calls in a new mode are not seen | Because |\n| All hosts | Text inside images",
+        ),
+    )
+    with pytest.raises(ev.EvidenceDefinitionError, match="matches 0 rules"):
+        en.spec_gaps(HOSTS, table)
+
+
+def test_a_removed_gap_row_is_a_definition_error(tmp_path):
+    table = _table(
+        tmp_path,
+        lambda t: "\n".join(line for line in t.splitlines() if "Prompts are not checked" not in line),
+    )
+    with pytest.raises(ev.EvidenceDefinitionError, match="match no gap row"):
+        en.spec_gaps(HOSTS, table)
+
+
+def test_the_suite_disagreeing_with_the_spec_rows_is_a_definition_error(tmp_path):
+    run = FakeRun()
+    suite = run.suite()
+    suite["coverage"]["codex"]["prompt"]["hard_gaps"] = ["the suite reads a gap the spec rows do not"]
+    report = run.write(tmp_path / "e2e-report", suite=suite)
+    out = ev.EVIDENCE_DIR / "enforcement.json"
+    assert en.main(["--e2e-report", str(report), "--out", str(out)], now=NOW) == 3
+    assert not out.exists()
+
+
+# --- nothing planted reaches the evidence ---------------------------------------------------------
+
+
+def test_no_name_note_or_reason_reaches_the_evidence(tmp_path):
+    run = FakeRun()
+    run.scenario("codex", "tool_output", status="fail")
+    run.real_host("claude-code", "prompt", "pass", "pass")
+    files = tmp_path / "real"
+    rows = [{"channel": "tool_args", "status": "pass", "control": "pass", "name": PLANTED, "note": PLANTED}]
+    _evidence_file(files, "codex", f"git:{SHA}", rows, "2026-12-04T05:00:00+00:00")
+    code, evidence = produce(tmp_path, run, "--real-host-evidence", str(files))
+    assert code == 1 and evidence is not None
+    assert PLANTED not in json.dumps(evidence)
+    assert PLANTED[4:20] not in json.dumps(evidence)
+
+
+def test_the_written_evidence_scores_as_the_readiness_script_reads_it(tmp_path):
+    run = FakeRun()
+    for host, channel in (("claude-code", "prompt"), ("codex", "tool_args"), ("copilot", "tool_output")):
+        run.real_host(host, channel, "pass", "pass")
+    code, evidence = produce(tmp_path, run)
+    assert code == 0
+    tiers = [t for channels in evidence["metrics"]["matrix"].values() for t in channels.values()]
+    expected = sum(rs.ENFORCEMENT_TIERS[t] for t in tiers) * 0.25 * 10 / len(HOSTS)
+    assert score(evidence) == pytest.approx(round(expected, 2))
+    report = rs.compute(
+        THRESHOLDS, rs.load_toml(ROOT / "gates" / "baseline.toml"), ev.EVIDENCE_DIR, NOW.date()
+    )
+    dimension = next(d for d in report.dimensions if d.name == "enforcement")
+    assert dimension.source == "measured" and dimension.score == score(evidence)
+
+
+def test_the_fake_run_is_itself_consistent():
+    run = FakeRun()
+    assert copy.deepcopy(run).scenarios == run.scenarios
+    assert len({f"{c[0]}::{c[1]}" for c in run.cases}) == len(run.cases)
