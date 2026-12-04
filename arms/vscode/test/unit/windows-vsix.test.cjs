@@ -30,6 +30,22 @@ test('on macOS and Linux the app folder is found the same way', () => {
   assert.throws(() => vscodeCli('Code.exe', [], 'win32'), /absolute/);
 });
 
+test('a build that keeps resources/app in a commit folder next to the executable is found', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-vscode-layout-'));
+  try {
+    const nested = path.join(root, '0a1b2c3d4e', 'resources', 'app');
+    fs.mkdirSync(path.join(nested, 'out'), { recursive: true });
+    fs.writeFileSync(path.join(nested, 'out', 'cli.js'), '');
+    const platform = process.platform === 'win32' ? 'win32' : 'linux';
+    assert.equal(appDirectory(path.join(root, 'Code.exe'), platform), nested);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('vsce file lists with Windows separators compare equal to "/" ones', () => {
   const expected = ['package.json', 'out/extension.js', 'assets/icon.png'];
   assert.deepEqual(normalize(['out\\extension.js', 'assets\\icon.png']), ['out/extension.js', 'assets/icon.png']);
