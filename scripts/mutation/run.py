@@ -280,6 +280,10 @@ def measure(args: argparse.Namespace) -> int:
             raise ev.IncompleteResult(f"mutmut's mutants of {path} differ from the listing")
     verdict_of = {name: v for stored in results.values() for name, v in stored.items()}
     verdicts = {name: verdict_of[name] for name in names}
+    unfinished = sum(1 for v in verdicts.values() if v in gm.INCOMPLETE)
+    if unfinished:
+        # mutmut exits 0 when it is interrupted: the verdicts say whether it finished.
+        raise ev.IncompleteResult(f"{unfinished} mutants have no verdict: mutmut stopped early")
 
     in_run = sorted(n for n in equivalents if n in verdicts)
     diffs = helper(python, workspace, env, "diff", *in_run)["diffs"] if in_run else {}
