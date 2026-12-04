@@ -385,7 +385,8 @@ _ESCAPES = (
     r"|%(?P<pct>[0-7][0-9A-Fa-f])"
     r"|&#[xX](?P<hexref>[0-9A-Fa-f]{1,6});"
     r"|&#(?P<decref>[0-9]{1,7});"
-    r"|&(?P<named>" + "|".join(sorted(NAMED_ENTITIES, key=len, reverse=True)) + r");"
+    # A named reference: decoded when NAMED_ENTITIES has it (ASCII punctuation), else kept.
+    r"|&(?P<named>[A-Za-z]{2,16});"
     r"|(?P<csi>\x1b\[[0-?]*[ -/]*[@-~])"
     r"|(?P<control>[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+)"
 )
@@ -569,7 +570,12 @@ def normalized_view(text: str) -> View:
         if kind in ("csi", "control"):
             folded = ""
         elif kind == "named":
-            folded = NAMED_ENTITIES[match.group(kind)]
+            named = NAMED_ENTITIES.get(match.group(kind))
+            if named is None:  # not ASCII punctuation: keep the reference as written
+                pieces.append(text[start:end])
+                size += end - start
+                continue
+            folded = named
         else:
             value = int(match.group(kind), 10 if kind == "decref" else 16)
             if value > 0x10FFFF:  # not a code point: keep the escape as written
@@ -608,17 +614,15 @@ def normalized_view(text: str) -> View:
     return View(view, view_starts, original_starts, original_ends, identity)
 
 
-# A word mixing ASCII letters or digits with confusables (CONFUSABLES), as the token
-# patterns read words.
-_MIXED_WORD = LazyPattern(
-    "[A-Za-z0-9_\\-"
-    + "".join(_CONFUSABLES)
-    + "]*["
-    + "".join(_CONFUSABLES)
-    + "][A-Za-z0-9_\\-"
-    + "".join(_CONFUSABLES)
-    + "]*"
-)
+@lru_cache(maxsize=1)
+def _mixed_word() -> re.Pattern[str]:
+    """A word mixing ASCII letters or digits with confusables (CONFUSABLES), as the token
+    patterns read words; built from the table on first use."""
+    listed = "".join(_CONFUSABLES)
+    word = f"A-Za-z0-9_\\-{listed}"
+    return re.compile(f"[{word}]*[{listed}][{word}]*")
+
+
 _SKELETON = str.maketrans(_CONFUSABLES)
 
 
@@ -627,7 +631,7 @@ def _skeleton(text: str) -> str:
     skeleton starts like a token replaced by the ASCII letters they imitate."""
     pieces: list[str] = []
     cursor = 0
-    for match in _MIXED_WORD.finditer(text):
+    for match in _mixed_word().finditer(text):
         word = match.group()
         if not any(char.isascii() and char.isalnum() for char in word):
             continue  # Cyrillic or Greek on its own: prose, never folded
