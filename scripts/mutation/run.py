@@ -67,7 +67,18 @@ _CHILD_DIGEST = (
     "its child process imports the installed SDK, not mutmut's copy that the test process "
     "imports, so the SDK source digests they exchange never match"
 )
+_ORDER_DEPENDENT = (
+    "draws its value from the module's seeded RNG at run time, so the value depends on which "
+    "tests ran before it; in mutmut's subsets some draws are values the scanner allows, which "
+    "fails the unmutated code"
+)
 DESELECTED: dict[str, str] = {
+    "tests/test_documented_examples.py::"
+    "test_a_real_password_with_a_placeholder_word_attached_is_still_found": _ORDER_DEPENDENT,
+    "tests/test_documented_examples.py::"
+    "test_a_real_value_inside_placeholder_words_is_still_found": _ORDER_DEPENDENT,
+    "tests/test_documented_examples.py::"
+    "test_an_aws_secret_with_the_example_word_but_not_the_published_value_is_found": _ORDER_DEPENDENT,
     "tests/test_detector_catalogue.py::"
     "test_every_code_the_sdk_can_emit_is_catalogued_and_nothing_else_is": _READS_SOURCE,
     "tests/test_privacy.py::test_the_sdk_has_no_network_or_process_code_outside_the_allowlist": _READS_SOURCE,
