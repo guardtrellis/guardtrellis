@@ -3,18 +3,23 @@
 prints one JSON object on stdout.
 
     _mutmut.py list               {"version": ..., "python": ..., "files": {path: [mutant, ...]}}
+    _mutmut.py generate           {"generated": true}
     _mutmut.py results            {"files": {path: {mutant: verdict}}}
     _mutmut.py diff NAME [NAME...] {"diffs": {mutant: diff}}
 
 `list` generates the mutants exactly as `mutmut run` does (same config, no coverage
-filter) without running anything, so run.py can choose a sample first. `results` reads the
+filter) without running anything, so run.py can choose a sample first. `generate` writes
+the mutated copy as `mutmut run` does first (which then finds it current), so `diff` can
+check the equivalent mutants before any test runs. `results` reads the
 verdicts mutmut stored, with mutmut's own names for its exit codes. Paths are relative to
 sdk/.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import platform
 import sys
 from pathlib import Path
@@ -36,6 +41,22 @@ def main(argv: list[str]) -> int:
                 get_mutant_name(path, name) for name in mutated.mutant_names
             )
         out = {"version": mutmut.__version__, "python": platform.python_version(), "files": files}
+    elif command == "generate":
+        from mutmut.__main__ import create_mutants, store_lines_covered_by_tests
+        from mutmut.configuration import config, get_mutants_dir
+        from mutmut.mutation.trampoline import set_mutant_under_test
+        from mutmut.utils.file_utils import copy_also_copy_files, copy_src_dir, setup_source_paths
+
+        set_mutant_under_test("mutant_generation")
+        with contextlib.redirect_stdout(sys.stderr):  # mutmut reports progress on stdout
+            config()
+            os.makedirs(get_mutants_dir(), exist_ok=True)
+            copy_src_dir()
+            copy_also_copy_files()
+            setup_source_paths()
+            store_lines_covered_by_tests()
+            create_mutants(int(names[0]) if names else 1)
+        out = {"generated": True}
     elif command == "results":
         from mutmut.mutation.data import SourceFileMutationData
         from mutmut.stats import status_by_exit_code

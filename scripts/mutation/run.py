@@ -258,6 +258,18 @@ def measure(args: argparse.Namespace) -> int:
         flush=True,
     )
 
+    # The equivalent mutants are checked before any test runs: a stale entry stops the run
+    # here, not after hours of mutants.
+    in_run = sorted(n for n in equivalents if n in set(names))
+    if in_run:
+        helper(python, workspace, env, "generate", str(args.max_children))
+        diffs = helper(python, workspace, env, "diff", *in_run)["diffs"]
+        for name in in_run:
+            if tuple(gm.diff_lines(diffs[name])) != equivalents[name].change:
+                raise ev.ProtocolViolation(
+                    f"equivalents.toml: {name} now makes a different change; review it"
+                )
+
     log = work / "mutmut.log"
     argv = [str(mutmut), "run", "--max-children", str(args.max_children)]
     if args.method == "sample" or count > 1:
@@ -285,11 +297,7 @@ def measure(args: argparse.Namespace) -> int:
         # mutmut exits 0 when it is interrupted: the verdicts say whether it finished.
         raise ev.IncompleteResult(f"{unfinished} mutants have no verdict: mutmut stopped early")
 
-    in_run = sorted(n for n in equivalents if n in verdicts)
-    diffs = helper(python, workspace, env, "diff", *in_run)["diffs"] if in_run else {}
     for name in in_run:
-        if tuple(gm.diff_lines(diffs[name])) != equivalents[name].change:
-            raise ev.ProtocolViolation(f"equivalents.toml: {name} now makes a different change; review it")
         if verdicts[name] != "survived":
             raise ev.ProtocolViolation(
                 f"equivalents.toml: {name} is {verdicts[name]}, so it is not equivalent"
