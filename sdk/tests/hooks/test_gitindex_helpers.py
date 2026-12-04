@@ -248,3 +248,12 @@ def test_a_missing_index_with_commits_is_unknown(tmp_path):
     answer = _gitindex.report(str(tmp_path), [".claude/settings.json"])
     assert answer.problem == "missing"
     assert answer.states == {".claude/settings.json": None}
+
+
+def test_a_file_is_read_up_to_its_limit_and_refused_past_it(tmp_path):
+    path = tmp_path / "f"
+    path.write_bytes(b"x" * 10)
+    assert _gitindex._read(str(path), 10) == b"x" * 10
+    assert _gitindex._read(str(path), 9) is None
+    assert _gitindex._read(str(tmp_path / "missing"), 10) is None
+    assert _gitindex._read(str(tmp_path), 10) is None  # a directory
