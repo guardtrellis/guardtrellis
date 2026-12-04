@@ -103,6 +103,8 @@ ALLOWED = [
     "find {d} -name '*.txt' -delete",
     "find {d} -exec cat {} \\;",
     "tar -cf {d}/out.tar a",
+    "$(cat {s})",  # a command substitution's words are a command
+    "x=$(cat {s})",
 ]
 
 
