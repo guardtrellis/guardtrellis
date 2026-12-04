@@ -225,3 +225,26 @@ def test_a_deleted_or_unreadable_file_differs_and_no_entry_is_unknown(tmp_path):
 )
 def test_the_object_format_is_found_among_other_lines(config, size):
     assert _gitindex.object_format(config) == size
+
+
+def test_outside_a_repository_every_path_is_unknown_and_unreadable(tmp_path):
+    answer = _gitindex.report(str(tmp_path / "nowhere"), [".claude/settings.json"])
+    assert answer.problem == "unreadable"
+    assert answer.states == {".claude/settings.json": None}
+
+
+def test_a_repository_where_nothing_was_ever_added_tracks_nothing(tmp_path):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    answer = _gitindex.report(str(tmp_path), [".claude/settings.json"])
+    assert answer.problem is None
+    assert answer.states == {".claude/settings.json": _gitindex.ABSENT}
+
+
+def test_a_missing_index_with_commits_is_unknown(tmp_path):
+    (tmp_path / ".git" / "refs" / "heads").mkdir(parents=True)
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    (tmp_path / ".git" / "refs" / "heads" / "main").write_text("ab" * 20 + "\n")
+    answer = _gitindex.report(str(tmp_path), [".claude/settings.json"])
+    assert answer.problem == "missing"
+    assert answer.states == {".claude/settings.json": None}
