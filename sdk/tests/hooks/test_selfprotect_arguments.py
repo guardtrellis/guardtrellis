@@ -99,6 +99,8 @@ def test_an_oversized_argument_is_denied_unread(home):
         ("--l", True),  # getopt takes any unique abbreviation: cp --l a b makes a hard link
         ("--le", False),  # not an abbreviation of --link
         ("-s", False),
+        ("-ls", True),  # -s does not undo cp's -l (only ln's hard default)
+        ("-sl", True),
     ],
 )
 def test_a_copy_that_hard_links_a_protected_source_is_denied(home, options, denied):
