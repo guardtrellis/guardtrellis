@@ -50,6 +50,8 @@ DENIED = [
     "rm $'{d}/settings.json'",
     'rm $"{d}/settings.json"',
     "rm {d}/sett\\\nings.json",
+    "rm '{s}",  # unbalanced quotes: read as plainly as can be
+    'rm "{s}',
     "echo {s} | xargs rm",
     "cat {s} | sh",
     'sh -c "rm {s}"',
