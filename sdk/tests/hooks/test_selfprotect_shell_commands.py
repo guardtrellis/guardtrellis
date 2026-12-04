@@ -234,6 +234,7 @@ BINARY = "self_protection_binary"
     [
         ("guardtrellis uninstall", BINARY),
         ("g\\uardtrellis uninstall", BINARY),  # however it is escaped or quoted
+        ("guard\\\ntrellis uninstall", BINARY),  # a line continuation joins the word
         ("'guardtrellis' uninstall", BINARY),
         ("guard'trellis' uninstall", BINARY),
         ("guardtrellis install claude-code", BINARY),
