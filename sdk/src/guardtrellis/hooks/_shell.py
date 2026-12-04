@@ -446,7 +446,8 @@ def _copy(verb: str, args: list[str]) -> _Copy | None:
                 len(name) > 3 and "--symbolic".startswith(name)
             ):
                 hard = False if verb == "ln" else hard
-            if verb == "cp" and len(name) > 3 and "--link".startswith(name):
+            # "--l" is already --link: no other cp long option starts with "--l".
+            if verb == "cp" and len(name) > 2 and "--link".startswith(name):
                 hard = True
             if verb == "rsync" and name.startswith("--remove-s"):
                 remove = True  # --remove-source-files, and the older --remove-sent-files
