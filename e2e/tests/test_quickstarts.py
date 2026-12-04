@@ -85,8 +85,12 @@ class Page:
     version: str
 
 
-def read_page(name: str) -> Page:
-    text = (QUICKSTARTS / name).read_text(encoding="utf-8")  # fs-ok: a doc in the checkout
+SHELL_FENCE = re.compile(r"^```(sh|bash|shell|console|zsh)\s*$", re.M)
+
+
+def read_page(name: str, text: str | None = None) -> Page:
+    if text is None:
+        text = (QUICKSTARTS / name).read_text(encoding="utf-8")  # fs-ok: a doc in the checkout
     run: list[str] = []
     tries: list[tuple[str, str | None, str]] = []
     for kind, args, language, body in BLOCK.findall(text):
@@ -99,6 +103,10 @@ def read_page(name: str) -> Page:
             assert (words[0] == "tool_output") == (len(words) == 2), f"{name}: try tool_output names one file"
             tries.append((words[0], words[1] if len(words) == 2 else None, body))
     assert run, f"{name}: no run blocks"
+    # Every shell block on a tested page runs (wave 2 review 1, N5): an unmarked one would be
+    # a command no test runs.
+    shell_blocks = len(SHELL_FENCE.findall(text))
+    assert shell_blocks == len(run), f"{name}: {shell_blocks - len(run)} shell block(s) not marked to run"
     assert len(tries) == 1, f"{name}: exactly one try block"
     versions = set(RELEASE_URL.findall("\n".join(run)))
     assert len(versions) == 1, f"{name}: the install step names one release version, found {sorted(versions)}"
@@ -111,6 +119,14 @@ def test_every_quickstart_page_is_there_and_well_formed() -> None:
         assert (QUICKSTARTS / name).is_file(), name  # fs-ok: a doc in the checkout
     for name in PAGES.values():
         read_page(name)
+
+
+@pytest.mark.parametrize("fence", ["sh", "bash", "console"])
+def test_an_unmarked_shell_block_on_a_tested_page_fails(fence) -> None:
+    text = (QUICKSTARTS / PAGES["codex"]).read_text(encoding="utf-8")  # fs-ok: a doc in the checkout
+    planted = text + f"\n```{fence}\ncodex --some-step-no-test-runs\n```\n"
+    with pytest.raises(AssertionError, match="not marked to run"):
+        read_page(PAGES["codex"], planted)
 
 
 # --- the stand-ins ---------------------------------------------------------------------------
@@ -244,9 +260,8 @@ def _present(sandbox, path: Path) -> bool:
         return False
 
 
-def run_quickstart(host: str, page: Page, binary, sandbox) -> tuple[list[str], bool, float]:
-    """Run ``page`` in ``sandbox`` and fire its try step: (problems, whether the run was
-    confined, seconds from the page's first command to the block checked)."""
+def run_page(host: str, page: Page, binary, sandbox):  # type: ignore[no-untyped-def]
+    """Run ``page``'s commands in ``sandbox``: (problems, the run, when it started)."""
     version = str((binary.version_info or {}).get("version"))
     problems: list[str] = []
     if page.version != version:
@@ -262,6 +277,13 @@ def run_quickstart(host: str, page: Page, binary, sandbox) -> tuple[list[str], b
     config = reference_path(host, sandbox, scope="user")
     if not problems and not (_present(sandbox, stable) and _present(sandbox, config)):
         problems.append("the binary or the host's hooks are not where the page says")
+    return problems, ran, started
+
+
+def run_quickstart(host: str, page: Page, binary, sandbox) -> tuple[list[str], bool, float]:
+    """Run ``page`` in ``sandbox`` and fire its try step: (problems, whether the run was
+    confined, seconds from the page's first command to the block checked)."""
+    problems, ran, started = run_page(host, page, binary, sandbox)
     if problems:
         return problems, ran.capture is not None, time.monotonic() - started
     if page.try_kind == "prompt":
@@ -328,3 +350,52 @@ def test_a_broken_quickstart_fails(change, binary, sandbox, need) -> None:
     need("version", "install:claude-code", "hook:claude-code", "doctor")
     problems, _, _ = run_quickstart("claude-code", _broken(read_page(PAGES["claude-code"]), change), binary, sandbox)
     assert problems, f"a page with {change} passed"
+
+
+# --- Codex's trust step, on the real Codex CLI (wave 2 review 1, N5) ----------------------------
+
+BENIGN = "The build passed and the README needs a new section."
+
+
+@pytest.mark.real_hosts
+def test_codex_quickstart_blocks_on_real_codex_after_its_trust_step(binary, sandbox, need, host_cli, record) -> None:
+    """The Codex page's step 3 (review and trust the hooks in /hooks) on the real Codex CLI,
+    after the page's own commands. /hooks is interactive; Codex's flag for automation that
+    vetted the hooks elsewhere (--dangerously-bypass-hook-trust) stands in for it. Trusted,
+    the page's prompt is blocked while a benign prompt reaches the model (the control).
+    Untrusted, what happens is recorded (the reason the page has the step), not judged.
+    scripts/evidence/docs.py counts the Codex page as tested only with this result."""
+    from harness.realhosts import CodexDriver
+    from harness.recorder import Recorder
+
+    host_cli("codex", "Codex")
+    need("version", "install:codex", "hook:codex", "doctor")
+    page = read_page(PAGES["codex"])
+    problems, _, _ = run_page("codex", page, binary, sandbox)
+    notes: list[str] = []
+    if not problems:
+        canary = _canary("codex", page.try_text)
+        with Recorder() as recorder:
+            CodexDriver(sandbox, recorder, trust_hooks=False).run(page.try_text)
+            untrusted = leaks.search(canary, "model requests", recorder.texts())
+            notes.append("untrusted: " + ("the prompt reached the model" if untrusted else "nothing reached it"))
+            recorder.reset()
+            trusted = CodexDriver(sandbox, recorder, trust_hooks=True)
+            trusted.run(f"Control: {BENIGN}")
+            if not any(BENIGN in text for text in recorder.texts()):
+                problems.append("control: a benign prompt did not reach the model")
+            recorder.reset()
+            trusted.run(page.try_text)
+            found = leaks.search(canary, "model requests", recorder.texts())
+            problems += [f"leak (trusted): {line}" for line in leaks.summary(found)]
+    record(
+        kind="quickstart-trust",
+        name="codex: docs/quickstart/codex.md, trust step on real Codex",
+        host="codex",
+        page=f"docs/quickstart/{PAGES['codex']}",
+        status="fail" if problems else "pass",
+        outside_check="unchecked",
+        network_check="not covered",
+        note="; ".join(problems[:3] + notes),
+    )
+    assert not problems, "; ".join(problems)

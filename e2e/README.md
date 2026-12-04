@@ -190,8 +190,12 @@ workflow, the page's tag and those assets, without a Sigstore check. The page's
 `<!-- quickstart: try ... -->` block then goes through the hooks the page installed, by the
 host's emulator: a prompt must be blocked, a tool's output masked, and the page's made-up
 token must reach neither the model, the hooks' output nor the audit log. A broken page (no
-connect step, another version, another tag) fails. VS Code's page has no test (editor
-commands). `scripts/evidence/docs.py` counts the pages whose test passed.
+connect step, another version, another tag) fails, and so does a tested page with a shell
+block not marked to run. With real hosts, `test_codex_quickstart_blocks_on_real_codex_after_its_trust_step`
+runs the Codex page's commands, then the real Codex CLI with its hooks trusted (standing in
+for the page's interactive `/hooks` step): the page's prompt is blocked, a benign one gets
+through. VS Code's page has no test (editor commands). `scripts/evidence/docs.py` counts the
+pages whose tests passed (Codex's only with its trust step).
 
 ## Real hosts
 
@@ -208,7 +212,7 @@ scenario, and writes `e2e/evidence/<host>-<route>-<date>-<os>.json` (gitignored;
 | `test_real_hosts_codex_user_scope.py` | Codex 0.173+ through `guardtrellis install codex`, hooks trusted for each run (`--dangerously-bypass-hook-trust`) |
 | `test_real_hosts_copilot.py` | Copilot CLI through `guardtrellis install copilot` and the portable `.github/hooks` file |
 
-The three route drivers came from the arms' `tests/arms/e2e_drivers`. Pinned CLIs (CI):
+The three route drivers came from the arms' `tests/arms/e2e_drivers`. Pinned CLIs (CI, `npm ci` from `e2e/host-clis/package-lock.json`):
 Claude Code 2.1.335, Codex 0.173.0 (no `--full-auto`: the driver turns Codex's own sandbox
 and approvals off, the run being confined), Copilot CLI 1.0.119. Copilot unpacks its
 runtime (over 300 MiB) into its cache on first start, more than a sandbox or a capture

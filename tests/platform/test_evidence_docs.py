@@ -103,10 +103,12 @@ def produce(tmp_path: Path, run: FakeRun, runner=None, **write: Any) -> tuple[in
     return code, (json.loads(out.read_text()) if out.exists() else None)
 
 
-def with_quickstarts(status: dict[str, str] | None = None) -> FakeRun:
+def with_quickstarts(status: dict[str, str] | None = None, trust: str | None = "pass") -> FakeRun:
     run = FakeRun()
     for host in TESTED:
         run.quickstart(host, (status or {}).get(host, "pass"))
+    if trust is not None:
+        run.quickstart_trust("codex", trust)
     return run
 
 
@@ -119,6 +121,8 @@ def test_every_tested_quickstart_and_the_page_score(tmp_path):
         "security_model_page": True,
     }
     assert evidence["details"]["quickstarts"]["vscode"]["tested"] is False
+    assert evidence["details"]["product_failures"] == []
+    assert "on the real host" in evidence["details"]["quickstarts"]["codex"]["why"]
     score = rs.score_docs(evidence["metrics"], {})
     assert score == pytest.approx(round(10 * (0.7 * len(TESTED) / len(docs.QUICKSTARTS) + 0.3), 2))
     assert PLANTED not in json.dumps(evidence)
@@ -130,11 +134,26 @@ def test_the_hosts_supported_are_the_five_hosts_and_each_has_a_page():
         assert (ROOT / page).is_file(), page
 
 
+def test_codex_counts_only_with_its_trust_step_on_the_real_host(tmp_path):
+    # Review 1, N5: a user who skips /hooks gets no protection; only a real Codex shows it.
+    code, evidence = produce(tmp_path, with_quickstarts(trust=None))
+    assert code == 0 and evidence["metrics"]["quickstarts_tested"] == len(TESTED) - 1
+    assert "needs a real-host run" in evidence["details"]["quickstarts"]["codex"]["why"]
+    run = with_quickstarts(trust=None)
+    run.quickstart_trust("codex", outcome="skipped")  # the fast tier without real hosts
+    code, evidence = produce(tmp_path / "skipped", run)
+    assert code == 0 and evidence["details"]["quickstarts"]["codex"]["tested"] is False
+    code, evidence = produce(tmp_path / "failed", with_quickstarts(trust="fail"))
+    assert code == 1 and evidence["metrics"]["quickstarts_tested"] == len(TESTED) - 1
+    assert evidence["details"]["product_failures"] == ["codex: its trust step failed on the real host"]
+
+
 def test_a_failed_quickstart_is_not_counted(tmp_path):
     code, evidence = produce(tmp_path, with_quickstarts({"cursor": "fail"}))
     assert code == 1
     assert evidence["metrics"]["quickstarts_tested"] == len(TESTED) - 1
     assert evidence["details"]["quickstarts"]["cursor"]["tested"] is False
+    assert evidence["details"]["product_failures"] == ["cursor: its quickstart test failed"]
 
 
 def test_a_failed_drift_test_leaves_the_page_unproven(tmp_path):
@@ -142,6 +161,9 @@ def test_a_failed_drift_test_leaves_the_page_unproven(tmp_path):
         tmp_path, with_quickstarts(), drift_run({"test_a": "passed", "test_b": "failed"})
     )
     assert code == 1 and evidence["metrics"]["security_model_page"] is False
+    assert evidence["details"]["product_failures"] == [
+        "docs/security-model.md: missing, or its drift test failed"
+    ]
 
 
 def _breach(tmp_path, run: FakeRun, runner=None, **write: Any) -> None:
