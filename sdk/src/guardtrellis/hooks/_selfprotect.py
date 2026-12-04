@@ -272,7 +272,9 @@ def _claude_plugin_dirs(home: str) -> list[str]:
         )
         items = manifest.get("plugins") if isinstance(manifest, dict) else None
         for item in items if isinstance(items, list) else []:
-            relative = item.get("source") if isinstance(item, dict) else None
+            if not isinstance(item, dict):
+                continue  # a malformed entry must not hide the others
+            relative = item.get("source")
             if item.get("name") == "guardtrellis" and isinstance(relative, str):
                 parts = relative.split("/")
                 if relative.startswith("./") and ".." not in parts and isinstance(root, str):
