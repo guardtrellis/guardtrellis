@@ -273,7 +273,8 @@ def parse_global(words: Sequence[str], directory: str, environ: dict[str, str]) 
             key, has_value, setting = value.partition("=")
             out.config.append((key.lower(), setting if has_value else "true"))
         elif name == "--config-env":
-            key, _, variable = value.partition("=")
+            # git splits at the last "=": a subsection name may hold one, a variable may not.
+            key, _, variable = value.rpartition("=")
             out.config.append((key.lower(), environ.get(variable)))
     out.rest = list(words[index:])
     return out
