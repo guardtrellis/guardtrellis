@@ -40,7 +40,7 @@
       "tool_error": {"secret": "redact", "secret_weak": "redact", "pii": "allow", "invisible": "allow", "coverage_partial": "warn", "over_cap": "redact", "scan_error": "block"}
     },
     "privacy": {
-      "prompt": {"secret": "block", "secret_weak": "warn", "pii": "warn", "invisible": "warn", "coverage_partial": "warn", "over_cap": "block", "scan_error": "block"},
+      "prompt": {"secret": "block", "secret_weak": "warn", "pii": "block", "invisible": "warn", "coverage_partial": "warn", "over_cap": "block", "scan_error": "block"},
       "file_read_pre": {"sensitive_path": "block", "scan_error": "block"},
       "file_read_content": {"secret": "block", "secret_weak": "warn", "pii": "block", "invisible": "warn", "coverage_partial": "warn", "over_cap": "block", "scan_error": "block"},
       "tool_args": {"secret": "block", "secret_weak": "warn", "pii": "block", "invisible": "block", "coverage_partial": "warn", "over_cap": "block", "scan_error": "block"},
