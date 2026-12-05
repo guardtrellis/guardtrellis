@@ -145,12 +145,12 @@ def test_tool_output_is_redacted_and_codex_carries_the_redaction_as_a_block():
     assert codex.text is None and codex.masked == claude.masked
 
 
-def test_privacy_redacts_pii_coming_back_and_warns_going_out():
+def test_privacy_redacts_pii_coming_back_and_blocks_it_going_out():
     text = "contact dev@example.org now"
     out = run(text, policy="privacy", kind="tool_output")
     assert out.action == DecisionAction.REDACT and out.text == "contact [PII] now"
     prompt = run(text, policy="privacy", kind="prompt")
-    assert prompt.action == DecisionAction.WARN and prompt.text == text
+    assert prompt.action == DecisionAction.BLOCK and prompt.text is None
 
 
 def test_pii_that_a_policy_allows_is_not_scanned_or_listed():

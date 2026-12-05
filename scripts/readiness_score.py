@@ -132,6 +132,34 @@ def score_enforcement(m: dict[str, Any], t: dict[str, Any]) -> float:
     return _clamp(10 * total / len(hosts))
 
 
+def expire_verified(m: dict[str, Any], measured_on: str, today: dt.date, max_age: int) -> dict[str, Any]:
+    """The metrics with each verified entry whose real-host evidence is max_age days old or
+    more counted as contract-tested, which it also is: verified host evidence expires at
+    that age, the contract evidence only past it (load_evidence). An entry's day is
+    m["verified_on"][host][channel] (scripts/evidence/enforcement.py), else measured_on."""
+    dates = m.get("verified_on", {})
+    matrix = m.get("matrix")
+    if not isinstance(dates, dict) or not all(isinstance(v, dict) for v in dates.values()):
+        raise EvidenceError("verified_on must map hosts to {channel: date}")
+    if not isinstance(matrix, dict) or not all(isinstance(v, dict) for v in matrix.values()):
+        return m  # score_enforcement says what is wrong
+    aged: dict[str, dict[str, Any]] = {}
+    for host, channels in matrix.items():
+        aged[host] = dict(channels)
+        for channel, tier in channels.items():
+            if tier != "verified":
+                continue
+            try:
+                day = dt.date.fromisoformat(dates.get(host, {}).get(channel, measured_on))
+            except (TypeError, ValueError) as error:
+                raise EvidenceError(f"verified_on {host}.{channel}: {error}") from error
+            if day > today:
+                raise EvidenceError(f"verified_on {host}.{channel} is in the future")
+            if (today - day).days >= max_age:
+                aged[host][channel] = "contract-tested"
+    return {**m, "matrix": aged}
+
+
 def score_robustness(m: dict[str, Any], t: dict[str, Any]) -> float:
     fail_closed = _rate(m, "hosts_fail_closed", "hosts_total")
     return _clamp(
@@ -154,7 +182,7 @@ def score_install(m: dict[str, Any], t: dict[str, Any]) -> float:
     seconds = m["install_to_block_seconds"]
     if not isinstance(seconds, dict):
         raise EvidenceError("install_to_block_seconds must map OS to seconds")
-    within = sum(1 for os_name in ("linux", "macos", "windows") if os_name in seconds and _number(seconds, os_name) <= limit)
+    within = sum(1 for os_name in ("linux", "macos", "windows") if os_name in seconds and _number(seconds, os_name) < limit)
     return _clamp(7 * within / 3 + 3 * _flag(m, "no_python_required"))
 
 
@@ -214,6 +242,7 @@ class Report:
     gate: str | None = None
     gate_passed: bool | None = None
     gate_failures: list[str] = field(default_factory=list)
+    metrics: dict[str, dict[str, Any]] = field(default_factory=dict)  # measured dimensions only
 
 
 def load_toml(path: Path) -> dict[str, Any]:
@@ -253,6 +282,7 @@ def compute(
         raise EvidenceError("weights must sum to 1.0")
     max_age = thresholds["evidence"]["max_age_days"]
     dims: list[Dimension] = []
+    measured: dict[str, dict[str, Any]] = {}
     for name in DIMENSIONS:
         evidence = load_evidence(evidence_dir, name, max_age, today)
         if evidence is None:
@@ -261,14 +291,18 @@ def compute(
             )
             continue
         try:
-            score = FORMULAS[name](evidence["metrics"], thresholds)
+            metrics = evidence["metrics"]
+            if name == "enforcement":
+                metrics = expire_verified(metrics, evidence["measured_on"], today, max_age)
+            score = FORMULAS[name](metrics, thresholds)
         except KeyError as missing:
             raise EvidenceError(f"{name}.json: missing metric {missing}") from missing
         except (TypeError, AttributeError) as error:
             raise EvidenceError(f"{name}.json: malformed metrics ({error})") from error
         dims.append(Dimension(name, weights[name], score, "measured", evidence["measured_on"]))
+        measured[name] = evidence["metrics"]
     total = round(sum(d.weight * d.score for d in dims), 2)
-    return Report(total=total, dimensions=dims)
+    return Report(total=total, dimensions=dims, metrics=measured)
 
 
 def check_gate(report: Report, thresholds: dict[str, Any], wave: int) -> Report:
@@ -286,6 +320,14 @@ def check_gate(report: Report, thresholds: dict[str, Any], wave: int) -> Report:
             failures.append(f"{name}: {by_name[name].score:.1f} is below {minimum:.1f}")
     if "min_total" in gate and report.total < gate["min_total"]:
         failures.append(f"total: {report.total:.1f} is below {gate['min_total']:.1f}")
+    # A release needs a recorded first block under the limit on each OS, whatever the score.
+    seconds = report.metrics.get("install", {}).get("install_to_block_seconds", {})
+    limit = thresholds["install"]["max_seconds"]
+    for os_name in gate.get("install_each_os", []):
+        if os_name not in seconds:
+            failures.append(f"install: no recorded first block on {os_name}")
+        elif seconds[os_name] >= limit:
+            failures.append(f"install: the first block on {os_name} took {seconds[os_name]:g} s, not under {limit:g} s")
     report.gate = key
     report.gate_failures = failures
     report.gate_passed = not failures
