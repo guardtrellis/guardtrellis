@@ -7,6 +7,9 @@ until the frozen 0.2.1 evaluations that record it are pinned to the legacy-0.2 p
 from __future__ import annotations
 
 import asyncio
+import base64
+import random
+import string
 
 import pytest
 
@@ -22,6 +25,7 @@ from guardtrellis import (
     SecretScanner,
     Stage,
 )
+from guardtrellis._secret_formats import COVERAGE_PARTIAL_ENCODED, MAX_ENCODED_CANDIDATES
 from guardtrellis.guard import (
     FINDING_LIMIT_EXCEEDED,
     MAX_FINDINGS,
@@ -90,6 +94,53 @@ def test_secret_and_literal_scanners_cap_the_same_way():
     for check in (secrets, literals):
         assert check.action == Action.BLOCK
         assert len(check.findings) == MAX_FINDINGS + 1 and check.findings[-1].code == OVER_CAP
+
+
+def _tokens(count: int) -> str:
+    rng = random.Random(count)
+    alphabet = string.ascii_letters + string.digits
+    return " ".join("ghp_" + "".join(rng.choice(alphabet) for _ in range(36)) for _ in range(count))
+
+
+def _decoys() -> str:
+    """More encoded runs that decode to text than the encoded pass reads: it stops early
+    and notes coverage_partial_encoded."""
+    rng = random.Random(9)
+    return "\n".join(
+        "note: " + base64.b64encode(f"release notes {rng.random()}".encode()).decode()
+        for _ in range(MAX_ENCODED_CANDIDATES + 5)
+    )
+
+
+def test_past_the_cap_partial_coverage_takes_the_last_listed_slot():
+    # PR 148 acceptance, A09: the scanner reads on past the cap, so the encoded pass still
+    # notes that it stopped early, and the note takes a listed finding's place.
+    text = _decoys() + "\n" + _tokens(MAX_FINDINGS + 1)
+    with capped_findings():
+        check = SecretScanner().scan(text, stage=Stage.INPUT)
+        result = Guard(input_scanners=[SecretScanner()]).scan(text)
+    assert check.action == Action.BLOCK and len(check.findings) == MAX_FINDINGS + 1
+    assert check.findings[-2:] == (Finding(COVERAGE_PARTIAL_ENCODED), Finding(OVER_CAP))
+    assert all(item.start is not None for item in check.findings[:-2])
+    # Guard accepts it as a capped result: MAX_FINDINGS findings, then the marker.
+    assert result.action == Action.BLOCK
+    assert [item.code for item in result.findings[-2:]] == [COVERAGE_PARTIAL_ENCODED, OVER_CAP]
+
+
+@pytest.mark.parametrize("count", [MAX_FINDINGS - 1, MAX_FINDINGS, MAX_FINDINGS + 1])
+def test_the_legacy_sdk_keeps_its_behaviour_around_the_cap(count):
+    # PR 148 acceptance, A12: Guard outside capped_findings() is the 0.2.1 SDK. Within the
+    # cap each token is masked on its own; past it the result is still the released error.
+    text = _tokens(count)
+    result = Guard(output_scanners=[SecretScanner(action=Action.REDACT)]).scan(
+        text, stage=Stage.OUTPUT
+    )
+    if count > MAX_FINDINGS:
+        assert result.action == Action.ERROR and result.text is None
+        assert [item.code for item in result.findings] == [FINDING_LIMIT_EXCEEDED]
+    else:
+        assert result.action == Action.REDACT
+        assert result.require_text() == " ".join(["[SECRET]"] * count)
 
 
 def test_the_context_is_scoped_and_reaches_async_scanner_threads():
