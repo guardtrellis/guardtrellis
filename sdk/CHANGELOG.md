@@ -24,8 +24,10 @@ source of detection and policy; agent hosts and editors reach it through one com
   attestation, host versions, duplicates, edits since install and the installed policy.
   Self-protection of hook entries and the binary is best effort and precision first,
   including git commands that would discard a host config's uncommitted change, hard links
-  (`cp --l`), extraction into a host-config folder (`7z -o`, `unrar`, `cpio -D`) and words
-  split by line continuations.
+  (`cp --l`), extraction into a host-config folder (`7z -o`, `unrar`, `cpio -D`), words
+  split by line continuations, an inline script's arguments (`sh -c 'rm "$1"' _ FILE`) and
+  the names xargs reads (`-a FILE`, `< FILE`, a pipe). A tool call whose commands take over
+  5 s of CPU to read is denied (`self_protection_budget_exceeded`).
 - **Detection.** A new default detector pack with a detector catalogue, encoded and
   disguised forms (invisible characters, keys split or glued by them, common encodings),
   connection strings and Stripe keys; one engine with bounded chunking up to 1,000,000
