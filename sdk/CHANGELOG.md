@@ -11,7 +11,8 @@ source of detection and policy; agent hosts and editors reach it through one com
 
 - **Agent hooks.** `guardtrellis hook <host> --protocol 1` answers Claude Code, Codex,
   Copilot and Cursor hook events in each host's own format, from `decision-table.json`:
-  policies `agent-default`, `secrets`, `privacy` and `audit` (audit never blocks). Prompts,
+  policies `agent-default`, `secrets`, `privacy` (which also blocks personal data in prompts;
+  Copilot only logs a prompt) and `audit` (audit never blocks). Prompts,
   file reads, tool arguments and tool output are checked where the host allows it; what a
   host cannot do is a documented gap (`docs/spec/decision-table.md`). Every failure to scan
   (an event over 16 MiB, invalid JSON, nesting past 200 levels, an unknown or malformed
@@ -41,8 +42,10 @@ source of detection and policy; agent hosts and editors reach it through one com
   codes and counts only, never matched text.
 - **Editor protocol.** `guardtrellis check --protocol 1` speaks the versioned editor
   protocol (`docs/spec/protocol-v1.schema.json`) and decides with the same engine and
-  policies as the hooks, up to 1,000,000 characters: a draft (stage `input`) is judged like
-  tool output and comes back masked; other text is judged as file content.
+  policies as the hooks, within the v1 limits (100,000 characters, 400,000 bytes; above them
+  `text_limit_exceeded`): a draft (stage `input`) is judged like tool output and comes back
+  masked; other text is judged as file content. A draft comes back only from a complete check:
+  past the finding cap or with partial coverage the answer is `error`, without text.
 - **Bundled binaries.** `guardtrellis self-install --sha256 HEX` places a verified bundled
   binary at the stable path (one atomic switch, under a lock, never over a GuardTrellis
   installed another way); each build carries a manifest of every file's SHA-256, checked by
