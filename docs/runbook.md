@@ -97,11 +97,16 @@ three-OS, four-Python matrix.
 
 The `sdk` workflow's steps live in the repo: `scripts/ci_plan.sh` picks the matrix and
 `scripts/ci_full.sh` runs a cell. GitHub starts scheduled runs only from the default branch's
-copy of a workflow, so **the nightly activates only once `sdk.yml` is on `main`**. It then
-checks out the trunk (`TRUNK` in `sdk.yml`) and runs the trunk's own scripts, so `main`'s copy
-cannot drift from the trunk's steps. Until then the nightly does not run: run the `sdk`
-workflow by hand on `feat/platform` (Actions > sdk > Run workflow) when a full-matrix result is
-needed, for example for a wave gate. The weekly `latency` run also measures the trunk.
+copy of a workflow, in its context, so **the nightly activates only once `sdk.yml` is on
+`main`**. The scheduled run checks nothing out and runs no repo code: one job asks the API
+whether the trunk (`TRUNK` in `sdk.yml`) changed in the last 30 hours and, if so, starts the
+`sdk` workflow on it (`gh workflow run sdk.yml --ref feat/platform`, with `actions: write`
+only). That run is an ordinary run by hand: the trunk's own workflow file, context and commit,
+and the full matrix. So no trunk code runs in `main`'s context or writes to its caches
+(CodeQL's cache poisoning). The weekly `mutation` run starts itself on the trunk the same way.
+Until `sdk.yml` is on `main` the nightly does not run: run the `sdk` workflow by hand on
+`feat/platform` (Actions > sdk > Run workflow) when a full-matrix result is needed, for
+example for a wave gate. The weekly `latency` run also measures the trunk.
 
 The `scripts` job (`platform.yml`, Linux, Python 3.12) runs every guard, each of which fails
 on a planted violation in `tests/structure/`:

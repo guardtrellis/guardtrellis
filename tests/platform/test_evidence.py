@@ -1365,10 +1365,10 @@ def test_each_evidence_job_uploads_only_after_a_clean_run():
     jobs = _workflow("sdk.yml")["jobs"]
     for job_name, (dimension, command) in EVIDENCE_JOBS.items():
         job = jobs[job_name]
-        assert job["needs"] == "plan" and job["if"] == "needs.plan.outputs.skip != 'true'"
+        assert job["needs"] == "plan" and job["if"] == "github.event_name != 'schedule'"
         assert job["runs-on"] == "ubuntu-latest" and "continue-on-error" not in job
         steps = job["steps"]
-        assert steps[0]["with"]["ref"] == "${{ needs.plan.outputs.ref }}"
+        assert "ref" not in steps[0]["with"], "the run's own commit"
         assert any(s.get("with", {}).get("python-version") == "3.12" for s in steps)
         run = next(s for s in steps if command in str(s.get("run", "")))
         out = f'--out "$RUNNER_TEMP/evidence/{dimension}.json"'
@@ -1404,7 +1404,7 @@ def test_the_gate_scores_only_this_runs_evidence():
     workflow = _workflow("sdk.yml")
     gate = workflow["jobs"]["readiness-gate"]
     assert set(gate["needs"]) == {"plan", *EVIDENCE_JOBS}
-    assert gate["if"] == "${{ !cancelled() && needs.plan.outputs.skip != 'true' }}"
+    assert gate["if"] == "${{ !cancelled() && github.event_name != 'schedule' }}"
     downloads = [s for s in gate["steps"] if s.get("uses", "").startswith("actions/download-artifact@")]
     # Only the artifacts of the jobs this gate needs (wave 2 review 1: other evidence of the
     # run may still be on its way, and gate.py refuses a file that records a failure).
