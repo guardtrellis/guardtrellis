@@ -557,6 +557,104 @@ def test_an_unterminated_key_block_runs_to_the_end_of_the_text():
     assert [(item.start, item.end) for item in decision.findings] == [(start, len(text))]
 
 
+# PR 148 acceptance, A08 and A10: a key block closed by a footer only the normalised view
+# shows. Each disguise folds or removes to "-----END <label>-----".
+DISGUISED_FOOTERS = {
+    "fullwidth-dashes": lambda label: f"-----END {label}" + "\uff0d" * 5,
+    "fullwidth-end": lambda label: f"-----\uff25\uff2e\uff24 {label}-----",
+    "zero-width-space": lambda label: f"-----END\u200b {label}-----",
+}
+
+
+ALPHANUMERIC = string.ascii_letters + string.digits
+
+
+def disguised_pem(rng: random.Random, disguise: str, body_chars: int = 400) -> str:
+    """A key block of ``body_chars`` between header and footer, closed by a disguised
+    footer."""
+    label = "RSA PRIVATE KEY"
+    letters = [rng.choice(string.ascii_letters) for _ in range(body_chars - 2)]
+    for at in range(64, len(letters), 65):
+        letters[at] = "\n"
+    return f"-----BEGIN {label}-----\n{''.join(letters)}\n{DISGUISED_FOOTERS[disguise](label)}"
+
+
+def key_spans(decision: Decision) -> list[tuple[int | None, int | None]]:
+    return [(f.start, f.end) for f in decision.findings if f.code == "secret_private_key"]
+
+
+@pytest.mark.parametrize("disguise", sorted(DISGUISED_FOOTERS))
+def test_a_key_block_closed_by_a_disguised_footer_keeps_the_text_after_it(disguise):
+    block = disguised_pem(random.Random(8), disguise)
+    suffix = " harmless, r\u00e9sum\u00e9 \uff46\uff55\uff4c\uff4c\n" * 3
+    text = "before\n" + block + suffix
+    decision = run(text, kind="tool_output")
+    assert key_spans(decision) == [(7, 7 + len(block))]
+    assert decision.text == "before\n[SECRET]" + suffix
+
+
+@pytest.mark.parametrize("disguise", sorted(DISGUISED_FOOTERS))
+def test_two_key_blocks_closed_by_disguised_footers_are_two_masks(disguise):
+    rng = random.Random(9)
+    first, second = disguised_pem(rng, disguise), disguised_pem(rng, disguise)
+    between = "\nkept between \uff54\uff48\uff45\uff4d\n"
+    text = "A\n" + first + between + second + "\nZ"
+    decision = run(text, kind="tool_output")
+    start = 2 + len(first) + len(between)
+    assert key_spans(decision) == [(2, 2 + len(first)), (start, start + len(second))]
+    assert decision.text == "A\n[SECRET]" + between + "[SECRET]\nZ"
+
+
+@pytest.mark.parametrize("seed", range(16))
+def test_markers_at_window_edges_give_one_finding_each_and_exact_text(seed):
+    # Fixed seeds: key blocks with disguised footers and tokens, at offsets that put the
+    # small windows' edges everywhere in and around them (A10).
+    rng = random.Random(seed)
+    parts: list[str] = []
+    expected: list[tuple[str, int, int]] = []
+    masked: list[str] = []
+    size = 0
+    for _ in range(6):
+        filler = "".join(rng.choice("ab cd\n") for _ in range(rng.randrange(0, 260))) + " "
+        parts.append(filler)
+        masked.append(filler)
+        size += len(filler)
+        if rng.random() < 0.6:
+            disguise = rng.choice(sorted(DISGUISED_FOOTERS))
+            marker = disguised_pem(rng, disguise, rng.randrange(60, 400))
+            code = "secret_private_key"
+        else:
+            marker = "ghp_" + "".join(rng.choice(ALPHANUMERIC) for _ in range(36))
+            code = "secret_github_classic"
+        parts.append(marker)
+        masked.append("[SECRET]")
+        expected.append((code, size, size + len(marker)))
+        size += len(marker)
+        parts.append(" ")
+        masked.append(" ")
+        size += 1
+    text = "".join(parts)
+    decision = run(text, kind="tool_output", chunk_chars=600, overlap_chars=200)
+    secrets = [(f.code, f.start, f.end) for f in decision.findings if f.code.startswith("secret_")]
+    assert secrets == expected
+    assert decision.text == "".join(masked)
+
+
+def test_the_longest_key_block_across_a_window_edge_keeps_the_text_around_it():
+    # The longest match a detector makes (a key block whose body is MAX_PEM_CHARS long),
+    # closed by a disguised footer, across the first window's end at the real sizes (A10).
+    from guardtrellis.detectors.secrets import MAX_PEM_CHARS
+
+    block = disguised_pem(random.Random(10), "fullwidth-dashes", MAX_PEM_CHARS)
+    assert len(block) > engine.OVERLAP_CHARS - 200
+    before = "".join(random.Random(11).choice("ab cd\n") for _ in range(90_000))
+    after = " after \uff41\uff46\uff54\uff45\uff52\n" + "tail " * 2_000
+    text = before + block + after
+    decision = run(text, kind="tool_output")
+    assert key_spans(decision) == [(len(before), len(before) + len(block))]
+    assert decision.text == before + "[SECRET]" + after
+
+
 def test_many_unterminated_headers_stay_linear():
     text = "-----BEGIN RSA PRIVATE KEY-----\n" * 3_000
     decision = run(text, kind="tool_output", chunk_chars=2_000, overlap_chars=400)
