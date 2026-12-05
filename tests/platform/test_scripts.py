@@ -137,6 +137,33 @@ def test_enforcement_tiers_and_unknown_tier(thresholds, baseline, tmp_path):
         rs.compute(thresholds, baseline, tmp_path, TODAY)
 
 
+@pytest.mark.parametrize(("age", "score"), [(29, 10.0), (30, 6.0), (31, 2.0)])
+def test_verified_host_evidence_expires_at_30_days(thresholds, baseline, tmp_path, age, score):
+    # Acceptance C07: a verified entry counts as contract-tested from day 30; the contract
+    # evidence counts until it is older than 30 days (then the baseline's 2.0).
+    full = dict.fromkeys(rs.ENFORCEMENT_CHANNELS, "verified")
+    matrix = dict.fromkeys(thresholds["enforcement"]["hosts"], full)
+    write_evidence(tmp_path, "enforcement", {"matrix": matrix}, (TODAY - dt.timedelta(days=age)).isoformat())
+    assert rs.compute(thresholds, baseline, tmp_path, TODAY).dimensions[2].score == score
+
+
+def test_only_the_expired_verified_entry_loses_its_credit(thresholds, baseline, tmp_path):
+    matrix = {h: dict.fromkeys(rs.ENFORCEMENT_CHANNELS, "contract-tested") for h in thresholds["enforcement"]["hosts"]}
+    matrix["claude-code"]["prompt"] = matrix["codex"]["prompt"] = "verified"
+    verified_on = {"claude-code": {"prompt": "2026-10-30"}, "codex": {"prompt": "2026-10-31"}}  # 30 and 29 days
+    write_evidence(tmp_path, "enforcement", {"matrix": matrix, "verified_on": verified_on})
+    score = rs.compute(thresholds, baseline, tmp_path, TODAY).dimensions[2].score
+    assert score == pytest.approx(10 * 0.25 * (15 * 0.6 + 1.0) / 4)
+
+
+@pytest.mark.parametrize("verified_on", ["2026-11-01", {"codex": {"prompt": "2099-01-01"}}, {"codex": {"prompt": "soon"}}])
+def test_malformed_verified_dates_are_an_error(thresholds, baseline, tmp_path, verified_on):
+    matrix = {"codex": {"prompt": "verified"}}
+    write_evidence(tmp_path, "enforcement", {"matrix": matrix, "verified_on": verified_on})
+    with pytest.raises(rs.EvidenceError):
+        rs.compute(thresholds, baseline, tmp_path, TODAY)
+
+
 def test_code_quality_tops_out_at_8_without_mutation(thresholds, baseline, tmp_path):
     write_evidence(tmp_path, "code_quality", {"tests_passed": 2550, "tests_failed": 0, "typecheck_ok": True, "lint_ok": True})
     assert rs.compute(thresholds, baseline, tmp_path, TODAY).dimensions[0].score == 8.0

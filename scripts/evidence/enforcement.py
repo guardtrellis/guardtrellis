@@ -25,6 +25,11 @@ channel the score weighs, each tier:
   its control passed) makes the channel ``none``: shown unenforced. A failed control is
   inconclusive and verifies nothing.
 
+metrics.verified_on = {host: {channel: day}} for each ``verified`` entry: the day of its
+newest real-host pass. Verified host evidence expires at max_age_days (thresholds.toml): a
+file that much older than the run is not used, and the score counts an entry as
+contract-tested from that age on.
+
 The measurement's protocol; a breach writes nothing and exits 2 (3 when the spec has
 changed under SPEC_ROWS):
 
@@ -399,6 +404,7 @@ class RealHost:
     leaked: int = 0
     inconclusive: int = 0
     sources: set[str] = field(default_factory=set)
+    passed_on: dt.date | None = None  # the day of the newest pass with its control
 
 
 def _real_entries(rows: Iterable[Mapping[str, Any]], host: str | None) -> Iterable[tuple[str, str, str, str]]:
@@ -431,13 +437,14 @@ def real_hosts(
     if run.ended < committed - CLOCK_SKEW:
         raise ev.ProtocolViolation("the E2E run ended before its commit was made")
 
-    def add(source: str, entries: Iterable[tuple[str, str, str, str, bool]]) -> None:
+    def add(source: str, day: dt.date, entries: Iterable[tuple[str, str, str, str, bool]]) -> None:
         for host, channel, status, control, case_passed in entries:
             cell = found[(host, channel)]
             cell.entries += 1
             cell.sources.add(source)
             if status == "pass" and control == "pass" and case_passed:
                 cell.passed += 1
+                cell.passed_on = max(day, cell.passed_on or day)
             elif status == "fail" and control == "pass":
                 cell.leaked += 1
             elif status in ("fail", "pass"):
@@ -450,6 +457,7 @@ def real_hosts(
         used.append("this run")
         add(
             "this run",
+            measured,
             (
                 (*entry, passed_tests is None or str(row.get("test")) in passed_tests)
                 for row in live
@@ -482,7 +490,7 @@ def real_hosts(
             raise ev.IncompleteResult(f"{name}: its date has no time zone")
         if stamped < committed - CLOCK_SKEW:
             raise ev.ProtocolViolation(f"{name} names this build but is dated before its commit")
-        if day > measured + dt.timedelta(days=1) or (measured - day).days > max_age:
+        if day > measured + dt.timedelta(days=1) or (measured - day).days >= max_age:
             ignored[name] = "not fresh"
             continue
         host = data.get("host")
@@ -490,7 +498,7 @@ def real_hosts(
             raise ev.IncompleteResult(f"{name}: no host")
         used.append(name)
         rows = [r for r in data["results"] if isinstance(r, dict)]
-        add(name, ((*e, True) for e in _real_entries(rows, host) if (e[0], e[1]) not in covered))
+        add(name, day, ((*e, True) for e in _real_entries(rows, host) if (e[0], e[1]) not in covered))
     return dict(found), {"used": used, "ignored": dict(sorted(ignored.items()))}
 
 
@@ -677,7 +685,14 @@ def build(
         ],
         "rules": __doc__.split("Input:", 1)[0].strip() if __doc__ else "",
     }
-    return {"matrix": matrix}, details, failures, measured
+    # The day each verified entry's real-host evidence was made: the score expires it at
+    # max_age_days (scripts/readiness_score.py, expire_verified).
+    verified_on = {
+        host: {c: str(real[(host, c)].passed_on) for c, tier in channels.items() if tier == "verified"}
+        for host, channels in matrix.items()
+    }
+    verified_on = {host: days for host, days in verified_on.items() if days}
+    return {"matrix": matrix, "verified_on": verified_on}, details, failures, measured
 
 
 def real_host_sources(root: Path, own: Path | None, given: Sequence[Path]) -> list[Path]:
