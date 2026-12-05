@@ -548,13 +548,13 @@ def protocol_expect(stage: str, profile: str, classes: tuple[str, ...] | list[st
 
 
 @cache
-def protocol_budget() -> tuple[int, int, str]:
-    """(characters scanned whole, request bytes at most, the finding code past the budget)
-    from hook-cli.md's check section; past the budget the answer is block (warn under
-    audit), never allow."""
-    chars, request, code = _phrase(
-        r"The text is checked whole up to ([\d,]+) characters \(a request is at most ([\d,]+) bytes\); past that,"
-        r" the rest is a `(\w+)` finding",
-        "the protocol's scan budget",
+def protocol_text_limit() -> tuple[int, int, int, str]:
+    """(text characters at most, text UTF-8 bytes at most, request bytes at most, the code
+    past either text limit) from hook-cli.md's check section; past them the answer is
+    error, never with the text."""
+    chars, size, request, code = _phrase(
+        r"The text is at most ([\d,]+) characters and ([\d,]+) UTF-8 bytes \(a request is at most ([\d,]+)"
+        r" bytes\); past either text limit the answer is `error` with `(\w+)`",
+        "the protocol's text limits",
     )
-    return int(chars.replace(",", "")), int(request.replace(",", "")), code
+    return (*(int(number.replace(",", "")) for number in (chars, size, request)), code)

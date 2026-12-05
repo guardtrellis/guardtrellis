@@ -448,7 +448,9 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
         return;
       }
       if (result.action === 'error') {
-        void vscode.window.showErrorMessage('GuardTrellis could not complete the policy check. No draft was prepared.');
+        // The codes say why (a limit, an incomplete check); never the text.
+        const codes = [...new Set(result.findings.map(finding => finding.code))].join(', ') || 'no reason given';
+        void vscode.window.showErrorMessage(`GuardTrellis could not complete the policy check (${codes}). No draft was prepared.`);
         return;
       }
       if (typeof result.text !== 'string') {

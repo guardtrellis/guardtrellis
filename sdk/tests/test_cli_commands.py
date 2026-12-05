@@ -73,6 +73,21 @@ def test_check_protocol_1_serves_exactly_what_the_protocol_module_answers():
     assert run("check", "--protocol=1", data=raw).stdout == proc.stdout
 
 
+def test_check_protocol_answers_an_oversized_packet_once_without_echo():
+    """A13 / C03: the command's bounded reader answers one v1 error, never the input."""
+    raw = json.dumps({**REQUEST, "text": "PLANTED " * 400_000}).encode()
+    assert len(raw) > protocol.MAX_REQUEST_BYTES
+    proc = run("check", "--protocol", "1", data=raw)
+    assert proc.returncode == 0 and not proc.stderr
+    assert proc.stdout.count(b"\n") == 1 and b"PLANTED" not in proc.stdout
+    assert json.loads(proc.stdout) == {
+        "version": 1,
+        "sdkVersion": __version__,
+        "action": "error",
+        "findings": [{"code": "packet_limit_exceeded", "start": 0, "end": 0}],
+    }
+
+
 def test_check_protocol_applies_the_effective_config_for_its_working_directory(
     monkeypatch, tmp_path
 ):

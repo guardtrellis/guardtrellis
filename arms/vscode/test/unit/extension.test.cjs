@@ -256,6 +256,89 @@ test('open and changed documents are checked automatically and reported by code'
   assert.equal(mock.state.diagnostics.has(document.uri.toString()), false);
 });
 
+// --- Checked drafts: what an incomplete, expired or discarded draft leaves behind ----------
+
+const INCOMPLETE = [{ code: 'coverage_partial_fictional', start: 0, end: 0 }];
+
+/** A source editor with a selection, a draft checked from it, and the checked copy shown. */
+async function draftSetup(t) {
+  const places = folders(t);
+  const answers = [];
+  binary(t, places, { check: request => (answers.shift() ?? (() => ({ action: 'allow', findings: [], text: request.text })))(request) });
+  const mock = activate(t, places);
+  await mock.ready;
+  const { Position, Selection } = mock.api;
+  const source = createDocument({ uri: Uri.file(path.join(places.project, 'draft.txt')), text: 'Fictional draft to send' });
+  const selection = new Selection(new Position(0, 0), new Position(0, source.text.length));
+  const sourceEditor = { document: source, selection, selections: [selection] };
+  const context = key => mock.state.executed.filter(([id, name]) => id === 'setContext' && name === key).at(-1)?.[2];
+  const focus = document => {
+    mock.api.window.activeTextEditor = document === source ? sourceEditor : { document, selection, selections: [selection] };
+    mock.events.activeEditor.fire(mock.api.window.activeTextEditor);
+  };
+  const prepare = async () => {
+    focus(source);
+    await mock.api.commands.executeCommand('guardtrellis.prepareDraft');
+    await flush();
+  };
+  await mock.api.env.clipboard.writeText('the user\'s own clipboard');
+  await prepare();
+  const preview = mock.state.shownDocuments.at(-1);
+  focus(preview);
+  assert.equal(preview.getText(), source.text);
+  assert.equal(context('guardtrellis.canCopy'), true, 'the checked copy can be copied');
+  const version = source.version;
+  // Gone: the preview's content, and the checked-copy action, even with the preview in focus;
+  // the source and the user's clipboard are as they were.
+  const cleared = async (message, sourceText = 'Fictional draft to send') => {
+    const provider = mock.state.providers.get('guardtrellis-preview');
+    assert.equal(await provider.provideTextDocumentContent(preview.uri), '', message);
+    focus(preview);
+    assert.equal(context('guardtrellis.canCopy'), false, message);
+    await mock.api.commands.executeCommand('guardtrellis.copyDraft');
+    assert.equal(await mock.api.env.clipboard.readText(), 'the user\'s own clipboard', message);
+    assert.equal(source.getText(), sourceText, message);
+  };
+  return { mock, answers, source, version, prepare, cleared };
+}
+
+test('an incomplete check clears the checked draft and says why', async t => {
+  const { mock, answers, source, version, prepare, cleared } = await draftSetup(t);
+  answers.push(() => ({ action: 'error', findings: INCOMPLETE }));
+  await prepare();
+  await cleared('error');
+  assert.equal(mock.state.shownDocuments.length, 1, 'no new checked draft');
+  assert.equal(source.version, version);
+  const error = mock.state.messages.filter(message => message.kind === 'error').at(-1);
+  assert.equal(error.text, 'GuardTrellis could not complete the policy check (coverage_partial_fictional). No draft was prepared.');
+});
+
+test('a draft beside an incomplete check is refused, never shown', async t => {
+  // An older binary that hands back text with an incomplete check: the reader refuses it.
+  const { mock, answers, source, version, prepare, cleared } = await draftSetup(t);
+  answers.push(request => ({ action: 'warn', findings: INCOMPLETE, text: request.text }));
+  await prepare();
+  await cleared('warn');
+  assert.equal(mock.state.shownDocuments.length, 1, 'no new checked draft');
+  assert.equal(source.version, version);
+  assert.match(mock.state.messages.filter(message => message.kind === 'error').at(-1).text, /invalid response/);
+});
+
+test('an expired draft (its source changed) is cleared', async t => {
+  const { mock, source, cleared } = await draftSetup(t);
+  source.edit('Fictional draft, edited after the check');
+  mock.events.change.fire({ document: source, contentChanges: [{ text: 'edited' }] });
+  await flush();
+  await cleared('expired', 'Fictional draft, edited after the check');
+});
+
+test('a discarded draft is cleared', async t => {
+  const { mock, source, version, cleared } = await draftSetup(t);
+  await mock.api.commands.executeCommand('guardtrellis.discardDraft');
+  await cleared('discarded');
+  assert.equal(source.version, version);
+});
+
 test('Check Setup names the bundled binary, its version and the stable path', async t => {
   const places = folders(t);
   binary(t, places);
