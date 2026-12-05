@@ -159,6 +159,7 @@ SHAPES = {
     "quoted script": lambda n: "sh -c 'rm " + _unique(n - 12) + "'",
     "globs": lambda n: "rm " + " ".join(f"{i:x}*" for i in range(n // 5))[: n - 3],
     "directories": lambda n: ("cd a;" * (n // 5))[:n],
+    "here-docs deep in quotes": lambda n: '"$(' * (n // 7) + "<<E " * (n // 7),
 }
 
 
