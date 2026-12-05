@@ -7,6 +7,7 @@ protected directory and extractors into one; and the reads it must never deny.""
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -255,6 +256,18 @@ def test_git_aliases_programs_and_outputs_are_read(home, command, denied):
         ("echo {s} | xargs sh -c 'wc -c \"$@\"' _", False),
         ("ls {s} | xargs -I{} sh -c 'grep -n model {}'", False),
         ("cat {s} | xargs -0 sh -c 'echo \"$0\" | jq .'", False),
+        # xargs -I puts each name where its string stands (review 2).
+        ("echo {s} | xargs -I{} sh -c 'rm {}'", True),
+        ("echo {s} | xargs -I % sh -c 'rm -f %'", True),
+        ("echo {s} | xargs -i sh -c 'rm {}'", True),
+        ("echo {s} | xargs -I{} sh -c 'rm \"$1\"' _ {}", True),
+        # Slices of "$@" and set -- (review 2).
+        ("sh -c 'rm -f \"${@:2}\"' _ a.txt {s}", True),
+        ("sh -c 'rm -f ${*:2}' _ a.txt {s}", True),
+        ("sh -c 'rm -f \"${@: -1}\"' _ a.txt {s}", True),
+        ('sh -c \'set -- "$2"; rm -f "$1"\' _ a.txt {s}', True),
+        ("sh -c 'set -e; cat \"$1\"' _ {s}", False),
+        ("sh -c 'echo \"${@:2}\"' _ a.txt {s}", False),
     ],
 )
 def test_an_inline_script_reads_the_words_after_it_as_its_arguments(home, command, denied):
@@ -293,6 +306,10 @@ def test_an_inline_script_reads_the_words_after_it_as_its_arguments(home, comman
         ("xargs cat < list.txt", False),
         ("xargs rm < names.txt", False),
         ("xargs -a dirs.txt ls", False),
+        ("xargs -a list.txt -I{} sh -c 'rm {}'", True),
+        ("cat list.txt | xargs rm -f", True),  # the names cat pipes (review 2)
+        ("cat names.txt | xargs rm -f", False),
+        ("cat list.txt | xargs wc -c", False),
     ],
 )
 def test_xargs_reads_its_argument_file(home, command, denied):
@@ -307,6 +324,49 @@ def test_xargs_reads_its_argument_file(home, command, denied):
     (proj / "dirs.txt").write_text(f"{settings.parent}\n")
     (proj / "big.txt").write_text("x " * (1 << 19) + f"{settings}\n")
     assert decide(home, command) == (CODE if denied else None)
+
+
+@pytest.mark.parametrize(
+    ("command", "denied"),
+    [
+        # What an earlier stage prints is not its own words: find prints what its tests
+        # match, so cleaning a project that holds a host config is allowed (review 2).
+        ("find . -name '*.pyc' | xargs rm -f", False),
+        ("find . -name '*.pyc' -print0 | xargs -0 rm -f", False),
+        ("find . -type d -name __pycache__ | xargs rm -rf", False),
+        ("grep -rl TODO . | xargs rm", False),
+        ("rg --files -g '*.tmp' . | xargs rm -f", False),
+        ("find . | xargs rm -rf", True),
+        ("find {d} -maxdepth 0 | xargs rm -rf", True),
+        ("find {d} -name settings.json | xargs rm", True),
+        ("echo {d} | xargs rm -rf", True),
+        ("find . -name '*.pyc' | xargs sh -c 'rm -f \"$@\"' _", False),
+        ("echo {d} | xargs sh -c 'rm -rf \"$1\"' _", True),
+        ("find {d} -name settings.json | xargs sh -c 'rm \"$@\"' _", True),
+    ],
+)
+def test_xargs_removes_what_the_pipe_names(home, command, denied):
+    project = home / "proj"
+    (project / ".claude").mkdir()
+    (project / ".claude" / "settings.json").write_text("{}")
+    assert decide(home, command) == (CODE if denied else None)
+
+
+def test_a_script_fed_by_xargs_is_read_once(home):
+    """A batch over 3,000 names took 5 s when the script was read once per name (review
+    2); now once, with a marker for the name."""
+    names = [f"p{number}.jpg" for number in range(3_000)]  # in the working directory
+    for name in names:
+        (home / "proj" / name).touch()
+    (home / "proj" / "list.txt").write_text("\n".join(names) + "\n")
+    script = 'for f; do convert "$f" -resize 50% "thumbs/$(basename "$f" .jpg).png"; done'
+    for command in (
+        f"xargs -a list.txt -n 20 sh -c '{script}' _",
+        f"xargs -n 20 sh -c '{script}' _ < list.txt",
+    ):
+        start = time.thread_time()
+        assert decide(home, command) is None
+        assert time.thread_time() - start < 1.5
 
 
 def test_xargs_does_not_wait_on_a_fifo_argument_file(home):

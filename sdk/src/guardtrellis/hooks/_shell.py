@@ -14,12 +14,15 @@ are substituted, and an unknown ``$X`` inside a word is read as a wildcard. Then
   --remove-source-files``), and every word when an option follows an operand; ``sed -i``
   and sed's ``w``; awk with ``system`` or output redirection;
   inline code (``python -c``, ``perl -e``…); ``sort -o``; ``git … --output``; and every
-  word of a pipeline that feeds ``xargs`` or a shell, and of the file ``xargs -a`` reads (a
-  regular file of at most 1 MiB). A destination directory counts as the file copied into
-  it. A target is protected when it is, or resolves to, a protected
-  path; a glob (or a wildcarded ``$X``) is expanded on disk (with ``shopt -s dotglob`` or
-  ``GLOBIGNORE`` making ``*`` match dot names). A remover (``rm -r``, ``mv``…) of a
-  directory that holds a protected file is denied too.
+  word of a pipeline that feeds ``xargs`` or a shell, and of the file xargs reads names
+  from (``-a FILE``, ``< FILE``, ``cat FILE |``: a regular file of at most 1 MiB; or
+  ``<<<``). A script fed by xargs is read once, the piped word standing in ``$1``…
+  ``"$@"`` or for ``-I``'s string. A destination directory counts as the file copied into
+  it. A target is protected when it is, or resolves to, a protected path; a glob (or a
+  wildcarded ``$X``) is expanded on disk (with ``shopt -s dotglob`` or ``GLOBIGNORE``
+  making ``*`` match dot names). A remover (``rm -r``, ``mv``…) of a directory that holds
+  a protected file is denied too; through xargs, of a directory the pipe names (echo,
+  printf, a file read, what an earlier find's tests match).
 - **find** is denied with ``-delete``, or ``-exec``/``-ok`` of a writer, when its
   ``-name``/``-path``/``-regex`` tests (or none) could match a protected file under its
   start paths.
@@ -120,6 +123,7 @@ _COPIERS = frozenset({"cp", "mv", "ln", "install", "rsync", "copy-item", "move-i
 _EXTRACTORS = frozenset({"tar", "bsdtar", "gtar", "unzip", "7z", "7za", "unrar", "cpio", "patch"})
 _GLOB = re.compile(r"[*?\[]")
 _WILD = "\x00"  # stands for an unknown expansion while words are assembled
+_MARK = "\x03"  # stands for a word xargs pipes into an inline script
 _VAR = re.compile(r"\$\{(\w+)[^}]*\}|\$(\d|\w+)")  # $10 is ${1}0
 _ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)=(.*)\Z", re.S)
 _SPLIT_CODE = re.compile(r"[\s'\"(),;{}\[\]+|&<>`]+")
@@ -167,6 +171,8 @@ class Context:
     args: Sequence[str] = ()  # an inline script's $1, $2, ..., for "$@" and $*
     held: dict[str, bool] = field(default_factory=dict)  # _holds_protected's answers
     clock: list[float] = field(default_factory=lambda: [math.inf])  # the shared deadline
+    marks: list[tuple[str, str, bool]] | None = None  # targets naming a piped word
+    replace: str = ""  # xargs -I's replace string
 
 
 class Unread(Exception):
@@ -306,7 +312,7 @@ def _expand(word: str, ctx: Context) -> str:
     return _VAR.sub(value, word).replace(_LITERAL, "$")
 
 
-_ALL_ARGS = re.compile(r"\$(?:[@*]|\{[@*]\})")
+_ALL_ARGS = re.compile(r"\$(?:[@*]|\{[@*][^}]*\})")  # ${@:2} too
 
 
 def _spread(word: str, ctx: Context) -> list[str]:
@@ -374,6 +380,9 @@ def _hit(word: str, cwd: str, ctx: Context) -> str | None:
     the git index of a repository holding a host config, which decides what git's
     discarding commands rewrite (int-fix 1 review 3)."""
     _on_time(ctx)
+    if ctx.marks is not None and (_MARK in word or _MARK in cwd):
+        ctx.marks.append((word, cwd, False))
+        return None
     for item in _matches(word, cwd, ctx):
         if _WILD in item:
             continue
@@ -678,6 +687,9 @@ def _remover(verb: str, words: list[str], cwd: str, ctx: Context) -> str | None:
         plain = [*([copy.destination] if copy.destination else []), *copy.written]
     for word in plain:
         _on_time(ctx)
+        if ctx.marks is not None and (_MARK in word or _MARK in cwd):
+            ctx.marks.append((word, cwd, True))
+            continue
         for item in _matches(word, cwd, ctx):
             if _WILD in item:
                 continue
@@ -1379,6 +1391,8 @@ def _unwrap(words: list[str], ctx: Context) -> tuple[list[str], bool, list[str]]
                     if name == "xargs" and option[position] in "eil":
                         break
                 if not cut:
+                    if name == "xargs" and option.startswith("-i"):
+                        ctx.replace = option[2:] or "{}"
                     continue
                 key, value = "-" + option[cut], option[cut + 1 :]
                 equals = "=" if value else ""
@@ -1386,6 +1400,8 @@ def _unwrap(words: list[str], ctx: Context) -> tuple[list[str], bool, list[str]]
                 continue
             if not equals and rest:
                 value = rest.pop()
+            if name == "xargs" and key in ("-I", "--replace"):
+                ctx.replace = value
             if name == "xargs" and key in ("-a", "--arg-file"):  # the last -a counts
                 found = [] if _WILD in value else _matches(value, ctx.cwd, ctx)
                 given = _arg_file(_absolute((found or [value])[0], ctx.cwd))
@@ -1408,7 +1424,7 @@ def _unwrap(words: list[str], ctx: Context) -> tuple[list[str], bool, list[str]]
 
 
 _MAX_DEPTH = 4
-_SHIFTS = re.compile(r"\bshift\b|\bfor\s+\w+\s*(?:;|do\b|$)", re.M)  # moves "$@" along
+_SHIFTS = re.compile(r"\bshift\b|\bset\s+--|\bfor\s+\w+\s*(?:;|do\b|$)", re.M)  # moves "$@" along
 _UNREADABLE = "\x00unreadable"  # a shell's -c with no command string after it
 # Shell options that take the next word as their value (bash -o pipefail, --rcfile x).
 _SHELL_VALUED = frozenset(
@@ -1464,6 +1480,7 @@ def analyze(
     args: Sequence[str] = (),
     env: dict[str, str] | None = None,
     clock: list[float] | None = None,
+    marks: list[tuple[str, str, bool]] | None = None,
 ) -> str | None:
     """The self-protection code for a shell command, or None. ``commands`` and ``dirs``:
     the caller's rules (see the module's docstring). ``args``: an inline script's ``$0``,
@@ -1473,6 +1490,7 @@ def analyze(
     home = _paths.expand("~")
     ctx = Context(cwd=cwd, check=check, extra=extra, home=home, commands=commands, dirs=dirs)
     ctx.clock = clock or ctx.clock
+    ctx.marks = marks
     ctx.env.update((name, value) for name, value in (env or {}).items() if not name.isdigit())
     ctx.env.update((str(number), arg) for number, arg in enumerate(args))
     ctx.args = args[1:]
@@ -1480,9 +1498,13 @@ def analyze(
         ctx.dotglob = True
     for pipeline in _pipelines(command, ctx):
         everything: list[str] = []
+        printed: list[str] = []  # what echo and printf write to the pipe
+        catted: list[str] = []  # the files cat writes to the pipe
+        finds: list[list[str]] = []  # earlier find stages, which print what they find
         pipeline_writes = False
         for position, stage in enumerate(pipeline):
             expanded = _expand_all(stage.words, ctx)
+            ctx.replace = ""
             words, from_stdin, given = _unwrap(expanded, ctx)
             if from_stdin:  # xargs rm < list, xargs rm <<< NAMES: the names come from there
                 for item in stage.inputs:
@@ -1490,6 +1512,8 @@ def analyze(
                         given += _expand(item[len(HERESTRING) :], ctx).split()
                     elif item != HEREDOC:
                         given += _arg_file(_absolute(_expand(item, ctx), ctx.cwd))
+                for name in catted if not stage.inputs else []:  # cat list | xargs rm
+                    given += _arg_file(_absolute(name, ctx.cwd))
             writes = _expand_all(stage.writes, ctx)
             earlier = len(everything) + len(given)  # the earlier stages' words, and -a's
             everything.extend([*given, *words, *writes])
@@ -1501,6 +1525,11 @@ def analyze(
             if not words:
                 continue
             verb = _basename(words[0])
+            if verb in ("echo", "printf"):
+                printed += words[1:]
+            catted = [w for w in words[1:] if not w.startswith("-")] if verb == "cat" else []
+            if verb == "find":
+                finds.append(words)
             if verb in ("cd", "pushd") and len(words) > 1 and _WILD not in words[1]:
                 ctx.cwd = _absolute(words[1], ctx.cwd)
                 continue
@@ -1525,22 +1554,42 @@ def analyze(
                             if code:
                                 return code
                     continue
-                # Fed by xargs, the script gets each piped word as its arguments; one that
-                # shifts or loops over them (shift, for f;) may reach any of them.
+                # Fed by xargs, the script gets each piped word as its arguments (or in
+                # place of -I's string): read it once with a marker for that word, then
+                # check each piped word in the targets that hold the marker.
                 piped = list(dict.fromkeys(itertools.islice(everything, earlier)))
-                for more in [[word] * 10 for word in piped if from_stdin] or [[]]:
-                    code = analyze(
-                        inner,
-                        ctx.cwd,
-                        check,
-                        extra,
-                        depth + 1,
-                        commands=commands,
-                        dirs=dirs,
-                        args=[*positional, *more],
-                        env=ctx.env,
-                        clock=ctx.clock,
-                    )
+                marked: list[tuple[str, str, bool]] | None = [] if from_stdin else ctx.marks
+                script, given_args = inner, list(positional)
+                if from_stdin and ctx.replace:
+                    script = inner.replace(ctx.replace, _MARK)
+                    given_args = [arg.replace(ctx.replace, _MARK) for arg in positional]
+                code = analyze(
+                    script,
+                    ctx.cwd,
+                    check,
+                    extra,
+                    depth + 1,
+                    commands=commands,
+                    dirs=dirs,
+                    args=[*given_args, *([_MARK] * 10 if from_stdin else [])],
+                    env=ctx.env,
+                    clock=ctx.clock,
+                    marks=marked,
+                )
+                if code:
+                    return code
+                for target, where, removes in marked if from_stdin and marked else []:
+                    # A removal only of what the pipe names, as for xargs rm below.
+                    for word in [*given, *printed] if removes else piped:
+                        path, place = target.replace(_MARK, word), where.replace(_MARK, word)
+                        if removes:
+                            code = _remover("rm", ["rm", path], place, ctx)
+                        else:
+                            code = _hit(path, place, ctx)
+                        if code:
+                            return code
+                    for found in finds if removes else []:
+                        code = code or _find([*found, "-delete"], ctx.cwd, ctx)
                     if code:
                         return code
                 if _SHIFTS.search(inner):
@@ -1574,7 +1623,11 @@ def analyze(
                     return code
             code = _remover(verb, words, ctx.cwd, ctx)
             if from_stdin and not code:  # xargs rm -rf: a piped name may be a directory
-                code = _remover(verb, [verb, *itertools.islice(everything, earlier)], ctx.cwd, ctx)
+                # The names the pipe holds, not the earlier stages' own words (`find .`):
+                # what echo and printf print, a file read, and what find's tests match.
+                code = _remover(verb, [verb, *given, *printed], ctx.cwd, ctx)
+                for found in finds if verb in REMOVERS and not code else []:
+                    code = code or _find([*found, "-delete"], ctx.cwd, ctx)
             if code:
                 return code
         if pipeline_writes:
