@@ -241,11 +241,9 @@ POLICY_FACTS = [
         + [("agent-default", "prompt", "pii", "warn")],
     ),
     (
-        "`privacy` also blocks personal data in file reads and tool arguments and masks it in "
-        "tool output and error text; on prompts it only warns",
-        [("privacy", k, "pii", "block") for k in ("file_read_content", "tool_args")]
-        + [("privacy", k, "pii", "redact") for k in BACK]
-        + [("privacy", "prompt", "pii", "warn")],
+        "`privacy` also blocks personal data in prompts, file reads and tool arguments and "
+        "masks it in tool output and error text",
+        [("privacy", k, "pii", "block") for k in OUT] + [("privacy", k, "pii", "redact") for k in BACK],
     ),
     (
         "under the blocking policies, blocked in prompts, file reads and tool arguments, and "

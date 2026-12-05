@@ -60,6 +60,9 @@ CLI also reads user-level hooks under `~/.copilot/` and policy-managed locations
 `guardtrellis install copilot --scope user|managed` targets. Also documented and not used in
 protocol 1: `postToolUseFailure` (adds guidance, cannot change the error text),
 `userPromptTransformed` and `permissionRequest`; see `host_events_not_used`.
+A block a policy asks for on `userPromptSubmitted` (a secret, or personal data under
+`privacy`) degrades to `log`: the engine decision keeps the requested block and the audit
+log records `log`.
 VS Code's agent mode is listed only once a payload from it has been captured.
 
 ## Cursor

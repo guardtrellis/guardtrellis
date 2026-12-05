@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import random
 import string
+from pathlib import Path
 from typing import Any
 
 import pytest
 from hookutil import all_fixtures, load_fixture
 
+from guardtrellis import engine
 from guardtrellis.hooks import _base, codex, copilot
 from guardtrellis.models import Decision, DecisionAction
 
@@ -261,6 +263,51 @@ def test_copilot_prompts_are_only_recorded(run_hook):
     token = secret()
     event = base("copilot/userPromptSubmitted.json", prompt=f"use {token}")
     assert clean(run_hook("copilot", event, event="userPromptSubmitted"), token) == {}
+
+
+PROMPT_EVENTS = {
+    "claude-code": ("claude-code/UserPromptSubmit.json", None),
+    "codex": ("codex/UserPromptSubmit.json", None),
+    "cursor": ("cursor/beforeSubmitPrompt.json", None),
+    "copilot": ("copilot/userPromptSubmitted.json", "userPromptSubmitted"),
+}
+# Personal data in a prompt, per policy and host (decision-table.json, fitted to each host):
+# privacy blocks wherever the host can; Copilot's prompt hook can only log, Cursor's cannot warn.
+PROMPT_PII = {
+    "agent-default": {"claude-code": "warn", "codex": "warn", "cursor": "log", "copilot": "log"},
+    "secrets": dict.fromkeys(PROMPT_EVENTS, "allow"),
+    "privacy": {"claude-code": "block", "codex": "block", "cursor": "block", "copilot": "log"},
+    "audit": {"claude-code": "warn", "codex": "warn", "cursor": "log", "copilot": "log"},
+}
+
+
+@pytest.mark.parametrize("host", PROMPT_EVENTS)
+@pytest.mark.parametrize("policy", PROMPT_PII)
+def test_personal_data_in_a_prompt_gets_each_policys_action(run_hook, env, host, policy):
+    # Acceptance A03: privacy blocks a prompt with personal data on every host that can
+    # block one, so nothing reaches the model; the other three policies are the controls.
+    email = f"jane.{random.SystemRandom().randrange(10**8)}@example.com"
+    fixture, flag = PROMPT_EVENTS[host]
+    out = clean(
+        run_hook(
+            host, base(fixture, prompt=f"mail {email} the report"), "--policy", policy, event=flag
+        ),
+        email,
+    )
+    expected = PROMPT_PII[policy][host]
+    blocked = out.get("decision") == "block" or out.get("continue") is False
+    assert blocked == (expected == "block"), out
+    assert ("pii_email" in json.dumps(out)) == (expected in ("block", "warn")), out
+    log = Path(env["XDG_STATE_HOME"]) / "guardtrellis" / "audit.jsonl"
+    record = json.loads(log.read_text().splitlines()[-1])
+    assert (record["policy"], record["action"]) == (policy, expected)
+
+
+def test_copilot_keeps_the_requested_prompt_block_and_reports_the_log():
+    decision = engine.decide(
+        "mail jane@example.com", policy="privacy", host="copilot", event="userPromptSubmitted"
+    )
+    assert (decision.wanted, decision.action) == (DecisionAction.BLOCK, DecisionAction.LOG)
 
 
 def test_copilot_output_warnings_never_resend_the_original_text():
