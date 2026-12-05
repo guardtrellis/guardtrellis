@@ -39,7 +39,9 @@ Where the time goes (median of 30 process starts):
   target on every build and fails over budget. (It replaced the earlier `latency.yml`.)
   On PR #148, GitHub's macOS runners measured one build at p95 141 ms and 246 ms in two
   runs, so macOS is judged on the best of its three sets (`--judge best`) and a real Mac
-  confirms the budget before release; Linux and Windows keep the median set.
+  confirms the budget before release; Linux and Windows keep the median set. Intel macOS
+  (darwin-x64) is measured and recorded but not gated: the runner spends about 140 ms of CPU
+  on the hook itself; a real Intel Mac decides before release.
 
 ## Linux, 2 Dec 2026 (WS1.4b)
 

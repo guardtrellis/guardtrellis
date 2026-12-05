@@ -158,13 +158,17 @@ jobs:
           EXECUTABLE: dist/guardtrellis/${{ matrix.executable }}
           LATENCY_DIR: dist/latency
           JUDGE: ${{ runner.os == 'macOS' && 'best' || 'median' }}
+          # Intel macOS is measured and recorded but not gated: GitHub's Intel runner spends about
+          # 140 ms of CPU on the hook itself (PR #148). Omkar's call; a real Intel Mac decides.
+          GATE: ${{ matrix.target != 'darwin-x64' && '--check' || '' }}
         run: |
           mkdir -p "$LATENCY_DIR"
           # macOS runners are judged on the best of the 3 sets: their own noise swamped the
           # build's cost (PR #148); a real Mac confirms the budget before release.
+          # shellcheck disable=SC2086 # GATE is empty or one flag
           python scripts/measure_latency.py --cmd "$EXECUTABLE" --label frozen-onedir --sets 3 \
             --judge "$JUDGE" \
-            --out "$LATENCY_DIR/latency.jsonl" --evidence "$LATENCY_DIR/latency.json" --check
+            --out "$LATENCY_DIR/latency.jsonl" --evidence "$LATENCY_DIR/latency.json" $GATE
           cat "$LATENCY_DIR/latency.jsonl" >> "$GITHUB_STEP_SUMMARY"
       - name: Conformance summary
         if: ${{ !cancelled() }}
