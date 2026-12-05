@@ -12,22 +12,26 @@ const { test } = require('node:test');
 const ADAPTER = path.resolve(__dirname, '..', 'conformance-adapter.cjs');
 const posixOnly = { skip: process.platform === 'win32' ? 'fake binaries here are POSIX scripts' : false };
 
-// A fake guardtrellis written in Node: version --json, then one canned check answer.
+// A fake guardtrellis written in Node: version --json, then one canned check answer. Like the
+// real one, version reads no input; it ends without process.exit, which can drop a pipe write.
 function fakeBinary(t, answer) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-vscode-adapter-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const file = path.join(root, 'guardtrellis');
   fs.writeFileSync(file, `#!${process.execPath}
 const args = process.argv.slice(2);
-if (args[0] === 'version') { process.stdout.write(JSON.stringify({ version: '0.2.1', protocols: [1] }) + '\\n'); process.exit(0); }
-const chunks = [];
-process.stdin.on('data', c => chunks.push(c));
-process.stdin.on('end', () => {
-  const request = JSON.parse(Buffer.concat(chunks).toString());
-  const answer = (${answer.toString()})(request);
-  process.stdout.write(answer.line);
-  process.exitCode = answer.exit;
-});
+if (args[0] === 'version') {
+  process.stdout.write(JSON.stringify({ version: '0.2.1', protocols: [1] }) + '\\n');
+} else {
+  const chunks = [];
+  process.stdin.on('data', c => chunks.push(c));
+  process.stdin.on('end', () => {
+    const request = JSON.parse(Buffer.concat(chunks).toString());
+    const answer = (${answer.toString()})(request);
+    process.stdout.write(answer.line);
+    process.exitCode = answer.exit;
+  });
+}
 `, { mode: 0o755 });
   return file;
 }
