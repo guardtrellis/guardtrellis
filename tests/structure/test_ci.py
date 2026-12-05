@@ -2,9 +2,9 @@
 
 CI itself cannot run until the branches are pushed, so this checks the workflow files and
 the scripts they call: the matrix scripts/ci_plan.sh picks for each event (run for real),
-that the sdk job's steps live in scripts/ci_full.sh (so the nightly, started from main's
-copy of sdk.yml, runs the trunk's steps), the branch filters, the required job names, and
-that the `scripts` job runs every guard exactly as written. Workflows are linted by
+that a scheduled run only starts a run on the trunk (run for real with a stand-in gh), that
+the sdk job's steps live in scripts/ci_full.sh, the branch filters, the required job names,
+and that the `scripts` job runs every guard exactly as written. Workflows are linted by
 actionlint in test_workflows.py.
 """
 
@@ -13,8 +13,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
@@ -31,6 +31,8 @@ FULL = [
     for python in PYTHONS
 ]
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+# The one job each workflow runs on its schedule: it starts the workflow on the trunk.
+STARTERS = {"sdk.yml": "nightly", "mutation.yml": "weekly"}
 SETUP_PYTHON = "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
 
 
@@ -55,40 +57,40 @@ def platform() -> dict:
     return load("platform.yml")
 
 
-def plan(tmp_path: Path, event: str, commit_age_hours: int = 1) -> tuple[int, dict[str, str]]:
-    """Run scripts/ci_plan.sh for an event in a repo whose tip is that old."""
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    date = f"{int(time.time()) - commit_age_hours * 3600} +0000"
-    env = {
-        **os.environ,
-        "GIT_AUTHOR_DATE": date,
-        "GIT_COMMITTER_DATE": date,
-        "GIT_AUTHOR_NAME": "t",
-        "GIT_AUTHOR_EMAIL": "t@example.invalid",
-        "GIT_COMMITTER_NAME": "t",
-        "GIT_COMMITTER_EMAIL": "t@example.invalid",
-    }
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-    subprocess.run(
-        ["git", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "tip"],
-        cwd=repo,
-        env=env,
-        check=True,
-    )
+def plan(tmp_path: Path, event: str) -> tuple[int, dict[str, str]]:
+    """Run scripts/ci_plan.sh for an event."""
     output = tmp_path / "github_output"
     output.write_text("")
     result = subprocess.run(
         ["bash", str(SCRIPTS / "ci_plan.sh")],
-        cwd=repo,
+        cwd=tmp_path,
         env={**os.environ, "EVENT": event, "GITHUB_OUTPUT": str(output)},
         capture_output=True,
         text=True,
     )
-    values = dict(line.split("=", 1) for line in output.read_text().splitlines())
-    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True)
-    values["head"] = head.stdout.strip()
-    return result.returncode, values
+    return result.returncode, dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+
+def start(tmp_path: Path, workflow: str, tip_age_hours: int | None) -> tuple[int, list[str]]:
+    """Run the workflow's scheduled starter step as GitHub does (bash -e), with a stand-in gh
+    whose trunk tip is that many hours old (None: the API call fails). Returns the exit code
+    and every gh command line."""
+    data = load(workflow)
+    (step,) = data["jobs"][STARTERS[workflow]]["steps"]
+    calls = tmp_path / "gh-calls"
+    tip = "exit 1" if tip_age_hours is None else f"echo $(( $(date +%s) - {tip_age_hours * 3600} ))"
+    gh = tmp_path / "bin" / "gh"
+    gh.parent.mkdir()
+    gh.write_text(
+        "#!/usr/bin/env bash\n"
+        f'echo "$*" >> {shlex.quote(str(calls))}\n'
+        f'if [ "$1" = api ]; then {tip}; fi\n'
+    )
+    gh.chmod(0o755)
+    path = f"{gh.parent}:{os.environ['PATH']}"
+    env = {**os.environ, **data["env"], "GH_REPO": "o/r", "PATH": path}
+    result = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True)
+    return result.returncode, calls.read_text().splitlines() if calls.exists() else []
 
 
 # --- the schedule -------------------------------------------------------------------------
@@ -98,59 +100,87 @@ def test_a_pull_request_runs_linux_312_only(tmp_path):
     code, out = plan(tmp_path, "pull_request")
     assert code == 0
     assert json.loads(out["matrix"])["include"] == LINUX_312
-    assert out["skip"] == "false" and out["ref"] == ""
+    assert set(out) == {"matrix"}
 
 
 def test_a_push_to_the_trunk_runs_three_oses_and_four_pythons(tmp_path):
     code, out = plan(tmp_path, "push")
     assert code == 0
     assert json.loads(out["matrix"])["include"] == FULL
-    assert out["skip"] == "false" and out["ref"] == ""
-
-
-def test_the_nightly_runs_the_full_matrix_on_a_recent_trunk(tmp_path):
-    code, out = plan(tmp_path, "schedule", commit_age_hours=29)
-    assert code == 0
-    assert json.loads(out["matrix"])["include"] == FULL
-    assert out["skip"] == "false"
-    assert out["ref"] == out["head"], "every cell must test the commit the plan job saw"
-
-
-def test_the_nightly_skips_a_trunk_unchanged_for_30_hours(tmp_path):
-    code, out = plan(tmp_path, "schedule", commit_age_hours=31)
-    assert code == 0 and out["skip"] == "true"
+    assert set(out) == {"matrix"}
 
 
 def test_a_manual_run_gets_the_full_matrix(tmp_path):
+    # The nightly is one too: the scheduled run starts the workflow on the trunk.
     code, out = plan(tmp_path, "workflow_dispatch")
     assert code == 0
     assert json.loads(out["matrix"])["include"] == FULL
-    assert out["skip"] == "false" and out["ref"] == ""
+    assert set(out) == {"matrix"}
 
 
-def test_an_unknown_event_gets_no_matrix(tmp_path):
-    code, out = plan(tmp_path, "release")
+@pytest.mark.parametrize("event", ["release", "schedule"])
+def test_an_unknown_or_scheduled_event_gets_no_matrix(tmp_path, event):
+    code, out = plan(tmp_path, event)
     assert code != 0 and "matrix" not in out
 
 
-def test_the_nightly_checks_out_the_trunk_and_runs_its_scripts(sdk):
-    # Review 1, S5: main's copy of sdk.yml only checks the trunk out and calls scripts.
-    assert sdk["env"]["TRUNK"] == TRUNK
+@pytest.mark.parametrize("workflow", sorted(STARTERS))
+def test_a_scheduled_run_only_starts_a_run_on_the_trunk(workflow):
+    # CodeQL, cache poisoning: a scheduled run has the default branch's context, so it
+    # checks nothing out and runs no repo code; the run it starts has the trunk's own
+    # context and tests its own commit, so no job names a ref.
+    data = load(workflow)
+    assert data["env"]["TRUNK"] == TRUNK and "schedule" in data["on"]
+    jobs = dict(data["jobs"])
+    starter = jobs.pop(STARTERS[workflow])
+    assert starter["if"] == "github.event_name == 'schedule'"
+    assert starter["permissions"] == {"actions": "write"}
+    (step,) = starter["steps"]
+    assert "uses" not in step
+    assert step["env"] == {"GH_TOKEN": "${{ github.token }}", "GH_REPO": "${{ github.repository }}"}
+    for name, job in jobs.items():
+        assert "github.event_name != 'schedule'" in job["if"], name
+        assert "ref" not in job.get("with", {}), name
+        assert all("ref" not in s.get("with", {}) for s in job.get("steps", [])), name
+
+
+def test_the_nightly_starts_sdk_on_a_trunk_changed_within_30_hours(tmp_path):
+    code, calls = start(tmp_path, "sdk.yml", tip_age_hours=29)
+    assert code == 0
+    assert calls[0].startswith(f"api repos/o/r/commits/{TRUNK} --jq ")
+    assert calls[1:] == [f"workflow run sdk.yml --ref {TRUNK}"]
+
+
+def test_the_nightly_starts_nothing_on_a_trunk_unchanged_for_30_hours(tmp_path):
+    code, calls = start(tmp_path, "sdk.yml", tip_age_hours=31)
+    assert code == 0 and len(calls) == 1 and calls[0].startswith("api ")
+
+
+def test_the_nightly_fails_visibly_when_the_trunk_cannot_be_read(tmp_path):
+    code, calls = start(tmp_path, "sdk.yml", tip_age_hours=None)
+    assert code != 0 and len(calls) == 1 and calls[0].startswith("api ")
+
+
+def test_the_weekly_mutation_run_starts_on_the_trunk(tmp_path):
+    # mutation.yml has no 30-hour rule: it runs every week.
+    code, calls = start(tmp_path, "mutation.yml", tip_age_hours=None)
+    assert code == 0 and calls == [f"workflow run mutation.yml --ref {TRUNK}"]
+
+
+def test_the_sdk_jobs_run_the_repos_scripts(sdk):
+    # Review 1, S5: the workflow only checks out and calls scripts.
     plan_steps = sdk["jobs"]["plan"]["steps"]
     assert plan_steps[0]["uses"].startswith(CHECKOUT)
-    expected_ref = "${{ github.event_name == 'schedule' && env.TRUNK || '' }}"
-    assert plan_steps[0]["with"]["ref"] == expected_ref
     assert plan_steps[1] == {
         "id": "pick",
         "env": {"EVENT": "${{ github.event_name }}"},
         "run": "bash scripts/ci_plan.sh",
     }
     test = sdk["jobs"]["test"]
-    assert test["if"] == "needs.plan.outputs.skip != 'true'"
+    assert test["if"] == "github.event_name != 'schedule'"
     assert test["strategy"]["matrix"] == "${{ fromJSON(needs.plan.outputs.matrix) }}"
     checkout, setup, run_all, mark, upload = test["steps"]
     assert checkout["uses"].startswith(CHECKOUT)
-    assert checkout["with"]["ref"] == "${{ needs.plan.outputs.ref }}"
     assert setup["uses"].startswith(SETUP_PYTHON)
     assert setup["with"]["python-version"] == "${{ matrix.python }}"
     assert run_all["run"] == "bash scripts/ci_full.sh"
