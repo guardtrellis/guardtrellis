@@ -101,11 +101,16 @@ function render(source) {
     toolNameMinLength: request.properties.toolName.minLength,
     toolNameMaxLength: request.properties.toolName.maxLength,
     findingsMaxItems: response.properties.findings.maxItems,
+    responseTextMaxLength: response.properties.text.maxLength,
   };
   for (const [key, value] of Object.entries(limits)) {
     if (!Number.isSafeInteger(value)) {
       fail(`limit ${key} is missing`);
     }
+  }
+  const incomplete = schema.$defs.incompleteCode && schema.$defs.incompleteCode.pattern;
+  if (typeof incomplete !== 'string') {
+    fail('$defs.incompleteCode must have a pattern');
   }
   const digest = createHash('sha256').update(text, 'utf8').digest('hex');
   return [
@@ -128,6 +133,7 @@ function render(source) {
     list('FINDING_KEYS', Object.keys(finding.properties)),
     `export const FINDING_CODE_PATTERN = ${JSON.stringify(finding.properties.code.pattern)};`,
     `export const SDK_VERSION_PATTERN = ${JSON.stringify(response.properties.sdkVersion.pattern)};`,
+    `export const INCOMPLETE_CODE_PATTERN = ${JSON.stringify(incomplete)};`,
     `export const LIMITS = ${JSON.stringify(limits, null, 2).replace(/"(\w+)":/g, '$1:')} as const;`,
     '',
     iface('Request', request, 'request'),

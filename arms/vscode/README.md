@@ -67,7 +67,7 @@ Each policy is the hooks' policy of that name, with your GuardTrellis configurat
 
 In **Optional Checks**, **Formatted phone numbers** extends Privacy to supported formatted numbers such as `+1 (202) 555-0123`. Connection strings with credentials and Stripe-shaped keys are always checked, as for hooks. **Custom blocked literals** takes a JSON array such as `["INTERNAL ONLY", "DRAFT EXAMPLE"]`. Each entry is a case-sensitive substring. Enter up to 128 nonempty strings of at most 1,024 Unicode code points each. These entries apply to the current check.
 
-The binary checks up to 1,000,000 characters of a selection or file; anything past that is reported as not scanned and blocked (with Audit, reported), never accepted. A request is at most 3,000,000 UTF-8 bytes; select a smaller passage if a selection or file exceeds either limit.
+The binary checks a selection or file of up to 100,000 characters and 400,000 UTF-8 bytes; past either limit it answers that the text was not checked and no draft is prepared, so select a smaller passage. A check that could not finish (more findings than it reports, or an encoded-content pass that ran out of budget) prepares no draft either and names why; any checked draft already shown is cleared, while your source text and clipboard stay as they were.
 
 ### Validate structured text
 

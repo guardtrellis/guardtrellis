@@ -5,6 +5,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const protocol = require('../../out/protocol.js');
+const { LIMITS } = require('../../out/protocol.generated.js');
 
 const { CheckError, encodeRequest, parseResponse, readExchange, validateText } = protocol;
 
@@ -58,15 +59,32 @@ test('text must be non-empty valid Unicode; its length is for the SDK to judge',
   assert.throws(() => encodeRequest(request('a'.repeat(3_000_001))), code('input-too-large'));
 });
 
-test('a response that returns the largest request whole fits the read limit', () => {
-  // The SDK returns the text with allow and warn: up to the request's size, plus 256 findings.
+test('the largest response the schema allows fits the read limit', () => {
+  // Text of at most 100,000 characters, each at most 6 bytes once escaped, plus 256 findings.
   const finding = { code: 'a'.repeat(64), start: Number.MAX_SAFE_INTEGER, end: Number.MAX_SAFE_INTEGER };
   const findings = Buffer.byteLength(JSON.stringify(Array(256).fill(finding)));
-  assert.ok(protocol.MAX_RESPONSE_BYTES >= protocol.MAX_REQUEST_BYTES + findings + 1024);
-  const text = 'x'.repeat(protocol.MAX_REQUEST_BYTES - 200);
+  assert.ok(protocol.MAX_RESPONSE_BYTES >= 6 * LIMITS.responseTextMaxLength + findings + 1024);
+  const text = '\u0001'.repeat(LIMITS.responseTextMaxLength);
   const raw = line({ version: 1, sdkVersion: '0.2.1', action: 'allow', findings: [], text });
   assert.ok(raw.length <= protocol.MAX_RESPONSE_BYTES);
   assert.equal(parseResponse(raw, text).text, text);
+});
+
+test('a draft only with a complete check: bounded text, no incomplete-check code', () => {
+  // B16: what the schema refuses, the reader refuses; the extension then shows no draft.
+  const text = 'fictional';
+  const incomplete = [{ code: 'coverage_partial_fictional', start: 0, end: 0 }];
+  for (const raw of [
+    line(packet('warn', { text, findings: incomplete })),
+    line(packet('redact', { text, findings: [{ code: 'over_cap', start: 0, end: 0 }] })),
+    line(packet('allow', { text: 'x'.repeat(LIMITS.responseTextMaxLength + 1) })),
+    line(packet('block', { text: null })),
+    line(packet('error', { text: null, findings: incomplete })),
+  ]) {
+    assert.throws(() => parseResponse(raw, text), code('invalid-response'));
+  }
+  assert.deepEqual(parseResponse(line(packet('error', { findings: incomplete })), text).findings, incomplete);
+  assert.equal(parseResponse(line(packet('allow', { text: '😀'.repeat(LIMITS.responseTextMaxLength) })), text).action, 'allow');
 });
 
 test('unknown finding codes and unknown response keys are tolerated', () => {

@@ -71,17 +71,31 @@ test('privacy: personal details are masked in a draft and blocked in a file\'s c
   }
 });
 
-test('a large document is checked whole; past the scan budget the rest is blocked, never allowed', { skip }, async () => {
-  const large = 'fictional line\n'.repeat(10_000); // 150,000 characters: past the 0.2.1 limit
-  assert.deepEqual(await client().check(request(large), signal()), {
-    action: 'allow', findings: [], text: large, sdkVersion: (await client().binary(signal())).version,
+test('the v1 text limits: the longest text comes back whole; past them, an error and no text', { skip }, async () => {
+  const longest = 'fictional line\n'.repeat(6_666) + 'x'.repeat(10); // 100,000 characters
+  assert.deepEqual(await client().check(request(longest), signal()), {
+    action: 'allow', findings: [], text: longest, sdkVersion: (await client().binary(signal())).version,
   });
-  const text = 'fictional line\n'.repeat(70_000); // 1,050,000 characters: past the engine's budget
-  const result = await client().check(request(text), signal());
-  assert.equal(result.action, 'block');
-  assert.equal(result.text, undefined);
-  // The binary names the unscanned rest, from before the budget's end to the end of the text.
-  assert.ok(result.findings.some(finding => finding.start > 0 && finding.end === text.length));
+  for (const text of [`${longest}x`, '😀'.repeat(100_001)]) {
+    const result = await client().check(request(text), signal());
+    assert.equal(result.action, 'error');
+    assert.equal(result.text, undefined);
+    // One position-less finding names the limit.
+    assert.deepEqual(result.findings.map(finding => [finding.start, finding.end]), [[0, 0]]);
+  }
+});
+
+test('past the finding cap a draft is an error with no text, within it a masked draft', { skip }, async () => {
+  const mail = count => Array.from({ length: count }, (_, index) => `user${index}@example.org`).join(' ');
+  for (const count of [255, 256]) {
+    const result = await client().check(request(mail(count), { profile: 'privacy' }), signal());
+    assert.equal(result.action, 'redact', String(count));
+    assert.equal(result.findings.length, count);
+  }
+  const over = await client().check(request(mail(257), { profile: 'privacy' }), signal());
+  assert.equal(over.action, 'error');
+  assert.equal(over.text, undefined);
+  assert.equal(over.findings.length, 256);
 });
 
 

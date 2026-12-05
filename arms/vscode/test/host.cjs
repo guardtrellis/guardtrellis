@@ -213,6 +213,21 @@ async function run() {
     await vscode.commands.executeCommand(discard);
     process.stdout.write('PASS invalid selections are ignored and a new check discards the previous draft\n');
 
+    // An incomplete check (here text past the protocol's limits) prepares no draft and clears
+    // the one shown before; the source and the clipboard stay as they were.
+    select(await vscode.window.showTextDocument(clean.document));
+    await vscode.commands.executeCommand(prepare);
+    const shownBefore = preview().document.uri;
+    const tooLong = await openSource('x'.repeat(100_001));
+    select(tooLong);
+    await vscode.commands.executeCommand(prepare);
+    assertNoPreviewTabs();
+    await assertPreviewEmpty(shownBefore);
+    assert.equal(tooLong.document.getText(), 'x'.repeat(100_001));
+    await vscode.commands.executeCommand(copy);
+    assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
+    process.stdout.write('PASS an incomplete check clears the checked draft and keeps the source and clipboard\n');
+
     if (binary) {
       // Only without a bundled binary does the configured path matter.
       await configuration.update('binaryPath', 'relative-path-is-invalid', vscode.ConfigurationTarget.Global);
