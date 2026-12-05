@@ -23,20 +23,21 @@ How ``decide`` works:
    256-candidate budgets apply per such window, and exhausting one fails closed without
    discarding other findings. URI quote tracking starts afresh in each window, so a URI
    inside a quote opened before its window may get a wider span.
-3. **Track key blocks.** A private-key block is re-measured on the whole view from its
-   ``-----BEGIN`` header to the matching ``-----END`` footer, however many windows it spans;
-   with no footer it runs to the end of the text, as in a whole-text scan.
+3. **Track key blocks.** A private-key block is re-measured on the whole normalised view
+   (the text itself when there is none) from its ``-----BEGIN`` header to the matching
+   ``-----END`` footer, however many windows it spans, and its end mapped back to the
+   text; with no footer it runs to the end of the text, as in a whole-text scan.
 4. **Cap the report.** Past the finding cap a detector lists its first findings and an
    ``over_cap`` marker, and the engine reports at most ``MAX_FINDINGS`` findings (the first
-   of every ``scan_error`` code always among them) plus one marker. When the policy would
-   redact past the cap and the host event can carry a redaction, the engine scans that
-   window again for masking only (``guard.uncapped_findings``: spans merged per code, at
-   most ``guard.MAX_MASKED_FINDINGS``), so each finding is masked and the text between
-   them stays. Past that bound the window is a ``mask_limit_exceeded`` scan error (fails
-   closed), except for invisible characters, which are removed one run at a time however
-   dense. A second answer that does not hold every finding of the first and more (a
-   custom detector that ignores the context or answers differently) is not trusted: the
-   whole window is masked. Under ``audit`` no such pass runs.
+   of every ``scan_error`` code, and the span-less notes such as
+   ``coverage_partial_encoded``, which come first, always among them) plus one marker. A
+   redaction past the cap masks each window that went over it whole (A12). Only invisible
+   characters are located one by one, since they are removed rather than masked: the
+   engine scans that window again for them (``guard.uncapped_findings``, for detectors
+   that set ``lists_every_finding``), and past ``guard.MAX_MASKED_FINDINGS`` removes every
+   one in the window run by run. A second answer that does not hold every finding of the
+   first and more is not trusted: the whole window is masked. Under ``audit`` no such pass
+   runs.
 5. **Decide.** Each finding gets its class by code (``guardtrellis.detectors.catalogue``),
    the policy's action for the event kind, fitted to what the host event can do; the most
    severe action wins (``resolve_action``). A detector failure is a ``scan_error``. A
@@ -425,11 +426,12 @@ class Detector:
     with a per-call budget smaller windows than CHUNK_CHARS; it may not be less than twice
     OVERLAP_CHARS, so windows still advance by at least the overlap.
 
-    Past the finding cap, a window is masked finding by finding only when the scanner
-    sets ``lists_every_finding = True``, a promise that inside ``guard.uncapped_findings()``
-    it returns every finding (spans of one code may be merged). The built-in scanners do.
-    Even then a second answer that does not hold every finding of the first and more is
-    not trusted; any other scanner gets each window past the cap masked whole.
+    Past the finding cap a window is masked whole (A12), unless the scanner sets
+    ``lists_every_finding = True``, a promise that inside ``guard.uncapped_findings()`` it
+    returns every finding (spans of one code may be merged); of the built-ins only the
+    invisible-character scanner does, whose findings are removed rather than masked. Even
+    then a second answer that does not hold every finding of the first and more is not
+    trusted, and the window is masked whole.
     """
 
     name: str
@@ -601,22 +603,39 @@ _KEY_HEADER = re.compile(r"-----BEGIN ([A-Z0-9][A-Z0-9 ]{0,62})-----")
 
 
 class _KeyBlocks:
-    """Measures each private-key block on a whole view, with one search per footer label."""
+    """Measures each private-key block on a whole view, with one search per footer label.
+    ``normalized``: the text's own pass, measured in its normalised view instead, where a
+    disguised footer shows too, and mapped back to the text (A08)."""
 
-    def __init__(self, view: str):
+    def __init__(self, view: str, normalized: NormalizedText | None = None):
         self.view = view
+        self.normalized = normalized
         self.known: dict[str, tuple[int, int]] = {}
 
     def end(self, start: int, fallback: int) -> int:
-        header = _KEY_HEADER.match(self.view, start)
-        if header is None:
+        view = self.normalized
+        if view is None:
+            end = self._footer(self.view, start)
+        else:
+            end = self._footer(view.text, _view_index(view, start))
+        if end is None:
             return fallback
+        if end < 0:
+            return len(self.view)
+        return end if view is None else view.position(end - 1) + 1
+
+    def _footer(self, text: str, start: int) -> int | None:
+        """Where the block starting at ``start`` ends in ``text``: None without a header
+        there, -1 without a footer."""
+        header = _KEY_HEADER.match(text, start)
+        if header is None:
+            return None
         footer = f"-----END {header.group(1)}-----"
         searched, found = self.known.get(footer, (-1, -1))
         if not (0 <= searched <= header.end() and (found < 0 or header.end() <= found)):
-            searched, found = header.end(), self.view.find(footer, header.end())
+            searched, found = header.end(), text.find(footer, header.end())
             self.known[footer] = (searched, found)
-        return len(self.view) if found < 0 else found + len(footer)
+        return -1 if found < 0 else found + len(footer)
 
 
 def _windows(size: int, chunk: int, overlap: int) -> list[tuple[int, int, int | None]]:
@@ -772,12 +791,14 @@ def _scan_view(
     text_end: int,
     defer: frozenset[str] = frozenset(),
     mask: bool = False,
+    normalized: NormalizedText | None = None,
 ) -> None:
     """Scan one view. ``cut`` says the view stops before the text does (the scan budget),
     so its end is an edge like a window's; ``text_end`` is the original text's length.
     ``defer`` names detectors whose disguised private keys the view pass measures.
-    ``mask``: locate every finding of a window past the cap (``_mask_window``)."""
-    blocks = _KeyBlocks(view)
+    ``mask``: locate every finding of a window past the cap (``_mask_window``).
+    ``normalized``: the text's view, where key blocks are measured (``_KeyBlocks``)."""
+    blocks = _KeyBlocks(view, normalized)
     sizes: dict[int, list[tuple[Detector, Scanner]]] = {}
     for detector, scanner in detectors:
         size = min(chunk, detector.window_chars or chunk)
@@ -1152,6 +1173,7 @@ def _find(
         text_end=len(text),
         defer=defer,
         mask=mask,
+        normalized=view if defer else None,
     )
     if view is not None and view.text:
         _scan_view(

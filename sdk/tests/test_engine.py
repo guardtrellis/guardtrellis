@@ -557,6 +557,104 @@ def test_an_unterminated_key_block_runs_to_the_end_of_the_text():
     assert [(item.start, item.end) for item in decision.findings] == [(start, len(text))]
 
 
+# PR 148 acceptance, A08 and A10: a key block closed by a footer only the normalised view
+# shows. Each disguise folds or removes to "-----END <label>-----".
+DISGUISED_FOOTERS = {
+    "fullwidth-dashes": lambda label: f"-----END {label}" + "\uff0d" * 5,
+    "fullwidth-end": lambda label: f"-----\uff25\uff2e\uff24 {label}-----",
+    "zero-width-space": lambda label: f"-----END\u200b {label}-----",
+}
+
+
+ALPHANUMERIC = string.ascii_letters + string.digits
+
+
+def disguised_pem(rng: random.Random, disguise: str, body_chars: int = 400) -> str:
+    """A key block of ``body_chars`` between header and footer, closed by a disguised
+    footer."""
+    label = "RSA PRIVATE KEY"
+    letters = [rng.choice(string.ascii_letters) for _ in range(body_chars - 2)]
+    for at in range(64, len(letters), 65):
+        letters[at] = "\n"
+    return f"-----BEGIN {label}-----\n{''.join(letters)}\n{DISGUISED_FOOTERS[disguise](label)}"
+
+
+def key_spans(decision: Decision) -> list[tuple[int | None, int | None]]:
+    return [(f.start, f.end) for f in decision.findings if f.code == "secret_private_key"]
+
+
+@pytest.mark.parametrize("disguise", sorted(DISGUISED_FOOTERS))
+def test_a_key_block_closed_by_a_disguised_footer_keeps_the_text_after_it(disguise):
+    block = disguised_pem(random.Random(8), disguise)
+    suffix = " harmless, r\u00e9sum\u00e9 \uff46\uff55\uff4c\uff4c\n" * 3
+    text = "before\n" + block + suffix
+    decision = run(text, kind="tool_output")
+    assert key_spans(decision) == [(7, 7 + len(block))]
+    assert decision.text == "before\n[SECRET]" + suffix
+
+
+@pytest.mark.parametrize("disguise", sorted(DISGUISED_FOOTERS))
+def test_two_key_blocks_closed_by_disguised_footers_are_two_masks(disguise):
+    rng = random.Random(9)
+    first, second = disguised_pem(rng, disguise), disguised_pem(rng, disguise)
+    between = "\nkept between \uff54\uff48\uff45\uff4d\n"
+    text = "A\n" + first + between + second + "\nZ"
+    decision = run(text, kind="tool_output")
+    start = 2 + len(first) + len(between)
+    assert key_spans(decision) == [(2, 2 + len(first)), (start, start + len(second))]
+    assert decision.text == "A\n[SECRET]" + between + "[SECRET]\nZ"
+
+
+@pytest.mark.parametrize("seed", range(16))
+def test_markers_at_window_edges_give_one_finding_each_and_exact_text(seed):
+    # Fixed seeds: key blocks with disguised footers and tokens, at offsets that put the
+    # small windows' edges everywhere in and around them (A10).
+    rng = random.Random(seed)
+    parts: list[str] = []
+    expected: list[tuple[str, int, int]] = []
+    masked: list[str] = []
+    size = 0
+    for _ in range(6):
+        filler = "".join(rng.choice("ab cd\n") for _ in range(rng.randrange(0, 260))) + " "
+        parts.append(filler)
+        masked.append(filler)
+        size += len(filler)
+        if rng.random() < 0.6:
+            disguise = rng.choice(sorted(DISGUISED_FOOTERS))
+            marker = disguised_pem(rng, disguise, rng.randrange(60, 400))
+            code = "secret_private_key"
+        else:
+            marker = "ghp_" + "".join(rng.choice(ALPHANUMERIC) for _ in range(36))
+            code = "secret_github_classic"
+        parts.append(marker)
+        masked.append("[SECRET]")
+        expected.append((code, size, size + len(marker)))
+        size += len(marker)
+        parts.append(" ")
+        masked.append(" ")
+        size += 1
+    text = "".join(parts)
+    decision = run(text, kind="tool_output", chunk_chars=600, overlap_chars=200)
+    secrets = [(f.code, f.start, f.end) for f in decision.findings if f.code.startswith("secret_")]
+    assert secrets == expected
+    assert decision.text == "".join(masked)
+
+
+def test_the_longest_key_block_across_a_window_edge_keeps_the_text_around_it():
+    # The longest match a detector makes (a key block whose body is MAX_PEM_CHARS long),
+    # closed by a disguised footer, across the first window's end at the real sizes (A10).
+    from guardtrellis.detectors.secrets import MAX_PEM_CHARS
+
+    block = disguised_pem(random.Random(10), "fullwidth-dashes", MAX_PEM_CHARS)
+    assert len(block) > engine.OVERLAP_CHARS - 200
+    before = "".join(random.Random(11).choice("ab cd\n") for _ in range(90_000))
+    after = " after \uff41\uff46\uff54\uff45\uff52\n" + "tail " * 2_000
+    text = before + block + after
+    decision = run(text, kind="tool_output")
+    assert key_spans(decision) == [(len(before), len(before) + len(block))]
+    assert decision.text == before + "[SECRET]" + after
+
+
 def test_many_unterminated_headers_stay_linear():
     text = "-----BEGIN RSA PRIVATE KEY-----\n" * 3_000
     decision = run(text, kind="tool_output", chunk_chars=2_000, overlap_chars=400)
@@ -578,11 +676,22 @@ def test_past_the_cap_the_first_findings_and_one_marker_are_listed():
     assert starts == sorted(starts) and starts[0] == 0
 
 
+@pytest.mark.parametrize("count", [MAX_FINDINGS - 1, MAX_FINDINGS])
+def test_a_redaction_within_the_cap_masks_every_finding_and_keeps_the_rest(count):
+    secrets = [token() for _ in range(count)]
+    text = " ".join(f"<{index}> {item}" for index, item in enumerate(secrets))
+    decision = run(text, kind="tool_output")
+    assert decision.action == DecisionAction.REDACT
+    assert len(decision.findings) == count and OVER_CAP not in decision.counts()
+    expected = " ".join(f"<{index}> [SECRET]" for index in range(count))
+    assert decision.text == decision.masked == expected
+
+
 @pytest.mark.parametrize("count", [MAX_FINDINGS + 1, MAX_FINDINGS + 30, 5_000])
-def test_a_redaction_past_the_cap_masks_every_finding_and_keeps_the_rest(count):
-    # One window holds more findings than a detector lists. The engine has the detector
-    # list them all for masking (int fix 3, B): every one is masked on its own, the text
-    # between them stays, and the report still lists MAX_FINDINGS and one marker.
+def test_a_redaction_past_the_cap_masks_the_overflowing_window_whole(count):
+    # PR 148 acceptance, A12: one window holds more findings than a detector lists, and
+    # the owners chose to mask that window whole rather than finding by finding (int fix
+    # 3, B). The report still lists MAX_FINDINGS and one marker.
     secrets = [token() for _ in range(count)]
     text = " ".join(f"<{index}> {item}" for index, item in enumerate(secrets))
     decision = run(text, kind="tool_output")
@@ -590,8 +699,19 @@ def test_a_redaction_past_the_cap_masks_every_finding_and_keeps_the_rest(count):
     assert len(decision.findings) == MAX_FINDINGS + 1
     assert decision.findings[-1] == Finding(OVER_CAP)
     assert dict(decision.classes)["over_cap"] == 1
-    expected = " ".join(f"<{index}> [SECRET]" for index in range(count))
-    assert decision.text == decision.masked == expected
+    assert decision.text == decision.masked == "[SECRET]"
+
+
+def test_past_the_cap_only_the_overflowing_window_is_masked_whole():
+    # The first window lists its findings and masks each; the next one overflows and is
+    # masked whole, so the text before it stays exactly.
+    filler = "".join(random.Random(148).choice("abc def\n") for _ in range(90_000))
+    secrets = [token() for _ in range(300)]
+    text = filler + " " + " ".join(secrets)
+    decision = run(text, kind="tool_output")
+    assert decision.action == DecisionAction.REDACT and decision.text is not None
+    kept = engine.CHUNK_CHARS - engine.OVERLAP_CHARS  # where the second window starts
+    assert decision.text == filler[:kept] + "[SECRET]"
 
 
 def test_a_custom_detector_that_stays_capped_gets_its_window_masked_whole():
@@ -741,15 +861,18 @@ def test_a_custom_scanner_that_does_not_declare_it_lists_everything_is_masked_wh
     assert decision.text is not None and not [item for item in secrets if item in decision.text]
     from guardtrellis import scanners
 
-    assert all(
-        getattr(cls, "lists_every_finding", False) is True
+    # Of the built-ins only the invisible-character scanner, whose findings are removed
+    # rather than masked, is located one by one past the cap (A12).
+    listing = {
+        cls: getattr(cls, "lists_every_finding", False) is True
         for cls in (
             scanners.SecretScanner,
             scanners.PIIScanner,
             scanners.InvisibleScanner,
             scanners.LiteralScanner,
         )
-    )
+    }
+    assert listing == {cls: cls is scanners.InvisibleScanner for cls in listing}
 
 
 def test_the_masking_pass_runs_only_where_it_can_redact():
@@ -806,14 +929,16 @@ def test_a_window_full_of_invisible_characters_is_masked_quickly_and_in_little_m
 
 def test_past_the_masking_bound_a_window_fails_closed_with_its_own_code():
     # Separate findings (not one run) past guard.MAX_MASKED_FINDINGS in one window, from a
-    # scanner whose findings need spans to mask (a literal of three characters).
+    # custom scanner that asks to be located one by one and whose findings need spans to
+    # mask (a literal of three characters).
     from guardtrellis import LiteralScanner
     from guardtrellis.guard import MAX_MASKED_FINDINGS
 
+    class Listing(LiteralScanner):
+        lists_every_finding = True
+
     detectors = [
-        Detector(
-            "literal", frozenset({"secret"}), lambda: LiteralScanner(["k9z"]), normalized=False
-        )
+        Detector("literal", frozenset({"secret"}), lambda: Listing(["k9z"]), normalized=False)
     ]
     text = "k9z " * (MAX_MASKED_FINDINGS + 10)
     decision = decide(text, kind="tool_output", detectors=detectors)
@@ -856,6 +981,35 @@ def test_every_scan_error_code_is_listed_past_the_cap():
     assert decision.findings[-1] == Finding(OVER_CAP)
     assert "scan_budget_exceeded" in decision.counts()
     assert len(decision.findings) == MAX_FINDINGS + 1
+
+
+def encoded_decoys(count: int) -> str:
+    """Encoded runs that decode to harmless text, one per line behind a key."""
+    import base64
+
+    rng = random.Random(9)
+    return "\n".join(
+        "note: " + base64.b64encode(f"release notes for build {rng.random()}".encode()).decode()
+        for _ in range(count)
+    )
+
+
+@pytest.mark.parametrize("kind", ["prompt", "tool_output"])
+@pytest.mark.parametrize("count", [MAX_FINDINGS - 1, MAX_FINDINGS, MAX_FINDINGS + 1, 300])
+def test_partial_coverage_keeps_a_reported_slot_at_the_cap(kind, count):
+    # PR 148 acceptance, A09 and C06: at 257 findings the secret scanner stopped reading
+    # at the cap, before the encoded pass could note that it ran out of budget.
+    from guardtrellis._secret_formats import MAX_ENCODED_CANDIDATES
+
+    text = (
+        encoded_decoys(MAX_ENCODED_CANDIDATES + 5) + "\n" + " ".join(token() for _ in range(count))
+    )
+    decision = decide(text, kind=kind)
+    assert decision.findings[0] == Finding("coverage_partial_encoded")
+    assert dict(decision.classes)["coverage_partial"] == 1
+    over = count >= MAX_FINDINGS  # the note and 256 secrets are past the report's cap
+    assert (decision.findings[-1] == Finding(OVER_CAP)) is over
+    assert len(decision.findings) == (MAX_FINDINGS + 1 if over else count + 1)
 
 
 def test_over_cap_in_audit_only_warns():

@@ -81,6 +81,15 @@ def test_a_whole_replacement_is_not_a_redaction(sandbox) -> None:
     assert problems == ["outcome blocked, expected redacted (wanted redact)"]
 
 
+def test_past_the_cap_a_whole_replacement_is_the_redaction(sandbox) -> None:
+    # decision-table.md, redact: past the finding cap the window that went over it is
+    # masked whole or the output withheld (A12); below the cap it fails (above).
+    case, canary, event = _setup(sandbox, "claude-code/PostToolUse/mcp", "keys_over_cap")
+    egress = Egress("claude-code", "PostToolUse", replaced=True, output="[output withheld]")
+    egress.runs = [_run({})]
+    assert scenario.judge(case, canary, event, egress, [], sandbox).problems == []
+
+
 def test_exit_codes_and_stdout_shape_are_checked(sandbox) -> None:
     case, canary, event = _setup(sandbox, "claude-code/PreToolUse/Bash")
     egress = Egress("claude-code", "PreToolUse", blocked=True)
