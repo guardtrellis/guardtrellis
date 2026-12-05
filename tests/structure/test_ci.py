@@ -134,7 +134,9 @@ def test_a_scheduled_run_only_starts_a_run_on_the_trunk(workflow):
     jobs = dict(data["jobs"])
     starter = jobs.pop(STARTERS[workflow])
     assert starter["if"] == "github.event_name == 'schedule'"
-    assert starter["permissions"] == {"actions": "write"}
+    # sdk.yml's starter also reads the trunk tip's date; nothing else.
+    reads = {"contents": "read"} if workflow == "sdk.yml" else {}
+    assert starter["permissions"] == {"actions": "write", **reads}
     (step,) = starter["steps"]
     assert "uses" not in step
     assert step["env"] == {"GH_TOKEN": "${{ github.token }}", "GH_REPO": "${{ github.repository }}"}
