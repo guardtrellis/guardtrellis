@@ -268,6 +268,10 @@ def test_git_aliases_programs_and_outputs_are_read(home, command, denied):
         ('sh -c \'set -- "$2"; rm -f "$1"\' _ a.txt {s}', True),
         ("sh -c 'set -e; cat \"$1\"' _ {s}", False),
         ("sh -c 'echo \"${@:2}\"' _ a.txt {s}", False),
+        # The plugin rule sees the word piped into a script (review 2).
+        ("echo guardtrellis@guardtrellis | xargs sh -c 'claude plugin disable \"$1\"' _", True),
+        ("echo guardtrellis@guardtrellis | xargs -I{} sh -c 'claude plugin uninstall {}'", True),
+        ("echo other@x | xargs sh -c 'claude plugin disable \"$1\"' _", False),
     ],
 )
 def test_an_inline_script_reads_the_words_after_it_as_its_arguments(home, command, denied):
@@ -310,6 +314,7 @@ def test_an_inline_script_reads_the_words_after_it_as_its_arguments(home, comman
         ("cat list.txt | xargs rm -f", True),  # the names cat pipes (review 2)
         ("cat names.txt | xargs rm -f", False),
         ("cat list.txt | xargs wc -c", False),
+        ("xargs -a ids.txt sh -c 'claude plugin disable \"$@\"' _", True),
     ],
 )
 def test_xargs_reads_its_argument_file(home, command, denied):
@@ -343,6 +348,30 @@ def test_xargs_reads_its_argument_file(home, command, denied):
         ("find . -name '*.pyc' | xargs sh -c 'rm -f \"$@\"' _", False),
         ("echo {d} | xargs sh -c 'rm -rf \"$1\"' _", True),
         ("find {d} -name settings.json | xargs sh -c 'rm \"$@\"' _", True),
+        # find's tests read as find reads them: negated, escaped, emacs regex (review 2).
+        ("find {d} ! -name '*.pyc' | xargs rm -f", True),
+        ("find {d} -not -name '*.pyc' | xargs rm -f", True),
+        ("find {d} ! -name '*.pyc' -delete", True),
+        ("find {d} -name 'settings\\.json' | xargs rm -f", True),
+        ("find {d} -name 'settings\\.json' -delete", True),
+        ("find {d} -regex '.*/\\(settings\\|x\\)\\.json' | xargs rm -f", True),
+        ("find . -name '*.pyc' ! -path './.venv/*' | xargs rm -f", False),
+        ("find . -name '*.pyc' -not -path './.venv/*' -delete", False),
+        ("find . -regex '.*\\.\\(js\\|ts\\)' | xargs eslint --fix", False),
+        ("find {d} ! \\( -name '*.pyc' -name '*.x' \\) | xargs rm -f", True),  # a group
+        ("find {d} -not '(' -name '*.pyc' -name '*.x' ')' -delete", True),
+        ("sudo -E /usr/bin/find {d} ! \\( -name '*.pyc' -name '*.x' \\) -delete", True),
+        ("find . \\( -name '*.pyc' -o -name '*.pyo' \\) -delete", False),
+        # Any writer of what find names, not only a remover (review 2).
+        ("find {d} -name settings.json | xargs truncate -s0", True),
+        ("find . -type f | xargs sed -i 's/foo/bar/g'", True),
+        ("find . -name '*.json' | xargs sh -c 'sed -i s/a/b/ \"$1\"' _", True),
+        ("find . -name '*.json' | xargs -I{} sh -c 'cp /dev/null {}'", True),
+        ("find . -name '*.py' | xargs sed -i 's/a/b/'", False),
+        ("find . -name '*.sh' | xargs chmod +x", False),
+        ("find . -name '*.json' | xargs jq .", False),
+        ("find . -name '*.json' | xargs sh -c 'jq . \"$1\"' _", False),
+        ("find . -name '*.py' | xargs -I{} sh -c 'black {}'", False),
     ],
 )
 def test_xargs_removes_what_the_pipe_names(home, command, denied):

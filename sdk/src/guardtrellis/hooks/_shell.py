@@ -171,7 +171,7 @@ class Context:
     args: Sequence[str] = ()  # an inline script's $1, $2, ..., for "$@" and $*
     held: dict[str, bool] = field(default_factory=dict)  # _holds_protected's answers
     clock: list[float] = field(default_factory=lambda: [math.inf])  # the shared deadline
-    marks: list[tuple[str, str, bool]] | None = None  # targets naming a piped word
+    marks: list[tuple[str, str, bool | None]] | None = None  # targets naming a piped word
     replace: str = ""  # xargs -I's replace string
 
 
@@ -288,6 +288,8 @@ def _pipelines(command: str, ctx: Context) -> Iterator[list[Stage]]:
                         target = HERESTRING + target
                     pipeline[-1].inputs.append(target)
                     index += 1
+            elif token in ("(", ")") and "find" in map(_basename, pipeline[-1].words[:4]):
+                pipeline[-1].words.append(token)  # find's own \( \): a shell one is an error
             elif token in ("(", ")", "$", "$(", "{", "}"):
                 continue
             elif token:
@@ -704,16 +706,24 @@ def _find(words: list[str], cwd: str, ctx: Context) -> str | None:
     while args and not args[0].startswith(("-", "(", "!")):
         starts.append(args.pop(0))
     tests: list[tuple[str, str]] = []
-    destructive = False
+    destructive = negated = dropped = either = False
     index = 0
     while index < len(args):
         token = args[index]
         value = args[index + 1] if index + 1 < len(args) else ""
         if token in ("-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename",
                      "-regex", "-iregex"):  # fmt: skip
-            tests.append((token, value))
+            if negated:  # ! -name x only narrows what the other tests match
+                dropped = True
+            else:
+                tests.append((token, value))
+            negated = False
             index += 2
             continue
+        if negated and token == "(":
+            dropped = either = True  # a negated group: what it names cannot be told
+        negated = token in ("!", "-not")
+        either = either or token in ("-o", "-or")
         if token == "-delete":
             destructive = True
         elif token in ("-exec", "-execdir", "-ok", "-okdir"):
@@ -726,6 +736,7 @@ def _find(words: list[str], cwd: str, ctx: Context) -> str | None:
         index += 1
     if not destructive:
         return None
+    tests = [] if dropped and either else tests
     for start in starts or ["."]:
         base = _absolute(start, cwd)
         prefix = _paths.fold(base).rstrip("/") + "/"
@@ -742,6 +753,10 @@ def _find(words: list[str], cwd: str, ctx: Context) -> str | None:
 
 def _find_test(test: str, value: str, parts: list[str], shown: list[str]) -> bool:
     fold = test.startswith("-i")
+    if test.endswith("regex") and re.search(r"\\[(|)]", value):  # find's default, emacs
+        value = re.sub(r"\\([(|){}])|([(|){}])", lambda m: m[1] or "\\" + m[2], value)
+    if not test.endswith("regex"):  # a glob: \x is x (fnmatch has no escapes)
+        value = re.sub(r"\\(.)", lambda m: f"[{m[1]}]" if m[1] in "*?[" else m[1], value)
     if test in ("-name", "-iname"):
         names = [p.casefold() for p in parts] if fold else parts
         pattern = value.casefold() if fold else value
@@ -1480,7 +1495,7 @@ def analyze(
     args: Sequence[str] = (),
     env: dict[str, str] | None = None,
     clock: list[float] | None = None,
-    marks: list[tuple[str, str, bool]] | None = None,
+    marks: list[tuple[str, str, bool | None]] | None = None,
 ) -> str | None:
     """The self-protection code for a shell command, or None. ``commands`` and ``dirs``:
     the caller's rules (see the module's docstring). ``args``: an inline script's ``$0``,
@@ -1537,6 +1552,8 @@ def analyze(
                 ctx.cwd = home if len(words) == 1 else ctx.cwd
                 continue
             if commands is not None:
+                if ctx.marks is not None and any(_MARK in word for word in words):
+                    ctx.marks.append(("\x00".join(words), ctx.cwd, None))
                 code = commands(words, from_stdin, itertools.islice(everything, earlier))
                 if code:
                     return code
@@ -1558,7 +1575,7 @@ def analyze(
                 # place of -I's string): read it once with a marker for that word, then
                 # check each piped word in the targets that hold the marker.
                 piped = list(dict.fromkeys(itertools.islice(everything, earlier)))
-                marked: list[tuple[str, str, bool]] | None = [] if from_stdin else ctx.marks
+                marked: list[tuple[str, str, bool | None]] | None = [] if from_stdin else ctx.marks
                 script, given_args = inner, list(positional)
                 if from_stdin and ctx.replace:
                     script = inner.replace(ctx.replace, _MARK)
@@ -1582,13 +1599,15 @@ def analyze(
                     # A removal only of what the pipe names, as for xargs rm below.
                     for word in [*given, *printed] if removes else piped:
                         path, place = target.replace(_MARK, word), where.replace(_MARK, word)
-                        if removes:
+                        if removes is None and commands is not None:
+                            code = commands(path.split("\x00"), False, ())
+                        elif removes:
                             code = _remover("rm", ["rm", path], place, ctx)
                         else:
                             code = _hit(path, place, ctx)
                         if code:
                             return code
-                    for found in finds if removes else []:
+                    for found in finds if removes is not None else []:
                         code = code or _find([*found, "-delete"], ctx.cwd, ctx)
                     if code:
                         return code
@@ -1626,7 +1645,7 @@ def analyze(
                 # The names the pipe holds, not the earlier stages' own words (`find .`):
                 # what echo and printf print, a file read, and what find's tests match.
                 code = _remover(verb, [verb, *given, *printed], ctx.cwd, ctx)
-                for found in finds if verb in REMOVERS and not code else []:
+                for found in finds if verb not in READERS and not code else []:
                     code = code or _find([*found, "-delete"], ctx.cwd, ctx)
             if code:
                 return code
