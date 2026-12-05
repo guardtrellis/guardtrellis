@@ -706,24 +706,34 @@ def _find(words: list[str], cwd: str, ctx: Context) -> str | None:
     while args and not args[0].startswith(("-", "(", "!")):
         starts.append(args.pop(0))
     tests: list[tuple[str, str]] = []
-    destructive = negated = dropped = either = False
+    destructive = negated = False
+    depth = hidden = 0  # hidden: the depth of a negated group passed over
+    ors: list[int] = []  # the depth of each -o
+    drops: list[int] = []  # the depth of each negated test or group, which only narrows
     index = 0
     while index < len(args):
         token = args[index]
         value = args[index + 1] if index + 1 < len(args) else ""
         if token in ("-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename",
                      "-regex", "-iregex"):  # fmt: skip
-            if negated:  # ! -name x only narrows what the other tests match
-                dropped = True
-            else:
+            if negated and not hidden:  # ! -name x only narrows what the others match
+                drops.append(depth)
+            elif not hidden:
                 tests.append((token, value))
             negated = False
             index += 2
             continue
-        if negated and token == "(":
-            dropped = either = True  # a negated group: what it names cannot be told
+        if token == "(":
+            depth += 1
+            if negated and not hidden:  # its tests and -o pass over; its actions count
+                hidden = depth
+                drops.append(depth - 1)
+        elif token == ")":
+            hidden = 0 if hidden == depth else hidden
+            depth -= 1
+        elif token in ("-o", "-or") and not hidden:
+            ors.append(depth)
         negated = token in ("!", "-not")
-        either = either or token in ("-o", "-or")
         if token == "-delete":
             destructive = True
         elif token in ("-exec", "-execdir", "-ok", "-okdir"):
@@ -736,7 +746,8 @@ def _find(words: list[str], cwd: str, ctx: Context) -> str | None:
         index += 1
     if not destructive:
         return None
-    tests = [] if dropped and either else tests
+    # A dropped test with an -o beside or above it can match anything: no filter then.
+    tests = [] if any(o <= d for o in ors for d in drops) else tests
     for start in starts or ["."]:
         base = _absolute(start, cwd)
         prefix = _paths.fold(base).rstrip("/") + "/"
@@ -1381,6 +1392,12 @@ def _unwrap(words: list[str], ctx: Context) -> tuple[list[str], bool, list[str]]
                 ctx.dotglob = True
             rest.pop()
             continue
+        if name in ("export", "readonly", "declare", "typeset", "local"):
+            for word in rest[-2::-1]:  # export X=~/.claude sets X too
+                assigned = _ASSIGNMENT.match(word)
+                if assigned:
+                    ctx.env[assigned[1]] = _expand(assigned[2], ctx)
+            break
         if name not in WRAPPERS and name not in ("timeout", "watch", "xargs", "parallel"):
             break
         valued = _WRAPPER_VALUED.get(name, frozenset())
@@ -1540,7 +1557,7 @@ def analyze(
             if not words:
                 continue
             verb = _basename(words[0])
-            if verb in ("echo", "printf"):
+            if verb in ("echo", "printf", "ls", "realpath", "readlink"):
                 printed += words[1:]
             catted = [w for w in words[1:] if not w.startswith("-")] if verb == "cat" else []
             if verb == "find":

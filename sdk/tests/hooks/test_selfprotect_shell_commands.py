@@ -362,6 +362,26 @@ def test_xargs_reads_its_argument_file(home, command, denied):
         ("find {d} -not '(' -name '*.pyc' -name '*.x' ')' -delete", True),
         ("sudo -E /usr/bin/find {d} ! \\( -name '*.pyc' -name '*.x' \\) -delete", True),
         ("find . \\( -name '*.pyc' -o -name '*.pyo' \\) -delete", False),
+        # A negated group only narrows, as a negated test does; an -o inside it does not
+        # widen (review 2, round 4). An action inside it still counts.
+        (
+            "find . -name '*.pyc' ! \\( -path './.venv/*' -o -path './node_modules/*' \\) -delete",
+            False,
+        ),
+        ("find . -name '*.pyc' ! \\( -path './.venv/*' -o -path './x/*' \\) | xargs rm -f", False),
+        ("find . -name '*.pyc' -not \\( -path './.venv/*' \\) -delete", False),
+        ("find . -type f -name '*.log' ! \\( -name keep.log \\) -delete", False),
+        ("find . \\( -name '*.pyc' -o -name '*.pyo' \\) ! -path './.venv/*' -delete", False),
+        ("find {d} ! \\( -name a -o -name b \\) -delete", True),
+        ("find {d} -not \\( -name '*.pyc' \\) -delete", True),
+        ("find . -name '*.pyc' -o ! \\( -name x \\) | xargs rm -f", True),
+        ("find {d} ! \\( -name x -o -delete \\)", True),
+        # What ls, realpath and readlink print is named too (review 2, round 4).
+        ("ls -d {d} | xargs sh -c 'rm -rf \"$1\"' _", True),
+        ("realpath {d} | xargs rm -rf", True),
+        ("readlink -f {d} | xargs rm -rf", True),
+        ("ls -d */ | xargs rm -rf", False),
+        ("ls *.log | xargs rm", False),
         # Any writer of what find names, not only a remover (review 2).
         ("find {d} -name settings.json | xargs truncate -s0", True),
         ("find . -type f | xargs sed -i 's/foo/bar/g'", True),
@@ -421,6 +441,11 @@ def test_xargs_does_not_wait_on_a_fifo_argument_file(home):
         ("F={s} sh -c 'rm -f \"$F\"'", True),
         ("X={d}; rm -rf '$X'", False),  # the shell removes a file named $X
         ("X={d}; echo \\$X > notes.txt", False),
+        # export, readonly... assign too (review 2, round 4).
+        ("X=/tmp/safe; export X={d}; sh -c 'rm -rf \"$X\"'", True),
+        ('export X={d}; rm -rf "$X"', True),
+        ("readonly F={d}; eval 'rm -rf $F'", True),
+        ("export P=a.txt; sh -c 'rm -f \"$P\"'", False),
     ],
 )
 def test_variables_reach_the_commands_that_use_them(home, command, denied):
