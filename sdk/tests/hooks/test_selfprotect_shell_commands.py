@@ -462,7 +462,8 @@ TEXT = "rm -rf {d}\n# Process a .pth file within the site-packages directory\n"
     [
         # A here-doc fed to a program that does not run it is data (wave 3).
         ("cat > f.py <<'EOF'\n" + TEXT + "EOF", False),
-        ("tee f.py <<EOF >/dev/null\n" + TEXT + "EOF\npython3 f.py", False),
+        ("tee f.py <<EOF >/dev/null\n" + TEXT + "EOF\necho done", False),
+        ("cat > a.sh <<'EOF'\n" + TEXT + "EOF\nsh b.sh", False),  # another file runs
         ('cat <<-"EOF" > f.py\n\t' + TEXT + "\tEOF", False),
         ("git commit -m \"$(cat <<'EOF'\n" + TEXT + 'EOF\n)"', False),
         ("cat > a <<A; cat > b <<'B' # two\n" + TEXT + "A\n" + TEXT + "B\necho done", False),
@@ -481,6 +482,15 @@ TEXT = "rm -rf {d}\n# Process a .pth file within the site-packages directory\n"
         ("bash <<A\ncat <<X\nA\nrm -rf {d}\nX", True),  # its own here-doc ends with it
         ("echo \"$(cat <<'E'\n" + TEXT + 'E\n)" | sh', True),
         ("$( (cat <<'E'\nrm -rf {d}\nE\n) )", True),  # an unquoted $(…)'s output runs
+        # A file the text is written to and that the same call runs holds commands.
+        ("cat > /tmp/x.sh <<'EOF'\n" + TEXT + "EOF\nsh /tmp/x.sh", True),
+        ("cat > /tmp/x.sh <<'EOF'\n" + TEXT + "EOF\nchmod +x /tmp/x.sh && /tmp/x.sh", True),
+        ("cat > x.sh <<'EOF'\n" + TEXT + "EOF\nsource x.sh", True),
+        ("cat > x.sh <<'EOF'\n" + TEXT + "EOF\n. ./x.sh", True),
+        ("cat > x.py <<'EOF'\n" + TEXT + "EOF\npython3 x.py", True),
+        ("tee x.sh <<'EOF' >/dev/null\n" + TEXT + "EOF\nbash < x.sh", True),
+        ("cat > \"$F\" <<'EOF'\n" + TEXT + "EOF", True),  # a target not known exactly
+        ("cat > x.sh <<'EOF'\n" + TEXT + 'EOF\nsh "$F"', True),  # nor a file run
         # The text never runs past where bash ends it.
         ("x=$(cat <<E\nE)\nrm -rf {d}\nE\n)", True),  # E) ends it inside $(…)
         ("cat <<E\nEX\ncat <<F\nE\nrm -rf {d}\nF", True),

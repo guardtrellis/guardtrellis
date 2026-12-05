@@ -348,12 +348,14 @@ def _lines(command: str, ctx: Context, every: bool = False) -> list[str]:
     """The command's lines, each joined to the next after a ``\\`` at its end (as the shell
     joins ``sett\\<newline>ings.json``), without here-doc texts, which are data (``cat >
     f.py <<'EOF'``). Every line, as before, when a runner on the lines that hold a here-doc
-    may run its text, or when the text is not found as surely as bash finds it."""
+    may run its text, when the call runs a file the text is written to (or one not known
+    exactly), or when the text is not found as surely as bash finds it."""
     every = every or "<<" not in command
     raw = command.split("\n")
     lines: list[str] = []
     stack: list[str] = []
     runs = texts = False  # since nothing was last left open: a runner seen, a text left out
+    written: list[str] = []  # where the texts left out go
     number = 0
     while number < len(raw):
         _on_time(ctx)
@@ -376,48 +378,90 @@ def _lines(command: str, ctx: Context, every: bool = False) -> list[str]:
         if docs is None or end is None or (runs and (docs or texts)):
             return _lines(command, ctx, every=True)
         number, texts = end, texts or bool(docs)
+        written += _written(_split(lines[-1], ctx)) if docs else []
         if not stack:
             runs = texts = False
+    names = {_basename(word) for word in written}
+    if written and (
+        any(_UNKNOWN.search(word) for word in written)
+        or any(_UNKNOWN.search(word) or _basename(word) in names for word in _ran(lines, ctx))
+    ):
+        return _lines(command, ctx, every=True)
     return lines
+
+
+# A word not known exactly before it runs: a variable, a substitution, a glob or braces.
+_UNKNOWN = re.compile(r"[$`*?\x02]|\[.+\]|\{.*,.*\}")
+
+
+def _written(pipelines: Iterable[list[Stage]]) -> list[str]:
+    """The files a line writes: its redirections' targets and tee's files."""
+    files: list[str] = []
+    for stage in itertools.chain.from_iterable(pipelines):
+        names = [_basename(word) for word in stage.words]
+        after = names.index("tee") + 1 if "tee" in names else len(names)
+        files += [*stage.writes, *(w for w in stage.words[after:] if not w.startswith("-"))]
+    return files
+
+
+def _ran(lines: list[str], ctx: Context) -> Iterator[str]:
+    """What the lines may run: each stage's command word past its wrappers (``chmod +x f &&
+    ./f``), and every word and input file of a pipeline with a shell or interpreter in it
+    (``sh f``, ``. f``, ``python3 f``, ``bash < f``)."""
+    scratch = Context(cwd=ctx.cwd, check=ctx.check, extra=(), home=ctx.home)
+    for line in lines:
+        for pipeline in _split(line, ctx):
+            heads = [(_unwrap(stage.words, scratch)[0] or [""])[0] for stage in pipeline]
+            if not any(_basename(head) in _RUNNERS for head in heads):
+                yield from heads
+                continue
+            for stage in pipeline:
+                yield from stage.words
+                yield from (item for item in stage.inputs if not item.startswith("\x00"))
 
 
 def _pipelines(command: str, ctx: Context) -> Iterator[list[Stage]]:
     """The command as pipelines of stages, with redirections pulled out, line by line."""
     for line in _lines(command, ctx):
-        pipeline: list[Stage] = [Stage()]
-        tokens = _tokens(_prepare(line))
-        index = 0
-        while index < len(tokens):
-            token = tokens[index].replace("`", "")
-            index += 1
-            if token in _SEPARATORS:
-                yield [stage for stage in pipeline if stage.words or stage.writes]
-                pipeline = [Stage()]
-            elif token == "|":
-                _on_time(ctx)
-                pipeline.append(Stage())
-            elif token in _REDIRECTS or token == ">&":
-                if index < len(tokens):
-                    target = tokens[index]
-                    index += 1
-                    if not (token == ">&" and (target.isdigit() or target == "-")):
-                        pipeline[-1].writes.append(target)
-            elif token in _INPUTS:
-                if index < len(tokens):
-                    target = tokens[index]
-                    if token == "<<":
-                        target = HEREDOC  # the word is its delimiter; the text follows
-                    elif token == "<<<":
-                        target = HERESTRING + target
-                    pipeline[-1].inputs.append(target)
-                    index += 1
-            elif token in ("(", ")") and "find" in map(_basename, pipeline[-1].words[:4]):
-                pipeline[-1].words.append(token)  # find's own \( \): a shell one is an error
-            elif token in ("(", ")", "$", "$(", "{", "}"):
-                continue
-            elif token:
-                pipeline[-1].words.append(token.removeprefix("$("))
-        yield [stage for stage in pipeline if stage.words or stage.writes]
+        yield from _split(line, ctx)
+
+
+def _split(line: str, ctx: Context) -> Iterator[list[Stage]]:
+    """One line's pipelines."""
+    pipeline: list[Stage] = [Stage()]
+    tokens = _tokens(_prepare(line))
+    index = 0
+    while index < len(tokens):
+        token = tokens[index].replace("`", "")
+        index += 1
+        if token in _SEPARATORS:
+            yield [stage for stage in pipeline if stage.words or stage.writes]
+            pipeline = [Stage()]
+        elif token == "|":
+            _on_time(ctx)
+            pipeline.append(Stage())
+        elif token in _REDIRECTS or token == ">&":
+            if index < len(tokens):
+                target = tokens[index]
+                index += 1
+                if not (token == ">&" and (target.isdigit() or target == "-")):
+                    pipeline[-1].writes.append(target)
+        elif token in _INPUTS:
+            if index < len(tokens):
+                target = tokens[index]
+                if token == "<<":
+                    target = HEREDOC  # the word is its delimiter; the text follows
+                elif token == "<<<":
+                    target = HERESTRING + target
+                pipeline[-1].inputs.append(target)
+                index += 1
+        elif token in ("(", ")") and "find" in map(_basename, pipeline[-1].words[:4]):
+            pipeline[-1].words.append(token)  # find's own \( \): a shell one is an error
+        elif token in ("(", ")", "$", "$(", "{", "}"):
+            continue
+        elif token:
+            pipeline[-1].words.append(token.removeprefix("$("))
+    yield [stage for stage in pipeline if stage.words or stage.writes]
 
 
 # --- Words --------------------------------------------------------------------------------

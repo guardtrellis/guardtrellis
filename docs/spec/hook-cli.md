@@ -68,15 +68,16 @@ Called by an agent host's hook config, once per event.
     that is not a known reader. A tool call whose commands take over 5 s of CPU to read (git
     index and archive reads aside) is denied (`self_protection_budget_exceeded`). A
     here-doc's text is data (`cat > f.py <<'EOF'`); it is read as commands only when a shell
-    or interpreter on its lines may run it (`bash <<EOF`, `cat <<EOF | sh`), or when bash
-    may end it elsewhere. Not followed: shell functions, `case` bodies, backticks and `$(…)`
-    inside arguments, a command fed to a shell on stdin (`echo … | bash`, `bash <<<`),
-    interpreters (`python3 -c`, `perl -e`, `awk`), words built at run time, git run under
-    another name (a copy or a link), other wrappers (`setsid`, `flock`, `script`,
-    `unshare`…), a script written with a file tool or a here-doc and then run, a here-doc
-    fed to xargs (`xargs rm <<EOF`), the arguments of a multi-line `-c` script, `find` and
-    `git` inside a script fed by xargs, `find -L` through a link, and protected files in
-    nested projects.
+    or interpreter on its lines may run it (`bash <<EOF`, `cat <<EOF | sh`), when the tool
+    call runs the file it is written to (`sh f`, `. f`, `python3 f`, `./f`) or one not
+    known exactly, or when bash may end it elsewhere. Not followed: shell functions, `case`
+    bodies, backticks and `$(…)` inside arguments, a command fed to a shell on stdin
+    (`echo … | bash`, `bash <<<`), interpreters (`python3 -c`, `perl -e`, `awk`), words
+    built at run time, git run under another name (a copy or a link), other wrappers
+    (`setsid`, `flock`, `script`, `unshare`…), a script written with a file tool and then
+    run, or with a here-doc and run by a later tool call, a here-doc fed to xargs (`xargs rm
+    <<EOF`), the arguments of a multi-line `-c` script, `find` and `git` inside a script fed
+    by xargs, `find -L` through a link, and protected files in nested projects.
   - **git, in a repository whose work tree holds a GuardTrellis host config.**
     - *Commands that target paths* are denied when their pathspec, or the paths a patch
       names, covers a host config: `checkout` or `restore` from a commit (`<commit> --`,
