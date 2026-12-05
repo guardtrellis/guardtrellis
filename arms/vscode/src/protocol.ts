@@ -3,7 +3,7 @@
 // policy decision; this module only checks that requests fit the protocol and that responses
 // are well formed. Finding codes are passed through as the binary names them, known or not.
 import {
-  ACTIONS, FINDING_CODE_PATTERN, LIMITS, PROFILES, PROTOCOL_VERSION, REQUEST_KEYS,
+  ACTIONS, FINDING_CODE_PATTERN, INCOMPLETE_CODE_PATTERN, LIMITS, PROFILES, PROTOCOL_VERSION, REQUEST_KEYS,
   SDK_VERSION_PATTERN, STAGES, type Action, type Finding, type Request,
 } from './protocol.generated';
 import { CheckError, decodeUtf8, type ProcessResult } from './process';
@@ -26,6 +26,7 @@ export type CheckResult =
 
 const codePattern = new RegExp(FINDING_CODE_PATTERN);
 const sdkVersionPattern = new RegExp(SDK_VERSION_PATTERN);
+const incompletePattern = new RegExp(INCOMPLETE_CODE_PATTERN);
 const accepted: ReadonlySet<Action> = new Set<Action>(['allow', 'warn', 'redact']);
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -139,7 +140,8 @@ function parseFinding(value: unknown, requestText: string): Finding {
 /**
  * Read one response line. Unknown keys and unknown finding codes are tolerated; a wrong
  * protocol version, an unknown action, a malformed finding, offsets that do not fit the
- * request text, or text with a non-accepted action are not.
+ * request text, text with a non-accepted action, or an accepted action without bounded text
+ * or with a code that says the check was incomplete, are not.
  */
 export function parseResponse(bytes: Uint8Array, requestText: string): CheckResult {
   const record = decodeUtf8(bytes);
@@ -166,7 +168,8 @@ export function parseResponse(bytes: Uint8Array, requestText: string): CheckResu
   const parsed = findings.map(finding => parseFinding(finding, requestText));
   const known = action as Action;
   if (accepted.has(known)) {
-    if (typeof text !== 'string') {
+    if (typeof text !== 'string' || codePoints(text, LIMITS.responseTextMaxLength) > LIMITS.responseTextMaxLength
+      || parsed.some(finding => incompletePattern.test(finding.code))) {
       throw new CheckError('invalid-response');
     }
     return { action: known as AcceptedAction, findings: parsed, text, sdkVersion };

@@ -5,10 +5,14 @@ One JSON request in, one JSON response out, with finding offsets in UTF-16 code 
 compact serialisation, so ``JSON.stringify(JSON.parse(line)) + "\\n"`` reproduces the line.
 
 **What decides.** The engine, on the hooks' decision path: ``engine.decide`` with the
-built-in detectors and the engine's scan budget. Past ``engine.MAX_SCAN_CHARS`` characters
-the rest of the text is a ``scan_budget_exceeded`` finding (class scan_error), so such text
-is blocked (under ``audit``, reported), never allowed; the protocol has no text limit of its
-own beyond the request's 3,000,000 bytes.
+built-in detectors. The text is at most 100,000 characters and 400,000 UTF-8 bytes (the v1
+limits); past either, the answer is ``error`` with ``text_limit_exceeded`` and no text. A
+request over 3,000,000 bytes gets ``error`` with ``packet_limit_exceeded`` from ``serve``.
+
+Only a complete check hands text back: an ``allow``, ``warn`` or ``redact`` whose findings
+say the check was incomplete (class ``over_cap``, past the finding cap, or
+``coverage_partial``) becomes ``error`` with those findings and no text, and a text to hand
+back past the limits becomes ``error`` with ``output_limit_exceeded``.
 
 - The event kind: a draft a person is about to send (stage ``input``) is judged like
   ``tool_output``: the text is masked before it leaves the editor (secrets under every
@@ -34,14 +38,15 @@ inline suppressions apply as for a hook; the CLI loads it for its working direct
 Differences from the VS Code arm's 0.2.1 bridge (runtime/policy.py), all deliberate:
 
 - The decision is the engine's (above), not the 0.2.1 scanner's: personal details under
-  ``privacy`` block instead of being masked, and text up to the scan budget is checked
-  whole instead of being refused past 100,000 characters.
-- A request that is valid apart from unknown keys gets an error response naming each key
-  (``unknown_request_key_<name>``) instead of no output, so the arm can say what to update.
+  ``privacy`` block instead of being masked.
+- A request that is valid apart from unknown keys, or apart from text past the limits, gets
+  an error response naming why (``unknown_request_key_<name>``, ``text_limit_exceeded``)
+  instead of no output, so the arm can say what to change; so does an oversized packet.
 - Finding codes are passed through when they fit the schema's pattern, instead of being
   replaced by ``runtime_error`` when the bridge did not list them.
-- Past 256 findings the response lists the first 255 (the first of every scan_error code
-  among them) and an ``over_cap`` marker.
+- Past 256 findings the response lists the first 255 (the first of every scan_error and
+  coverage_partial code among them) and an ``over_cap`` marker, instead of only
+  ``finding_limit_exceeded``; the action is ``error`` or ``block`` as above.
 
 ``serve`` is the whole command (``cli/check.py``). ``parse_response`` is the tolerant
 client side, for Python arms and conformance tests.
@@ -87,6 +92,9 @@ __all__ = [
 
 PROTOCOL_VERSION = 1
 MAX_REQUEST_BYTES = 3_000_000
+# The v1 text limits, for the request's text and the text a response hands back.
+MAX_TEXT_CHARS = 100_000
+MAX_TEXT_BYTES = 400_000
 # The text comes back whole for allow and warn, so a response may be as large as the
 # request, plus the header and up to 256 findings.
 MAX_RESPONSE_BYTES = MAX_REQUEST_BYTES + 100_000
@@ -116,6 +124,10 @@ ORIGIN = "editor"
 # so no inline marker in the text can hide a finding.
 AUTOMATIC_ORIGIN = "hook"
 ACTIONS = ("allow", "warn", "redact", "block", "error")
+ACCEPTED = ("allow", "warn", "redact")
+# Codes that say a check is incomplete (classes over_cap and coverage_partial): the schema's
+# $defs.incompleteCode. A response with one never carries text.
+INCOMPLETE_CODE = re.compile(r"(over_cap|finding_limit_exceeded|coverage_partial_[a-z0-9_]+)\Z")
 REQUIRED_KEYS = (
     "text",
     "stage",
@@ -403,7 +415,7 @@ class _Utf16:
 
 def _listed(findings: Sequence[Finding]) -> list[Finding]:
     """At most MAX_RESPONSE_FINDINGS: past it the first ones, with the first finding of
-    every scan_error code among them, and an ``over_cap`` marker last."""
+    every scan_error and coverage_partial code among them, and an ``over_cap`` marker last."""
     from .detectors import catalogue
 
     marked = any(item.code == OVER_CAP for item in findings)
@@ -414,7 +426,8 @@ def _listed(findings: Sequence[Finding]) -> list[Finding]:
     keep: set[int] = set()
     seen: set[str] = set()
     for index, item in enumerate(kept):
-        if item.code not in seen and catalogue.finding_class(item.code) == "scan_error":
+        reason = catalogue.finding_class(item.code) in ("scan_error", "coverage_partial")
+        if item.code not in seen and reason:
             seen.add(item.code)
             keep.add(index)
     for index in range(len(kept)):
@@ -434,25 +447,34 @@ def _response(request: Request, outcome: Outcome) -> dict[str, Any]:
             start, end = utf16(item.start), utf16(item.end)
         code = item.code if _CODE.match(item.code) else "runtime_error"
         listed.append({"code": code, "start": start, "end": end})
+    action = outcome.action
+    if action in ACCEPTED and any(INCOMPLETE_CODE.match(item.code) for item in findings):
+        # An incomplete check hands back no draft: its findings say why.
+        action = "error"
     response: dict[str, Any] = {
         "version": PROTOCOL_VERSION,
         "sdkVersion": _sdk_version(),
-        "action": outcome.action,
+        "action": action,
         "findings": listed,
     }
-    if outcome.action in ("allow", "warn", "redact"):
+    if action in ACCEPTED:
         if outcome.text is None:
             raise RuntimeError("An accepted outcome carries its text")
+        if len(outcome.text) > MAX_TEXT_CHARS or _utf8_size(outcome.text) > MAX_TEXT_BYTES:
+            return _failure("output_limit_exceeded")
         response["text"] = outcome.text
     return response
 
 
 def check(request: Request, *, load_config: LoadConfig | None = None) -> dict[str, Any]:
     """The response object for a valid request. Never raises for policy or scan problems:
-    a bad schema or tool configuration is ``invalid_policy``, anything else (a config that
-    cannot be loaded included) ``runtime_error``.
+    text past the limits is ``text_limit_exceeded``, a bad schema or tool configuration
+    ``invalid_policy``, anything else (a config that cannot be loaded included)
+    ``runtime_error``.
     """
     try:
+        if len(request.text) > MAX_TEXT_CHARS or _utf8_size(request.text) > MAX_TEXT_BYTES:
+            return _failure("text_limit_exceeded")
         return _response(request, _scan(request, load_config))
     except ValueError:
         return _failure("invalid_policy")
@@ -481,9 +503,14 @@ def handle(raw: bytes | str, *, load_config: LoadConfig | None = None) -> bytes:
 
 def serve(stdin: BinaryIO, stdout: BinaryIO, *, load_config: LoadConfig | None = None) -> int:
     """Read one request and write one response. Exit status: 0 when a response was
-    written, 2 for a malformed request (nothing written), 3 when writing failed."""
+    written (``packet_limit_exceeded`` for a request over MAX_REQUEST_BYTES, read no
+    further), 2 for a malformed request (nothing written), 3 when writing failed."""
     try:
-        serialized = handle(stdin.read(MAX_REQUEST_BYTES + 1), load_config=load_config)
+        raw = stdin.read(MAX_REQUEST_BYTES + 1)
+        if len(raw) > MAX_REQUEST_BYTES:
+            serialized = encode(_failure("packet_limit_exceeded"))
+        else:
+            serialized = handle(raw, load_config=load_config)
     except (ProtocolError, OSError):
         return 2
     try:
@@ -515,7 +542,9 @@ class Response:
 
 def parse_response(raw: bytes | str) -> Response:
     """Read a protocol v1 response as an arm should: unknown keys and finding codes are
-    tolerated; an unknown action, a wrong version or a malformed finding is not."""
+    tolerated; an unknown action, a wrong version or a malformed finding is not, nor is a
+    ``text`` key (even null) beside block or error, missing or past the limits beside allow,
+    warn or redact, or beside an incomplete-check code."""
     value = _load(raw, MAX_RESPONSE_BYTES)
     if not isinstance(value, dict) or value.get("version") != PROTOCOL_VERSION:
         raise ProtocolError("Not a protocol v1 response")
@@ -539,8 +568,14 @@ def parse_response(raw: bytes | str) -> Response:
             raise ProtocolError("Invalid finding span")
         parsed.append(ResponseFinding(code, start, end))
     text = value.get("text")
-    if text is not None and not isinstance(text, str):
-        raise ProtocolError("Invalid text")
-    if (text is None) == (action in ("allow", "warn", "redact")):
-        raise ProtocolError("Text must accompany exactly the accepted actions")
+    if action not in ACCEPTED:
+        if "text" in value:
+            raise ProtocolError("Text must accompany exactly the accepted actions")
+    elif (
+        not isinstance(text, str)
+        or len(text) > MAX_TEXT_CHARS
+        or _utf8_size(text) > MAX_TEXT_BYTES
+        or any(INCOMPLETE_CODE.match(item.code) for item in parsed)
+    ):
+        raise ProtocolError("An accepted action needs the checked text of a complete check")
     return Response(PROTOCOL_VERSION, sdk_version, action, tuple(parsed), text)

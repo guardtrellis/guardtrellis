@@ -19,8 +19,8 @@
       "properties": {
         "text": {
           "type": "string",
-          "maxLength": 3000000,
-          "description": "The draft or document to check. The whole request is at most 3,000,000 UTF-8 bytes; a larger one is malformed. The engine scans the first 1,000,000 characters (its scan budget); the rest is a scan_budget_exceeded finding (class scan_error), so such text is blocked (under the audit policy, reported), never allowed."
+          "maxLength": 100000,
+          "description": "The draft or document to check: at most 100,000 characters and 400,000 UTF-8 bytes. A request valid apart from text past either limit is answered with action error, the finding code text_limit_exceeded and no text. A request over 3,000,000 UTF-8 bytes is answered with action error and packet_limit_exceeded, and is not read further."
         },
         "stage": {
           "description": "input: a draft about to be sent. A draft is judged like tool output (event kind tool_output): the text is masked before it leaves the editor (secrets under every blocking policy, personal details under privacy; audit only warns), and a redact response carries the masked text. output, retrieval and tool: decided as a file read's content (file_read_content).",
@@ -143,9 +143,59 @@
         },
         "text": {
           "type": "string",
-          "description": "The checked or masked text, present when the result is accepted."
+          "maxLength": 100000,
+          "description": "The checked or masked text of a complete check: present exactly with allow, warn and redact, at most 100,000 characters and 400,000 UTF-8 bytes (a longer one is answered with action error and output_limit_exceeded)."
         }
-      }
+      },
+      "oneOf": [
+        {
+          "description": "A complete check: the text that may be used, and no finding that says the check was incomplete.",
+          "required": [
+            "text"
+          ],
+          "properties": {
+            "action": {
+              "enum": [
+                "allow",
+                "warn",
+                "redact"
+              ]
+            },
+            "findings": {
+              "items": {
+                "properties": {
+                  "code": {
+                    "not": {
+                      "$ref": "#/$defs/incompleteCode"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "description": "Blocked, failed or incomplete: no text, not even null. A check that would allow, warn or redact but was incomplete is an error whose findings say why.",
+          "properties": {
+            "action": {
+              "enum": [
+                "block",
+                "error"
+              ]
+            }
+          },
+          "not": {
+            "required": [
+              "text"
+            ]
+          }
+        }
+      ]
+    },
+    "incompleteCode": {
+      "type": "string",
+      "pattern": "^(over_cap|finding_limit_exceeded|coverage_partial_[a-z0-9_]+)$",
+      "description": "Finding codes that say a check was incomplete: past the finding cap (over_cap, the marker after the first 255 findings) or with partial coverage (coverage_partial_*, such as coverage_partial_encoded when the encoded pass ran out of budget). A response with one carries no text."
     }
   }
 }

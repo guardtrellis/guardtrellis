@@ -14,7 +14,7 @@ What it checks, each as a named case:
   host's block when none could be made) and of ``check`` (0 accepted, 1 blocked, 2 invalid);
 - ``protocol``: ``check --protocol 1`` requests and responses
   (docs/spec/protocol-v1.schema.json), decided as the hooks decide a file read's content,
-  the engine's scan budget, offsets in UTF-16 code units, unknown keys, malformed
+  the v1 text limits, offsets in UTF-16 code units, unknown keys, malformed
   requests and an unsupported protocol;
 - ``hook``: every host event fixture (tests/fixtures/hosts, shapes in docs/spec/hosts) gets
   exactly one JSON object on stdout; with a credential planted where the event carries
@@ -622,13 +622,13 @@ def define(suite: Suite) -> None:  # noqa: C901 - one flat list of cases reads b
         if response["action"] != "redact" or response.get("text") != "mail [PII]":
             raise Failure("expected redact with the address masked")
 
-    @suite.case("protocol", "text-past-the-scan-budget-is-blocked")
+    @suite.case("protocol", "text-past-the-limit-is-an-error")
     def _() -> None:
-        # The engine scans 1,000,000 characters; the rest is a scan error, never allowed.
-        response = answered(*exchange(request(text="fictional line\n" * 70_000)))
+        # The v1 limits: 100,000 characters and 400,000 UTF-8 bytes; past them, no text.
+        response = answered(*exchange(request(text="x" * 100_001)))
         codes = [f["code"] for f in response["findings"]]
-        if response["action"] != "block" or "scan_budget_exceeded" not in codes:
-            raise Failure("expected block with scan_budget_exceeded")
+        if response["action"] != "error" or codes != ["text_limit_exceeded"] or "text" in response:
+            raise Failure("expected error with text_limit_exceeded and no text")
 
     @suite.case("protocol", "unknown-key-is-named")
     def _() -> None:

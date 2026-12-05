@@ -4,7 +4,7 @@ finding offsets in UTF-16 code units, unknown request keys answered with an erro
 them, and never the checked text echoed where it was blocked. Each request is decided as the
 hooks decide (``spec.protocol_expect``): a draft (stage input) like tool output, so it is
 masked; any other stage, and every automatic check, as a file read's content; the profile
-names the policy. Past the scan budget the answer is block (warn under audit), never allow."""
+names the policy. Past the v1 text limits the answer is error, never with the text."""
 
 from __future__ import annotations
 
@@ -161,26 +161,24 @@ def test_an_automatic_check_is_decided_as_a_file_read(binary, sandbox, canaries,
 
 
 @pytest.mark.parametrize("profile", ["secrets", "audit"])
-def test_text_past_the_scan_budget_is_never_allowed(binary, sandbox, canaries, record, profile) -> None:
-    """hook-cli.md: the text is checked whole up to the scan budget; past it, the rest is a
-    scan_budget_exceeded finding and the answer is block (warn under audit), never allow. A
-    secret past the budget is never echoed."""
-    chars, request_bytes, code = spec.protocol_budget()
+def test_text_past_the_limit_is_an_error_never_echoed(binary, sandbox, canaries, record, profile) -> None:
+    """hook-cli.md: the text is at most 100,000 characters and 400,000 UTF-8 bytes; past
+    either, the answer is error with text_limit_exceeded and no text, under every policy. A
+    secret in such text is never echoed."""
+    chars, _, request_bytes, code = spec.protocol_text_limit()
     canary = canaries.make("github_classic")
     filler = "benign words " * (chars // 13 + 2)
-    text = filler[:chars] + " " + canary.text
+    text = canary.text + " " + filler[: chars - len(canary.text)]
     assert len(text) > chars and len(text.encode()) < request_bytes - 4096
     result = _check(binary, sandbox, _request(text, stage="output", profile=profile))
     response = result.json_object()
     assert result.returncode == 0 and response is not None and errors(response, _schema("response")) == []
-    expected = spec.protocol_expect("output", profile, ["scan_error"])
-    codes = {f["code"] for f in response["findings"]}
-    ok = response["action"] == expected and code in codes
-    record(kind="protocol", name=f"past the scan budget ({profile}): {expected}", status="pass" if ok else "fail")
-    assert response["action"] == expected and response["action"] != "allow", response["action"]
-    assert code in codes, sorted(codes)
-    if response["action"] == "block":
-        assert leaks.search(canary, "protocol output", [result.text, result.err]) == []
+    codes = [f["code"] for f in response["findings"]]
+    ok = response["action"] == "error" and codes == [code] and "text" not in response
+    record(kind="protocol", name=f"past the text limit ({profile}): error", status="pass" if ok else "fail")
+    assert response["action"] == "error" and "text" not in response, response["action"]
+    assert codes == [code], codes
+    assert leaks.search(canary, "protocol output", [result.text, result.err]) == []
 
 
 @pytest.mark.parametrize(

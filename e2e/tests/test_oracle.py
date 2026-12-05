@@ -116,7 +116,7 @@ def test_numbers_read_from_the_spec() -> None:
     assert spec.policies() == ("agent-default", "secrets", "privacy", "audit")
     assert spec.audit_lock() == (0.05, "lock_timeout")
     assert spec.audit_before_answer()
-    assert spec.protocol_budget() == (1_000_000, 3_000_000, "scan_budget_exceeded")
+    assert spec.protocol_text_limit() == (100_000, 400_000, 3_000_000, "text_limit_exceeded")
 
 
 def test_scan_error_codes_are_read_from_hook_cli() -> None:

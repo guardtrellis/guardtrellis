@@ -35,6 +35,8 @@ test('generated constants equal the schema enums, keys and limits', () => {
   assert.equal(generated.LIMITS.textMaxLength, request.properties.text.maxLength);
   assert.equal(generated.LIMITS.literalsMaxItems, request.properties.literals.maxItems);
   assert.equal(generated.LIMITS.findingsMaxItems, response.properties.findings.maxItems);
+  assert.equal(generated.LIMITS.responseTextMaxLength, response.properties.text.maxLength);
+  assert.equal(generated.INCOMPLETE_CODE_PATTERN, schema.$defs.incompleteCode.pattern);
 });
 
 test('a schema change is detected: the generator output moves with it', () => {

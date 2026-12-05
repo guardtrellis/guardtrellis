@@ -25,8 +25,8 @@ function setup(t, settings = {}) {
       unavailable.push(error.code);
       return 'the GuardTrellis binary is missing';
     },
-    check: (request, signal) => new Promise((resolve, reject) => {
-      const call = { request, signal, resolve, reject };
+    check: (request, signal, uri) => new Promise((resolve, reject) => {
+      const call = { request, signal, uri, resolve, reject };
       signal.addEventListener('abort', () => reject(new CheckError('cancelled')), { once: true });
       calls.push(call);
     }),
@@ -82,6 +82,7 @@ test('the whole document goes in one request, however long; the SDK judges its l
   t.mock.timers.tick(500);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].request.text, text);
+  assert.equal(calls[0].uri, document.uri, 'checked in the document\'s own folder');
   answer(calls[0], 'error', [{ code: 'fictional_limit_code', start: 0, end: 0 }]);
   await flush();
   const [shown] = diagnostics.get(document.uri.toString());
