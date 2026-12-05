@@ -91,3 +91,13 @@ test('start failures, crashes and a failed stdin write are failures, never answe
   children[2].finish(0, 'out\n');
   await assert.rejects(unwritten, code('binary-failure'));
 });
+
+test('a child sent nothing may close stdin first', async t => {
+  // `version --json` reads no input and can exit before stdin's end is shut: darwin then
+  // reports ENOTCONN, which failed the conformance adapter's version probe once on CI.
+  const { children } = fakeSpawn(t);
+  const probe = runProcess('/opt/fictional/guardtrellis', ['version', '--json'], options(undefined, { input: '' }));
+  children[0].stdin.emit('error', new Error('ENOTCONN'));
+  children[0].finish(0, 'out\n');
+  assert.equal((await probe).exitCode, 0);
+});
