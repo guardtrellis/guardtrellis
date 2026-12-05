@@ -238,11 +238,13 @@ An agent may try to switch GuardTrellis off. What the hooks do about it, from th
 > match; a regular file of at most 1 MiB), and what they name is checked for every program
 > it runs that is not a known reader. A tool call whose commands take over 5 s of CPU to
 > read (git index and archive reads aside) is denied (`self_protection_budget_exceeded`).
-> Not followed: shell functions, `case` bodies, backticks and `$(…)` inside arguments, a
-> command fed to a shell on stdin (`echo … | bash`, `bash <<<`), interpreters (`python3 -c`,
-> `perl -e`, `awk`), words built at run time, git run under another name (a copy or a link),
-> other wrappers (`setsid`, `flock`, `script`, `unshare`…), a script written with a file
-> tool and then run, a here-doc fed to xargs (`xargs rm <<EOF`), the arguments of a
+> A here-doc's text is data (`cat > f.py <<'EOF'`); it is read as commands only when a shell
+> or interpreter on its lines may run it (`bash <<EOF`, `cat <<EOF | sh`), or when bash may
+> end it elsewhere. Not followed: shell functions, `case` bodies, backticks and `$(…)` inside
+> arguments, a command fed to a shell on stdin (`echo … | bash`, `bash <<<`), interpreters
+> (`python3 -c`, `perl -e`, `awk`), words built at run time, git run under another name (a
+> copy or a link), other wrappers (`setsid`, `flock`, `script`, `unshare`…), a script
+> written with a file tool or a here-doc and then run, a here-doc fed to xargs (`xargs rm <<EOF`), the arguments of a
 > multi-line `-c` script, `find` and `git` inside a script fed by xargs, `find -L` through a
 > link, and protected files in nested projects.
 

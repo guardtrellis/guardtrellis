@@ -4,7 +4,8 @@ Precision first: a command is denied only when it could change a protected locat
 reads are never denied. The command is tokenized as a shell does (quotes, ``$'…'`` and
 ``$"…"``, redirections, pipelines, ``;``/``&&``/``||``), ``cd`` is followed, known
 variables (``D=.claude; … $D``) and an inline script's arguments (``sh -c 'rm "$1"' _ F``)
-are substituted, and an unknown ``$X`` inside a word is read as a wildcard. Then:
+are substituted, and an unknown ``$X`` inside a word is read as a wildcard. A here-doc's
+text is data, unless a shell or interpreter on its lines may run it (``bash <<EOF``). Then:
 
 - **Writes** are what writers name: redirection targets; every argument of a writer
   (``rm``, ``mv``, ``tee``, ``dd of=``, editors, any program not known to only read); the
@@ -205,11 +206,9 @@ def _ansi(body: str) -> str:
         return body
 
 
-def _prepare(command: str) -> str:
-    """``$'…'`` becomes its quoted content, ``$"…"`` a plain quote, line continuations go
-    (removed, as the shell does: ``sett\\<newline>ings.json`` is one word)."""
-    text = command.replace("\\\n", "")
-    text = re.sub(r"\$'((?:[^'\\]|\\.)*)'", lambda m: shlex.quote(_ansi(m.group(1))), text)
+def _prepare(line: str) -> str:
+    """``$'…'`` becomes its quoted content, ``$"…"`` a plain quote."""
+    text = re.sub(r"\$'((?:[^'\\]|\\.)*)'", lambda m: shlex.quote(_ansi(m.group(1))), line)
     return text.replace('$"', '"')
 
 
@@ -258,11 +257,134 @@ HEREDOC = "\x00heredoc"  # stands for a here-document in Stage.inputs
 HERESTRING = "\x00herestring:"  # a here-string's text follows
 
 
+# Words that may run a here-doc's text (bash <<EOF, cat <<EOF | sh, eval "$(cat <<EOF)").
+# Other ways in (su, at, a pipe to a shell from a later line) are a command fed to a shell on
+# stdin, which is not followed.
+_RUNNERS = SHELLS | INTERPRETERS | {"eval", "source", "."}
+_SPECIAL = re.compile(r"""[\\'"`$()#<}]""")
+_CLOSE = {"'": re.compile(r"[^']*'"), "$'": re.compile(r"(?:[^'\\]|\\.)*'")}
+_WORD = re.compile(r"""(?:[^ \t\r\n();<>|&'"\\]|'[^']*'|"(?:\\.|[^"\\])*"|\\.)+""")
+
+
+def _heredocs(line: str, stack: list[str]) -> list[tuple[str, bool]] | None:
+    """The here-docs ``line`` opens as bash reads it: each one's delimiter (quotes removed)
+    and whether ``<<-`` strips tabs. ``stack`` holds what is open where the line starts
+    (quotes; ``(`` for a subshell or a quoted or assigned ``$(``; ``$(`` for one whose
+    output may run; ``{`` for ``${``) and is updated. None when unsure: backticks,
+    arithmetic, a here-doc in an unquoted ``$(``, ``$'`` in a delimiter, or a text that
+    would start inside quotes."""
+    found: list[tuple[str, bool]] = []
+    index = 0
+    while index < len(line):
+        top = stack[-1] if stack else ""
+        if top in _CLOSE:
+            match = _CLOSE[top].match(line, index)
+            if match is None:
+                break
+            stack.pop()
+            index = match.end()
+            continue
+        match = _SPECIAL.search(line, index)
+        if match is None:
+            break
+        index, char = match.start(), match.group()
+        two = line[index : index + 2]
+        if char == "`" or line.startswith("((", index + (char == "$")):
+            return None
+        if char == "\\":
+            index += 1
+        elif two in ("$(", "${") or (two == "$'" and top != '"'):
+            quoted = top == '"' or line[index - 1 : index] == "="  # "$(…)", x=$(…)
+            stack.append({"$(": "(" if quoted else "$(", "${": "{"}.get(two, two))
+            index += 1
+        elif top == '"':
+            if char == '"':
+                stack.pop()
+        elif char in "'\"(":
+            stack.append(char)
+        elif (char == ")" and top in ("(", "$(")) or (char == "}" and top == "{"):
+            stack.pop()
+        elif top == "{":
+            pass
+        elif char == "#" and line[index - 1 : index] in ("", " ", "\t", *";&|()<>"):
+            break  # a comment
+        elif line.startswith("<<<", index):
+            index += 2
+        elif two == "<<":
+            tabs = line.startswith("<<-", index)
+            start = index + 2 + tabs
+            while line[start : start + 1] in (" ", "\t"):
+                start += 1
+            word = _WORD.match(line, start)
+            if "$(" in stack or word is None or re.search(r"`|\$['\"]", word.group()):
+                return None
+            found.append((_PIECE.sub(_piece, word.group()).replace(_LITERAL, "$"), tabs))
+            index = word.end() - 1
+        index += 1
+    if found and stack and stack[-1] != "(":
+        return None
+    return found
+
+
+def _after_texts(raw: list[str], number: int, docs: list[tuple[str, bool]]) -> int | None:
+    """The number of the line after the texts of ``docs``, which start at ``raw[number]``,
+    each up to its delimiter's line. None when one does not end, or when the first line to
+    start with its delimiter holds more (bash ends a text at ``EOF)`` inside ``$(…)``)."""
+    for word, tabs in docs:
+        while number < len(raw):
+            line = raw[number].lstrip("\t") if tabs else raw[number]
+            number += 1
+            if line.startswith(word):
+                if line != word:
+                    return None
+                break
+        else:
+            return None
+    return number
+
+
+def _lines(command: str, ctx: Context, every: bool = False) -> list[str]:
+    """The command's lines, each joined to the next after a ``\\`` at its end (as the shell
+    joins ``sett\\<newline>ings.json``), without here-doc texts, which are data (``cat >
+    f.py <<'EOF'``). Every line, as before, when a runner on the lines that hold a here-doc
+    may run its text, or when the text is not found as surely as bash finds it."""
+    every = every or "<<" not in command
+    raw = command.split("\n")
+    lines: list[str] = []
+    stack: list[str] = []
+    runs = texts = False  # since nothing was last left open: a runner seen, a text left out
+    number = 0
+    while number < len(raw):
+        _on_time(ctx)
+        parts = [raw[number]]
+        number += 1
+        while parts[-1].endswith("\\") and number < len(raw):
+            parts[-1] = parts[-1][:-1]
+            parts.append(raw[number])
+            number += 1
+        lines.append("".join(parts))
+        if every:
+            continue
+        docs = _heredocs(lines[-1], stack)
+        tokens = _tokens(_prepare(lines[-1]))
+        runs = runs or tokens[-1:] in (["|"], ["|&"])
+        runs = runs or any(
+            _basename(word) in _RUNNERS for token in tokens for word in token.split()
+        )
+        end = _after_texts(raw, number, docs) if docs else number
+        if docs is None or end is None or (runs and (docs or texts)):
+            return _lines(command, ctx, every=True)
+        number, texts = end, texts or bool(docs)
+        if not stack:
+            runs = texts = False
+    return lines
+
+
 def _pipelines(command: str, ctx: Context) -> Iterator[list[Stage]]:
     """The command as pipelines of stages, with redirections pulled out, line by line."""
-    for line in _prepare(command).split("\n"):
+    for line in _lines(command, ctx):
         pipeline: list[Stage] = [Stage()]
-        tokens = _tokens(line)
+        tokens = _tokens(_prepare(line))
         index = 0
         while index < len(tokens):
             token = tokens[index].replace("`", "")

@@ -38,10 +38,10 @@ SHELL_SECONDS of CPU to read (a million characters built to be slow) is denied u
 
 **Residual risk.** This is best effort, not a sandbox: a shell command cannot be fully
 parsed, and a path built at run time (``printf '\\056…' | sh``, base64, string
-concatenation in a script, ``curl … | sh``, or a script written with a file tool and then
-run) can still reach the files. ``guardtrellis doctor`` detects the result: it compares
-GuardTrellis's entries with the digest install recorded, and warns when they changed or
-vanished.
+concatenation in a script, ``curl … | sh``, or a script written with a file tool or a
+here-doc and then run) can still reach the files. ``guardtrellis doctor`` detects the
+result: it compares GuardTrellis's entries with the digest install recorded, and warns when
+they changed or vanished.
 """
 
 from __future__ import annotations
