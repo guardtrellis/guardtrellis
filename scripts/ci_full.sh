@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
 # The sdk workflow's test job (.github/workflows/sdk.yml), as one script in the repo.
 #
-# Every event runs it from the checked-out tree: a pull request and a push from their own
-# commit, the nightly from the trunk. GitHub starts scheduled runs from main's copy of
-# sdk.yml, so keeping the steps here, not in the workflow, means the nightly always runs
-# the trunk's steps against the trunk's code; main's copy only checks the trunk out and
-# calls this file. Ported from the SDK's own CI (sdk/.github/workflows/ci.yml at e45c759).
+# Every event runs it from its own commit's checkout; the nightly is a run of sdk.yml that
+# its scheduled run starts on the trunk, so it runs the trunk's file and steps. Ported from
+# the SDK's own CI (sdk/.github/workflows/ci.yml at e45c759).
 #
 # Environment: GT_OS (the matrix OS label) and GT_PYTHON (the matrix Python), set by the
 # workflow; RUNNER_TEMP for reports (a temporary directory when run by hand).

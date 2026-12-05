@@ -7,9 +7,10 @@ name: mutation
 # mutants, each against those tests only. The merge job joins the shards into one report
 # and writes the code_quality evidence with its mutation_score
 # (scripts/evidence/code_quality.py --mutation), which the gate takes only from a complete
-# run of the checked-out commit. Every job measures the commit the plan job resolved, so
+# run of the checked-out commit. Every job checks out the run's own commit (github.sha), so
 # the shards cannot straddle a push. GitHub starts scheduled runs from the default branch's
-# copy of this file; it then checks out the trunk (TRUNK), as the sdk workflow does.
+# copy of this file, in its context, so the scheduled run (job `weekly`) runs no repo code:
+# it only starts this workflow on the trunk (TRUNK), as the sdk workflow's nightly does.
 # mutmut comes from the SDK's locked mutation group.
 
 on:
@@ -29,23 +30,23 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  plan:
-    name: plan
+  weekly:
+    name: weekly (start mutation on the trunk)
+    if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    outputs:
-      sha: ${{ steps.head.outputs.sha }}
+    permissions:
+      actions: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ github.event_name == 'schedule' && env.TRUNK || '' }}
-      - id: head
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Start this workflow on the trunk
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run mutation.yml --ref "$TRUNK"
 
   shard:
     name: mutation (shard ${{ matrix.shard }})
-    needs: plan
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     # The two suite runs take about 20 minutes; a quarter of the 10,881 mutants about three
     # to five hours (a local sample of 1,025 took 1 h 45 min on two shared cores).
@@ -58,7 +59,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.plan.outputs.sha }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -87,14 +87,14 @@ jobs:
 
   merge:
     name: mutation (report and code-quality evidence)
-    needs: [plan, shard]
+    needs: shard
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.plan.outputs.sha }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"

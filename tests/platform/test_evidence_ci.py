@@ -32,15 +32,15 @@ def test_the_e2e_workflow_is_called_by_sdk_for_the_trunk_nightly_and_manual_runs
     # Pull requests run the fast tier in e2e.yml itself; everything else comes through
     # sdk.yml, so the Wave 2 gate has the E2E evidence in its own run (and nothing runs twice).
     assert set(e2e["on"]) == {"pull_request", "workflow_dispatch", "workflow_call"}
-    assert set(e2e["on"]["workflow_call"]["inputs"]) == {"ref", "tier"}
+    assert set(e2e["on"]["workflow_call"]["inputs"]) == {"tier"}
     call = sdk["jobs"]["e2e"]
     assert call["uses"] == "./.github/workflows/e2e.yml"
-    assert call["with"] == {"ref": "${{ needs.plan.outputs.ref }}", "tier": "full"}
+    assert call["with"] == {"tier": "full"}
     assert call["needs"] == "plan" and NOT_A_PR in call["if"]
     for job in e2e["jobs"].values():
         checkout = job["steps"][0]
         assert checkout["uses"].startswith("actions/checkout@")
-        assert checkout["with"]["ref"] == "${{ inputs.ref }}", "every job tests the commit sdk.yml chose"
+        assert "ref" not in checkout["with"], "every job tests its run's own commit"
     assert e2e["jobs"]["full"]["env"]["TIER"] == "${{ inputs.tier || 'full' }}"
     assert e2e["permissions"] == {"contents": "read"}
 

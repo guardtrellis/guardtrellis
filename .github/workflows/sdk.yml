@@ -7,10 +7,11 @@ name: sdk
 #   run by hand                   (the nightly only when the trunk changed in 30 hours)
 # The steps live in the repo, not here: scripts/ci_plan.sh picks the matrix and
 # scripts/ci_full.sh runs a cell. GitHub starts scheduled runs from the default branch's
-# copy of this file, so the nightly begins once this file is on main; it then checks out
-# the trunk (TRUNK) and runs the trunk's own scripts, so main's copy cannot drift from the
-# trunk's steps. Until this file is on main, run the workflow by hand on the trunk
-# (Actions > sdk > Run workflow).
+# copy of this file, in its context, so the scheduled run (job `nightly`) runs no repo code:
+# it only starts this workflow on the trunk (TRUNK). That run is a workflow_dispatch run with
+# the trunk's own context, file and commit, so no trunk code runs in main's context or
+# writes to its caches (CodeQL: cache poisoning). The nightly begins once this file is on
+# main; until then, run the workflow by hand on the trunk (Actions > sdk > Run workflow).
 # Required check names: keep `test (ubuntu-latest, 3.12)` stable.
 
 on:
@@ -32,21 +33,40 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Every push to the trunk already ran the full matrix, so the nightly only re-checks
+  # recent work against fresh runner images and dependencies: it starts a run only when the
+  # trunk changed in the last 30 hours (not 24, so a late cron run never skips a day).
+  nightly:
+    name: nightly (start sdk on the trunk)
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start this workflow on the trunk if it changed in the last 30 hours
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tip="$(gh api "repos/$GH_REPO/commits/$TRUNK" --jq '.commit.committer.date | fromdate')"
+          if [ $(( $(date +%s) - tip )) -gt $(( 30 * 3600 )) ]; then
+            echo "The trunk has not changed in 30 hours: no nightly run."
+          else
+            gh workflow run sdk.yml --ref "$TRUNK"
+          fi
+
   plan:
     name: plan
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.pick.outputs.matrix }}
-      skip: ${{ steps.pick.outputs.skip }}
-      ref: ${{ steps.pick.outputs.ref }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 50
-          # Empty means the event's own commit; the nightly takes the trunk's tip.
-          ref: ${{ github.event_name == 'schedule' && env.TRUNK || '' }}
       - id: pick
         env:
           EVENT: ${{ github.event_name }}
@@ -55,7 +75,7 @@ jobs:
   test:
     name: test (${{ matrix.os }}, ${{ matrix.python }})
     needs: plan
-    if: needs.plan.outputs.skip != 'true'
+    if: github.event_name != 'schedule'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -65,7 +85,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.plan.outputs.ref }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
@@ -101,14 +120,13 @@ jobs:
   evidence-detection:
     name: evidence (detection)
     needs: plan
-    if: needs.plan.outputs.skip != 'true'
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.plan.outputs.ref }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -146,14 +164,13 @@ jobs:
   evidence-code-quality:
     name: evidence (code quality)
     needs: plan
-    if: needs.plan.outputs.skip != 'true'
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.plan.outputs.ref }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -178,14 +195,13 @@ jobs:
   evidence-robustness:
     name: evidence (robustness)
     needs: plan
-    if: needs.plan.outputs.skip != 'true'
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.plan.outputs.ref }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -214,14 +230,13 @@ jobs:
   readiness-gate:
     name: readiness gate (wave 1)
     needs: [plan, evidence-detection, evidence-code-quality, evidence-robustness]
-    if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.plan.outputs.ref }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -260,14 +275,13 @@ jobs:
   evidence-platform:
     name: evidence (platform)
     needs: [plan, test]
-    if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' && github.event_name != 'pull_request' }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.plan.outputs.ref }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -300,14 +314,13 @@ jobs:
   evidence-install:
     name: evidence (install)
     needs: plan
-    if: ${{ needs.plan.outputs.skip != 'true' && github.event_name != 'pull_request' }}
+    if: ${{ github.event_name != 'schedule' && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.plan.outputs.ref }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -334,10 +347,9 @@ jobs:
   e2e:
     name: e2e
     needs: plan
-    if: ${{ needs.plan.outputs.skip != 'true' && github.event_name != 'pull_request' }}
+    if: ${{ github.event_name != 'schedule' && github.event_name != 'pull_request' }}
     uses: ./.github/workflows/e2e.yml
     with:
-      ref: ${{ needs.plan.outputs.ref }}
       tier: full
 
   # The Wave 2 gate, scored from this run's evidence artifacts only, through
@@ -345,14 +357,13 @@ jobs:
   readiness-gate-wave2:
     name: readiness gate (wave 2)
     needs: [plan, evidence-detection, evidence-code-quality, evidence-robustness, evidence-platform, evidence-install, e2e]
-    if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' && github.event_name != 'pull_request' }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.plan.outputs.ref }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
