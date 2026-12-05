@@ -956,6 +956,35 @@ def test_every_scan_error_code_is_listed_past_the_cap():
     assert len(decision.findings) == MAX_FINDINGS + 1
 
 
+def encoded_decoys(count: int) -> str:
+    """Encoded runs that decode to harmless text, one per line behind a key."""
+    import base64
+
+    rng = random.Random(9)
+    return "\n".join(
+        "note: " + base64.b64encode(f"release notes for build {rng.random()}".encode()).decode()
+        for _ in range(count)
+    )
+
+
+@pytest.mark.parametrize("kind", ["prompt", "tool_output"])
+@pytest.mark.parametrize("count", [MAX_FINDINGS - 1, MAX_FINDINGS, MAX_FINDINGS + 1, 300])
+def test_partial_coverage_keeps_a_reported_slot_at_the_cap(kind, count):
+    # PR 148 acceptance, A09 and C06: at 257 findings the secret scanner stopped reading
+    # at the cap, before the encoded pass could note that it ran out of budget.
+    from guardtrellis._secret_formats import MAX_ENCODED_CANDIDATES
+
+    text = (
+        encoded_decoys(MAX_ENCODED_CANDIDATES + 5) + "\n" + " ".join(token() for _ in range(count))
+    )
+    decision = decide(text, kind=kind)
+    assert decision.findings[0] == Finding("coverage_partial_encoded")
+    assert dict(decision.classes)["coverage_partial"] == 1
+    over = count >= MAX_FINDINGS  # the note and 256 secrets are past the report's cap
+    assert (decision.findings[-1] == Finding(OVER_CAP)) is over
+    assert len(decision.findings) == (MAX_FINDINGS + 1 if over else count + 1)
+
+
 def test_over_cap_in_audit_only_warns():
     text = " ".join(token() for _ in range(MAX_FINDINGS + 1))
     decision = run(text, policy="audit", kind="prompt")

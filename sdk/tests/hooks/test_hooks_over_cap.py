@@ -9,6 +9,7 @@ every key (none may appear) and for the marker (it must survive).
 
 from __future__ import annotations
 
+import base64
 import json
 import random
 import string
@@ -17,6 +18,7 @@ from typing import Any
 import pytest
 from hookutil import load_fixture
 
+from guardtrellis import _secret_formats, audit
 from guardtrellis.guard import MAX_FINDINGS
 
 ALPHABET = string.ascii_letters + string.digits + "_-"
@@ -210,3 +212,43 @@ def test_a_one_string_output_is_decided_once():
     calls.clear()
     verdict = check_output(ctx, {"text": lines(planted), "note": "done"})
     assert verdict.redacted and len(calls) >= 3  # the whole, then each leaf
+
+
+def decoys(count: int = _secret_formats.MAX_ENCODED_CANDIDATES + 5) -> str:
+    """Encoded runs that decode to harmless text, one per line: more than the encoded pass
+    decodes, so it stops early and notes ``coverage_partial_encoded``."""
+    rng = random.Random(9)
+    return "\n".join(
+        "note: "
+        + base64.b64encode(
+            ("release notes for build " + "".join(rng.choice(ALPHABET) for _ in range(12))).encode()
+        ).decode()
+        for _ in range(count)
+    )
+
+
+@pytest.mark.parametrize("count", [MAX_FINDINGS - 1, MAX_FINDINGS + 1])
+@pytest.mark.parametrize(
+    ("host", "name", "event"),
+    [
+        ("claude-code", "UserPromptSubmit", "UserPromptSubmit"),
+        ("codex", "PostToolUse", "PostToolUse"),
+    ],
+)
+def test_partial_coverage_is_reported_at_the_cap_in_the_answer_and_the_audit(
+    inprocess, host, name, event, count
+):
+    """A09: past the cap the encoded pass's partial-coverage note still reaches the
+    hook's answer and the audit record, next to ``over_cap``."""
+    planted = keys(count)
+    text = decoys() + "\n" + lines(planted)
+    base = load_fixture(f"{host}/{name}.json")["payload"]
+    body = {**base, "prompt": text} if name == "UserPromptSubmit" else payload(host, name, text)
+    status, streams = inprocess(host, body, event=event)
+    raw = streams.stdout.getvalue().decode()
+    assert status == 0 and not [key for key in planted if key in raw]
+    assert "coverage_partial_encoded (1)" in raw
+    assert ("over_cap (1)" in raw) == (count > MAX_FINDINGS)
+    codes = audit.last_records(1)[-1].to_dict()["codes"]
+    assert codes.get("coverage_partial_encoded") == 1
+    assert codes.get("over_cap") == (1 if count > MAX_FINDINGS else None)

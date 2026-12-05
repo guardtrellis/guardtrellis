@@ -133,8 +133,10 @@ def _with_notes(check: Check, notes: Sequence[Finding]) -> Check:
     """Attach span-less coverage notes; on their own they warn and change nothing.
 
     With capped findings on, notes are markers like ``over_cap`` and do not count against
-    the cap: every listed finding stays listed (and masked), so nothing is dropped. With it
-    off (the 0.2.1 default), going past the cap is still an ERROR.
+    the cap: every listed finding stays listed (and masked), so nothing is dropped. Past
+    the cap, where the rest is unlisted anyway, each note takes the place of the last
+    listed finding (A09), so the result keeps its shape: MAX_FINDINGS findings, then the
+    marker. With it off (the 0.2.1 default), going past the cap is still an ERROR.
     """
     if not notes or check.action == Action.ERROR:
         return check
@@ -143,6 +145,9 @@ def _with_notes(check: Check, notes: Sequence[Finding]) -> Check:
     extra = tuple(note for note in notes if note not in check.findings)
     if len(check.findings) + len(extra) > MAX_FINDINGS and not capped_findings_enabled():
         return Check(Action.ERROR, (Finding(FINDING_LIMIT_EXCEEDED),))
+    if extra and check.findings[-1] == Finding(OVER_CAP):
+        listed = check.findings[: MAX_FINDINGS - len(extra)]
+        return Check(check.action, (*listed, *extra, Finding(OVER_CAP)), check.edits)
     return Check(check.action, check.findings + extra, check.edits)
 
 
@@ -536,10 +541,12 @@ class SecretScanner:
                 if not documented_secret(text[finding.start : finding.end])
             )
         notes: list[Finding] = []
-        found = chain(uri_findings, self._find(text), stripe_findings)
-        collected = _decision(_spanned(found, notes), Action.WARN, "[SECRET]")
+        found = _spanned(chain(uri_findings, self._find(text), stripe_findings), notes)
+        collected = _decision(found, Action.WARN, "[SECRET]")
         if collected.action == Action.ERROR:
             return collected
+        for _ in found:  # past the cap, read on so a pass that stopped early notes it (A09)
+            pass
         if not collected.findings:
             return _with_notes(collected, notes)
         if any(finding.code not in WEAK_CODES for finding in collected.findings):
