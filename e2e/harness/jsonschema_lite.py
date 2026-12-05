@@ -1,7 +1,7 @@
 """A small JSON Schema (2020-12) validator, standard library only, for the keywords the spec
 files use: $ref (local), type, const, enum, required, properties, additionalProperties,
 items, minItems, maxItems, minLength, maxLength, pattern, minimum, maximum, oneOf, anyOf,
-allOf. Errors name the location and the keyword, never the value (values may be canaries).
+allOf, not. Errors name the location and the keyword, never the value (values may be canaries).
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ _TYPES = {
 _SUPPORTED = {
     "$schema", "$id", "$defs", "$ref", "title", "description", "type", "const", "enum",
     "required", "properties", "additionalProperties", "items", "minItems", "maxItems",
-    "minLength", "maxLength", "pattern", "minimum", "maximum", "oneOf", "anyOf", "allOf",
+    "minLength", "maxLength", "pattern", "minimum", "maximum", "oneOf", "anyOf", "allOf", "not",
 }  # fmt: skip
 
 
@@ -97,6 +97,8 @@ def errors(instance: Any, schema: dict[str, Any], root: dict[str, Any] | None = 
         matching = sum(1 for s in schema["oneOf"] if not errors(instance, s, root, at))
         if matching != 1:
             found.append(f"{at}: matches {matching} oneOf branches, not exactly one")
+    if "not" in schema and not errors(instance, schema["not"], root, at):
+        found.append(f"{at}: matches a not schema")
     return found
 
 

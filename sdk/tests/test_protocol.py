@@ -1,16 +1,18 @@
 """Editor protocol v1: the wire format, and the engine behind it.
 
 A request is decided by the same engine and decision path as the hooks (``engine.decide``),
-with the engine's scan budget, not by the 0.2.1 scanner the VS Code arm's Python bridge
-ran. A draft (stage ``input``) is judged like ``tool_output``, so it is masked before it
-leaves the editor; anything else, and every automatic check, is a ``file_read_content``.
-Profiles name decision-table policies (``json`` and ``tool`` are ``secrets`` plus their
-validation). Packets are shaped as the VS Code arm builds them (``{ ...options, text }``
-through ``JSON.stringify``); non-BMP characters exercise the UTF-16 offsets.
+within the v1 text limits (100,000 characters, 400,000 UTF-8 bytes), not by the 0.2.1
+scanner the VS Code arm's Python bridge ran. A draft (stage ``input``) is judged like
+``tool_output``, so it is masked before it leaves the editor; anything else, and every
+automatic check, is a ``file_read_content``. Profiles name decision-table policies
+(``json`` and ``tool`` are ``secrets`` plus their validation). Packets are shaped as the
+VS Code arm builds them (``{ ...options, text }`` through ``JSON.stringify``); non-BMP
+characters exercise the UTF-16 offsets.
 """
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
@@ -309,9 +311,9 @@ def engine_cases() -> list[tuple[str, dict[str, Any], bytes]]:
             expected("error", [("invalid_policy", 0, 0)]),
         ),
         (
-            "past the 0.2.1 text limit",
-            vscode_request("fictional line\n" * 10_000, profile="secrets"),
-            expected("allow", (), "fictional line\n" * 10_000),
+            "the longest text",
+            vscode_request("x" * 100_000, profile="secrets"),
+            expected("allow", (), "x" * 100_000),
         ),
         (
             "largest astral text",
@@ -358,31 +360,155 @@ def test_the_protocol_decides_as_the_engine_does_for_a_file_read():
         assert body.get("text") == decision.text
 
 
-def test_past_the_engines_budget_the_rest_is_a_scan_error_never_allowed():
-    from guardtrellis import engine
+@pytest.mark.parametrize(
+    "text",
+    [
+        "x" * 100_001,
+        GRIN * 100_001,
+        "\u00e9" * 100_000 + "x",
+        "fictional line\n" * 70_000,  # past the engine's scan budget too
+    ],
+    ids=["ascii", "astral", "two-byte", "past-the-scan-budget"],
+)
+def test_text_past_either_v1_limit_is_an_error_that_never_echoes_it(text):
+    """A13: 100,000 characters and 400,000 UTF-8 bytes; past either, error with
+    text_limit_exceeded and no text, whatever the profile or stage."""
+    secret = token()
+    text = secret + text[len(secret) :]
+    for options in ({}, {"profile": "audit"}, {"stage": "retrieval", "automatic": True}):
+        raw = stringify(vscode_request(text, **options))
+        stdout = io.BytesIO()
+        assert protocol.serve(io.BytesIO(raw), stdout) == 0
+        assert stdout.getvalue() == expected("error", [("text_limit_exceeded", 0, 0)]), options
+        assert secret.encode() not in stdout.getvalue()
+        schema_validator("response").validate(json.loads(stdout.getvalue()))
+        assert protocol.parse_response(stdout.getvalue()).text is None
 
-    text = "fictional text\n" * (engine.MAX_SCAN_CHARS // 15 + 100)
-    assert len(text) > engine.MAX_SCAN_CHARS
-    for profile in ("secrets", "privacy"):
-        body = json.loads(protocol.handle(stringify(vscode_request(text, profile=profile))))
-        assert body["action"] == "block" and "text" not in body, profile
-        assert "scan_budget_exceeded" in [item["code"] for item in body["findings"]]
-        schema_validator("response").validate(body)
-    # The audit policy never blocks; it reports that the rest was not scanned.
-    body = json.loads(protocol.handle(stringify(vscode_request(text, profile="audit"))))
-    assert body["action"] == "warn" and "scan_budget_exceeded" in str(body["findings"])
+
+def test_the_byte_limit_holds_on_its_own(monkeypatch):
+    # 100,000 code points are at most 400,000 bytes, so lift the character limit to see it.
+    monkeypatch.setattr(protocol, "MAX_TEXT_CHARS", 200_000)
+    assert protocol.handle(stringify(vscode_request(GRIN * 100_000, profile="secrets"))) == (
+        expected("allow", (), GRIN * 100_000)
+    )
+    assert protocol.handle(stringify(vscode_request(GRIN * 100_000 + "x", profile="secrets"))) == (
+        expected("error", [("text_limit_exceeded", 0, 0)])
+    )
 
 
-def test_a_large_document_within_the_budget_comes_back_whole():
-    text = (f"{GRIN} fictional line\n") * 40_000  # 720,000 characters
-    body = json.loads(protocol.handle(stringify(vscode_request(text, profile="secrets"))))
-    assert body == {
-        "version": 1,
-        "sdkVersion": guardtrellis.__version__,
-        "action": "allow",
-        "findings": [],
-        "text": text,
-    }
+def test_text_past_the_limit_with_another_problem_is_still_malformed():
+    with pytest.raises(protocol.ProtocolError):
+        protocol.handle(stringify(vscode_request("x" * 100_001, stage="unsupported")))
+
+
+def test_utf16_offsets_hold_up_to_the_limit():
+    email = "dev@example.org"
+    text = GRIN * (100_000 - len(email) - 1) + " " + email
+    assert len(text) == 100_000
+    start = 2 * (100_000 - len(email) - 1) + 1
+    response = protocol.handle(stringify(vscode_request(text, stage="retrieval")))
+    assert response == expected("block", [("pii_email", start, start + len(email))])
+    assert utf16(text)[start : start + len(email)] == [ord(c) for c in email]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [b" " * 3_000_001, b"{" * 5_000_000, b"PLANTED_TEXT " * 300_000],
+    ids=["spaces", "unbalanced", "text"],
+)
+def test_an_oversized_packet_is_one_error_response_read_no_further(raw):
+    """A13 / C03: the bounded reader answers packet_limit_exceeded, with no echoed input and
+    no draft, and reads one byte past the limit at most."""
+    stdin = io.BytesIO(raw)
+    stdout = io.BytesIO()
+    assert protocol.serve(stdin, stdout) == 0
+    assert stdin.tell() == protocol.MAX_REQUEST_BYTES + 1
+    assert stdout.getvalue() == expected("error", [("packet_limit_exceeded", 0, 0)])
+    assert b"PLANTED" not in stdout.getvalue()
+    schema_validator("response").validate(json.loads(stdout.getvalue()))
+
+
+def emails(count: int) -> str:
+    return " ".join(f"user{index}@example.org" for index in range(count))
+
+
+@pytest.mark.parametrize("count", [255, 256, 257])
+@pytest.mark.parametrize(
+    "options, within",
+    [({}, "redact"), ({"profile": "audit"}, "warn"), ({"stage": "retrieval"}, "block")],
+    ids=["draft", "audit", "content"],
+)
+def test_past_the_finding_cap_the_editor_hands_back_no_text(count, options, within):
+    """A12: within the cap, the decision as before; past it, error (block stays block) with
+    the first 255 findings and the over_cap marker, and no text."""
+    body = json.loads(protocol.handle(stringify(vscode_request(emails(count), **options))))
+    codes = [item["code"] for item in body["findings"]]
+    if count <= MAX_FINDINGS:
+        assert body["action"] == within and codes == ["pii_email"] * count
+        assert ("text" in body) == (within != "block")
+    else:
+        assert body["action"] == ("block" if within == "block" else "error")
+        assert "text" not in body
+        assert codes == ["pii_email"] * (MAX_FINDINGS - 1) + ["over_cap"]
+    schema_validator("response").validate(body)
+    assert protocol.parse_response(stringify(body) + b"\n").action == body["action"]
+
+
+def decoys() -> str:
+    """More base64 runs than the encoded pass decodes: it reports coverage_partial_encoded."""
+    from guardtrellis import _secret_formats
+
+    rng = random.Random(9)
+    runs = (
+        "note: "
+        + base64.b64encode(
+            (
+                "release notes " + "".join(rng.choice(string.ascii_letters) for _ in range(12))
+            ).encode()
+        ).decode()
+        for _ in range(_secret_formats.MAX_ENCODED_CANDIDATES + 5)
+    )
+    return "\n".join(runs)
+
+
+@pytest.mark.parametrize("profile", ["secrets", "privacy", "audit"])
+@pytest.mark.parametrize("stage", ["input", "retrieval"])
+def test_an_incomplete_check_says_why_and_withholds_the_draft(profile, stage):
+    """A09: partial coverage is a warning to the engine, but the editor never hands back a
+    draft it could not check whole."""
+    text = decoys()
+    body = json.loads(
+        protocol.handle(stringify(vscode_request(text, profile=profile, stage=stage)))
+    )
+    assert body["action"] == "error" and "text" not in body
+    assert [item["code"] for item in body["findings"]] == ["coverage_partial_encoded"]
+    schema_validator("response").validate(body)
+
+
+def test_an_injected_partial_warning_still_returns_no_draft(monkeypatch):
+    """B16: the producer, not only the engine, refuses a draft beside an incomplete check."""
+    outcome = protocol.Outcome("warn", (Finding("coverage_partial_encoded"),), "draft")
+    monkeypatch.setattr(protocol, "_scan", lambda request, load_config=None: outcome)
+    response = protocol.handle(stringify(vscode_request("draft")))
+    assert response == expected("error", [("coverage_partial_encoded", 0, 0)])
+
+
+def test_the_partial_coverage_reason_survives_the_finding_cap(monkeypatch):
+    findings = [Finding("pii_email", index, index + 1) for index in range(300)]
+    partial = Finding("coverage_partial_encoded")
+    outcome = protocol.Outcome("redact", (*findings, partial, Finding("over_cap")), "x" * 300)
+    monkeypatch.setattr(protocol, "_scan", lambda request, load_config=None: outcome)
+    body = json.loads(protocol.handle(stringify(vscode_request("x" * 300))))
+    codes = [item["code"] for item in body["findings"]]
+    assert body["action"] == "error" and "text" not in body
+    assert len(codes) == MAX_FINDINGS and codes[-2:] == ["coverage_partial_encoded", "over_cap"]
+
+
+def test_text_handed_back_past_the_limits_is_an_output_error():
+    # A literal masked as [SECRET] grows the draft past 100,000 characters.
+    text = ("ab " * 200).ljust(100_000, "x")
+    raw = stringify(vscode_request(text, profile="secrets", literals=["ab"]))
+    assert protocol.handle(raw) == expected("error", [("output_limit_exceeded", 0, 0)])
 
 
 def test_the_effective_config_applies_as_for_a_hook(tmp_path):
@@ -499,7 +625,6 @@ MALFORMED = [
     b"\xff",
     b"[]",
     b'{"text":"x","text":"y"}',
-    b" " * 3_000_001,
     json.dumps(vscode_request("\ud800")).encode(),
     stringify(vscode_request("x", stage="unsupported")),
     stringify(vscode_request("x", profile="agent-default")),
@@ -632,6 +757,25 @@ def test_serve_writes_one_line_and_reports_write_failures():
 # --- The client side ---------------------------------------------------------------------
 
 
+HEADER = {"version": 1, "sdkVersion": "1.0.0"}
+
+
+def CODE(code: str) -> dict[str, Any]:  # noqa: N802 - reads as the finding it builds
+    return {"code": code, "start": 0, "end": 0}
+
+
+DRAFTS_REFUSED = [
+    {**HEADER, "action": "block", "findings": [], "text": None},
+    {**HEADER, "action": "error", "findings": [], "text": None},
+    {**HEADER, "action": "error", "findings": [CODE("over_cap")], "text": "x"},
+    {**HEADER, "action": "warn", "findings": [CODE("coverage_partial_encoded")], "text": "x"},
+    {**HEADER, "action": "redact", "findings": [CODE("over_cap")], "text": "x"},
+    {**HEADER, "action": "allow", "findings": [CODE("finding_limit_exceeded")], "text": "x"},
+    {**HEADER, "action": "allow", "findings": [], "text": "x" * 100_001},
+    {**HEADER, "action": "warn", "findings": [], "text": None},
+]
+
+
 def test_parse_response_tolerates_unknown_keys_and_codes():
     raw = json.dumps(
         {
@@ -675,11 +819,45 @@ def test_parse_response_tolerates_unknown_keys_and_codes():
             "action": "block",
             "findings": [{"code": "x", "start": 0, "end": 0}] * 257,
         },
+        *DRAFTS_REFUSED,
     ],
 )
 def test_parse_response_rejects_what_it_cannot_act_on(body):
     with pytest.raises(protocol.ProtocolError):
         protocol.parse_response(json.dumps(body))
+
+
+@pytest.mark.parametrize("body", DRAFTS_REFUSED)
+def test_the_schema_refuses_a_draft_the_reader_refuses(body):
+    """B16: completed allow, warn and redact carry bounded text; block, error and
+    incomplete checks carry none, not even null."""
+    assert not schema_validator("response").is_valid(body)
+
+
+def test_complete_and_withheld_answers_fit_the_schema_and_the_reader():
+    for body in (
+        {**HEADER, "action": "warn", "findings": [CODE("pii_email")], "text": "x" * 100_000},
+        {**HEADER, "action": "redact", "findings": [], "text": ""},
+        {**HEADER, "action": "error", "findings": [CODE("coverage_partial_encoded")]},
+        {**HEADER, "action": "block", "findings": [CODE("pii_email"), CODE("over_cap")]},
+    ):
+        schema_validator("response").validate(body)
+        protocol.parse_response(json.dumps(body))
+
+
+def test_incomplete_codes_are_the_schemas_and_the_catalogues():
+    from guardtrellis.detectors import catalogue
+
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    assert (
+        schema["$defs"]["incompleteCode"]["pattern"] == f"^{protocol.INCOMPLETE_CODE.pattern[:-2]}$"
+    )
+    incomplete = {code for code in catalogue.CLASS_BY_CODE if protocol.INCOMPLETE_CODE.match(code)}
+    assert incomplete == {
+        code
+        for code, cls in catalogue.CLASS_BY_CODE.items()
+        if cls in ("over_cap", "coverage_partial")
+    }
 
 
 def test_protocol_objects_and_errors_never_print_the_text():

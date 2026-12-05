@@ -125,19 +125,23 @@ a policy, text or JSON output) is unchanged. With `--protocol 1`, it reads one r
 writes one response as defined in `protocol-v1.schema.json`.
 
 Each request is decided as the hooks decide: the engine, with the effective config for the
-working directory (managed floors, allowlist, inline suppressions) and the engine's scan
-budget. A draft (stage `input`) is judged like tool output (`tool_output`): the text is
-masked before it leaves the editor (secrets under every blocking policy, personal details
-under `privacy`; `audit` only warns). Any other stage is a `file_read_content`. An
-automatic check (`automatic: true`, the editor checking an open file unasked) is always a
-`file_read_content`, decided like an agent's event, so inline suppression markers never
-hide its findings. The request's profile names the policy: `privacy`, `secrets` and `audit`
-as named, and `json` and `tool` are `secrets` plus their validation, whose codes block. A
-`redact` decision returns the engine's masked text. The text is checked whole up to
-1,000,000 characters (a request is at most 3,000,000 bytes); past that, the rest is a
-`scan_budget_exceeded` finding and the answer is `block` (`warn` under `audit`), never
-`allow`. The VS Code extension runs `check` in the document's workspace folder in trusted
-workspaces, so the project's config applies too.
+working directory (managed floors, allowlist, inline suppressions). A draft (stage `input`)
+is judged like tool output (`tool_output`): the text is masked before it leaves the editor
+(secrets under every blocking policy, personal details under `privacy`; `audit` only warns).
+Any other stage is a `file_read_content`. An automatic check (`automatic: true`, the editor
+checking an open file unasked) is always a `file_read_content`, decided like an agent's
+event, so inline suppression markers never hide its findings. The request's profile names
+the policy: `privacy`, `secrets` and `audit` as named, and `json` and `tool` are `secrets`
+plus their validation, whose codes block. A `redact` decision returns the engine's masked
+text. The text is at most 100,000 characters and 400,000 UTF-8 bytes (a request is at most
+3,000,000 bytes); past either text limit the answer is `error` with `text_limit_exceeded`,
+and past the request limit `error` with `packet_limit_exceeded` (the request is not read
+further), never with the text. Only a complete check hands text back, within the same
+limits (past them, `error` with `output_limit_exceeded`): past the finding cap (`over_cap`)
+or with partial coverage (`coverage_partial_*`), a check that would allow, warn or redact is
+`error` instead, with those findings and no text; `block` stays `block`. The VS Code
+extension runs `check` in the document's workspace folder in trusted workspaces, so the
+project's config applies too.
 
 ## `guardtrellis install <host> [--scope user|project|managed] [--policy NAME] [--dry-run] [--portable]`
 
