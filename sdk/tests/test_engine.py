@@ -676,11 +676,22 @@ def test_past_the_cap_the_first_findings_and_one_marker_are_listed():
     assert starts == sorted(starts) and starts[0] == 0
 
 
+@pytest.mark.parametrize("count", [MAX_FINDINGS - 1, MAX_FINDINGS])
+def test_a_redaction_within_the_cap_masks_every_finding_and_keeps_the_rest(count):
+    secrets = [token() for _ in range(count)]
+    text = " ".join(f"<{index}> {item}" for index, item in enumerate(secrets))
+    decision = run(text, kind="tool_output")
+    assert decision.action == DecisionAction.REDACT
+    assert len(decision.findings) == count and OVER_CAP not in decision.counts()
+    expected = " ".join(f"<{index}> [SECRET]" for index in range(count))
+    assert decision.text == decision.masked == expected
+
+
 @pytest.mark.parametrize("count", [MAX_FINDINGS + 1, MAX_FINDINGS + 30, 5_000])
-def test_a_redaction_past_the_cap_masks_every_finding_and_keeps_the_rest(count):
-    # One window holds more findings than a detector lists. The engine has the detector
-    # list them all for masking (int fix 3, B): every one is masked on its own, the text
-    # between them stays, and the report still lists MAX_FINDINGS and one marker.
+def test_a_redaction_past_the_cap_masks_the_overflowing_window_whole(count):
+    # PR 148 acceptance, A12: one window holds more findings than a detector lists, and
+    # the owners chose to mask that window whole rather than finding by finding (int fix
+    # 3, B). The report still lists MAX_FINDINGS and one marker.
     secrets = [token() for _ in range(count)]
     text = " ".join(f"<{index}> {item}" for index, item in enumerate(secrets))
     decision = run(text, kind="tool_output")
@@ -688,8 +699,19 @@ def test_a_redaction_past_the_cap_masks_every_finding_and_keeps_the_rest(count):
     assert len(decision.findings) == MAX_FINDINGS + 1
     assert decision.findings[-1] == Finding(OVER_CAP)
     assert dict(decision.classes)["over_cap"] == 1
-    expected = " ".join(f"<{index}> [SECRET]" for index in range(count))
-    assert decision.text == decision.masked == expected
+    assert decision.text == decision.masked == "[SECRET]"
+
+
+def test_past_the_cap_only_the_overflowing_window_is_masked_whole():
+    # The first window lists its findings and masks each; the next one overflows and is
+    # masked whole, so the text before it stays exactly.
+    filler = "".join(random.Random(148).choice("abc def\n") for _ in range(90_000))
+    secrets = [token() for _ in range(300)]
+    text = filler + " " + " ".join(secrets)
+    decision = run(text, kind="tool_output")
+    assert decision.action == DecisionAction.REDACT and decision.text is not None
+    kept = engine.CHUNK_CHARS - engine.OVERLAP_CHARS  # where the second window starts
+    assert decision.text == filler[:kept] + "[SECRET]"
 
 
 def test_a_custom_detector_that_stays_capped_gets_its_window_masked_whole():
@@ -839,15 +861,18 @@ def test_a_custom_scanner_that_does_not_declare_it_lists_everything_is_masked_wh
     assert decision.text is not None and not [item for item in secrets if item in decision.text]
     from guardtrellis import scanners
 
-    assert all(
-        getattr(cls, "lists_every_finding", False) is True
+    # Of the built-ins only the invisible-character scanner, whose findings are removed
+    # rather than masked, is located one by one past the cap (A12).
+    listing = {
+        cls: getattr(cls, "lists_every_finding", False) is True
         for cls in (
             scanners.SecretScanner,
             scanners.PIIScanner,
             scanners.InvisibleScanner,
             scanners.LiteralScanner,
         )
-    )
+    }
+    assert listing == {cls: cls is scanners.InvisibleScanner for cls in listing}
 
 
 def test_the_masking_pass_runs_only_where_it_can_redact():
@@ -904,14 +929,16 @@ def test_a_window_full_of_invisible_characters_is_masked_quickly_and_in_little_m
 
 def test_past_the_masking_bound_a_window_fails_closed_with_its_own_code():
     # Separate findings (not one run) past guard.MAX_MASKED_FINDINGS in one window, from a
-    # scanner whose findings need spans to mask (a literal of three characters).
+    # custom scanner that asks to be located one by one and whose findings need spans to
+    # mask (a literal of three characters).
     from guardtrellis import LiteralScanner
     from guardtrellis.guard import MAX_MASKED_FINDINGS
 
+    class Listing(LiteralScanner):
+        lists_every_finding = True
+
     detectors = [
-        Detector(
-            "literal", frozenset({"secret"}), lambda: LiteralScanner(["k9z"]), normalized=False
-        )
+        Detector("literal", frozenset({"secret"}), lambda: Listing(["k9z"]), normalized=False)
     ]
     text = "k9z " * (MAX_MASKED_FINDINGS + 10)
     decision = decide(text, kind="tool_output", detectors=detectors)
