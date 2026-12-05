@@ -169,6 +169,59 @@ def test_code_quality_tops_out_at_8_without_mutation(thresholds, baseline, tmp_p
     assert rs.compute(thresholds, baseline, tmp_path, TODAY).dimensions[0].score == 8.0
 
 
+OSES = ("linux", "macos", "windows")
+STRONG = {
+    "code_quality": {"tests_passed": 9, "tests_failed": 0, "typecheck_ok": True, "lint_ok": True, "mutation_score": 0.9},
+    "detection": {
+        "secret_formats_caught_default": 29,
+        "secret_formats_total": 29,
+        "disguises_caught_default": 4,
+        "disguises_total": 4,
+        "pii_cases_caught_default": 12,
+        "pii_cases_total": 12,
+        "benign_false_positives": 0,
+        "real_file_blocking_per_100k_lines": 0.0,
+    },
+    "robustness": {"large_input_ok": True, "hosts_fail_closed": 4, "hosts_total": 4, "fuzz_ok": True, "property_tests_ok": True},
+    "platform": {"cells_green": 9, "cells_required": 9},
+    "release_security": dict.fromkeys(rs.RELEASE_CHECKS, True),
+    "docs": {"quickstarts_tested": 4, "hosts_supported": 4, "security_model_page": True},
+    "distribution": {"channels_published": 3, "channels_planned": 3},
+}
+
+
+def wave4(thresholds, baseline, directory: Path, seconds: dict) -> rs.Report:
+    """The Wave 4 gate on strong evidence for every dimension and these first-block times."""
+    for name, metrics in STRONG.items():
+        write_evidence(directory, name, metrics)
+    verified = dict.fromkeys(rs.ENFORCEMENT_CHANNELS, "verified")
+    write_evidence(directory, "enforcement", {"matrix": dict.fromkeys(thresholds["enforcement"]["hosts"], verified)})
+    write_evidence(directory, "install", {"install_to_block_seconds": seconds, "no_python_required": True})
+    return rs.check_gate(rs.compute(thresholds, baseline, directory, TODAY), thresholds, 4)
+
+
+def test_wave4_passes_a_first_block_under_300_seconds_on_every_os(thresholds, baseline, tmp_path):
+    report = wave4(thresholds, baseline, tmp_path, dict.fromkeys(OSES, 299.9))
+    assert report.gate_passed, report.gate_failures
+    # The other Wave 4 requirements stay: the overall threshold and the protected minima.
+    gate = thresholds["gates"]["wave4"]
+    assert gate["min_total"] == 8.0 and set(gate["must_measure"]) == set(rs.DIMENSIONS)
+    assert gate["min_dimension"] == {"detection": 7.0, "enforcement": 7.0, "robustness": 7.0, "install": 7.0, "release_security": 7.0}
+
+
+@pytest.mark.parametrize("seconds", [300, 301, None], ids=["300", "301", "missing"])
+@pytest.mark.parametrize("os_name", OSES)
+def test_wave4_blocks_a_strong_release_without_a_quick_first_block_on_one_os(thresholds, baseline, tmp_path, os_name, seconds):
+    # Acceptance D03 / D12: one OS at 300 s, 301 s or unmeasured blocks the release, named.
+    times = {name: 120.0 for name in OSES if name != os_name or seconds is not None}
+    if seconds is not None:
+        times[os_name] = seconds
+    report = wave4(thresholds, baseline, tmp_path, times)
+    assert report.total >= 8.0 and report.gate_passed is False
+    assert len(report.gate_failures) == 1 and os_name in report.gate_failures[0], report.gate_failures
+    assert rs.score_install({"install_to_block_seconds": times, "no_python_required": True}, thresholds) == pytest.approx(7 * 2 / 3 + 3, abs=0.01)
+
+
 def test_cli_exit_codes(tmp_path):
     assert rs.main(["--evidence-dir", str(tmp_path), "--today", "2026-11-29"]) == 0
     assert rs.main(["--evidence-dir", str(tmp_path), "--today", "2026-11-29", "--wave", "1"]) == 1
