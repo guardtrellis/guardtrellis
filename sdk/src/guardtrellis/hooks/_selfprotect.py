@@ -32,8 +32,9 @@ judged by their headers. Read-only tools are not inspected. Shell commands are r
 destructive actions, git commands that could change a host config file GuardTrellis wrote,
 and archives or patches that would write one; ``cd``, quoting, variables and globs
 (``dotglob`` included) are followed. Running GuardTrellis's own install, uninstall or
-upgrade, or removing it, is denied too. A tool call whose commands take longer than
-SHELL_SECONDS to read (a million characters built to be slow) is denied unread.
+upgrade, or removing it, is denied too. A tool call whose commands take more than
+SHELL_SECONDS of CPU to read (a million characters built to be slow) is denied unread
+(``self_protection_budget_exceeded``).
 
 **Residual risk.** This is best effort, not a sandbox: a shell command cannot be fully
 parsed, and a path built at run time (``printf '\\056…' | sh``, base64, string
@@ -45,7 +46,6 @@ vanished.
 
 from __future__ import annotations
 
-import math
 import os
 import re
 import time
@@ -392,7 +392,7 @@ def _braces(token: str, limit: int = 64) -> list[str]:
             return found
 
 
-def _words(command: str, deadline: float = math.inf) -> list[str]:
+def _words(command: str, deadline: float) -> list[str]:
     """Every word of ``command`` with escapes removed, and again with backslashes kept (a
     Windows path), with ``~``, ``$HOME`` and ``${HOME}`` expanded and braces expanded."""
     from ._shell import Unread
@@ -402,7 +402,7 @@ def _words(command: str, deadline: float = math.inf) -> list[str]:
     for text in (_unquote(command), command.replace("'", "").replace('"', "")):
         text = text.replace("${HOME}", home).replace("$HOME", home).replace("$(", " ")
         for token in _TOKEN_SPLIT.split(text):
-            if time.monotonic() > deadline:
+            if time.thread_time() > deadline:
                 raise Unread
             if not token:
                 continue
@@ -463,20 +463,19 @@ def _checker(extra: Sequence[str]) -> Callable[[str, str | None], str | None]:
         return os.path.lexists(path) if os.name == "nt" else os.path.islink(path)
 
     def hot(directory: str) -> bool:
-        pending: list[str] = []
-        while directory not in whole:
-            parent, name = os.path.split(directory)
-            if parent == directory or not name or named(name) or linked(directory):
-                forms = _paths.forms(directory, None)
-                whole[directory] = (
-                    _code([form.rstrip("/") + "/" for form in forms], extra) is not None
-                )
-                break
-            pending.append(directory)
-            directory = parent
-        for item in reversed(pending):
-            whole[item] = whole[os.path.dirname(item)]
-        return whole[pending[0] if pending else directory]
+        if directory not in whole:
+            top = directory  # up to a directory whose name or link could decide
+            while top not in whole:
+                parent, name = os.path.split(top)
+                if parent == top or not name or named(name) or linked(top):
+                    forms = _paths.forms(top, None)
+                    whole[top] = (
+                        _code([form.rstrip("/") + "/" for form in forms], extra) is not None
+                    )
+                    break
+                top = parent
+            whole[directory] = whole[top]
+        return whole[directory]
 
     def check(path: str, cwd: str | None) -> str | None:
         key = (path, cwd)
@@ -491,6 +490,9 @@ def _checker(extra: Sequence[str]) -> Callable[[str, str | None], str | None]:
                 else:  # a plain name: in the directory, as normpath would put it
                     directory, name = bases[cwd], raw
                     lexical = directory.rstrip(os.sep) + os.sep + name
+                if len(lexical) > 4096:  # longer than any system call resolves: as written
+                    seen[key] = _code([_paths.fold(lexical)], extra)
+                    return seen[key]
                 quiet = bool(name) and not (named(name) or linked(lexical) or hot(directory))
             except (OSError, ValueError):
                 quiet = False
@@ -500,10 +502,12 @@ def _checker(extra: Sequence[str]) -> Callable[[str, str | None], str | None]:
     return check
 
 
-# How long reading a tool call's shell commands may take. Ordinary commands take
-# milliseconds; a call that takes longer (a million characters built to be slow) is denied
-# unread, leaving the hook's deadline its headroom for detection (wave 3).
-SHELL_SECONDS = 1.0
+# How much of this thread's CPU reading a tool call's shell commands may take. Ordinary
+# commands take milliseconds and big ones a second or two; a call that takes longer (a
+# million characters built to be slow) is denied unread, leaving the hook's 20 s deadline
+# its headroom for detection (wave 3). CPU time, so load and disk waits do not count.
+SHELL_SECONDS = 5.0
+BUDGET = "self_protection_budget_exceeded"
 
 
 def _may_name_guardtrellis(command: str) -> bool:
@@ -523,10 +527,11 @@ def _shell(
 ) -> str | None:
     """A shell command: GuardTrellis's own install, uninstall or upgrade, or anything
     ``_shell.analyze`` finds would write a protected location. A command not read by
-    ``clock`` (``[deadline]``, SHELL_SECONDS from now by default) is denied."""
+    ``clock`` (``[deadline]`` in ``time.thread_time``, SHELL_SECONDS from now by default)
+    is denied as BUDGET."""
     from . import _shell as shell
 
-    clock = clock or [time.monotonic() + SHELL_SECONDS]
+    clock = clock or [time.thread_time() + SHELL_SECONDS]
     try:
         if _may_name_guardtrellis(command):
             names = {_basename(word) for word in _words(command, clock[0])}
@@ -551,7 +556,7 @@ def _shell(
                 clock=clock,
             )
     except shell.Unread:
-        return "self_protection_host_config"
+        return BUDGET
     return code
 
 
@@ -625,7 +630,7 @@ def inspect(
         from ._base import iter_strings
 
         strings = list(iter_strings(tool_input))
-    clock = [time.monotonic() + SHELL_SECONDS]  # for all of the call's commands
+    clock = [time.thread_time() + SHELL_SECONDS]  # for all of the call's commands
     for key, value in strings:
         if len(value) > 1_000_000:
             return "self_protection_host_config"

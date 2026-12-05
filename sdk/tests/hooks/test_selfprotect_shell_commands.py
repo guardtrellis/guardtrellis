@@ -247,6 +247,14 @@ def test_git_aliases_programs_and_outputs_are_read(home, command, denied):
         ('sh -c \'cat "$1" > "$2"\' _ {s} out.txt', False),
         ("bash -c 'rm \"$2\"' _ {s} a.txt", False),
         ("ls | xargs sh -c 'wc -l \"$@\"' _", False),
+        ("sh -c 'rm -f \"$1\"settings.json' _ {d}/", True),  # $1 is one digit (review 1)
+        ("sh -c 'for f; do rm -f \"$f\"; done' _ {s}", True),  # for f; walks "$@"
+        ("sh -c 'shift; rm -f \"$1\"' _ a.txt {s}", True),
+        ("sh -c 'for f; do echo \"$f\"; done' _ hello", False),
+        # A script reading what xargs pipes in stays allowed (review 1).
+        ("echo {s} | xargs sh -c 'wc -c \"$@\"' _", False),
+        ("ls {s} | xargs -I{} sh -c 'grep -n model {}'", False),
+        ("cat {s} | xargs -0 sh -c 'echo \"$0\" | jq .'", False),
     ],
 )
 def test_an_inline_script_reads_the_words_after_it_as_its_arguments(home, command, denied):
@@ -275,6 +283,16 @@ def test_an_inline_script_reads_the_words_after_it_as_its_arguments(home, comman
         ("xargs -a big.txt rm", False),  # too large: the same
         ("xargs -a /dev/null rm", False),
         ('xargs -a "$LIST" rm', False),  # a file named by an unknown variable: not read
+        # The same names on stdin, a glob naming the file, a directory (review 1).
+        ("xargs rm < list.txt", True),
+        ("xargs -0 rm < list0.txt", True),
+        ("xargs rm -f <<< {s}", True),
+        ("xargs -a lis?.txt rm", True),
+        ("xargs -a dirs.txt rm -rf", True),
+        ("echo {d} | xargs rm -rf", True),
+        ("xargs cat < list.txt", False),
+        ("xargs rm < names.txt", False),
+        ("xargs -a dirs.txt ls", False),
     ],
 )
 def test_xargs_reads_its_argument_file(home, command, denied):
@@ -286,6 +304,7 @@ def test_xargs_reads_its_argument_file(home, command, denied):
     (proj / "list0.txt").write_bytes(f"a.txt\0{settings}\0".encode())
     (proj / "names.txt").write_text("a.txt b.txt\n")
     (proj / "ids.txt").write_text("guardtrellis@guardtrellis\n")
+    (proj / "dirs.txt").write_text(f"{settings.parent}\n")
     (proj / "big.txt").write_text("x " * (1 << 19) + f"{settings}\n")
     assert decide(home, command) == (CODE if denied else None)
 
@@ -295,6 +314,28 @@ def test_xargs_does_not_wait_on_a_fifo_argument_file(home):
         pytest.skip("no FIFOs here")
     os.mkfifo(home / "proj" / "fifo")
     assert decide(home, "xargs -a fifo rm") is None
+
+
+@pytest.mark.parametrize(
+    ("command", "denied"),
+    [
+        # An apostrophe the shell does not read as a quote hides no variable, and eval and
+        # an inline script see the variables set before them (review 1).
+        ("X={d}; eval 'rm -rf \"$X\"'", True),
+        ("F={s}; eval 'rm -f $F'", True),
+        (
+            "D={d}\ncat > notes.md <<EOF\nit's done\nEOF\nrm -f \"$D/settings.json\"; echo 'ok'",
+            True,
+        ),
+        ("# don't touch\nD={d}; rm -rf \"$D\"; echo 'x'", True),
+        ('X={d}; echo "$(printf "it\'s")"; rm -rf "$X"; echo \'y\'', True),
+        ("F={s} sh -c 'rm -f \"$F\"'", True),
+        ("X={d}; rm -rf '$X'", False),  # the shell removes a file named $X
+        ("X={d}; echo \\$X > notes.txt", False),
+    ],
+)
+def test_variables_reach_the_commands_that_use_them(home, command, denied):
+    assert decide(home, command) == (CODE if denied else None)
 
 
 BINARY = "self_protection_binary"

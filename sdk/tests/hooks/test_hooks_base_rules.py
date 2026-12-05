@@ -206,8 +206,22 @@ CODES = (("pii_email", 1), ("secret_jwt", 2))
             "large, missing or unreadable) (self_protection_git_index_unknown (1)). Ask the "
             "user to run it.",
         ),
+        (
+            Verdict("block", "block", (("self_protection_budget_exceeded", 1),), rule="self"),
+            "GuardTrellis blocked this prompt: its shell commands took too long to check for "
+            "changes to GuardTrellis's own configuration (self_protection_budget_exceeded "
+            "(1)). Ask the user to run it.",
+        ),
     ],
-    ids=["scan", "path", "scan-error", "self", "git-index-refused", "git-index-unknown"],
+    ids=[
+        "scan",
+        "path",
+        "scan-error",
+        "self",
+        "git-index-refused",
+        "git-index-unknown",
+        "budget",
+    ],  # fmt: skip
 )
 def test_each_reason_names_codes_and_counts_only(verdict, expected):
     assert _base.reason(verdict, "this prompt") == expected
