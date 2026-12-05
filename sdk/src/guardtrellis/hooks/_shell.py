@@ -271,8 +271,8 @@ def _heredocs(line: str, stack: list[str]) -> list[tuple[str, bool]] | None:
     and whether ``<<-`` strips tabs. ``stack`` holds what is open where the line starts
     (quotes; ``(`` for a subshell or a quoted or assigned ``$(``; ``$(`` for one whose
     output may run; ``{`` for ``${``) and is updated. None when unsure: backticks,
-    arithmetic, a here-doc in an unquoted ``$(``, ``$'`` in a delimiter, or a text that
-    would start inside quotes."""
+    arithmetic, a here-doc in an unquoted ``$(`` or nested over 64 deep, ``$'`` in a
+    delimiter, or a text that would start inside quotes."""
     found: list[tuple[str, bool]] = []
     index = 0
     while index < len(line):
@@ -316,7 +316,8 @@ def _heredocs(line: str, stack: list[str]) -> list[tuple[str, bool]] | None:
             while line[start : start + 1] in (" ", "\t"):
                 start += 1
             word = _WORD.match(line, start)
-            if "$(" in stack or word is None or re.search(r"`|\$['\"]", word.group()):
+            deep = len(stack) > 64 or "$(" in stack  # depth first: bounded work per here-doc
+            if deep or word is None or re.search(r"`|\$['\"]", word.group()):
                 return None
             found.append((_PIECE.sub(_piece, word.group()).replace(_LITERAL, "$"), tabs))
             index = word.end() - 1
