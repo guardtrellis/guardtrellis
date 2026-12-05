@@ -1,0 +1,62 @@
+name: protected-paths
+
+# pull_request_target always runs the default branch's copy of this workflow, whatever the
+# pull request's base (GitHub changelog, 7 Nov 2025). The checkout below also takes the
+# default branch, so every pull request, stacked ones included, is judged by main's script
+# and CODEOWNERS, and no pull request can change what judges it. It never checks out or runs
+# the pull request's code; it only reads the list of changed files and the reviews through
+# the API. A new review re-runs it through protected-paths-rerun.yml.
+#
+# Public repos block pull_request_target by default from 2 Dec 2026. Before the repo goes
+# public (Wave 4), allow it for this workflow in the org's Actions event policy.
+#
+# This is defence in depth. The primary control is branch protection's "Require review
+# from Code Owners" where the plan offers it; see docs/runbook.md.
+
+on:
+  pull_request_target:
+    # `edited` covers a change of base branch, which changes the files the pull request
+    # touches: a stacked pull request is judged again when it is retargeted to main.
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  protected-paths:
+    name: protected paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Fetch changed files and reviews
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          flatten='import json,sys; pages=json.load(sys.stdin); print(json.dumps([item for page in pages for item in page]))'
+          gh api "repos/$REPO/pulls/$PR/files" --paginate --slurp | python -c "$flatten" > "$RUNNER_TEMP/files.json"
+          gh api "repos/$REPO/pulls/$PR/reviews" --paginate --slurp | python -c "$flatten" > "$RUNNER_TEMP/reviews.json"
+          python -c 'import json,sys; print(len(json.load(open(sys.argv[1]))), "files changed")' "$RUNNER_TEMP/files.json"
+      - name: Check code owner approval
+        shell: bash
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CHANGED: ${{ github.event.pull_request.changed_files }}
+        run: |
+          set -euo pipefail
+          python scripts/check_protected_paths.py \
+            --files "$RUNNER_TEMP/files.json" \
+            --reviews "$RUNNER_TEMP/reviews.json" \
+            --head-sha "$HEAD_SHA" \
+            --expected-count "$CHANGED"

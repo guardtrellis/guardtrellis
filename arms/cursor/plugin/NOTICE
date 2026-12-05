@@ -1,0 +1,24 @@
+GuardTrellis Cursor companion
+Copyright 2026 Sahil Mathur
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+The GuardTrellis SDK is installed separately as a pinned runtime dependency
+and retains its own license and notices. This companion package reuses the
+SDK public APIs; it does not bundle SDK scanner implementations or the
+legacy integration-skill evaluation datasets.
+
+----------------------------------------------------------------------------
+Addendum (GuardTrellis contributors, 2026). The notice above is kept as
+guardtrellis-cursor shipped it (commit bed25dbaaf2296ed2ca71884d1c50257168e333c).
+It describes that preview, which installed the GuardTrellis SDK as a pinned Python
+runtime. This plugin works differently: it holds hook configuration and commands
+only, and calls a separately installed GuardTrellis binary at its stable path; it
+contains no scanner or masking code.
+
+Modified from guardtrellis-cursor: .cursor-plugin/plugin.json and the parent
+folder's .cursor-plugin/marketplace.json (version, description, paths),
+hooks/hooks.json (GuardTrellis's protocol-1 hooks, generated from the SDK), and
+commands/guardtrellis-setup.md, guardtrellis-health.md and guardtrellis-remove.md
+(rewritten for the binary and `guardtrellis doctor`). assets/logo.svg and LICENSE
+are unchanged. docs/provenance.md in the GuardTrellis repository records the import.

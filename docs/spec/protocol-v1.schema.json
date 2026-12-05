@@ -1,0 +1,201 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/guardtrellis/guardtrellis-platform/docs/spec/protocol-v1.schema.json",
+  "title": "GuardTrellis editor protocol v1",
+  "description": "One JSON request on stdin to `guardtrellis check --protocol 1`, one JSON response on stdout. The wire format of the VS Code arm's 0.2.1 runtime (runtime/policy.py); each request is decided by the engine on the hooks' decision path: a draft (stage input) like tool output (tool_output), anything else and every automatic check as the content of a file read (file_read_content). Arms must tolerate finding codes they do not know.",
+  "$defs": {
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text",
+        "stage",
+        "profile",
+        "formattedPhones",
+        "connectionStrings",
+        "stripeKeys",
+        "literals"
+      ],
+      "properties": {
+        "text": {
+          "type": "string",
+          "maxLength": 100000,
+          "description": "The draft or document to check: at most 100,000 characters and 400,000 UTF-8 bytes. A request valid apart from text past either limit is answered with action error, the finding code text_limit_exceeded and no text. A request over 3,000,000 UTF-8 bytes is answered with action error and packet_limit_exceeded, and is not read further."
+        },
+        "stage": {
+          "description": "input: a draft about to be sent. A draft is judged like tool output (event kind tool_output): the text is masked before it leaves the editor (secrets under every blocking policy, personal details under privacy; audit only warns), and a redact response carries the masked text. output, retrieval and tool: decided as a file read's content (file_read_content).",
+          "enum": [
+            "input",
+            "output",
+            "retrieval",
+            "tool"
+          ]
+        },
+        "profile": {
+          "description": "The decision-table policy: privacy, secrets and audit as named; json and tool are secrets plus validation of the whole text, whose codes (class scan_error) block.",
+          "enum": [
+            "privacy",
+            "secrets",
+            "audit",
+            "json",
+            "tool"
+          ]
+        },
+        "formattedPhones": {
+          "type": "boolean",
+          "description": "Also match phone numbers written with spaces, dots, dashes or brackets."
+        },
+        "connectionStrings": {
+          "type": "boolean",
+          "description": "Accepted for compatibility: the engine always looks for connection strings with credentials, as for the hooks."
+        },
+        "stripeKeys": {
+          "type": "boolean",
+          "description": "Accepted for compatibility: the engine always looks for Stripe keys, as for the hooks."
+        },
+        "literals": {
+          "type": "array",
+          "description": "The caller's own blocked strings, matched case-sensitively: literal_match, class secret.",
+          "maxItems": 128,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        },
+        "schema": {
+          "type": "object",
+          "description": "JSON Schema for the json and tool profiles."
+        },
+        "toolName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "automatic": {
+          "type": "boolean",
+          "description": "True for a check the editor runs unasked on an open file: always decided as a file read's content, like an agent's event, so inline suppression markers in the text never hide a finding. Default false: a check a person asked for."
+        },
+        "allowedToolName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "start",
+        "end"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "description": "Static finding code. The set grows with each release; an arm shows an unknown code generically and never fails on it."
+        },
+        "start": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "UTF-16 code unit offset into the request text, as VS Code ranges use. 0 and 0 when the finding has no position."
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "sdkVersion",
+        "action",
+        "findings"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "sdkVersion": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([.-][0-9A-Za-z.]+)?$"
+        },
+        "action": {
+          "enum": [
+            "allow",
+            "warn",
+            "redact",
+            "block",
+            "error"
+          ]
+        },
+        "findings": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/finding"
+          }
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 100000,
+          "description": "The checked or masked text of a complete check: present exactly with allow, warn and redact, at most 100,000 characters and 400,000 UTF-8 bytes (a longer one is answered with action error and output_limit_exceeded)."
+        }
+      },
+      "oneOf": [
+        {
+          "description": "A complete check: the text that may be used, and no finding that says the check was incomplete.",
+          "required": [
+            "text"
+          ],
+          "properties": {
+            "action": {
+              "enum": [
+                "allow",
+                "warn",
+                "redact"
+              ]
+            },
+            "findings": {
+              "items": {
+                "properties": {
+                  "code": {
+                    "not": {
+                      "$ref": "#/$defs/incompleteCode"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "description": "Blocked, failed or incomplete: no text, not even null. A check that would allow, warn or redact but was incomplete is an error whose findings say why.",
+          "properties": {
+            "action": {
+              "enum": [
+                "block",
+                "error"
+              ]
+            }
+          },
+          "not": {
+            "required": [
+              "text"
+            ]
+          }
+        }
+      ]
+    },
+    "incompleteCode": {
+      "type": "string",
+      "pattern": "^(over_cap|finding_limit_exceeded|coverage_partial_[a-z0-9_]+)$",
+      "description": "Finding codes that say a check was incomplete: past the finding cap (over_cap, the marker after the first 255 findings) or with partial coverage (coverage_partial_*, such as coverage_partial_encoded when the encoded pass ran out of budget). A response with one carries no text."
+    }
+  }
+}

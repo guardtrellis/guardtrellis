@@ -1,70 +1,84 @@
 # Security policy
 
-## Supported versions
-
-Security maintenance targets `main` and the latest
-[published release](https://pypi.org/project/guardtrellis/). For the current `0.1.x` series,
-upgrade to its latest patch for fixes; backports to older patches are not guaranteed.
-See the [compatibility and maintenance policy](docs/compatibility.md#python-dependencies-and-maintenance).
-Report the exact package version or commit you tested.
+GuardTrellis keeps secrets and personal data out of what AI coding agents read and send.
+What it protects, what it does not, and how it fails are in the
+[security model](docs/security-model.md). A way around anything that page says holds is a
+vulnerability. A gap it lists is known, but a worse consequence of one is still worth
+reporting privately.
 
 ## Report a vulnerability privately
 
-Use [GitHub private vulnerability reporting](https://github.com/guardtrellis/guardtrellis/security/advisories/new).
-Avoid public issues or pull requests containing an undisclosed vulnerability or exploit.
-If the private reporting form is unavailable, open an issue asking for a private contact
-without including vulnerability details.
+Use GitHub's private vulnerability reporting:
+[report a vulnerability](https://github.com/guardtrellis/guardtrellis/security/advisories/new).
+Do not open a public issue, pull request or discussion about an undisclosed vulnerability.
 
-Include:
+If private reporting is not available to you, write to
+**`[security contact address: to be set by the owner]`** with the subject "GuardTrellis
+security", or open an issue asking for a private contact. Leave out every detail of the
+vulnerability; we will reply with a private channel.
 
-- The affected version, Python version, optional dependencies, and relevant configuration.
-- A minimal reproduction using fabricated data, with expected and observed behavior.
-- The input an attacker can control, required preconditions, and practical impact.
-- Relevant paths, sanitized output, and a proposed fix if available.
+Please include:
 
-Do not include live credentials, personal records, or production payloads. Test only
-systems you own or have permission to assess. Coordinate public disclosure through the
-private report so a fix and advisory can be prepared. No response or remediation deadline
-is guaranteed.
+- what you ran: `guardtrellis version --json`, how you installed it (install script,
+  Homebrew, Scoop, winget, macOS package, VS Code extension, PyPI), your OS, the agent host
+  and its version, and the policy;
+- a minimal reproduction with **made-up** secrets and personal data, what you expected and
+  what happened;
+- what an attacker controls (a repository, a file the agent reads, a tool's output, the
+  agent itself), what else must be true, and the impact.
 
-## Scope and trust boundaries
+Never send real credentials, real personal data or audit logs from a real machine. Test
+only on systems you own or may test.
 
-The scope includes the core package, shipped examples, dependency handling, and repository
-build and release workflows. GuardTrellis runs inside the calling application's process.
-Text and tool arguments supplied to configured checks may be attacker-controlled. Scanner
-configuration, JSON schemas, custom scanners, and callbacks are trusted application code
-or configuration; GuardTrellis does not sandbox them.
+## Supported versions
 
-The host application must configure the relevant stages and consume checked results.
-`WARN` permits delivery, and an unconfigured stage permits bounded text. Tool validation
-checks names and argument structure; the host still owns execution and authorization.
+| Version | Supported |
+| --- | --- |
+| 0.3.x | Yes: fixes ship in the next 0.3 patch release |
+| 0.2.x | Until 0.3.0 is published on PyPI (fixes in a 0.2 patch release); then upgrade |
+| 0.1.x and earlier | No: upgrade to the latest release |
 
-## Security properties and reportable issues
+> **Draft for the owner to confirm:** how long 0.2.x stays supported once 0.3.0 is out.
 
-Please report failures of the documented boundaries, including:
+The binary, the Python package, the VS Code extension and the agent-host plugins share one
+version, so a fix ships in all of them together. This policy replaces the supported versions
+and reporting route in the SDK's own [sdk/SECURITY.md](sdk/SECURITY.md), which keeps the
+library's trust boundaries.
 
-- A blocked or failed input reaching a callback through `Guard.run` or `Guard.arun`.
-- Blocked or failed results exposing normal deliverable text or tool arguments.
-- Original text bypassing configured redaction before later checks or callbacks.
-- Raw payloads leaking through built-in diagnostics, representations, or generic errors.
-- JSON schema validation retrieving remote resources or reading files.
-- Attacker-controlled inputs bypassing documented size or depth limits, or causing
-  disproportionate resource use under supported configuration.
-- Compromise of package integrity, dependency handling, or build and release controls.
+## What we aim for
 
-Describe the supported entry point and reachable impact. An issue in an example can still
-be reportable; being an example is not an automatic exclusion. If you are unsure whether
-an issue qualifies, report it privately.
+> **Draft for the owner to confirm.** These are targets, not promises, until the owner
+> replaces this note.
 
-## Documented limitations
+| Step | Target |
+| --- | --- |
+| Acknowledge your report | 3 business days |
+| First assessment (accepted, need more information, or not a vulnerability) | 10 business days |
+| Fix or mitigation for a critical or high-severity issue | 30 days |
+| Fix for a medium or low-severity issue | the next release, within 90 days |
+| Public advisory | after the fix ships, crediting you unless you ask us not to |
 
-The [limitations and trust boundaries](docs/limitations.md),
-[API limits](docs/api.md#limits-and-asynchronous-work), and
-[evaluation methodology](evaluation/README.md) describe the current coverage. Pattern
-detectors do not guarantee detection of every secret or personal identifier. The library
-does not provide semantic prompt-injection protection, authentication, or process isolation.
-Asynchronous cancellation cannot forcibly terminate arbitrary worker-thread code.
+We coordinate disclosure with you through the private report. If a fix takes longer than 90
+days, we agree a date with you rather than stay silent.
 
-These limitations are context for assessing a report, not a blanket exclusion of bypasses
-or additional impact. Published synthetic evaluation values are fabricated; any suspected
-real credential exposure should still be reported privately.
+## Scope
+
+In scope: the SDK (`sdk/`), the `guardtrellis` command and its hooks, the editor and agent
+arms (`arms/`), the install scripts (`install/`), the packaging and release scripts and
+workflows (`packaging/`, `scripts/release/`, `.github/workflows/`), and every artifact we
+publish. For example:
+
+- a secret or personal detail reaching the model where the security model says it is
+  blocked or masked;
+- GuardTrellis allowing something when it could not check it, under any policy but `audit`;
+- matched text in GuardTrellis's output, error messages, deny reasons or audit log;
+- GuardTrellis writing through a link, outside its own locations, or over the network;
+- a repository or an agent weakening GuardTrellis's configuration or hooks beyond what the
+  security model lists;
+- a published artifact that does not match its build manifest, `SHA256SUMS` or
+  attestation.
+
+Not vulnerabilities: a secret format the [detector catalogue](sdk/docs/detector_catalogue.md)
+does not list (open an issue), and flaws in the agent hosts themselves (report them to
+their vendor; tell us if GuardTrellis should document them). Using the SDK as a library has
+its own trust boundaries, described in [sdk/SECURITY.md](sdk/SECURITY.md).

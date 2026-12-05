@@ -1,0 +1,34 @@
+{
+  "description": "Collected tests per suite, and how many are skipped or xfailed at collection (scripts/check_test_counts.py). Both must match exactly: raise them when tests are added. Lowering count, raising skipped, or listing a test under varies needs a new `reason` for that suite in the same change. `varies` lists tests whose skip depends on the machine (root, a local corpus, an environment variable): they count in count, not in skipped. Protected path. Measured on Linux, Python 3.12, all extras.",
+  "suites": {
+    "sdk": {
+      "count": 8295,
+      "skipped": 0,
+      "varies": {
+        "tests/hooks/test_self_install.py::test_real_junctions_are_created_and_retargeted": "runs only on Windows (real directory junctions); skipped elsewhere",
+        "tests/test_audit.py::test_a_directory_owned_by_someone_else_is_refused[1023]": "runs only as root (needs a file owned by another user); skipped on GitHub's non-root runners",
+        "tests/test_audit.py::test_a_directory_owned_by_someone_else_is_refused[448]": "runs only as root (needs a file owned by another user); skipped on GitHub's non-root runners",
+        "tests/test_audit.py::test_readers_refuse_another_users_file_in_the_folder": "runs only as root (needs a file owned by another user); skipped on GitHub's non-root runners",
+        "tests/test_config_files.py::test_an_unreadable_managed_config_fails_closed": "skipped as root (root reads anything); runs on GitHub's non-root runners",
+        "tests/test_readiness_v2.py::test_non_blocking_findings_on_the_pinned_corpus_stay_under_their_ceilings": "runs only with the pinned real-file corpus cached (GT_READINESS_CACHE or GT_READINESS_FETCH=1)"
+      },
+      "reason": "Wave 3 precision: here-doc text as data unless the same call runs the file it writes (+39)."
+    },
+    "platform": {
+      "count": 496,
+      "skipped": 0,
+      "reason": "PR #148 acceptance fixes: evidence expiry C07 and the per-OS first-block release gate D03/D12 add 20."
+    },
+    "structure": {
+      "count": 215,
+      "skipped": 0,
+      "reason": "The nightly starts a run on the trunk (CodeQL cache poisoning): starter and no-ref checks add 5."
+    },
+    "arms": {
+      "count": 135,
+      "skipped": 0,
+      "reason": "WS2.1-2.4: the agent-host arms' tests (manifests against vendored host schemas, byte-for-byte hook entries from install, uninstall, gap rows). Measured with all extras and groups.",
+      "varies": {}
+    }
+  }
+}

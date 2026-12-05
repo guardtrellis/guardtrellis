@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "hooks": {
+    "userPromptSubmitted": [
+      {
+        "type": "command",
+        "bash": "case \"${XDG_DATA_HOME-}\" in /*) d=$XDG_DATA_HOME ;; \"\") case \"${HOME-}\" in /*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac; exec \"$d/guardtrellis/bin/guardtrellis\" hook copilot --protocol 1 --event userPromptSubmitted",
+        "powershell": "if ($env:LOCALAPPDATA -notmatch '^([A-Za-z]:\\\\|\\\\\\\\[^\\\\])') { exit 2 }; & \"$env:LOCALAPPDATA\\Programs\\GuardTrellis\\current\\guardtrellis.exe\" 'hook' 'copilot' '--protocol' '1' '--event' 'userPromptSubmitted'",
+        "timeoutSec": 30
+      }
+    ],
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "case \"${XDG_DATA_HOME-}\" in /*) d=$XDG_DATA_HOME ;; \"\") case \"${HOME-}\" in /*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac; exec \"$d/guardtrellis/bin/guardtrellis\" hook copilot --protocol 1 --event preToolUse",
+        "powershell": "if ($env:LOCALAPPDATA -notmatch '^([A-Za-z]:\\\\|\\\\\\\\[^\\\\])') { exit 2 }; & \"$env:LOCALAPPDATA\\Programs\\GuardTrellis\\current\\guardtrellis.exe\" 'hook' 'copilot' '--protocol' '1' '--event' 'preToolUse'",
+        "timeoutSec": 30
+      }
+    ],
+    "postToolUse": [
+      {
+        "type": "command",
+        "bash": "case \"${XDG_DATA_HOME-}\" in /*) d=$XDG_DATA_HOME ;; \"\") case \"${HOME-}\" in /*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac; exec \"$d/guardtrellis/bin/guardtrellis\" hook copilot --protocol 1 --event postToolUse",
+        "powershell": "if ($env:LOCALAPPDATA -notmatch '^([A-Za-z]:\\\\|\\\\\\\\[^\\\\])') { exit 2 }; & \"$env:LOCALAPPDATA\\Programs\\GuardTrellis\\current\\guardtrellis.exe\" 'hook' 'copilot' '--protocol' '1' '--event' 'postToolUse'",
+        "timeoutSec": 30
+      }
+    ]
+  }
+}
