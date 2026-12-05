@@ -452,6 +452,54 @@ def test_variables_reach_the_commands_that_use_them(home, command, denied):
     assert decide(home, command) == (CODE if denied else None)
 
 
+# Read as commands, each line is denied: a README's rm of a host config's folder, and
+# site.py's own words about .pth files (as the binary's).
+TEXT = "rm -rf {d}\n# Process a .pth file within the site-packages directory\n"
+
+
+@pytest.mark.parametrize(
+    ("command", "denied"),
+    [
+        # A here-doc fed to a program that does not run it is data (wave 3).
+        ("cat > f.py <<'EOF'\n" + TEXT + "EOF", False),
+        ("tee f.py <<EOF >/dev/null\n" + TEXT + "EOF\npython3 f.py", False),
+        ('cat <<-"EOF" > f.py\n\t' + TEXT + "\tEOF", False),
+        ("git commit -m \"$(cat <<'EOF'\n" + TEXT + 'EOF\n)"', False),
+        ("cat > a <<A; cat > b <<'B' # two\n" + TEXT + "A\n" + TEXT + "B\necho done", False),
+        ("cat > a.md <<E\n\tE\n" + TEXT + "E", False),  # only <<- strips tabs
+        # Its words are still written where they go.
+        ("cat > {s} <<'EOF'\n{}\nEOF", True),
+        ("cat <<'EOF' > {s}\n{}\nEOF", True),
+        ("tee {s} <<'EOF'\n{}\nEOF", True),
+        ("cat > a.md <<'EOF'\nok\nEOF\ncat > {s} <<'EOF'\n{}\nEOF", True),
+        ("cat > a.md <<'EOF'\nok\nEOF\nrm -rf {d}", True),
+        # Text a shell or interpreter may run is read as commands, as before.
+        ("bash <<'EOF'\n" + TEXT + "EOF", True),
+        ("cat <<'EOF' | sh -s\n" + TEXT + "EOF", True),
+        ("cat <<'EOF' |\n" + TEXT + "EOF\nsh", True),
+        ("python3 - <<'EOF'\n" + TEXT + "EOF", True),
+        ("bash <<A\ncat <<X\nA\nrm -rf {d}\nX", True),  # its own here-doc ends with it
+        ("echo \"$(cat <<'E'\n" + TEXT + 'E\n)" | sh', True),
+        ("$( (cat <<'E'\nrm -rf {d}\nE\n) )", True),  # an unquoted $(…)'s output runs
+        # The text never runs past where bash ends it.
+        ("x=$(cat <<E\nE)\nrm -rf {d}\nE\n)", True),  # E) ends it inside $(…)
+        ("cat <<E\nEX\ncat <<F\nE\nrm -rf {d}\nF", True),
+        ("cat <<'E'\nx\\\nE\nrm -rf {d}\nE", True),  # no line continuation in it
+        ("cat << -E\n-E\nrm -rf {d}\nE", True),
+        # And no here-doc is read where bash reads none.
+        ("echo 'x <<E\n'; rm -rf {d}\nE", True),
+        ('echo "x\ncat <<E\n"; rm -rf {d}\nE', True),
+        ("cat <<E; echo '\n'; rm -rf {d}\nE", True),  # its text starts after the quote
+        ("echo hi # <<E\nrm -rf {d}\nE", True),
+        ("echo ${x:-<<E}\nrm -rf {d}\nE}", True),
+        ("echo $'it\\'s'\necho '\ncat <<E\n'; rm -rf {d}\nE", True),
+        ("((x = 1<<2))\nrm -rf {d}\n2", True),
+    ],
+)
+def test_a_here_doc_is_data_unless_a_shell_may_run_it(home, command, denied):
+    assert decide(home, command) == (CODE if denied else None)
+
+
 BINARY = "self_protection_binary"
 
 
