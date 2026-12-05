@@ -104,6 +104,9 @@ def test_verified_only_from_fresh_controlled_evidence_for_this_build(tmp_path: P
         reports.enforcement_matrix(rows, dt.date(2027, 3, 1), tmp_path, this_build)["claude-code"]["prompt"]
         == "contract-tested"
     )
+    # Acceptance C07: verified host evidence expires at 30 days.
+    for today, tier in ((dt.date(2026, 12, 30), "verified"), (dt.date(2026, 12, 31), "contract-tested")):
+        assert reports.enforcement_matrix(rows, today, tmp_path, this_build)["claude-code"]["prompt"] == tier
     cell = reports.coverage(rows, day, tmp_path, this_build)["claude-code"]["prompt"]
     assert cell["evidence"] == ["claude-code.json"] and cell["pass"] == 1
 

@@ -345,6 +345,27 @@ def test_a_real_host_row_counts_only_when_its_case_passed(tmp_path):
     assert evidence["details"]["coverage"]["claude-code"]["prompt"]["real_host"]["inconclusive"] == 1
 
 
+@pytest.mark.parametrize("age", [29, 30, 31])
+def test_a_real_host_file_expires_at_30_days_and_dates_what_it_verifies(tmp_path, monkeypatch, age):
+    # Acceptance C07: only the expired file's entry stops being verified; each verified
+    # entry carries the day of its newest real-host pass, for the score to age.
+    monkeypatch.setattr(ev, "commit_time", lambda root=ev.ROOT: COMMITTED - dt.timedelta(days=40))
+    files = tmp_path / "real"
+    rows = [{"channel": "prompt", "status": "pass", "control": "pass"}]
+    old = (NOW - dt.timedelta(days=age)).isoformat()
+    _evidence_file(files, "codex", f"git:{SHA}", rows, old)
+    _evidence_file(files, "claude-code", f"git:{SHA}", rows, "2026-12-03T05:00:00+00:00")
+    code, evidence = produce(tmp_path, FakeRun(), "--real-host-evidence", str(files))
+    assert code == 0
+    matrix, verified_on = evidence["metrics"]["matrix"], evidence["metrics"]["verified_on"]
+    assert matrix["claude-code"]["prompt"] == "verified"
+    assert matrix["codex"]["prompt"] == ("verified" if age < 30 else "contract-tested")
+    expected = {"claude-code": {"prompt": "2026-12-03"}}
+    if age < 30:
+        expected["codex"] = {"prompt": old[:10]}
+    assert verified_on == expected
+
+
 @pytest.mark.parametrize("where", ["file", "run"])
 def test_a_run_or_file_of_this_build_dated_before_its_commit_writes_nothing(tmp_path, where):
     # Review 1, N2: only a hand-edited or relabelled file (or run) can look like this.

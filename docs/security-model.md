@@ -22,8 +22,8 @@ Each hook event starts the `guardtrellis` binary, which decides from the policy 
 secrets in prompts, file reads and tool arguments and masks them in tool output and error
 text. It warns on weaker evidence (such as JWTs and keyword-anchored assignments) going out
 and masks it coming back, and warns on personal data in prompts. `privacy` also blocks
-personal data in file reads and tool arguments and masks it in tool output and error text;
-on prompts it only warns. `audit` never blocks.
+personal data in prompts, file reads and tool arguments and masks it in tool output and
+error text. `audit` never blocks.
 
 What each host lets a hook see and do is in [host capabilities](spec/host-capabilities.md).
 What that means for each channel:
