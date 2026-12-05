@@ -29,8 +29,12 @@ source of detection and policy; agent hosts and editors reach it through one com
 - **Detection.** A new default detector pack with a detector catalogue, encoded and
   disguised forms (invisible characters, keys split or glued by them, common encodings),
   connection strings and Stripe keys; one engine with bounded chunking up to 1,000,000
-  characters. Past 256 findings every finding is still masked (bounded; otherwise
-  `mask_limit_exceeded`). Keys in structured tool output are scanned and masked like values.
+  characters. Past 256 findings a redaction masks each window that went over the cap whole,
+  or withholds the output; invisible characters are still removed exactly. A key block whose
+  closing line is disguised ends at that line, so the text after it survives, also across a
+  window boundary. Partial coverage of encoded text is reported even past the cap
+  (`coverage_partial_encoded`). Keys in structured tool output are scanned and masked like
+  values.
   On by default now, each only where the value looks generated or its word is nearby: Stripe
   live keys, connection URIs with a generated password, AWS secret keys (including the
   `SecretAccessKey` field of AWS CLI and SDK JSON) and Datadog keys after their keyword,
