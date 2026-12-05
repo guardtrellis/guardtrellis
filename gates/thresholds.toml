@@ -32,6 +32,8 @@ min_dimension = { code_quality = 8.5, detection = 7.0, robustness = 7.0, enforce
 must_measure = ["code_quality", "detection", "robustness", "enforcement", "platform"]
 
 [gates.wave4]
+# Release: also a recorded first block under [install] max_seconds on each of these OSes.
+install_each_os = ["linux", "macos", "windows"]
 min_total = 8.0
 min_dimension = { detection = 7.0, enforcement = 7.0, robustness = 7.0, install = 7.0, release_security = 7.0 }
 must_measure = ["code_quality", "detection", "enforcement", "robustness", "platform", "install", "release_security", "docs", "distribution"]
@@ -57,7 +59,7 @@ min_score = 0.85
 targets = ["sdk/src/guardtrellis/detectors", "sdk/src/guardtrellis/engine.py", "sdk/src/guardtrellis/hooks"]
 
 [install]
-# Clean machine to a verified block.
+# Clean machine to a verified block: under this many seconds.
 max_seconds = 300
 
 [decisions]
