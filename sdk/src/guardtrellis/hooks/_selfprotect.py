@@ -32,7 +32,9 @@ judged by their headers. Read-only tools are not inspected. Shell commands are r
 destructive actions, git commands that could change a host config file GuardTrellis wrote,
 and archives or patches that would write one; ``cd``, quoting, variables and globs
 (``dotglob`` included) are followed. Running GuardTrellis's own install, uninstall or
-upgrade, or removing it, is denied too.
+upgrade, or removing it, is denied too. A tool call whose commands take more than
+SHELL_SECONDS of CPU to read (a million characters built to be slow) is denied unread
+(``self_protection_budget_exceeded``).
 
 **Residual risk.** This is best effort, not a sandbox: a shell command cannot be fully
 parsed, and a path built at run time (``printf '\\056…' | sh``, base64, string
@@ -46,7 +48,9 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterable, Sequence
+import time
+import unicodedata
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 from . import _paths
@@ -388,14 +392,18 @@ def _braces(token: str, limit: int = 64) -> list[str]:
             return found
 
 
-def _words(command: str) -> list[str]:
+def _words(command: str, deadline: float) -> list[str]:
     """Every word of ``command`` with escapes removed, and again with backslashes kept (a
     Windows path), with ``~``, ``$HOME`` and ``${HOME}`` expanded and braces expanded."""
+    from ._shell import Unread
+
     home = _paths.expand("~")
     words: list[str] = []
     for text in (_unquote(command), command.replace("'", "").replace('"', "")):
         text = text.replace("${HOME}", home).replace("$HOME", home).replace("$(", " ")
         for token in _TOKEN_SPLIT.split(text):
+            if time.thread_time() > deadline:
+                raise Unread
             if not token:
                 continue
             for expanded in _braces(token) if "{" in token else [token]:
@@ -417,27 +425,138 @@ def _base_dir(cwd: str | None) -> str:
     return cwd if cwd and os.path.isabs(cwd) else os.getcwd()
 
 
-def _shell(command: str, cwd: str | None, extra: Sequence[str]) -> str | None:
+# The last name of every protected path holds one of these (each PROTECTED and _PTH
+# pattern ends in such a name: test_selfprotect_speed).
+_LAST_NAMES = (
+    "claude", "codex", "cursor", "copilot", "guardtrellis", "settings", "hooks", ".pth",
+    "-packages",
+)  # fmt: skip
+
+
+# More than a name in its directory, as os.path.join reads a word.
+_PARTED = re.compile(r"[/\\:]" if os.name == "nt" else "/").search
+
+
+def _checker(extra: Sequence[str]) -> Callable[[str, str | None], str | None]:
+    """``protected`` for the many words of one command, in linear time (wave 3: a
+    1M-character command took 20 s). A path is checked in full only when its last name
+    holds one of _LAST_NAMES or a protected root's own name, it is a link, or a directory
+    above it might hold protected paths of any name. Each directory and path is judged
+    once."""
+    roots = [*_state_roots(), *_plugin_dirs(), *extra]
+    names = {*_LAST_NAMES, *(root.rstrip("/").rsplit("/", 1)[-1] for root in roots)}
+    holds = re.compile("|".join(re.escape(name) for name in sorted(names))).search
+    whole: dict[str, bool] = {}
+    seen: dict[tuple[str, str | None], str | None] = {}
+    bases: dict[str | None, str] = {}
+
+    def named(name: str) -> bool:
+        text = unicodedata.normalize("NFKC", name).casefold()
+        if not text.rstrip(". ") or ":" in text or "/" in text or "\\" in text:
+            text = _paths.fold("/" + name)  # what folding keeps of it, exactly
+            if text == "/":
+                return True  # nothing: the path is its directory
+        return holds(text) is not None
+
+    def linked(path: str) -> bool:
+        # Only a link resolves elsewhere; on Windows also a junction or a short name.
+        return os.path.lexists(path) if os.name == "nt" else os.path.islink(path)
+
+    def hot(directory: str) -> bool:
+        if directory not in whole:
+            top = directory  # up to a directory whose name or link could decide
+            while top not in whole:
+                parent, name = os.path.split(top)
+                if parent == top or not name or named(name) or linked(top):
+                    forms = _paths.forms(top, None)
+                    whole[top] = (
+                        _code([form.rstrip("/") + "/" for form in forms], extra) is not None
+                    )
+                    break
+                top = parent
+            whole[directory] = whole[top]
+        return whole[directory]
+
+    def check(path: str, cwd: str | None) -> str | None:
+        key = (path, cwd)
+        if key not in seen:
+            try:
+                if cwd not in bases:
+                    bases[cwd] = os.path.normpath(_base_dir(cwd))
+                raw = _paths.expand(path)
+                if raw in ("", ".", "..") or _PARTED(raw):
+                    lexical = os.path.normpath(os.path.join(bases[cwd], raw))
+                    directory, name = os.path.split(lexical)
+                else:  # a plain name: in the directory, as normpath would put it
+                    directory, name = bases[cwd], raw
+                    lexical = directory.rstrip(os.sep) + os.sep + name
+                if len(lexical) > 4096:  # longer than any system call resolves: as written
+                    seen[key] = _code([_paths.fold(lexical)], extra)
+                    return seen[key]
+                quiet = bool(name) and not (named(name) or linked(lexical) or hot(directory))
+            except (OSError, ValueError):
+                quiet = False
+            seen[key] = None if quiet else protected(path, cwd, extra)
+        return seen[key]
+
+    return check
+
+
+# How much of this thread's CPU reading a tool call's shell commands may take. Ordinary
+# commands take milliseconds and big ones a second or two; a call that takes longer (a
+# million characters built to be slow) is denied unread, leaving the hook's 20 s deadline
+# its headroom for detection (wave 3). CPU time, so load and disk waits do not count.
+SHELL_SECONDS = 5.0
+BUDGET = "self_protection_budget_exceeded"
+
+
+def _may_name_guardtrellis(command: str) -> bool:
+    """Whether a word of ``command`` could have the base name guardtrellis (_words): its
+    letters in a row once quotes and escapes go, or words made by braces or from home."""
+    flat = re.sub(r"[\\'\"\n]", "", command).casefold()
+    home = _paths.expand("~").casefold()
+    return (
+        "trellis" in flat
+        or "{" in command
+        or ("trellis" in home and ("~" in command or "HOME" in command))
+    )
+
+
+def _shell(
+    command: str, cwd: str | None, extra: Sequence[str], clock: list[float] | None = None
+) -> str | None:
     """A shell command: GuardTrellis's own install, uninstall or upgrade, or anything
-    ``_shell.analyze`` finds would write a protected location."""
+    ``_shell.analyze`` finds would write a protected location. A command not read by
+    ``clock`` (``[deadline]`` in ``time.thread_time``, SHELL_SECONDS from now by default)
+    is denied as BUDGET."""
     from . import _shell as shell
 
-    names = {_basename(word) for word in _words(command)}
-    if "guardtrellis" in names and names & (_LIFECYCLE | _DESTRUCTIVE):
-        return BINARY
-    base = _base_dir(cwd)
-
-    def check(path: str, where: str | None) -> str | None:
-        return protected(path, where, extra)
-
-    dirs = _plugin_dirs()
-    code = shell.analyze(command, base, check, extra, commands=_plugin_argv, dirs=dirs)
-    if code is None and "\\" in command:
-        # PowerShell and cmd write paths with backslashes, which a POSIX shell would read
-        # as escapes: read the command again with them as separators.
+    clock = clock or [time.thread_time() + SHELL_SECONDS]
+    try:
+        if _may_name_guardtrellis(command):
+            names = {_basename(word) for word in _words(command, clock[0])}
+            if "guardtrellis" in names and names & (_LIFECYCLE | _DESTRUCTIVE):
+                return BINARY
+        base = _base_dir(cwd)
+        check = _checker(extra)
+        dirs = _plugin_dirs()
         code = shell.analyze(
-            command.replace("\\", "/"), base, check, extra, commands=_plugin_argv, dirs=dirs
+            command, base, check, extra, commands=_plugin_argv, dirs=dirs, clock=clock
         )
+        if code is None and "\\" in command:
+            # PowerShell and cmd write paths with backslashes, which a POSIX shell would
+            # read as escapes: read the command again with them as separators.
+            code = shell.analyze(
+                command.replace("\\", "/"),
+                base,
+                check,
+                extra,
+                commands=_plugin_argv,
+                dirs=dirs,
+                clock=clock,
+            )
+    except shell.Unread:
+        return BUDGET
     return code
 
 
@@ -449,7 +568,7 @@ _PLUGIN_NAMES = frozenset({"guardtrellis", _PLUGIN_ID})
 _MARKETPLACE = "guardtrellis"
 
 
-def _plugin_argv(words: list[str], from_stdin: bool, before: list[str]) -> str | None:
+def _plugin_argv(words: list[str], from_stdin: bool, before: Iterable[str]) -> str | None:
     """One command (after its wrappers, as ``_shell`` reads it): Claude Code's CLI
     disabling, uninstalling or removing GuardTrellis's plugin (``guardtrellis@guardtrellis``
     or ``guardtrellis``; ``--all``), or removing the marketplace named guardtrellis, which
@@ -511,6 +630,7 @@ def inspect(
         from ._base import iter_strings
 
         strings = list(iter_strings(tool_input))
+    clock = [time.thread_time() + SHELL_SECONDS]  # for all of the call's commands
     for key, value in strings:
         if len(value) > 1_000_000:
             return "self_protection_host_config"
@@ -518,7 +638,7 @@ def inspect(
         if name == "apply_patch" or value.lstrip().startswith("*** Begin Patch"):
             code = _patch(value, cwd, extra)
         elif shell or lowered in _COMMAND_KEYS:
-            code = _shell(value, cwd, extra)
+            code = _shell(value, cwd, extra, clock)
         elif lowered in _PATH_KEYS or (
             not any(char.isspace() for char in value)
             and (_PATHISH.search(value) or value.casefold() in _CONFIG_NAMES)
