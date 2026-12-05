@@ -291,7 +291,7 @@ def test_no_tool_is_unknown_and_a_failed_doctor_check(binary: Path) -> None:
     assert "neither gh nor cosign" in info.attestation.reason
     check = delivery.doctor_checks(info)[1]
     assert check.ok is False, "a check that was asked for and could not run is a warning"
-    assert check.fix and "cli.github.com" in check.fix
+    assert check.fix and "(https://cli.github.com)" in check.fix.split()
 
 
 @pytest.mark.parametrize(
