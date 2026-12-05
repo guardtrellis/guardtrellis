@@ -7,7 +7,8 @@ weights = { code_quality = 0.15, detection = 0.20, enforcement = 0.20, robustnes
 
 [evidence]
 # A gate ignores evidence older than this, and falls back to the baseline score.
-# Evidence dated in the future is rejected.
+# Verified host evidence expires at this age: from then on a verified enforcement entry
+# counts as contract-tested. Evidence dated in the future is rejected.
 max_age_days = 30
 
 [enforcement]

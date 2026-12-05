@@ -152,7 +152,7 @@ def _real_host_evidence(
             measured = dt.date.fromisoformat(str(data["date"])[:10])
         except (OSError, ValueError, KeyError, TypeError):
             continue
-        if measured > today or (today - measured).days > max_age:
+        if measured > today or (today - measured).days >= max_age:  # verified expires at max_age
             continue
         if identity is None or data.get("binary_identity") != identity:
             continue  # evidence about another build says nothing about this one
