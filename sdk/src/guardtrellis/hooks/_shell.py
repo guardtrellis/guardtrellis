@@ -120,7 +120,7 @@ _COPIERS = frozenset({"cp", "mv", "ln", "install", "rsync", "copy-item", "move-i
 _EXTRACTORS = frozenset({"tar", "bsdtar", "gtar", "unzip", "7z", "7za", "unrar", "cpio", "patch"})
 _GLOB = re.compile(r"[*?\[]")
 _WILD = "\x00"  # stands for an unknown expansion while words are assembled
-_VAR = re.compile(r"\$\{(\w+)[^}]*\}|\$(\w+)")
+_VAR = re.compile(r"\$\{(\w+)[^}]*\}|\$(\d|\w+)")  # $10 is ${1}0
 _ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)=(.*)\Z", re.S)
 _SPLIT_CODE = re.compile(r"[\s'\"(),;{}\[\]+|&<>`]+")
 
@@ -174,7 +174,7 @@ class Unread(Exception):
 
 
 def _on_time(ctx: Context) -> None:
-    if time.monotonic() > ctx.clock[0]:
+    if time.thread_time() > ctx.clock[0]:
         raise Unread
 
 
@@ -182,11 +182,11 @@ def _on_time(ctx: Context) -> None:
 def _unbilled(ctx: Context) -> Iterator[None]:
     """Time spent reading a repository's index or an archive, which grows with the
     disk and not with the command, is given back to the clock."""
-    start = time.monotonic()
+    start = time.thread_time()
     try:
         yield
     finally:
-        ctx.clock[0] += time.monotonic() - start
+        ctx.clock[0] += time.thread_time() - start
 
 
 # --- Tokens -------------------------------------------------------------------------------
@@ -199,45 +199,32 @@ def _ansi(body: str) -> str:
         return body
 
 
-_LITERAL = "\x02"  # a $ the shell takes literally ('$1', \$1): an inline script's, not ours
-_QUOTED = re.compile(r"\\.|\"(?:\\.|[^\"\\])*\"|'[^']*'", re.S)
-
-
-def _literal(match: re.Match[str]) -> str:
-    text = match.group()
-    if text[0] == "'":
-        return text.replace("$", _LITERAL)
-    return re.sub(
-        r"\\(.)", lambda m: _LITERAL if m.group(1) == "$" else m.group(), text, flags=re.S
-    )
-
-
 def _prepare(command: str) -> str:
     """``$'…'`` becomes its quoted content, ``$"…"`` a plain quote, line continuations go
-    (removed, as the shell does: ``sett\\<newline>ings.json`` is one word), and a ``$`` the
-    shell takes literally is kept from expansion (_LITERAL)."""
+    (removed, as the shell does: ``sett\\<newline>ings.json`` is one word)."""
     text = command.replace("\\\n", "")
     text = re.sub(r"\$'((?:[^'\\]|\\.)*)'", lambda m: shlex.quote(_ansi(m.group(1))), text)
-    text = text.replace('$"', '"')
-    return _QUOTED.sub(_literal, text) if "$" in text else text
+    return text.replace('$"', '"')
 
 
 # A line's words and operators as shlex reads them (POSIX, operators split, blanks only),
-# in linear time: shlex itself is quadratic in a long quoted word (wave 3).
+# in linear time: shlex itself is quadratic in a long quoted word (wave 3). A $ the shell
+# takes literally (single-quoted or escaped) becomes _LITERAL: an inline script's, not ours.
 _TOKEN = re.compile(
     r"""[();<>|&]+|(?:[^ \t\r\n();<>|&'"\\]+|'[^']*'|"(?:\\.|[^"\\])*"|\\.)+""", re.S
 )
 _PIECE = re.compile(r"""'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)""", re.S)
-_ESCAPED = re.compile(r'\\(["\\])')  # what a backslash escapes inside double quotes
+_ESCAPED = re.compile(r'\\(["\\$])')  # what a backslash escapes inside double quotes
+_LITERAL = "\x02"
 
 
 def _piece(match: re.Match[str]) -> str:
     single, double, escaped = match.groups()
     if single is not None:
-        return single
+        return single.replace("$", _LITERAL)
     if double is not None:
-        return _ESCAPED.sub(r"\1", double)
-    return str(escaped)
+        return _ESCAPED.sub(lambda m: _LITERAL if m.group(1) == "$" else m.group(1), double)
+    return _LITERAL if escaped == "$" else str(escaped)
 
 
 def _tokens(line: str) -> list[str]:
@@ -1399,8 +1386,9 @@ def _unwrap(words: list[str], ctx: Context) -> tuple[list[str], bool, list[str]]
                 continue
             if not equals and rest:
                 value = rest.pop()
-            if name == "xargs" and key in ("-a", "--arg-file"):
-                given = _arg_file(_absolute(value, ctx.cwd))  # the last -a counts
+            if name == "xargs" and key in ("-a", "--arg-file"):  # the last -a counts
+                found = [] if _WILD in value else _matches(value, ctx.cwd, ctx)
+                given = _arg_file(_absolute((found or [value])[0], ctx.cwd))
             if name == "env" and key in ("-C", "--chdir"):
                 ctx.cwd = _absolute(value, ctx.cwd)
             if name == "env" and key in ("-S", "--split-string"):
@@ -1420,6 +1408,7 @@ def _unwrap(words: list[str], ctx: Context) -> tuple[list[str], bool, list[str]]
 
 
 _MAX_DEPTH = 4
+_SHIFTS = re.compile(r"\bshift\b|\bfor\s+\w+\s*(?:;|do\b|$)", re.M)  # moves "$@" along
 _UNREADABLE = "\x00unreadable"  # a shell's -c with no command string after it
 # Shell options that take the next word as their value (bash -o pipefail, --rcfile x).
 _SHELL_VALUED = frozenset(
@@ -1473,15 +1462,18 @@ def analyze(
     commands: Commands | None = None,
     dirs: Sequence[str] = (),
     args: Sequence[str] = (),
+    env: dict[str, str] | None = None,
     clock: list[float] | None = None,
 ) -> str | None:
     """The self-protection code for a shell command, or None. ``commands`` and ``dirs``:
     the caller's rules (see the module's docstring). ``args``: an inline script's ``$0``,
-    ``$1``, ... (``sh -c 'rm "$1"' _ FILE``). ``clock``: ``[deadline]`` (``time.monotonic``),
-    shared with the scripts inside; past it, reading stops with Unread."""
+    ``$1``, ... (``sh -c 'rm "$1"' _ FILE``); ``env``: the variables set before it.
+    ``clock``: ``[deadline]`` (``time.thread_time``), shared with the scripts inside; past
+    it, reading stops with Unread."""
     home = _paths.expand("~")
     ctx = Context(cwd=cwd, check=check, extra=extra, home=home, commands=commands, dirs=dirs)
     ctx.clock = clock or ctx.clock
+    ctx.env.update((name, value) for name, value in (env or {}).items() if not name.isdigit())
     ctx.env.update((str(number), arg) for number, arg in enumerate(args))
     ctx.args = args[1:]
     if re.search(r"\bshopt\s+-s\s+(?:\w+\s+)*dotglob\b", command):
@@ -1492,6 +1484,12 @@ def analyze(
         for position, stage in enumerate(pipeline):
             expanded = _expand_all(stage.words, ctx)
             words, from_stdin, given = _unwrap(expanded, ctx)
+            if from_stdin:  # xargs rm < list, xargs rm <<< NAMES: the names come from there
+                for item in stage.inputs:
+                    if item.startswith(HERESTRING):
+                        given += _expand(item[len(HERESTRING) :], ctx).split()
+                    elif item != HEREDOC:
+                        given += _arg_file(_absolute(_expand(item, ctx), ctx.cwd))
             writes = _expand_all(stage.writes, ctx)
             earlier = len(everything) + len(given)  # the earlier stages' words, and -a's
             everything.extend([*given, *words, *writes])
@@ -1513,11 +1511,9 @@ def analyze(
                 code = commands(words, from_stdin, itertools.islice(everything, earlier))
                 if code:
                     return code
-            if from_stdin and verb not in READERS:
-                pipeline_writes = True  # xargs rm, xargs sh -c '…' _: the piped words count
             inner, positional = (_shell_command(words) if verb in SHELLS else None) or (None, [])
-            if verb == "eval":
-                inner = " ".join(words[1:])
+            if verb == "eval":  # in this shell: its arguments too
+                inner, positional = " ".join(words[1:]), [ctx.env.get("0", ""), *ctx.args]
             if inner is not None:
                 # sh -c, bash -lc, zsh -ec, fish --command, eval: the inner command is read
                 # as deep as a direct one (review 2, S3). Too deep, or not found, a wrapper
@@ -1529,24 +1525,36 @@ def analyze(
                             if code:
                                 return code
                     continue
-                code = analyze(
-                    inner,
-                    ctx.cwd,
-                    check,
-                    extra,
-                    depth + 1,
-                    commands=commands,
-                    dirs=dirs,
-                    args=positional,
-                    clock=ctx.clock,
-                )
-                if code:
-                    return code
+                # Fed by xargs, the script gets each piped word as its arguments; one that
+                # shifts or loops over them (shift, for f;) may reach any of them.
+                piped = list(dict.fromkeys(itertools.islice(everything, earlier)))
+                for more in [[word] * 10 for word in piped if from_stdin] or [[]]:
+                    code = analyze(
+                        inner,
+                        ctx.cwd,
+                        check,
+                        extra,
+                        depth + 1,
+                        commands=commands,
+                        dirs=dirs,
+                        args=[*positional, *more],
+                        env=ctx.env,
+                        clock=ctx.clock,
+                    )
+                    if code:
+                        return code
+                if _SHIFTS.search(inner):
+                    for word in [*positional[1:], *(piped if from_stdin else [])]:
+                        code = _hit(word, ctx.cwd, ctx)
+                        if code:
+                            return code
                 continue
             if verb in SHELLS or (verb in INTERPRETERS and len(words) == 1):
                 if position > 0:
                     pipeline_writes = True  # A program read from stdin.
                 continue
+            if from_stdin and verb not in READERS:
+                pipeline_writes = True
             if verb == "git":
                 ctx.command = command
                 ctx.stdin = [_expand(item, ctx) for item in stage.inputs]
@@ -1565,6 +1573,8 @@ def analyze(
                 if code:
                     return code
             code = _remover(verb, words, ctx.cwd, ctx)
+            if from_stdin and not code:  # xargs rm -rf: a piped name may be a directory
+                code = _remover(verb, [verb, *itertools.islice(everything, earlier)], ctx.cwd, ctx)
             if code:
                 return code
         if pipeline_writes:

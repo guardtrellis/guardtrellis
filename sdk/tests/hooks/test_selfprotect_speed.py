@@ -3,15 +3,17 @@
 A 1M-character command of short words took 20 s, close to the hook's deadline: every word
 was resolved and matched in full. Now a word is checked in full only when its last name
 could complete a protected path (_selfprotect._checker), the shell's tokenizer is linear,
-and reading stops after SHELL_SECONDS: a command not read by then is denied."""
+and reading stops after SHELL_SECONDS of CPU: a command not read by then is denied."""
 
 from __future__ import annotations
 
+import json
 import os
 import random
 import re
 import shlex
 import time
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -116,7 +118,8 @@ def test_the_checker_follows_links(home):
 
 def test_the_tokenizer_reads_lines_as_shlex_does():
     """``_shell._tokens`` is linear; shlex (POSIX, operators split, blanks only) is the
-    reference, malformed lines included (both fall back to the plain split)."""
+    reference, malformed lines included (both fall back to the plain split), apart from a
+    literal ``$`` (marked)."""
 
     def reference(line: str) -> list[str]:
         lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
@@ -132,7 +135,12 @@ def test_the_tokenizer_reads_lines_as_shlex_does():
     rng = random.Random(7)
     for _ in range(20_000):
         line = "".join(rng.choice(alphabet) for _ in range(rng.randrange(30)))
-        assert _shell._tokens(line) == reference(line), repr(line)
+
+        # A $ the shell takes literally is marked (_LITERAL), where shlex kept "\\$".
+        def same(tokens: list[str]) -> list[str]:
+            return [token.replace("\x02", "$").replace("\\$", "$") for token in tokens]
+
+        assert same(_shell._tokens(line)) == same(reference(line)), repr(line)
 
 
 def _unique(n: int) -> str:
@@ -156,28 +164,74 @@ SHAPES = {
 
 @pytest.mark.parametrize("shape", list(SHAPES))
 def test_a_huge_command_is_decided_quickly(home, shape):
-    """Under 2 s here; the bound is generous for slower machines. Before wave 3 these took
-    20 s to minutes."""
+    """At most SHELL_SECONDS of this thread's CPU, then denied unread. Before wave 3 these
+    took 20 s to minutes, and reached the hook's 20 s deadline."""
     command = SHAPES[shape](1_000_000)
-    start = time.perf_counter()
+    start = time.thread_time()
     _selfprotect.inspect("Bash", {"command": command}, cwd=str(home / "proj"))
-    assert time.perf_counter() - start < 8
+    assert time.thread_time() - start < _selfprotect.SHELL_SECONDS + 2
 
 
 def test_words_are_cheap_without_the_time_limit(home, monkeypatch):
     """The checker itself is linear: with no time limit, 333k unique words are read in
     full and allowed (20 s before wave 3; about 2 s here)."""
     monkeypatch.setattr(_selfprotect, "SHELL_SECONDS", 600.0)
-    start = time.perf_counter()
+    start = time.thread_time()
     assert _selfprotect.inspect("Bash", {"command": _unique(1_000_000)}, cwd=str(home)) is None
-    assert time.perf_counter() - start < 12
+    assert time.thread_time() - start < 12
 
 
-def test_a_command_not_read_in_time_is_denied(home, monkeypatch):
+def test_a_long_path_is_matched_as_written(home):
+    """No system call resolves a path over 4,096 characters, so it is matched as written,
+    not walked name by name (which kept every parent: 1.5 GB for 80k characters and an
+    out-of-memory kill at 999k, review 1)."""
+    word = "a/" * 200_000 + "x"
+    cwd = str(home / "proj")
+    tracemalloc.start()
+    try:
+        assert _selfprotect.inspect("Bash", {"command": f"rm -rf {word}"}, cwd=cwd) is None
+        assert tracemalloc.get_traced_memory()[1] < 100 << 20
+    finally:
+        tracemalloc.stop()
+    protected = "a/" * 3_000 + ".claude/settings.json"
+    assert _selfprotect.inspect("Bash", {"command": f"rm {protected}"}, cwd=cwd) == CODE
+
+
+BUDGET = "self_protection_budget_exceeded"
+
+
+def test_a_command_not_read_in_time_is_denied_as_such(home, monkeypatch):
     assert _selfprotect.inspect("Bash", {"command": "ls -la"}, cwd=str(home)) is None
     monkeypatch.setattr(_selfprotect, "SHELL_SECONDS", -1.0)
-    assert _selfprotect.inspect("Bash", {"command": "ls -la"}, cwd=str(home)) == CODE
-    assert _selfprotect.inspect("Bash", {"command": "ls", "description": "x"}, cwd=None) == CODE
+    assert _selfprotect.inspect("Bash", {"command": "ls -la"}, cwd=str(home)) == BUDGET
+    assert _selfprotect.inspect("Bash", {"command": "ls", "description": "x"}, cwd=None) == BUDGET
+
+
+def test_big_ordinary_commands_are_allowed(home):
+    """The time limit is CPU time, generous enough for big commands that are not crafted:
+    globs over a large directory and a compact JSON body of 375 KB (about 1.3 s here; the
+    1 s wall clock review 1 found denied such commands)."""
+    build = home / "proj" / "build"
+    build.mkdir()
+    for number in range(30_000):
+        (build / f"obj_{number}.o").touch()
+    globs = " ".join(f"build/obj_{digit}*.o" for digit in range(10))
+    assert (
+        _selfprotect.inspect("Bash", {"command": f"rm -rf {globs}"}, cwd=str(build.parent)) is None
+    )
+    records = [
+        {"id": number, "name": f"item{number}", "tags": ["a", "b"]} for number in range(8_000)
+    ]
+    body = json.dumps(records, separators=(",", ":"))  # one word, brace-expanded 64 times
+    assert len(body) > 200_000
+    command = f"curl -X POST https://example.com/api -d '{body}'"
+    assert _selfprotect.inspect("Bash", {"command": command}, cwd=str(home)) is None
+
+
+def _burn(seconds: float) -> None:
+    end = time.thread_time() + seconds
+    while time.thread_time() < end:
+        pass
 
 
 def test_reading_a_git_index_is_not_billed(home, monkeypatch):
@@ -188,7 +242,7 @@ def test_reading_a_git_index_is_not_billed(home, monkeypatch):
     real = _gitindex.report
 
     def slow(*args, **kwargs):
-        time.sleep(0.5)
+        _burn(0.5)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(_gitindex, "report", slow)
