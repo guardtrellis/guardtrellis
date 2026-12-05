@@ -265,9 +265,6 @@ class PIIScanner:
     This does not identify people, validate issuance, or cover all PII formats.
     """
 
-    # Lists every finding inside guard.uncapped_findings(): the engine's masking pass.
-    lists_every_finding = True
-
     name = "pii"
     _patterns = pii.PATTERNS
     _validators = {"card": card_ok, "iban": iban_ok, "aadhaar": aadhaar_ok}
@@ -411,9 +408,6 @@ class SecretScanner:
     each replacing its precise default form with the full family.
     Connection strings and Stripe keys refuse inputs over 100,000 characters.
     """
-
-    # Lists every finding inside guard.uncapped_findings(): the engine's masking pass.
-    lists_every_finding = True
 
     name = "secrets"
     _patterns = secrets.CORE
@@ -608,7 +602,8 @@ def invisible_runs(text: str, start: int, end: int) -> Iterator[tuple[int, int]]
 class InvisibleScanner:
     """Flag Unicode Cc/Cf except tab, CR, and LF; warning is the non-destructive default."""
 
-    # Lists every finding inside guard.uncapped_findings(): the engine's masking pass.
+    # Lists every finding inside guard.uncapped_findings(): past the finding cap the engine
+    # removes each one; any other detector's window is masked whole (A12).
     lists_every_finding = True
 
     name = "invisible"
@@ -636,9 +631,6 @@ class InvisibleScanner:
 
 class LiteralScanner:
     """Substring policies with exact or ASCII-insensitive matching; no arbitrary regex."""
-
-    # Lists every finding inside guard.uncapped_findings(): the engine's masking pass.
-    lists_every_finding = True
 
     name = "literal"
     _lower = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")

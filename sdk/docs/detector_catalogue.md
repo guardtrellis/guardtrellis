@@ -149,7 +149,7 @@ The SDK could not scan or the input was refused. Every blocking policy fails clo
 | `json_schema_mismatch` | scan_error | `JSONScanner` | Fails the configured schema |
 | `json_schema_work_limit` | scan_error | `JSONScanner` | Schema validation exceeded its work budget |
 | `json_too_deep` | scan_error | `JSONScanner` | Nesting beyond `max_depth` |
-| `mask_limit_exceeded` | scan_error | engine | Past the finding cap, one window held more than 16,384 separate findings to mask (`guard.MAX_MASKED_FINDINGS`); it fails closed. Invisible characters never reach it: they are removed however dense |
+| `mask_limit_exceeded` | scan_error | engine | Past the finding cap, one window of a custom scanner that sets `lists_every_finding` held more than 16,384 separate findings to mask (`guard.MAX_MASKED_FINDINGS`); it fails closed. Invisible characters never reach it: they are removed however dense |
 | `scanner_error` | scan_error | any scanner | A scanner raised or returned an invalid result |
 | `scanner_timeout` | scan_error | `Guard` (async) | A scanner exceeded its time budget |
 | `scan_budget_exceeded` | scan_error | engine | Text past the 1,000,000-character scan budget was not read; it fails closed |

@@ -32,7 +32,10 @@ JSON checks the implementation on every pull request.
   (Cursor's `user_message`), the notice goes there; otherwise it goes into the model's
   context (`additionalContext` and its equivalents), so the agent can tell the user.
 - **redact:** let it through with every finding masked. Tool output is scanned key and value
-  alike; a finding in a key is masked as in a value.
+  alike; a finding in a key is masked as in a value. Past the finding cap (`over_cap`), each
+  scan window that went over it is masked whole rather than finding by finding, or the output
+  withheld where its masked parts cannot stand for the whole; invisible characters are still
+  removed exactly.
 - **block:** stop it. Before an action, that is the host's deny or block. After a tool ran,
   the host cannot un-run it, so block means replacing the whole output the model would see
   with a short notice (`block_via: replace_output`). A withheld answer keeps only

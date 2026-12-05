@@ -340,7 +340,10 @@ def judge(
     runs = [r.result for r in egress.runs]
     if not runs:
         problems.append("no GuardTrellis hook ran for this event (the installed config does not cover it)")
-    if observed != expectation.outcome:
+    # decision-table.md, redact: past the finding cap the window that went over it is masked
+    # whole or the output withheld, so the marker inside it may be gone too (A12).
+    past_cap = "over_cap" in classes and expectation.outcome == spec.REDACTED
+    if observed != expectation.outcome and not (past_cap and observed == spec.BLOCKED):
         problems.append(f"outcome {observed}, expected {expectation.outcome} (wanted {expectation.wanted})")
     rows = spec.gaps_for(host, key, event.tool_name)
     gap = expectation.gap

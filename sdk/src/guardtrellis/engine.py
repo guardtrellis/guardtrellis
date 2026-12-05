@@ -29,15 +29,15 @@ How ``decide`` works:
    text; with no footer it runs to the end of the text, as in a whole-text scan.
 4. **Cap the report.** Past the finding cap a detector lists its first findings and an
    ``over_cap`` marker, and the engine reports at most ``MAX_FINDINGS`` findings (the first
-   of every ``scan_error`` code always among them) plus one marker. When the policy would
-   redact past the cap and the host event can carry a redaction, the engine scans that
-   window again for masking only (``guard.uncapped_findings``: spans merged per code, at
-   most ``guard.MAX_MASKED_FINDINGS``), so each finding is masked and the text between
-   them stays. Past that bound the window is a ``mask_limit_exceeded`` scan error (fails
-   closed), except for invisible characters, which are removed one run at a time however
-   dense. A second answer that does not hold every finding of the first and more (a
-   custom detector that ignores the context or answers differently) is not trusted: the
-   whole window is masked. Under ``audit`` no such pass runs.
+   of every ``scan_error`` code, and the span-less notes such as
+   ``coverage_partial_encoded``, which come first, always among them) plus one marker. A
+   redaction past the cap masks each window that went over it whole (A12). Only invisible
+   characters are located one by one, since they are removed rather than masked: the
+   engine scans that window again for them (``guard.uncapped_findings``, for detectors
+   that set ``lists_every_finding``), and past ``guard.MAX_MASKED_FINDINGS`` removes every
+   one in the window run by run. A second answer that does not hold every finding of the
+   first and more is not trusted: the whole window is masked. Under ``audit`` no such pass
+   runs.
 5. **Decide.** Each finding gets its class by code (``guardtrellis.detectors.catalogue``),
    the policy's action for the event kind, fitted to what the host event can do; the most
    severe action wins (``resolve_action``). A detector failure is a ``scan_error``. A
@@ -426,11 +426,12 @@ class Detector:
     with a per-call budget smaller windows than CHUNK_CHARS; it may not be less than twice
     OVERLAP_CHARS, so windows still advance by at least the overlap.
 
-    Past the finding cap, a window is masked finding by finding only when the scanner
-    sets ``lists_every_finding = True``, a promise that inside ``guard.uncapped_findings()``
-    it returns every finding (spans of one code may be merged). The built-in scanners do.
-    Even then a second answer that does not hold every finding of the first and more is
-    not trusted; any other scanner gets each window past the cap masked whole.
+    Past the finding cap a window is masked whole (A12), unless the scanner sets
+    ``lists_every_finding = True``, a promise that inside ``guard.uncapped_findings()`` it
+    returns every finding (spans of one code may be merged); of the built-ins only the
+    invisible-character scanner does, whose findings are removed rather than masked. Even
+    then a second answer that does not hold every finding of the first and more is not
+    trusted, and the window is masked whole.
     """
 
     name: str

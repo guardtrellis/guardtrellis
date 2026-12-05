@@ -1,10 +1,12 @@
-"""Int fix 3, bug B: past the finding cap, tool output is redacted, never withheld whole.
+"""The finding cap in tool output: within it every key is masked on its own; past it the
+window that overflowed is masked whole, or the output withheld (PR 148 acceptance, A12).
 
 decision-table.json says ``over_cap`` on ``tool_output`` is ``redact`` (agent-default,
-secrets, privacy) and ``warn`` (audit). Redaction masks every match, those past the cap
-included, and keeps the text around them: each test plants hundreds or thousands of Google
-API keys (``secret_weak``) with a marker between them and searches the whole answer for
-every key (none may appear) and for the marker (it must survive).
+secrets, privacy) and ``warn`` (audit). Each test plants Google API keys (``secret_weak``)
+with a marker before each and searches the whole answer for every key (none may appear).
+At 255 and 256 keys every marker survives and every key is its own placeholder; past the
+cap (int fix 3, bug B, reversed by the owners in A12) no marker of the overflowing window
+survives either: it is masked whole, or the output is withheld.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from guardtrellis.guard import MAX_FINDINGS
 
 ALPHABET = string.ascii_letters + string.digits + "_-"
 MARKER = "kept-marker-"
+IN_LIMIT = [MAX_FINDINGS - 1, MAX_FINDINGS]
 COUNTS = [MAX_FINDINGS + 1, 300, 5000]
 
 
@@ -71,33 +74,59 @@ def delivered(host: str, answer: dict[str, Any]) -> str:
 
 
 def check(host: str, status: int, raw: str, planted: list[str], *, masks: int) -> None:
+    """Within the cap: every marker survives and every key became its own placeholder."""
     assert status == 0, raw[-300:]
     assert not [key for key in planted if key in raw], "a planted key reached the answer"
     answer = json.loads(raw)
     shown = delivered(host, answer)
-    assert "withheld" not in shown, "redaction past the cap withheld the whole output"
-    # Every line's marker survives and every key became its own placeholder.
+    assert "withheld" not in shown, "redaction within the cap withheld the whole output"
     assert all(f"{MARKER}{index} " in shown for index in range(len(planted)))
     assert shown.count("[SECRET]") == masks
 
 
+def check_over(host: str, status: int, raw: str, planted: list[str]) -> str:
+    """Past the cap: the overflowing window is masked whole or the output withheld, so no
+    key and no marker of it reaches the model. Returns what the model sees."""
+    assert status == 0, raw[-300:]
+    assert not [key for key in planted if key in raw], "a planted key reached the answer"
+    shown = delivered(host, json.loads(raw))
+    assert MARKER not in shown, "past the cap the output was redacted key by key"
+    return shown
+
+
+def run_output(inprocess: Any, host: str, output: Any, *extra: str) -> tuple[int, str]:
+    name, event = HOSTS[host]
+    if host == "claude-code" and isinstance(output, str):
+        output = {"content": [{"type": "text", "text": output}]}
+    status, streams = inprocess(host, payload(host, name, output), *extra, event=event)
+    return status, streams.stdout.getvalue().decode()
+
+
+@pytest.mark.parametrize("count", IN_LIMIT)
+@pytest.mark.parametrize("host", sorted(HOSTS))
+def test_within_the_cap_tool_output_is_redacted_key_by_key(inprocess, host, count):
+    planted = keys(count)
+    status, raw = run_output(inprocess, host, lines(planted))
+    check(host, status, raw, planted, masks=count)
+
+
 @pytest.mark.parametrize("count", COUNTS)
 @pytest.mark.parametrize("host", sorted(HOSTS))
-def test_over_cap_tool_output_is_redacted_key_by_key(inprocess, host, count):
+def test_past_the_cap_the_overflowing_window_is_masked_whole_or_withheld(inprocess, host, count):
     planted = keys(count)
-    name, event = HOSTS[host]
-    output: Any = lines(planted)
-    if host == "claude-code":
-        output = {"content": [{"type": "text", "text": output}]}
-    status, streams = inprocess(host, payload(host, name, output), event=event)
-    check(host, status, streams.stdout.getvalue().decode(), planted, masks=count)
+    status, raw = run_output(inprocess, host, lines(planted))
+    shown = check_over(host, status, raw, planted)
+    # Claude Code checks the output's shape, so the masked text block is withheld; the
+    # other hosts carry the masked window.
+    assert ("withheld" in shown) == (host == "claude-code"), shown[:200]
 
 
 @pytest.mark.parametrize("count", COUNTS)
 @pytest.mark.parametrize("host", ["claude-code", "cursor"])
-def test_over_cap_structured_mcp_output_is_redacted_in_every_leaf(inprocess, host, count):
+def test_over_cap_structured_mcp_output_is_withheld(inprocess, host, count):
     """MCP output that is also structured JSON: the text block, a structured copy of it,
-    and the keys split across two more leaves, so no single leaf holds them all."""
+    and the keys split across two more leaves. The whole is masked by window and the leaves
+    key by key, so they differ and the output is withheld."""
     planted = keys(count)
     text = lines(planted)
     half = count // 2
@@ -109,25 +138,20 @@ def test_over_cap_structured_mcp_output_is_redacted_in_every_leaf(inprocess, hos
             "count": count,
         },
     }
-    name, event = HOSTS[host]
-    status, streams = inprocess(host, payload(host, name, output), event=event)
-    check(host, status, streams.stdout.getvalue().decode(), planted, masks=2 * count)
+    status, raw = run_output(inprocess, host, output)
+    assert "withheld" in check_over(host, status, raw, planted)
 
 
 @pytest.mark.parametrize("host", ["claude-code", "cursor"])
-def test_over_cap_across_leaves_none_of_which_is_over_it_is_redacted(inprocess, host):
-    """The whole output is over the cap, but each leaf is under it: every leaf is redacted
-    and the leaves account for every finding the whole had."""
+def test_over_cap_across_leaves_none_of_which_is_over_it_is_withheld(inprocess, host):
+    """The whole output is over the cap, but each leaf is under it: the leaves cannot stand
+    for the whole masked by window, so the output is withheld."""
     planted = keys(MAX_FINDINGS + 44)
     third = len(planted) // 3
     parts = [planted[:third], planted[third : 2 * third], planted[2 * third :]]
     output = {"content": [{"type": "text", "text": lines(part)} for part in parts]}
-    name, event = HOSTS[host]
-    status, streams = inprocess(host, payload(host, name, output), event=event)
-    raw = streams.stdout.getvalue().decode()
-    assert status == 0 and not [key for key in planted if key in raw]
-    shown = delivered(host, json.loads(raw))
-    assert "withheld" not in shown and shown.count("[SECRET]") == len(planted)
+    status, raw = run_output(inprocess, host, output)
+    assert "withheld" in check_over(host, status, raw, planted)
 
 
 def test_a_finding_across_leaves_past_the_cap_still_blocks(inprocess):
@@ -153,17 +177,10 @@ def test_a_finding_across_leaves_past_the_cap_still_blocks(inprocess):
 
 
 @pytest.mark.parametrize("policy", ["secrets", "privacy"])
-def test_every_redacting_policy_redacts_past_the_cap(inprocess, policy):
+def test_every_redacting_policy_masks_past_the_cap(inprocess, policy):
     planted = keys(300)
-    output = {"content": [{"type": "text", "text": lines(planted)}]}
-    status, streams = inprocess(
-        "claude-code",
-        payload("claude-code", "PostToolUse", output),
-        "--policy",
-        policy,
-        event="PostToolUse",
-    )
-    check("claude-code", status, streams.stdout.getvalue().decode(), planted, masks=300)
+    status, raw = run_output(inprocess, "codex", lines(planted), "--policy", policy)
+    assert "[SECRET]" in check_over("codex", status, raw, planted)
 
 
 def test_audit_only_warns_past_the_cap(inprocess):
@@ -208,10 +225,14 @@ def test_a_one_string_output_is_decided_once():
     assert not [key for key in planted if key in verdict.replacement]
     calls.clear()
     verdict = check_output(ctx, {"text": lines(planted)})
-    assert verdict.redacted and len(calls) == 1  # one leaf: "text: ..." is the whole too
+    # One leaf: "text: ..." is the whole too. Masked by window it loses its key, so the
+    # output is withheld (A12).
+    assert verdict.blocked and len(calls) == 1
     calls.clear()
     verdict = check_output(ctx, {"text": lines(planted), "note": "done"})
-    assert verdict.redacted and len(calls) >= 3  # the whole, then each leaf
+    # The whole, then each leaf; past the cap a leaf masked by window cannot stand for the
+    # whole, so the output is withheld (A12).
+    assert verdict.blocked and not verdict.redacted and len(calls) >= 2
 
 
 def decoys(count: int = _secret_formats.MAX_ENCODED_CANDIDATES + 5) -> str:
