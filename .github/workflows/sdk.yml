@@ -43,6 +43,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: write
+      # The trunk tip's date (gh api); read access the repository's visibility cannot take away.
+      contents: read
     steps:
       - name: Start this workflow on the trunk if it changed in the last 30 hours
         env:
