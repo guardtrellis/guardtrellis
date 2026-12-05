@@ -60,12 +60,20 @@ Called by an agent host's hook config, once per event.
     (`sudo`, `doas`, `env`, `nice`, `ionice`, `timeout`, `nohup`, `stdbuf`, `time`, `xargs`),
     and the string given to `env -S`/`--split-string` is split and read as the command. A
     shell's `-c` string is followed (`sh`, `bash`, `zsh`, `dash`, `ksh`, `tcsh`, `csh`, `mksh`,
-    `yash`, `rbash`, `fish --command`, `eval`), four levels deep. Not followed: shell
-    functions, `case` bodies, backticks and `$(…)` inside arguments, a command fed to a shell
-    on stdin (`echo … | bash`, `bash <<<`), interpreters (`python3 -c`, `perl -e`, `awk`),
-    words built at run time, git run under another name (a copy or a link), other wrappers
-    (`setsid`, `flock`, `script`, `unshare`…), and a script written with a file tool and then
-    run.
+    `yash`, `rbash`, `fish --command`, `eval`), four levels deep. A `-c` script's following
+    words are its `$0`, `$1`…, and variables assigned before it (`export`, `declare` and kin
+    included) reach it. xargs reads names from its input (`echo`, `printf`, `ls`, `realpath`,
+    `cat FILE`, `-a FILE`, `< FILE`, `<<<`, and what an earlier `find`'s tests match; a
+    regular file of at most 1 MiB), and what they name is checked for every program it runs
+    that is not a known reader. A tool call whose commands take over 5 s of CPU to read (git
+    index and archive reads aside) is denied (`self_protection_budget_exceeded`). Not
+    followed: shell functions, `case` bodies, backticks and `$(…)` inside arguments, a
+    command fed to a shell on stdin (`echo … | bash`, `bash <<<`), interpreters
+    (`python3 -c`, `perl -e`, `awk`), words built at run time, git run under another name (a
+    copy or a link), other wrappers (`setsid`, `flock`, `script`, `unshare`…), a script
+    written with a file tool and then run, a here-doc fed to xargs (`xargs rm <<EOF`), the
+    arguments of a multi-line `-c` script, `find` and `git` inside a script fed by xargs,
+    `find -L` through a link, and protected files in nested projects.
   - **git, in a repository whose work tree holds a GuardTrellis host config.**
     - *Commands that target paths* are denied when their pathspec, or the paths a patch
       names, covers a host config: `checkout` or `restore` from a commit (`<commit> --`,

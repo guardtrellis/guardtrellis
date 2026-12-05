@@ -3,8 +3,8 @@
 Precision first: a command is denied only when it could change a protected location, and
 reads are never denied. The command is tokenized as a shell does (quotes, ``$'…'`` and
 ``$"…"``, redirections, pipelines, ``;``/``&&``/``||``), ``cd`` is followed, known
-variables (``D=.claude; … $D``) are substituted, and an unknown ``$X`` inside a word is
-read as a wildcard. Then:
+variables (``D=.claude; … $D``) and an inline script's arguments (``sh -c 'rm "$1"' _ F``)
+are substituted, and an unknown ``$X`` inside a word is read as a wildcard. Then:
 
 - **Writes** are what writers name: redirection targets; every argument of a writer
   (``rm``, ``mv``, ``tee``, ``dd of=``, editors, any program not known to only read); the
@@ -14,11 +14,15 @@ read as a wildcard. Then:
   --remove-source-files``), and every word when an option follows an operand; ``sed -i``
   and sed's ``w``; awk with ``system`` or output redirection;
   inline code (``python -c``, ``perl -e``…); ``sort -o``; ``git … --output``; and every
-  word of a pipeline that feeds ``xargs`` or a shell. A destination directory counts as
-  the file copied into it. A target is protected when it is, or resolves to, a protected
-  path; a glob (or a wildcarded ``$X``) is expanded on disk (with ``shopt -s dotglob`` or
-  ``GLOBIGNORE`` making ``*`` match dot names). A remover (``rm -r``, ``mv``…) of a
-  directory that holds a protected file is denied too.
+  word of a pipeline that feeds ``xargs`` or a shell, and of the file xargs reads names
+  from (``-a FILE``, ``< FILE``, ``cat FILE |``: a regular file of at most 1 MiB; or
+  ``<<<``). A script fed by xargs is read once, the piped word standing in ``$1``…
+  ``"$@"`` or for ``-I``'s string. A destination directory counts as the file copied into
+  it. A target is protected when it is, or resolves to, a protected path; a glob (or a
+  wildcarded ``$X``) is expanded on disk (with ``shopt -s dotglob`` or ``GLOBIGNORE``
+  making ``*`` match dot names). A remover (``rm -r``, ``mv``…) of a directory that holds
+  a protected file is denied too; through xargs, of a directory the pipe names (echo,
+  printf, a file read, what an earlier find's tests match).
 - **find** is denied with ``-delete``, or ``-exec``/``-ok`` of a writer, when its
   ``-name``/``-path``/``-regex`` tests (or none) could match a protected file under its
   start paths.
@@ -37,13 +41,17 @@ read as a wildcard. Then:
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import glob as globbing
+import itertools
+import math
 import os
 import re
 import shlex
 import stat
-from collections.abc import Callable, Iterable, Sequence
+import time
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -56,7 +64,7 @@ Check = Callable[[str, str | None], str | None]
 # A caller's rule for whole commands (self-protection's plugin commands): one stage's words
 # after its wrappers, whether it reads its arguments from stdin (xargs), and the words of the
 # pipeline's earlier stages. Returns a code to deny, or None.
-Commands = Callable[[list[str], bool, list[str]], str | None]
+Commands = Callable[[list[str], bool, Iterable[str]], str | None]
 
 # Programs that only read (or only change the shell's state); naming a protected file
 # with them is fine. Anything else is treated as able to write its arguments.
@@ -115,7 +123,8 @@ _COPIERS = frozenset({"cp", "mv", "ln", "install", "rsync", "copy-item", "move-i
 _EXTRACTORS = frozenset({"tar", "bsdtar", "gtar", "unzip", "7z", "7za", "unrar", "cpio", "patch"})
 _GLOB = re.compile(r"[*?\[]")
 _WILD = "\x00"  # stands for an unknown expansion while words are assembled
-_VAR = re.compile(r"\$\{(\w+)[^}]*\}|\$(\w+)")
+_MARK = "\x03"  # stands for a word xargs pipes into an inline script
+_VAR = re.compile(r"\$\{(\w+)[^}]*\}|\$(\d|\w+)")  # $10 is ${1}0
 _ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)=(.*)\Z", re.S)
 _SPLIT_CODE = re.compile(r"[\s'\"(),;{}\[\]+|&<>`]+")
 
@@ -156,9 +165,34 @@ class Context:
     dotglob: bool = False
     command: str = ""  # the whole command line, for a here-doc's text
     stdin: list[str] = field(default_factory=list)  # the stage's input redirections
-    before: list[str] = field(default_factory=list)  # words of the pipeline's earlier stages
+    before: Iterable[str] = ()  # words of the pipeline's earlier stages, read once
     commands: Commands | None = None  # the caller's rule for whole commands
     dirs: Sequence[str] = ()  # more protected directories, for removers
+    args: Sequence[str] = ()  # an inline script's $1, $2, ..., for "$@" and $*
+    held: dict[str, bool] = field(default_factory=dict)  # _holds_protected's answers
+    clock: list[float] = field(default_factory=lambda: [math.inf])  # the shared deadline
+    marks: list[tuple[str, str, bool | None]] | None = None  # targets naming a piped word
+    replace: str = ""  # xargs -I's replace string
+
+
+class Unread(Exception):
+    """Reading the command took longer than its time (``analyze``'s ``clock``)."""
+
+
+def _on_time(ctx: Context) -> None:
+    if time.thread_time() > ctx.clock[0]:
+        raise Unread
+
+
+@contextlib.contextmanager
+def _unbilled(ctx: Context) -> Iterator[None]:
+    """Time spent reading a repository's index or an archive, which grows with the
+    disk and not with the command, is given back to the clock."""
+    start = time.thread_time()
+    try:
+        yield
+    finally:
+        ctx.clock[0] += time.thread_time() - start
 
 
 # --- Tokens -------------------------------------------------------------------------------
@@ -179,16 +213,42 @@ def _prepare(command: str) -> str:
     return text.replace('$"', '"')
 
 
+# A line's words and operators as shlex reads them (POSIX, operators split, blanks only),
+# in linear time: shlex itself is quadratic in a long quoted word (wave 3). A $ the shell
+# takes literally (single-quoted or escaped) becomes _LITERAL: an inline script's, not ours.
+_TOKEN = re.compile(
+    r"""[();<>|&]+|(?:[^ \t\r\n();<>|&'"\\]+|'[^']*'|"(?:\\.|[^"\\])*"|\\.)+""", re.S
+)
+_PIECE = re.compile(r"""'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)""", re.S)
+_ESCAPED = re.compile(r'\\(["\\$])')  # what a backslash escapes inside double quotes
+_LITERAL = "\x02"
+
+
+def _piece(match: re.Match[str]) -> str:
+    single, double, escaped = match.groups()
+    if single is not None:
+        return single.replace("$", _LITERAL)
+    if double is not None:
+        return _ESCAPED.sub(lambda m: _LITERAL if m.group(1) == "$" else m.group(1), double)
+    return _LITERAL if escaped == "$" else str(escaped)
+
+
 def _tokens(line: str) -> list[str]:
-    lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    try:
-        return list(lexer)
-    except ValueError:
-        # Unbalanced quotes: the shell would refuse it too, but read it as plainly as can be.
-        cleaned = line.replace("'", " ").replace('"', " ")
-        return re.findall(r"[;&|<>()]+|[^\s;&|<>()]+", cleaned)
+    tokens: list[str] = []
+    end = 0
+    for match in _TOKEN.finditer(line):
+        if line[end : match.start()].strip(" \t\r\n"):
+            break  # an unclosed quote, or a backslash with nothing after it
+        token = match.group()
+        quoted = "'" in token or '"' in token or "\\" in token
+        tokens.append(_PIECE.sub(_piece, token) if quoted else token)
+        end = match.end()
+    else:
+        if not line[end:].strip(" \t\r\n"):
+            return tokens
+    # Unbalanced quotes: the shell would refuse it too, but read it as plainly as can be.
+    cleaned = line.replace("'", " ").replace('"', " ")
+    return re.findall(r"[;&|<>()]+|[^\s;&|<>()]+", cleaned)
 
 
 _SEPARATORS = frozenset({";", "&&", "||", "&", ";;", "|&", ";&"})
@@ -198,9 +258,8 @@ HEREDOC = "\x00heredoc"  # stands for a here-document in Stage.inputs
 HERESTRING = "\x00herestring:"  # a here-string's text follows
 
 
-def _pipelines(command: str) -> list[list[Stage]]:
-    """The command as pipelines of stages, with redirections pulled out."""
-    pipelines: list[list[Stage]] = []
+def _pipelines(command: str, ctx: Context) -> Iterator[list[Stage]]:
+    """The command as pipelines of stages, with redirections pulled out, line by line."""
     for line in _prepare(command).split("\n"):
         pipeline: list[Stage] = [Stage()]
         tokens = _tokens(line)
@@ -209,9 +268,10 @@ def _pipelines(command: str) -> list[list[Stage]]:
             token = tokens[index].replace("`", "")
             index += 1
             if token in _SEPARATORS:
-                pipelines.append(pipeline)
+                yield [stage for stage in pipeline if stage.words or stage.writes]
                 pipeline = [Stage()]
             elif token == "|":
+                _on_time(ctx)
                 pipeline.append(Stage())
             elif token in _REDIRECTS or token == ">&":
                 if index < len(tokens):
@@ -228,12 +288,13 @@ def _pipelines(command: str) -> list[list[Stage]]:
                         target = HERESTRING + target
                     pipeline[-1].inputs.append(target)
                     index += 1
+            elif token in ("(", ")") and "find" in map(_basename, pipeline[-1].words[:4]):
+                pipeline[-1].words.append(token)  # find's own \( \): a shell one is an error
             elif token in ("(", ")", "$", "$(", "{", "}"):
                 continue
             elif token:
                 pipeline[-1].words.append(token.removeprefix("$("))
-        pipelines.append(pipeline)
-    return [[stage for stage in p if stage.words or stage.writes] for p in pipelines if p]
+        yield [stage for stage in pipeline if stage.words or stage.writes]
 
 
 # --- Words --------------------------------------------------------------------------------
@@ -250,7 +311,26 @@ def _expand(word: str, ctx: Context) -> str:
             return ctx.home
         return ctx.env.get(name, _WILD)
 
-    return _VAR.sub(value, word)
+    return _VAR.sub(value, word).replace(_LITERAL, "$")
+
+
+_ALL_ARGS = re.compile(r"\$(?:[@*]|\{[@*][^}]*\})")  # ${@:2} too
+
+
+def _spread(word: str, ctx: Context) -> list[str]:
+    """``"$@"`` and ``$*`` in an inline script: one word per argument after it."""
+    if not ctx.args or not _ALL_ARGS.search(word):
+        return [word]
+    return [_ALL_ARGS.sub(arg.replace("\\", "\\\\"), word) for arg in ctx.args]
+
+
+def _expand_all(words: list[str], ctx: Context) -> list[str]:
+    """Each word expanded (_expand, _spread, _braces): up to 64 words for one."""
+    out: list[str] = []
+    for word in words:
+        _on_time(ctx)
+        out += [b for s in _spread(_expand(word, ctx), ctx) for b in _braces(s)]
+    return out
 
 
 _BRACE = re.compile(r"\{([^{}]*,[^{}]*)\}")
@@ -258,6 +338,8 @@ _BRACE = re.compile(r"\{([^{}]*,[^{}]*)\}")
 
 def _braces(word: str, limit: int = 64) -> list[str]:
     """Bash brace expansion (``.{claude,x}`` is ``.claude`` and ``.x``)."""
+    if "{" not in word:
+        return [word]
     found = [word]
     while any(_BRACE.search(item) for item in found) and len(found) < limit:
         out: list[str] = []
@@ -299,6 +381,10 @@ def _hit(word: str, cwd: str, ctx: Context) -> str | None:
     """The code when writing ``word`` (expanded) would change a protected location: also
     the git index of a repository holding a host config, which decides what git's
     discarding commands rewrite (int-fix 1 review 3)."""
+    _on_time(ctx)
+    if ctx.marks is not None and (_MARK in word or _MARK in cwd):
+        ctx.marks.append((word, cwd, False))
+        return None
     for item in _matches(word, cwd, ctx):
         if _WILD in item:
             continue
@@ -312,6 +398,8 @@ def _hit(word: str, cwd: str, ctx: Context) -> str | None:
 
 
 def _index_file(path: str, cwd: str) -> str | None:
+    if "index" not in path and "index" not in cwd:
+        return None
     full = os.path.normpath(os.path.join(cwd, path))
     if os.path.basename(full) != "index" or os.path.basename(os.path.dirname(full)) != ".git":
         return None
@@ -340,9 +428,9 @@ def _candidates(start: str, ctx: Context) -> list[str]:
 
 
 def _holds_protected(directory: str, ctx: Context) -> bool:
-    if not os.path.isdir(directory):
-        return False
-    return bool(_candidates(directory, ctx))
+    if directory not in ctx.held:
+        ctx.held[directory] = os.path.isdir(directory) and bool(_candidates(directory, ctx))
+    return ctx.held[directory]
 
 
 # --- Rules --------------------------------------------------------------------------------
@@ -600,6 +688,10 @@ def _remover(verb: str, words: list[str], cwd: str, ctx: Context) -> str | None:
         # it removes them; reading a directory that holds a host config changes nothing.
         plain = [*([copy.destination] if copy.destination else []), *copy.written]
     for word in plain:
+        _on_time(ctx)
+        if ctx.marks is not None and (_MARK in word or _MARK in cwd):
+            ctx.marks.append((word, cwd, True))
+            continue
         for item in _matches(word, cwd, ctx):
             if _WILD in item:
                 continue
@@ -614,16 +706,34 @@ def _find(words: list[str], cwd: str, ctx: Context) -> str | None:
     while args and not args[0].startswith(("-", "(", "!")):
         starts.append(args.pop(0))
     tests: list[tuple[str, str]] = []
-    destructive = False
+    destructive = negated = False
+    depth = hidden = 0  # hidden: the depth of a negated group passed over
+    ors: list[int] = []  # the depth of each -o
+    drops: list[int] = []  # the depth of each negated test or group, which only narrows
     index = 0
     while index < len(args):
         token = args[index]
         value = args[index + 1] if index + 1 < len(args) else ""
         if token in ("-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename",
                      "-regex", "-iregex"):  # fmt: skip
-            tests.append((token, value))
+            if negated and not hidden:  # ! -name x only narrows what the others match
+                drops.append(depth)
+            elif not hidden:
+                tests.append((token, value))
+            negated = False
             index += 2
             continue
+        if token == "(":
+            depth += 1
+            if negated and not hidden:  # its tests and -o pass over; its actions count
+                hidden = depth
+                drops.append(depth - 1)
+        elif token == ")":
+            hidden = 0 if hidden == depth else hidden
+            depth -= 1
+        elif token in ("-o", "-or") and not hidden:
+            ors.append(depth)
+        negated = token in ("!", "-not")
         if token == "-delete":
             destructive = True
         elif token in ("-exec", "-execdir", "-ok", "-okdir"):
@@ -636,6 +746,8 @@ def _find(words: list[str], cwd: str, ctx: Context) -> str | None:
         index += 1
     if not destructive:
         return None
+    # A dropped test with an -o beside or above it can match anything: no filter then.
+    tests = [] if any(o <= d for o in ors for d in drops) else tests
     for start in starts or ["."]:
         base = _absolute(start, cwd)
         prefix = _paths.fold(base).rstrip("/") + "/"
@@ -652,6 +764,10 @@ def _find(words: list[str], cwd: str, ctx: Context) -> str | None:
 
 def _find_test(test: str, value: str, parts: list[str], shown: list[str]) -> bool:
     fold = test.startswith("-i")
+    if test.endswith("regex") and re.search(r"\\[(|)]", value):  # find's default, emacs
+        value = re.sub(r"\\([(|){}])|([(|){}])", lambda m: m[1] or "\\" + m[2], value)
+    if not test.endswith("regex"):  # a glob: \x is x (fnmatch has no escapes)
+        value = re.sub(r"\\(.)", lambda m: f"[{m[1]}]" if m[1] in "*?[" else m[1], value)
     if test in ("-name", "-iname"):
         names = [p.casefold() for p in parts] if fold else parts
         pattern = value.casefold() if fold else value
@@ -705,6 +821,15 @@ def _marked(path: str) -> bool:
     finally:
         os.close(descriptor)
     return b"guardtrellis" in data.lower()
+
+
+def _arg_file(path: str) -> list[str]:
+    """The words ``xargs -a`` reads from a file, split as piped words are; none from one
+    that cannot be read or is over 1 MiB (left to doctor), read as the git files are."""
+    from . import _gitindex
+
+    data = None if _WILD in path else _gitindex._read(path, 1 << 20)
+    return [] if data is None else data.replace(b"\0", b" ").decode("utf-8", "replace").split()
 
 
 def guardtrellis_files(root: str) -> list[str]:
@@ -775,6 +900,7 @@ def _git(words: list[str], cwd: str, ctx: Context, depth: int = 0) -> str | None
                 depth + 1,
                 commands=ctx.commands,
                 dirs=ctx.dirs,
+                clock=ctx.clock,
             )
             if code:
                 return code
@@ -792,6 +918,7 @@ def _git(words: list[str], cwd: str, ctx: Context, depth: int = 0) -> str | None
                 depth + 1,
                 commands=ctx.commands,
                 dirs=ctx.dirs,
+                clock=ctx.clock,
             )
         try:
             expanded = shlex.split(body)
@@ -834,9 +961,10 @@ def _git(words: list[str], cwd: str, ctx: Context, depth: int = 0) -> str | None
 
     def read_index(whole: bool = True) -> _gitindex.Report:
         if not cache:
-            cache.append(
-                _gitindex.report(root, files, whole=whole, gitdir=git_dir, index=index_file)
-            )
+            with _unbilled(ctx):
+                cache.append(
+                    _gitindex.report(root, files, whole=whole, gitdir=git_dir, index=index_file)
+                )
         return cache[0]
 
     # A crafted index can name files outside the work tree, which git 2.43 checks out; so
@@ -887,9 +1015,10 @@ def _git(words: list[str], cwd: str, ctx: Context, depth: int = 0) -> str | None
         allowed (precision first)."""
         if answer is None:
             parents = sorted({name.rsplit("/", 1)[0] for name in candidates if "/" in name})
-            answer = _gitindex.report(
-                root, [*candidates, *parents], whole=False, gitdir=git_dir, index=index_file
-            )
+            with _unbilled(ctx):
+                answer = _gitindex.report(
+                    root, [*candidates, *parents], whole=False, gitdir=git_dir, index=index_file
+                )
         for name in candidates:
             state = answer.states.get(name)
             if state == _gitindex.FILE:
@@ -1032,9 +1161,10 @@ def _git(words: list[str], cwd: str, ctx: Context, depth: int = 0) -> str | None
                 else:
                     texts.append(_patch_paths(_absolute(given, directory), strip))
             if not ctx.stdin:
-                if hits(ctx.before):
+                before = list(ctx.before)
+                if hits(before):
                     return deny  # git diff ... -- .claude | git apply
-                for word in ctx.before:
+                for word in before:
                     if os.path.isfile(_absolute(word, directory)):
                         texts.append(_patch_paths(_absolute(word, directory), strip) or [])
         for names in texts:
@@ -1215,7 +1345,8 @@ def _extraction(verb: str, stage: Stage, cwd: str, ctx: Context) -> str | None:
     else:
         archive = _archive_name(verb, args, plain)
         if archive:
-            members = _archive_members(_absolute(archive, cwd))
+            with _unbilled(ctx):
+                members = _archive_members(_absolute(archive, cwd))
     for member in members or []:
         if ctx.check(os.path.join(target, member), target):
             return "self_protection_host_config"
@@ -1243,39 +1374,69 @@ def _archive_name(verb: str, args: list[str], plain: list[str]) -> str | None:
 # --- The command ------------------------------------------------------------------------------
 
 
-def _unwrap(words: list[str], ctx: Context) -> tuple[list[str], bool]:
+def _unwrap(words: list[str], ctx: Context) -> tuple[list[str], bool, list[str]]:
     """``words`` without wrappers (``sudo -u root``, ``env -u X Y=1``, ``nice -n 5``,
     ``timeout -s KILL 5``, ``xargs -a FILE``) and leading assignments (which are
-    remembered), and whether it reads its arguments from stdin (``xargs``). ``env -C``
-    changes the directory."""
+    remembered), whether it reads its arguments from stdin (``xargs``), and the words of
+    the file ``xargs -a`` reads them from instead. ``env -C`` changes the directory."""
     from_stdin = False
-    while words:
-        head = words[0]
+    given: list[str] = []
+    rest = words[::-1]  # taken from the end: each word in constant time
+    while rest:
+        head = rest[-1]
         name = _basename(head)
         match = _ASSIGNMENT.match(head)
         if match:
             ctx.env[match.group(1)] = _expand(match.group(2), ctx)
             if match.group(1) == "GLOBIGNORE":
                 ctx.dotglob = True
-            words = words[1:]
+            rest.pop()
             continue
+        if name in ("export", "readonly", "declare", "typeset", "local"):
+            for word in rest[-2::-1]:  # export X=~/.claude sets X too
+                assigned = _ASSIGNMENT.match(word)
+                if assigned:
+                    ctx.env[assigned[1]] = _expand(assigned[2], ctx)
+            break
         if name not in WRAPPERS and name not in ("timeout", "watch", "xargs", "parallel"):
             break
         valued = _WRAPPER_VALUED.get(name, frozenset())
-        words = words[1:]
+        rest.pop()
         carried: list[str] = []
-        while words and words[0].startswith("-") and words[0] != "-":
-            option = words.pop(0)
+        while rest and rest[-1].startswith("-") and rest[-1] != "-":
+            option = rest.pop()
             if option == "--":
                 break
             key, equals, value = option.partition("=")
-            if option in valued and words:
-                value = words.pop(0)
-                key = option
-            elif name == "env" and option.startswith("-S") and len(option) > 2:
-                key, value = "-S", option[2:]
-            elif not (key in valued and equals):
+            if key.startswith("--"):
+                # getopt takes an abbreviation (``xargs --arg FILE``).
+                key = next((v for v in sorted(valued) if v.startswith(key)), key)
+            else:
+                # A cluster of short options: a valued one takes the rest of the word, or
+                # the next word (``xargs -ra FILE``, ``env -S'…'``, ``sudo -Eu root``).
+                # xargs's -e, -i and -l take the rest as an optional value.
+                cut = 0
+                for position in range(1, len(option)):
+                    if "-" + option[position] in valued:
+                        cut = position
+                        break
+                    if name == "xargs" and option[position] in "eil":
+                        break
+                if not cut:
+                    if name == "xargs" and option.startswith("-i"):
+                        ctx.replace = option[2:] or "{}"
+                    continue
+                key, value = "-" + option[cut], option[cut + 1 :]
+                equals = "=" if value else ""
+            if key not in valued:
                 continue
+            if not equals and rest:
+                value = rest.pop()
+            if name == "xargs" and key in ("-I", "--replace"):
+                ctx.replace = value
+            if name == "xargs" and key in ("-a", "--arg-file"):  # the last -a counts
+                found = [] if _WILD in value else _matches(value, ctx.cwd, ctx)
+                given = _arg_file(_absolute((found or [value])[0], ctx.cwd))
             if name == "env" and key in ("-C", "--chdir"):
                 ctx.cwd = _absolute(value, ctx.cwd)
             if name == "env" and key in ("-S", "--split-string"):
@@ -1285,16 +1446,17 @@ def _unwrap(words: list[str], ctx: Context) -> tuple[list[str], bool]:
                     carried += shlex.split(value)
                 except ValueError:
                     carried.append(value)
-        words = carried + words
+        rest.extend(reversed(carried))
         if name in ("timeout", "watch"):
-            while words and re.fullmatch(r"[\d.]+[smhd]?", words[0]):
-                words = words[1:]
+            while rest and re.fullmatch(r"[\d.]+[smhd]?", rest[-1]):
+                rest.pop()
         if name in ("xargs", "parallel"):
             from_stdin = True
-    return words, from_stdin
+    return rest[::-1], from_stdin, given
 
 
 _MAX_DEPTH = 4
+_SHIFTS = re.compile(r"\bshift\b|\bset\s+--|\bfor\s+\w+\s*(?:;|do\b|$)", re.M)  # moves "$@" along
 _UNREADABLE = "\x00unreadable"  # a shell's -c with no command string after it
 # Shell options that take the next word as their value (bash -o pipefail, --rcfile x).
 _SHELL_VALUED = frozenset(
@@ -1302,10 +1464,11 @@ _SHELL_VALUED = frozenset(
 )
 
 
-def _shell_command(words: list[str]) -> str | None:
+def _shell_command(words: list[str]) -> tuple[str, list[str]] | None:
     """The command string a shell runs with ``-c`` (also inside a cluster: ``-lc``,
     ``-ec``, ``-xc``; after ``-o pipefail``; fish's ``--command``), _UNREADABLE when ``-c``
-    has nothing after it, or None for a script or stdin."""
+    has nothing after it, or None for a script or stdin; and the words after it, its
+    ``$0``, ``$1``, ...."""
     command = False
     index = 1
     while index < len(words):
@@ -1315,7 +1478,7 @@ def _shell_command(words: list[str]) -> str | None:
             break
         if word in ("--command", "-c") or word.startswith("--command="):
             if word.startswith("--command="):
-                return word.partition("=")[2]
+                return word.partition("=")[2], words[index + 1 :]
             command = True
             index += 1
             continue
@@ -1334,7 +1497,7 @@ def _shell_command(words: list[str]) -> str | None:
         break
     if not command:
         return None
-    return words[index] if index < len(words) else _UNREADABLE
+    return (words[index], words[index + 1 :]) if index < len(words) else (_UNREADABLE, [])
 
 
 def analyze(
@@ -1346,21 +1509,46 @@ def analyze(
     *,
     commands: Commands | None = None,
     dirs: Sequence[str] = (),
+    args: Sequence[str] = (),
+    env: dict[str, str] | None = None,
+    clock: list[float] | None = None,
+    marks: list[tuple[str, str, bool | None]] | None = None,
 ) -> str | None:
     """The self-protection code for a shell command, or None. ``commands`` and ``dirs``:
-    the caller's rules (see the module's docstring)."""
+    the caller's rules (see the module's docstring). ``args``: an inline script's ``$0``,
+    ``$1``, ... (``sh -c 'rm "$1"' _ FILE``); ``env``: the variables set before it.
+    ``clock``: ``[deadline]`` (``time.thread_time``), shared with the scripts inside; past
+    it, reading stops with Unread."""
     home = _paths.expand("~")
     ctx = Context(cwd=cwd, check=check, extra=extra, home=home, commands=commands, dirs=dirs)
+    ctx.clock = clock or ctx.clock
+    ctx.marks = marks
+    ctx.env.update((name, value) for name, value in (env or {}).items() if not name.isdigit())
+    ctx.env.update((str(number), arg) for number, arg in enumerate(args))
+    ctx.args = args[1:]
     if re.search(r"\bshopt\s+-s\s+(?:\w+\s+)*dotglob\b", command):
         ctx.dotglob = True
-    for pipeline in _pipelines(command):
+    for pipeline in _pipelines(command, ctx):
         everything: list[str] = []
+        printed: list[str] = []  # what echo and printf write to the pipe
+        catted: list[str] = []  # the files cat writes to the pipe
+        finds: list[list[str]] = []  # earlier find stages, which print what they find
         pipeline_writes = False
         for position, stage in enumerate(pipeline):
-            expanded = [b for w in stage.words for b in _braces(_expand(w, ctx))]
-            words, from_stdin = _unwrap(expanded, ctx)
-            writes = [b for w in stage.writes for b in _braces(_expand(w, ctx))]
-            everything.extend([*words, *writes])
+            expanded = _expand_all(stage.words, ctx)
+            ctx.replace = ""
+            words, from_stdin, given = _unwrap(expanded, ctx)
+            if from_stdin:  # xargs rm < list, xargs rm <<< NAMES: the names come from there
+                for item in stage.inputs:
+                    if item.startswith(HERESTRING):
+                        given += _expand(item[len(HERESTRING) :], ctx).split()
+                    elif item != HEREDOC:
+                        given += _arg_file(_absolute(_expand(item, ctx), ctx.cwd))
+                for name in catted if not stage.inputs else []:  # cat list | xargs rm
+                    given += _arg_file(_absolute(name, ctx.cwd))
+            writes = _expand_all(stage.writes, ctx)
+            earlier = len(everything) + len(given)  # the earlier stages' words, and -a's
+            everything.extend([*given, *words, *writes])
             here = ctx.cwd
             for target in writes:
                 code = _hit(target, here, ctx)
@@ -1369,6 +1557,11 @@ def analyze(
             if not words:
                 continue
             verb = _basename(words[0])
+            if verb in ("echo", "printf", "ls", "realpath", "readlink"):
+                printed += words[1:]
+            catted = [w for w in words[1:] if not w.startswith("-")] if verb == "cat" else []
+            if verb == "find":
+                finds.append(words)
             if verb in ("cd", "pushd") and len(words) > 1 and _WILD not in words[1]:
                 ctx.cwd = _absolute(words[1], ctx.cwd)
                 continue
@@ -1376,14 +1569,14 @@ def analyze(
                 ctx.cwd = home if len(words) == 1 else ctx.cwd
                 continue
             if commands is not None:
-                code = commands(
-                    words, from_stdin, everything[: len(everything) - len(words) - len(writes)]
-                )
+                if ctx.marks is not None and any(_MARK in word for word in words):
+                    ctx.marks.append(("\x00".join(words), ctx.cwd, None))
+                code = commands(words, from_stdin, itertools.islice(everything, earlier))
                 if code:
                     return code
-            inner = _shell_command(words) if verb in SHELLS else None
-            if verb == "eval":
-                inner = " ".join(words[1:])
+            inner, positional = (_shell_command(words) if verb in SHELLS else None) or (None, [])
+            if verb == "eval":  # in this shell: its arguments too
+                inner, positional = " ".join(words[1:]), [ctx.env.get("0", ""), *ctx.args]
             if inner is not None:
                 # sh -c, bash -lc, zsh -ec, fish --command, eval: the inner command is read
                 # as deep as a direct one (review 2, S3). Too deep, or not found, a wrapper
@@ -1395,11 +1588,51 @@ def analyze(
                             if code:
                                 return code
                     continue
+                # Fed by xargs, the script gets each piped word as its arguments (or in
+                # place of -I's string): read it once with a marker for that word, then
+                # check each piped word in the targets that hold the marker.
+                piped = list(dict.fromkeys(itertools.islice(everything, earlier)))
+                marked: list[tuple[str, str, bool | None]] | None = [] if from_stdin else ctx.marks
+                script, given_args = inner, list(positional)
+                if from_stdin and ctx.replace:
+                    script = inner.replace(ctx.replace, _MARK)
+                    given_args = [arg.replace(ctx.replace, _MARK) for arg in positional]
                 code = analyze(
-                    inner, ctx.cwd, check, extra, depth + 1, commands=commands, dirs=dirs
+                    script,
+                    ctx.cwd,
+                    check,
+                    extra,
+                    depth + 1,
+                    commands=commands,
+                    dirs=dirs,
+                    args=[*given_args, *([_MARK] * 10 if from_stdin else [])],
+                    env=ctx.env,
+                    clock=ctx.clock,
+                    marks=marked,
                 )
                 if code:
                     return code
+                for target, where, removes in marked if from_stdin and marked else []:
+                    # A removal only of what the pipe names, as for xargs rm below.
+                    for word in [*given, *printed] if removes else piped:
+                        path, place = target.replace(_MARK, word), where.replace(_MARK, word)
+                        if removes is None and commands is not None:
+                            code = commands(path.split("\x00"), False, ())
+                        elif removes:
+                            code = _remover("rm", ["rm", path], place, ctx)
+                        else:
+                            code = _hit(path, place, ctx)
+                        if code:
+                            return code
+                    for found in finds if removes is not None else []:
+                        code = code or _find([*found, "-delete"], ctx.cwd, ctx)
+                    if code:
+                        return code
+                if _SHIFTS.search(inner):
+                    for word in [*positional[1:], *(piped if from_stdin else [])]:
+                        code = _hit(word, ctx.cwd, ctx)
+                        if code:
+                            return code
                 continue
             if verb in SHELLS or (verb in INTERPRETERS and len(words) == 1):
                 if position > 0:
@@ -1410,7 +1643,7 @@ def analyze(
             if verb == "git":
                 ctx.command = command
                 ctx.stdin = [_expand(item, ctx) for item in stage.inputs]
-                ctx.before = everything[: len(everything) - len(words) - len(writes)]
+                ctx.before = itertools.islice(everything, earlier)
                 code = _git(words, ctx.cwd, ctx, depth)
             elif verb == "find":
                 code = _find(words, ctx.cwd, ctx)
@@ -1425,6 +1658,12 @@ def analyze(
                 if code:
                     return code
             code = _remover(verb, words, ctx.cwd, ctx)
+            if from_stdin and not code:  # xargs rm -rf: a piped name may be a directory
+                # The names the pipe holds, not the earlier stages' own words (`find .`):
+                # what echo and printf print, a file read, and what find's tests match.
+                code = _remover(verb, [verb, *given, *printed], ctx.cwd, ctx)
+                for found in finds if verb not in READERS and not code else []:
+                    code = code or _find([*found, "-delete"], ctx.cwd, ctx)
             if code:
                 return code
         if pipeline_writes:

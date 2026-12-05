@@ -561,6 +561,12 @@ def reason(verdict: Verdict, subject: str) -> str:
                 f"would refuse to write (outside the work tree, or in .git), so git could "
                 f"write outside it ({found}). Ask the user to check the index."
             )
+        if "self_protection_budget_exceeded" in codes:
+            return (
+                f"GuardTrellis blocked {subject}: its shell commands took too long to check "
+                f"for changes to GuardTrellis's own configuration ({found}). Ask the user to "
+                f"run it."
+            )
         if "self_protection_git_index_unknown" in codes:
             return (
                 f"GuardTrellis blocked {subject}: it could rewrite GuardTrellis's own hook "
