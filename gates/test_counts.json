@@ -2,7 +2,7 @@
   "description": "Collected tests per suite, and how many are skipped or xfailed at collection (scripts/check_test_counts.py). Both must match exactly: raise them when tests are added. Lowering count, raising skipped, or listing a test under varies needs a new `reason` for that suite in the same change. `varies` lists tests whose skip depends on the machine (root, a local corpus, an environment variable): they count in count, not in skipped. Protected path. Measured on Linux, Python 3.12, all extras.",
   "suites": {
     "sdk": {
-      "count": 7996,
+      "count": 8107,
       "skipped": 0,
       "varies": {
         "tests/hooks/test_self_install.py::test_real_junctions_are_created_and_retargeted": "runs only on Windows (real directory junctions); skipped elsewhere",
@@ -12,17 +12,17 @@
         "tests/test_config_files.py::test_an_unreadable_managed_config_fails_closed": "skipped as root (root reads anything); runs on GitHub's non-root runners",
         "tests/test_readiness_v2.py::test_non_blocking_findings_on_the_pinned_corpus_stay_under_their_ceilings": "runs only with the pinned real-file corpus cached (GT_READINESS_CACHE or GT_READINESS_FETCH=1)"
       },
-      "reason": "Detection boost (feat/detection-boost, reviews 1 and 2): new default detections, disguises, Indian PII in context, the linear-time pattern guard and the review fixes add 249."
+      "reason": "PR #148 acceptance fixes (Sahil): engine A08/A10/A09/A12 (+50), editor protocol A13/A12/A09/B16 (+44), privacy prompts A03 (+17)."
     },
     "platform": {
-      "count": 476,
+      "count": 496,
       "skipped": 0,
-      "reason": "measure_latency --judge best (macOS runners, PR #148) adds 1."
+      "reason": "PR #148 acceptance fixes: evidence expiry C07 and the per-OS first-block release gate D03/D12 add 20."
     },
     "structure": {
-      "count": 210,
+      "count": 215,
       "skipped": 0,
-      "reason": "Guards adapted to the merged code (feat/ws1-int-fix2): helper-built SDK patterns are read, unreadable pattern data fails closed, run-time patterns are not data; machine-dependent skips are listed under varies."
+      "reason": "The nightly starts a run on the trunk (CodeQL cache poisoning): starter and no-ref checks add 5."
     },
     "arms": {
       "count": 135,
