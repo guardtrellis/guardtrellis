@@ -146,7 +146,9 @@ export function runProcess(command: string, args: readonly string[], options: Pr
 
     const stdout = capture(child.stdout, options.limits.stdout);
     const stderr = capture(child.stderr, options.limits.stderr);
-    child.stdin.on('error', () => { inputFailed = true; });
+    // With nothing to send, a failed close only means the child closed stdin first (it exited:
+    // darwin reports ENOTCONN, `version --json` reads no input). Its exit and output decide.
+    child.stdin.on('error', () => { inputFailed = options.input.length > 0; });
     child.on('error', () => fail('binary-unavailable'));
     child.on('close', (exitCode: number | null) => {
       if (settled) {
