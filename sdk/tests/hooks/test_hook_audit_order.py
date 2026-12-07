@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hookutil import hook_args
+from hookutil import audit_log, hook_args
 
 from guardtrellis import audit
 from guardtrellis.audit import _store
@@ -35,7 +35,7 @@ def _payload(cwd: Path) -> dict[str, Any]:
 
 
 def _log(env: dict[str, str]) -> Path:
-    return Path(env["XDG_STATE_HOME"]) / "guardtrellis" / "audit.jsonl"
+    return audit_log(env)
 
 
 def test_the_record_is_on_disk_when_the_answer_is_written(
