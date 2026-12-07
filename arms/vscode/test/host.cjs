@@ -228,6 +228,49 @@ async function run() {
     assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
     process.stdout.write('PASS an incomplete check clears the checked draft and keeps the source and clipboard\n');
 
+    // Installed-app acceptance (docs/acceptance/installed-apps.md). A complete check shows the
+    // checked draft, and Copy puts exactly that draft on the clipboard, never the source.
+    const checkedSource = 'Ship it. Contact mira@example.org.';
+    const checkedDraft = 'Ship it. Contact [PII].';
+    const complete = await openSource(checkedSource);
+    select(complete);
+    await vscode.commands.executeCommand(prepare);
+    assert.equal(preview().document.getText(), checkedDraft);
+    assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
+    await vscode.commands.executeCommand(copy);
+    assert.equal(await vscode.env.clipboard.readText(), checkedDraft);
+    assert.equal(complete.document.getText(), checkedSource);
+    await vscode.env.clipboard.writeText(clipboardSentinel);
+    process.stdout.write('PASS a complete check shows the checked draft and Copy puts exactly it on the clipboard\n');
+
+    // An incomplete check shows no draft text and leaves nothing to copy, even with the old
+    // review focused again; the source and the clipboard stay as they were.
+    const incomplete = {
+      // One past the protocol's 256 findings (finding_limit_exceeded).
+      'past the finding cap': Array.from({ length: 257 }, (_, index) => `p${index}@example.org`).join(' '),
+      // More encoded runs than the encoded pass decodes (coverage_partial_encoded).
+      'partial coverage': Array.from({ length: 261 }, (_, index) =>
+        `note: ${Buffer.from(`release notes ${String(index).padStart(12, 'q')}`).toString('base64')}`).join('\n'),
+    };
+    for (const [why, text] of Object.entries(incomplete)) {
+      select(await vscode.window.showTextDocument(complete.document));
+      await vscode.commands.executeCommand(prepare);
+      const shown = preview().document.uri;
+      const source = await openSource(text);
+      select(source);
+      await vscode.commands.executeCommand(prepare);
+      assertNoPreviewTabs();
+      await assertPreviewEmpty(shown);
+      await vscode.window.showTextDocument(shown);
+      assert.equal(preview().document.getText(), '', why);
+      await vscode.commands.executeCommand(copy);
+      assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel, why);
+      assert.equal(source.document.getText(), text, why);
+      await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+      assertNoPreviewTabs();
+      process.stdout.write(`PASS an incomplete check (${why}) shows no draft text, has nothing to copy, keeps source and clipboard\n`);
+    }
+
     if (binary) {
       // Only without a bundled binary does the configured path matter.
       await configuration.update('binaryPath', 'relative-path-is-invalid', vscode.ConfigurationTarget.Global);
