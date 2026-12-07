@@ -22,6 +22,14 @@ def all_fixtures() -> list[Path]:
     return sorted(FIXTURES.glob("*/*.json"))
 
 
+def audit_log(env: dict[str, str]) -> Path:
+    """Where a hook run with ``env`` writes its audit record on this OS (macOS keeps it under
+    ~/Library/Logs, not $XDG_STATE_HOME)."""
+    from guardtrellis.audit import _store
+
+    return _store._default_path(sys.platform, env, lambda: Path(env["HOME"]))
+
+
 def hook_args(host: str, event: str | None = None, *extra: str) -> list[str]:
     args = ["hook", host, "--protocol", "1", *extra]
     if event is not None:

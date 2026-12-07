@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hookutil import all_fixtures, load_fixture
+from hookutil import all_fixtures, audit_log, load_fixture
 
 from guardtrellis import engine
 from guardtrellis.hooks import _base, codex, copilot
@@ -298,7 +298,7 @@ def test_personal_data_in_a_prompt_gets_each_policys_action(run_hook, env, host,
     blocked = out.get("decision") == "block" or out.get("continue") is False
     assert blocked == (expected == "block"), out
     assert ("pii_email" in json.dumps(out)) == (expected in ("block", "warn")), out
-    log = Path(env["XDG_STATE_HOME"]) / "guardtrellis" / "audit.jsonl"
+    log = audit_log(env)
     record = json.loads(log.read_text().splitlines()[-1])
     assert (record["policy"], record["action"]) == (policy, expected)
 
