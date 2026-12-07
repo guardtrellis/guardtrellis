@@ -35,7 +35,8 @@ source of detection and policy; agent hosts and editors reach it through one com
   characters. Past 256 findings a redaction masks each window that went over the cap whole,
   or withholds the output; invisible characters are still removed exactly. A key block whose
   closing line is disguised ends at that line, so the text after it survives, also across a
-  window boundary. Partial coverage of encoded text is reported even past the cap
+  window boundary; when its closing line also appears inside the body, the mask runs to the
+  last one before the next key, never ending early. Partial coverage of encoded text is reported even past the cap
   (`coverage_partial_encoded`). Keys in structured tool output are scanned and masked like
   values.
   On by default now, each only where the value looks generated or its word is nearby: Stripe
@@ -52,7 +53,9 @@ source of detection and policy; agent hosts and editors reach it through one com
   policies as the hooks, within the v1 limits (100,000 characters, 400,000 bytes; above them
   `text_limit_exceeded`): a draft (stage `input`) is judged like tool output and comes back
   masked; other text is judged as file content. A draft comes back only from a complete check:
-  past the finding cap or with partial coverage the answer is `error`, without text.
+  beside any incomplete-check code (the cap, partial coverage, a size or work limit, a scan
+  error) the answer carries no text, and the schema and both readers refuse one. Past 256
+  findings the answer is `error` with only `finding_limit_exceeded`.
 - **Bundled binaries.** `guardtrellis self-install --sha256 HEX` places a verified bundled
   binary at the stable path (one atomic switch, under a lock, never over a GuardTrellis
   installed another way); each build carries a manifest of every file's SHA-256, checked by
