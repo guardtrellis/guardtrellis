@@ -364,6 +364,12 @@ def test_a_real_host_file_expires_at_30_days_and_dates_what_it_verifies(tmp_path
     if age < 30:
         expected["codex"] = {"prompt": old[:10]}
     assert verified_on == expected
+    # Round 2: each contract-tested entry, verified ones included, records this run's day,
+    # so the score keeps its contract credit once the real-host evidence expires.
+    day = evidence["measured_on"]
+    tested = {h: {c: day for c, t in channels.items() if t != "none"} for h, channels in matrix.items()}
+    assert evidence["metrics"]["contract_tested_on"] == {h: days for h, days in tested.items() if days}
+    assert evidence["metrics"]["contract_tested_on"]["claude-code"]["prompt"] == day
 
 
 @pytest.mark.parametrize("where", ["file", "run"])
