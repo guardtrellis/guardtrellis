@@ -47,12 +47,10 @@ concurrency:
 # PIN REQUIRED (review S1). The manylinux2014 images run only by digest: the sha256 of each
 # repository's image manifest, as `docker buildx imagetools inspect
 # quay.io/pypa/manylinux2014_x86_64:<tag>` prints it ("Digest: sha256:..."); the same for
-# manylinux2014_aarch64. Note the tag next to each, and bump both deliberately, as with the
-# action pins. They are empty because quay.io was unreachable where this was written: the
-# "pinned by digest" step fails every Linux build until both are set.
+# manylinux2014_aarch64. Record the upstream tag when updating both architecture pins.
 env:
-  MANYLINUX2014_X86_64_DIGEST: "" # tag: (unset)
-  MANYLINUX2014_AARCH64_DIGEST: "" # tag: (unset)
+  MANYLINUX2014_X86_64_DIGEST: "sha256:e5a06e1a1f3c9a10a9521f5885fda1261e061d41110b74290c35696c1bb83820" # 2026.12.05-4
+  MANYLINUX2014_AARCH64_DIGEST: "sha256:fea7d0d1d7be3e1390df8a2b446fcd8c2a5af987fe3e10bdde0d898ba65511e1" # 2026.12.05-4
 
 jobs:
   build:
