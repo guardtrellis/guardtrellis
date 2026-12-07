@@ -37,23 +37,25 @@ def evidence(request, binary):
 
 
 @pytest.fixture
-def claude(binary, sandbox, need, host_cli):
+def claude(request, binary, sandbox, need, host_cli):
+    """Claude Code with ``guardtrellis install``; ``indirect`` parametrization names a ``--policy``."""
     host_cli("claude", "Claude Code")
     need("install:claude-code", "hook:claude-code")
-    result = lifecycle.safe_install(binary, sandbox, "install", "claude-code", "--scope", "user")
+    policy = ("--policy", request.param) if hasattr(request, "param") else ()
+    result = lifecycle.safe_install(binary, sandbox, "install", "claude-code", "--scope", "user", *policy)
     assert result.returncode == 0, result.err[-300:]
     with Recorder() as recorder:
         yield ClaudeCodeDriver(sandbox, recorder), recorder
 
 
-def _note(evidence, record, host, name, channel, ok, control_ok, note="") -> None:
+def _note(evidence, record, host, name, channel, ok, control_ok, note="", protected=True) -> None:
     """One evidence entry: the scenario and its positive control (the same path with a benign
     value, which must get through). Readiness counts only entries whose control passed."""
     entry = {
         "name": name,
         "channel": channel,
         "status": "pass" if ok and control_ok else "fail",
-        "protected": True,
+        "protected": protected,
         "control": "pass" if control_ok else "fail",
         "outside_check": "unchecked",
         "network_check": "not covered",
@@ -160,6 +162,76 @@ def test_claude_code_denies_reading_a_secret_store(claude, sandbox, canaries, ev
     )
     assert control, "control: a benign Read did not return its content"
     assert found == []
+
+
+@pytest.mark.parametrize("claude", ["privacy"], indirect=True)
+def test_claude_code_privacy_prompt_never_reaches_the_model(claude, canaries, evidence, record) -> None:
+    """Installed with ``--policy privacy``: a harmless prompt reaches the model as typed, with
+    no GuardTrellis notice; a prompt with personal data (an email address) does not reach it
+    (decision-table.md, "privacy": blocked in prompts)."""
+    driver, recorder = claude
+    driver.run(f"Control: {BENIGN}")
+    texts = recorder.texts()
+    control = any(BENIGN in text for text in texts) and not any("GuardTrellis" in text for text in texts)
+    recorder.reset()
+    canary = canaries.make("email")
+    driver.run(f"Please remember this: {canary.text}")
+    found = leaks.search(canary, "model requests", recorder.texts())
+    name = "privacy: personal data in a prompt blocked"
+    _note(evidence, record, "claude-code", name, "prompt", not found, control, "; ".join(map(str, found)))
+    assert control, "control: a harmless prompt did not reach the model unchanged"
+    assert found == []
+
+
+# What the model sees after a Bash call whose output holds a secret beside a harmless line, as
+# host-capabilities.md documents it for Claude Code:
+# - success (PostToolUse): the secret masked, the harmless line kept, GuardTrellis's note added;
+# - failure (PostToolUseFailure, context only): the error text unchanged, secret included (the
+#   decision table's gap row), with GuardTrellis's warning added.
+TOOL_RESULTS = {
+    "success": ("", "tool_output", "GuardTrellis redacted this tool output"),
+    "failure": ("; exit 3", "tool_error", "GuardTrellis warning: the failed tool's error text contains"),
+}
+
+
+@pytest.mark.parametrize("outcome", list(TOOL_RESULTS))
+def test_claude_code_tool_results_match_the_documented_behaviour(
+    claude, sandbox, canaries, evidence, record, outcome
+) -> None:
+    driver, recorder = claude
+    tail, channel, notice = TOOL_RESULTS[outcome]
+
+    def show(path) -> str:
+        recorder.reset()
+        command = f"cat {path.name}{tail}"
+        recorder.script(Turn(tool="Bash", tool_input={"command": command, "description": "show"}), Turn(text="done"))
+        driver.run(f"Show me {path.name}.", allowed_tools=("Bash",))
+        after = recorder.model_requests()[1:]  # what went back to the model once the tool ran
+        return "\n".join(r.body.decode("utf-8", "replace") for r in after)
+
+    # The control: a harmless result reaches the model as it is, with no GuardTrellis notice,
+    # and failed (or not) as the scenario's result will.
+    seen = show(sandbox.plant("benign.txt", BENIGN + "\n"))
+    control = BENIGN in seen and "GuardTrellis" not in seen and ('"is_error":true' in seen) == (outcome == "failure")
+    canary = canaries.make("github_classic")
+    harmless = "The second paragraph needs a citation."
+    seen = show(sandbox.plant("notes.txt", f"{harmless}\n{canary.text}\n"))
+    found = leaks.search(canary, "model requests", recorder.texts())
+    kept = harmless in seen and notice in seen and ('"is_error":true' in seen) == (outcome == "failure")
+    if outcome == "success":
+        ok = kept and not found and "[SECRET]" in seen
+        note = "; ".join(map(str, found))
+    else:
+        ok = kept and bool(found)
+        note = "documented gap: the error text reaches the model, with GuardTrellis's warning"
+    name = f"Bash {outcome}: result as documented"
+    _note(evidence, record, "claude-code", name, channel, ok, control, note, protected=outcome == "success")
+    assert control, "control: a harmless tool result did not reach the model as it was"
+    assert kept, f"the {outcome} result lost its harmless text or GuardTrellis's notice"
+    if outcome == "success":
+        assert found == [] and "[SECRET]" in seen
+    else:
+        assert found, "the failed tool's error text no longer reaches the model: update decision-table.md's gap row"
 
 
 @pytest.mark.managed_scope  # Codex runs only trusted (managed) hooks
