@@ -27,7 +27,7 @@ from jsonschema import Draft202012Validator
 
 import guardtrellis
 from guardtrellis import Finding, protocol
-from guardtrellis.guard import MAX_FINDINGS
+from guardtrellis.guard import MAX_FINDINGS, capped_findings
 
 SCHEMA_PATH = Path(__file__).resolve().parents[2] / "docs" / "spec" / "protocol-v1.schema.json"
 
@@ -432,20 +432,30 @@ def emails(count: int) -> str:
     return " ".join(f"user{index}@example.org" for index in range(count))
 
 
+PAST_THE_CAP = expected("error", [("finding_limit_exceeded", 0, 0)])
+
+
 @pytest.mark.parametrize("count", [255, 256, 257])
 @pytest.mark.parametrize(
     "options, within",
     [({}, "redact"), ({"profile": "audit"}, "warn"), ({"stage": "retrieval"}, "block")],
     ids=["draft", "audit", "content"],
 )
-def test_past_the_finding_cap_the_editor_hands_back_no_text(count, options, within):
-    """A12: within the cap, the decision as before; past it, error (block stays block) with
-    the first 255 findings and the over_cap marker, and no text."""
-    body = json.loads(protocol.handle(stringify(vscode_request(emails(count), **options))))
+@pytest.mark.parametrize("capped", [False, True], ids=["default", "capped-collector"])
+def test_past_the_finding_cap_the_editor_hands_back_no_text(count, options, within, capped):
+    """A12: within the cap, the decision as before; past it, the pinned v1 answer (0.2.1's
+    runtime/policy.py): error with only finding_limit_exceeded, no position and no text. A
+    caller that enabled guard's capped collector gets its capped list instead: error (block
+    stays block) with the first 255 findings and the over_cap marker, and no text."""
+    with capped_findings(capped):
+        response = protocol.handle(stringify(vscode_request(emails(count), **options)))
+    body = json.loads(response)
     codes = [item["code"] for item in body["findings"]]
     if count <= MAX_FINDINGS:
         assert body["action"] == within and codes == ["pii_email"] * count
         assert ("text" in body) == (within != "block")
+    elif not capped:
+        assert response == PAST_THE_CAP
     else:
         assert body["action"] == ("block" if within == "block" else "error")
         assert "text" not in body
@@ -526,7 +536,8 @@ def test_no_draft_beside_any_incomplete_check_code(monkeypatch, code, action):
     refuse a draft beside it."""
     outcome = protocol.Outcome(action, (Finding(code),), "draft")
     monkeypatch.setattr(protocol, "_scan", lambda request, load_config=None: outcome)
-    assert protocol.handle(stringify(vscode_request("draft"))) == expected("error", [(code, 0, 0)])
+    said = "finding_limit_exceeded" if code == "over_cap" else code  # A12's pinned answer
+    assert protocol.handle(stringify(vscode_request("draft"))) == expected("error", [(said, 0, 0)])
     drafted = {**HEADER, "action": action, "findings": [CODE(code)], "text": "draft"}
     assert not schema_validator("response").is_valid(drafted)
     with pytest.raises(protocol.ProtocolError, match="incomplete"):
@@ -550,15 +561,48 @@ def test_an_injected_partial_warning_still_returns_no_draft(monkeypatch):
     assert response == expected("error", [("coverage_partial_encoded", 0, 0)])
 
 
-def test_the_partial_coverage_reason_survives_the_finding_cap(monkeypatch):
-    findings = [Finding("pii_email", index, index + 1) for index in range(300)]
-    partial = Finding("coverage_partial_encoded")
-    outcome = protocol.Outcome("redact", (*findings, partial, Finding("over_cap")), "x" * 300)
+@pytest.mark.parametrize(
+    "action, extra",
+    [
+        ("redact", (Finding("coverage_partial_encoded"), Finding("over_cap"))),
+        ("block", (Finding("scan_budget_exceeded", 300, 400), Finding("over_cap"))),
+        ("warn", ()),
+        ("allow", (Finding("finding_limit_exceeded"),)),
+    ],
+)
+def test_past_the_cap_every_decision_is_the_pinned_answer(monkeypatch, action, extra):
+    """A12: whatever the decision and whatever else the findings say, past 256 findings or
+    beside a cap code, the pinned v1 error with finding_limit_exceeded alone."""
+    count = 300 if extra else MAX_FINDINGS + 1
+    findings = [Finding("pii_email", index, index + 1) for index in range(count)]
+    outcome = protocol.Outcome(action, (*findings, *extra), "x" * 400)
     monkeypatch.setattr(protocol, "_scan", lambda request, load_config=None: outcome)
-    body = json.loads(protocol.handle(stringify(vscode_request("x" * 300))))
+    assert protocol.handle(stringify(vscode_request("x" * 400))) == PAST_THE_CAP
+
+
+@pytest.mark.parametrize(
+    "reason", [Finding("coverage_partial_encoded"), Finding("scan_budget_exceeded", 300, 400)]
+)
+def test_the_capped_collector_keeps_every_reason_in_its_capped_list(monkeypatch, reason):
+    """Under guard's capped collector the capped list keeps the first finding of every
+    coverage_partial and scan_error code (A09), with no draft."""
+    findings = [Finding("pii_email", index, index + 1) for index in range(300)]
+    outcome = protocol.Outcome("redact", (*findings, reason, Finding("over_cap")), "x" * 400)
+    monkeypatch.setattr(protocol, "_scan", lambda request, load_config=None: outcome)
+    with capped_findings():
+        body = json.loads(protocol.handle(stringify(vscode_request("x" * 400))))
     codes = [item["code"] for item in body["findings"]]
     assert body["action"] == "error" and "text" not in body
-    assert len(codes) == MAX_FINDINGS and codes[-2:] == ["coverage_partial_encoded", "over_cap"]
+    assert len(codes) == MAX_FINDINGS and codes[-2:] == [reason.code, "over_cap"]
+    schema_validator("response").validate(body)
+
+
+def test_a_capped_warning_from_invisible_characters_hands_back_no_draft():
+    with capped_findings():
+        body = json.loads(protocol.handle(stringify(vscode_request(ZWSP * 257, profile="audit"))))
+    assert body["action"] == "error" and "text" not in body
+    codes = [item["code"] for item in body["findings"]]
+    assert codes == ["invisible_control"] * (MAX_FINDINGS - 1) + ["over_cap"]
 
 
 def test_text_handed_back_past_the_limits_is_an_output_error():
@@ -668,16 +712,6 @@ def test_a_config_that_cannot_be_loaded_is_a_runtime_error():
     )
 
 
-def test_more_than_the_response_holds_keeps_every_scan_error_code(monkeypatch):
-    findings = [Finding("pii_email", index, index + 1) for index in range(300)]
-    fake_result(monkeypatch, *findings, Finding("scan_budget_exceeded", 300, 400))
-    body = json.loads(protocol.handle(stringify(vscode_request("x" * 400, profile="secrets"))))
-    codes = [item["code"] for item in body["findings"]]
-    assert len(codes) == MAX_FINDINGS and codes[-1] == "over_cap"
-    assert codes[-2] == "scan_budget_exceeded" and codes.count("pii_email") == MAX_FINDINGS - 2
-    schema_validator("response").validate(body)
-
-
 MALFORMED = [
     b"\xff",
     b"[]",
@@ -768,19 +802,6 @@ def test_findings_after_a_redaction_have_no_position(monkeypatch):
     fake_result(monkeypatch, Finding("secret_x", 0, 3, revision=1))
     response = protocol.handle(stringify(vscode_request("abcdef", profile="secrets")))
     assert response == expected("block", [("secret_x", 0, 0)])
-
-
-def test_capped_findings_fit_the_schema_with_a_marker():
-    packet = vscode_request(
-        " ".join(f"user{index}@example.org" for index in range(300)), stage="retrieval"
-    )
-    response = protocol.handle(stringify(packet))
-    body = json.loads(response)
-    schema_validator("response").validate(body)
-    assert body["action"] == "block" and "text" not in body
-    assert len(body["findings"]) == MAX_FINDINGS
-    assert body["findings"][-1] == {"code": "over_cap", "start": 0, "end": 0}
-    assert {item["code"] for item in body["findings"][:-1]} == {"pii_email"}
 
 
 def test_responses_past_the_byte_limit_become_an_error(monkeypatch):

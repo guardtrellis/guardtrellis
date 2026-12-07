@@ -150,7 +150,7 @@ LARGE_INPUT: dict[str, tuple[Rule, ...]] = {
         Rule(HOOKS + "test_hooks_over_cap.py"),
         Rule("tests/test_finding_cap.py"),
         Rule("tests/test_engine.py", r"test_\w*(past_the_cap|over_cap|capped)\w*"),
-        Rule("tests/test_protocol.py", "test_capped_findings_fit_the_schema_with_a_marker"),
+        Rule("tests/test_protocol.py", "test_past_the_finding_cap_the_editor_hands_back_no_text"),
     ),
     "budget": (Rule("tests/test_engine.py", r"test_\w*budget\w*"),),
 }

@@ -8,6 +8,12 @@ compact serialisation, so ``JSON.stringify(JSON.parse(line)) + "\\n"`` reproduce
 built-in detectors. The text is at most 100,000 characters and 400,000 UTF-8 bytes (the v1
 limits); past either, the answer is ``error`` with ``text_limit_exceeded`` and no text. A
 request over 3,000,000 bytes gets ``error`` with ``packet_limit_exceeded`` from ``serve``.
+Past the finding cap (more than 256 findings, or a cap code among them), whatever the
+decision, the answer is the pinned v1 one, as 0.2.1 gave it: ``error`` with
+``finding_limit_exceeded`` alone, no position and no text. That is guard's default mode, the
+command's; a caller that enabled ``guard.capped_findings()`` gets the capped list instead:
+the first 255 findings (the first of every scan_error and coverage_partial code among them)
+and an ``over_cap`` marker, with ``error`` for allow, warn or redact and ``block`` kept.
 
 Only a complete check hands text back: an ``allow``, ``warn`` or ``redact`` whose findings
 say the check did not cover the whole text (``INCOMPLETE_CODE``: past the finding cap,
@@ -45,9 +51,6 @@ Differences from the VS Code arm's 0.2.1 bridge (runtime/policy.py), all deliber
   instead of no output, so the arm can say what to change; so does an oversized packet.
 - Finding codes are passed through when they fit the schema's pattern, instead of being
   replaced by ``runtime_error`` when the bridge did not list them.
-- Past 256 findings the response lists the first 255 (the first of every scan_error and
-  coverage_partial code among them) and an ``over_cap`` marker, instead of only
-  ``finding_limit_exceeded``; the action is ``error`` or ``block`` as above.
 
 ``serve`` is the whole command (``cli/check.py``). ``parse_response`` is the tolerant
 client side, for Python arms and conformance tests.
@@ -62,7 +65,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, BinaryIO
 
-from .guard import OVER_CAP
+from .guard import FINDING_LIMIT_EXCEEDED, OVER_CAP, capped_findings_enabled
 from .models import Action, Finding, Stage
 
 if TYPE_CHECKING:
@@ -445,7 +448,15 @@ def _listed(findings: Sequence[Finding]) -> list[Finding]:
 
 
 def _response(request: Request, outcome: Outcome) -> dict[str, Any]:
-    findings = _listed(outcome.findings)
+    findings = outcome.findings
+    past_cap = len(findings) > MAX_RESPONSE_FINDINGS or any(
+        item.code in (OVER_CAP, FINDING_LIMIT_EXCEEDED) for item in findings
+    )
+    if past_cap and not capped_findings_enabled():
+        # Past the finding cap in guard's default (0.2.1) mode, whatever the decision: the
+        # pinned v1 answer. A caller that enabled the capped collector gets its capped list.
+        return _failure(FINDING_LIMIT_EXCEEDED)
+    findings = _listed(findings)
     utf16 = _Utf16(request.text) if any(item.start is not None for item in findings) else None
     listed: list[dict[str, Any]] = []
     for item in findings:

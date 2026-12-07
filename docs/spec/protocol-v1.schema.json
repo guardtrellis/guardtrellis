@@ -175,7 +175,7 @@
           }
         },
         {
-          "description": "Blocked, failed or incomplete: no text, not even null. A check that would allow, warn or redact but was incomplete is an error whose findings say why.",
+          "description": "Blocked, failed or incomplete: no text, not even null. A check that would allow, warn or redact but was incomplete is an error whose findings say why. Past the finding cap (more than 256 findings), whatever the decision, the command's answer is the one v1 pinned: error with the single finding {\"code\": \"finding_limit_exceeded\", \"start\": 0, \"end\": 0}. (An SDK caller that enabled the capped collector gets the first 255 findings and over_cap instead, still without text.)",
           "properties": {
             "action": {
               "enum": [

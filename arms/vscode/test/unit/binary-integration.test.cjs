@@ -92,10 +92,11 @@ test('past the finding cap a draft is an error with no text, within it a masked 
     assert.equal(result.action, 'redact', String(count));
     assert.equal(result.findings.length, count);
   }
+  // v1's pinned answer: one position-less finding names the limit.
   const over = await client().check(request(mail(257), { profile: 'privacy' }), signal());
   assert.equal(over.action, 'error');
   assert.equal(over.text, undefined);
-  assert.equal(over.findings.length, 256);
+  assert.deepEqual(over.findings.map(finding => [finding.start, finding.end]), [[0, 0]]);
 });
 
 

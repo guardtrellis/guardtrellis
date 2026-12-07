@@ -64,7 +64,7 @@ DYNAMIC_SITES = {
     ("engine.py", "SCAN_BUDGET_EXCEEDED"),  # engine.SCAN_BUDGET_EXCEEDED: text left unread
     ("engine.py", "item.code"),  # detector findings mapped back, codes unchanged
     ("engine.py", "code"),  # merged spans of one detector's code, unchanged
-    ("protocol.py", "OVER_CAP"),  # guard.OVER_CAP in a capped protocol response
+    ("protocol.py", "OVER_CAP"),  # guard.OVER_CAP in a protocol response's capped list
 }
 
 

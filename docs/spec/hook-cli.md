@@ -149,8 +149,10 @@ text. The text is at most 100,000 characters and 400,000 UTF-8 bytes (a request 
 3,000,000 bytes); past either text limit the answer is `error` with `text_limit_exceeded`,
 and past the request limit `error` with `packet_limit_exceeded` (the request is not read
 further), never with the text. Only a complete check hands text back, within the same
-limits (past them, `error` with `output_limit_exceeded`): with a finding code that says the
-check did not cover the whole text (the schema's `incompleteCode`: past the finding cap,
+limits (past them, `error` with `output_limit_exceeded`). Past the finding cap (more than 256
+findings), whatever the decision, the answer is the one v1 pinned: `error` with the single
+finding `finding_limit_exceeded`, without a position, and no text. With any other finding
+code that says the check did not cover the whole text (the schema's `incompleteCode`:
 partial coverage `coverage_partial_*`, a limit, budget or deadline reached, a failure, input
 not scanned), a check that would allow, warn or redact is `error` instead, with those
 findings and no text; `block` stays `block`. The VS Code extension runs `check` in the
