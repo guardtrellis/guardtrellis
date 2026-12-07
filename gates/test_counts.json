@@ -2,7 +2,7 @@
   "description": "Collected tests per suite, and how many are skipped or xfailed at collection (scripts/check_test_counts.py). Both must match exactly: raise them when tests are added. Lowering count, raising skipped, or listing a test under varies needs a new `reason` for that suite in the same change. `varies` lists tests whose skip depends on the machine (root, a local corpus, an environment variable): they count in count, not in skipped. Protected path. Measured on Linux, Python 3.12, all extras.",
   "suites": {
     "sdk": {
-      "count": 8427,
+      "count": 8429,
       "skipped": 0,
       "varies": {
         "tests/hooks/test_self_install.py::test_real_junctions_are_created_and_retargeted": "runs only on Windows (real directory junctions); skipped elsewhere",
