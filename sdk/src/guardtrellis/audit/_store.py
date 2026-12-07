@@ -256,7 +256,14 @@ def _open_file(directory: _Directory, name: str, *, write: bool) -> int:
     """A regular file of ours in the directory: for appending (created 0600, one link), or
     for reading."""
     flags = (os.O_RDWR | os.O_APPEND | os.O_CREAT) if write else os.O_RDONLY
-    fd = directory.open(name, flags)
+    try:
+        fd = directory.open(name, flags)
+    except FileNotFoundError:
+        if not write or directory.fd is None:
+            raise
+        # A concurrent create or rotation can make openat(O_CREAT) report ENOENT on
+        # macOS. Retry once in the same opened directory, before writing any bytes.
+        fd = directory.open(name, flags)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
@@ -360,6 +367,10 @@ def _write(fd: int, line: bytes) -> None:
     """One write of one line."""
     if len(line) > MAX_LINE_BYTES:
         raise ValueError("An audit line is too long")
+    if sys.platform == "darwin":
+        # Darwin checks RLIMIT_FSIZE against the descriptor offset before it applies
+        # O_APPEND. A freshly opened descriptor starts at zero even for a full file.
+        os.lseek(fd, 0, os.SEEK_END)
     if _os_write(fd, line) != len(line):
         raise _Failure("short_write")
 
