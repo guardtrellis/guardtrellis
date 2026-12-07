@@ -26,9 +26,11 @@ channel the score weighs, each tier:
   inconclusive and verifies nothing.
 
 metrics.verified_on = {host: {channel: day}} for each ``verified`` entry: the day of its
-newest real-host pass. Verified host evidence expires at max_age_days (thresholds.toml): a
-file that much older than the run is not used, and the score counts an entry as
-contract-tested from that age on.
+newest real-host pass. metrics.contract_tested_on = {host: {channel: day}} for each
+``verified`` or ``contract-tested`` entry: the day of this run, whose emulated results
+contract-tested it. Verified host evidence expires at max_age_days (thresholds.toml): a
+file that much older than the run is not used, and from that age on the score counts an
+entry as contract-tested only with its contract test recorded, otherwise as none.
 
 The measurement's protocol; a breach writes nothing and exits 2 (3 when the spec has
 changed under SPEC_ROWS):
@@ -692,7 +694,15 @@ def build(
         for host, channels in matrix.items()
     }
     verified_on = {host: days for host, days in verified_on.items() if days}
-    return {"matrix": matrix, "verified_on": verified_on}, details, failures, measured
+    # Every verified entry is contract-tested too, by this run: what it keeps once its
+    # real-host evidence expires.
+    contract_tested_on = {
+        host: {c: str(measured) for c, tier in channels.items() if tier in ("verified", "contract-tested")}
+        for host, channels in matrix.items()
+    }
+    contract_tested_on = {host: days for host, days in contract_tested_on.items() if days}
+    metrics = {"matrix": matrix, "verified_on": verified_on, "contract_tested_on": contract_tested_on}
+    return metrics, details, failures, measured
 
 
 def real_host_sources(root: Path, own: Path | None, given: Sequence[Path]) -> list[Path]:

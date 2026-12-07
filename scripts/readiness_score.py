@@ -132,15 +132,32 @@ def score_enforcement(m: dict[str, Any], t: dict[str, Any]) -> float:
     return _clamp(10 * total / len(hosts))
 
 
+def _entry_days(m: dict[str, Any], key: str) -> dict[str, Any]:
+    days = m.get(key, {})
+    if not isinstance(days, dict) or not all(isinstance(v, dict) for v in days.values()):
+        raise EvidenceError(f"{key} must map hosts to {{channel: date}}")
+    return days
+
+
+def _entry_day(key: str, host: str, channel: str, value: Any, today: dt.date) -> dt.date:
+    try:
+        day = dt.date.fromisoformat(value)
+    except (TypeError, ValueError) as error:
+        raise EvidenceError(f"{key} {host}.{channel}: {error}") from error
+    if day > today:
+        raise EvidenceError(f"{key} {host}.{channel} is in the future")
+    return day
+
+
 def expire_verified(m: dict[str, Any], measured_on: str, today: dt.date, max_age: int) -> dict[str, Any]:
     """The metrics with each verified entry whose real-host evidence is max_age days old or
-    more counted as contract-tested, which it also is: verified host evidence expires at
-    that age, the contract evidence only past it (load_evidence). An entry's day is
-    m["verified_on"][host][channel] (scripts/evidence/enforcement.py), else measured_on."""
-    dates = m.get("verified_on", {})
+    more downgraded: verified host evidence expires at that age. The entry keeps the
+    contract-tested credit only when a contract test of that same entry is recorded
+    (m["contract_tested_on"][host][channel]) and still counts: the contract evidence expires
+    only past max_age (as load_evidence). Without one it gets none. An entry's verified day
+    is m["verified_on"][host][channel] (scripts/evidence/enforcement.py), else measured_on."""
+    verified_on, contract_on = _entry_days(m, "verified_on"), _entry_days(m, "contract_tested_on")
     matrix = m.get("matrix")
-    if not isinstance(dates, dict) or not all(isinstance(v, dict) for v in dates.values()):
-        raise EvidenceError("verified_on must map hosts to {channel: date}")
     if not isinstance(matrix, dict) or not all(isinstance(v, dict) for v in matrix.values()):
         return m  # score_enforcement says what is wrong
     aged: dict[str, dict[str, Any]] = {}
@@ -149,14 +166,15 @@ def expire_verified(m: dict[str, Any], measured_on: str, today: dt.date, max_age
         for channel, tier in channels.items():
             if tier != "verified":
                 continue
-            try:
-                day = dt.date.fromisoformat(dates.get(host, {}).get(channel, measured_on))
-            except (TypeError, ValueError) as error:
-                raise EvidenceError(f"verified_on {host}.{channel}: {error}") from error
-            if day > today:
-                raise EvidenceError(f"verified_on {host}.{channel} is in the future")
-            if (today - day).days >= max_age:
-                aged[host][channel] = "contract-tested"
+            day = _entry_day("verified_on", host, channel, verified_on.get(host, {}).get(channel, measured_on), today)
+            if (today - day).days < max_age:
+                continue
+            tested = contract_on.get(host, {}).get(channel)
+            if tested is None:
+                aged[host][channel] = "none"
+                continue
+            tested_day = _entry_day("contract_tested_on", host, channel, tested, today)
+            aged[host][channel] = "contract-tested" if (today - tested_day).days <= max_age else "none"
     return {**m, "matrix": aged}
 
 

@@ -139,27 +139,68 @@ def test_enforcement_tiers_and_unknown_tier(thresholds, baseline, tmp_path):
 
 @pytest.mark.parametrize(("age", "score"), [(29, 10.0), (30, 6.0), (31, 2.0)])
 def test_verified_host_evidence_expires_at_30_days(thresholds, baseline, tmp_path, age, score):
-    # Acceptance C07: a verified entry counts as contract-tested from day 30; the contract
-    # evidence counts until it is older than 30 days (then the baseline's 2.0).
-    full = dict.fromkeys(rs.ENFORCEMENT_CHANNELS, "verified")
-    matrix = dict.fromkeys(thresholds["enforcement"]["hosts"], full)
-    write_evidence(tmp_path, "enforcement", {"matrix": matrix}, (TODAY - dt.timedelta(days=age)).isoformat())
+    # Acceptance C07: a verified entry counts as contract-tested from day 30, with its contract
+    # test recorded; the contract evidence counts until it is older than 30 days (then the
+    # baseline's 2.0).
+    day = (TODAY - dt.timedelta(days=age)).isoformat()
+    hosts = thresholds["enforcement"]["hosts"]
+    matrix = dict.fromkeys(hosts, dict.fromkeys(rs.ENFORCEMENT_CHANNELS, "verified"))
+    contract = dict.fromkeys(hosts, dict.fromkeys(rs.ENFORCEMENT_CHANNELS, day))
+    write_evidence(tmp_path, "enforcement", {"matrix": matrix, "contract_tested_on": contract}, day)
     assert rs.compute(thresholds, baseline, tmp_path, TODAY).dimensions[2].score == score
 
 
+@pytest.mark.parametrize("recorded", [True, False], ids=["contract-test-recorded", "no-contract-test"])
+@pytest.mark.parametrize("age", [29, 30, 31])
+def test_expired_host_evidence_keeps_contract_credit_only_with_its_contract_test(
+    thresholds, baseline, tmp_path, age, recorded
+):
+    # Acceptance C07, round 2: from day 30 a verified entry gets the contract-tested 0.6 only
+    # when a contract test of that same entry is recorded; without one it gets nothing.
+    hosts = thresholds["enforcement"]["hosts"]
+    old = (TODAY - dt.timedelta(days=age)).isoformat()
+    metrics = {
+        "matrix": dict.fromkeys(hosts, dict.fromkeys(rs.ENFORCEMENT_CHANNELS, "verified")),
+        "verified_on": dict.fromkeys(hosts, dict.fromkeys(rs.ENFORCEMENT_CHANNELS, old)),
+    }
+    if recorded:
+        metrics["contract_tested_on"] = dict.fromkeys(hosts, dict.fromkeys(rs.ENFORCEMENT_CHANNELS, TODAY.isoformat()))
+    write_evidence(tmp_path, "enforcement", metrics)
+    expected = 10.0 if age < 30 else 6.0 if recorded else 0.0
+    assert rs.compute(thresholds, baseline, tmp_path, TODAY).dimensions[2].score == expected
+
+
 def test_only_the_expired_verified_entry_loses_its_credit(thresholds, baseline, tmp_path):
+    # Expired at 30 days: claude-code's prompt with its contract test (0.6), copilot's without
+    # one (0); codex's prompt at 29 days stays verified. A contract test 31 days old does not
+    # qualify (cursor's prompt).
     matrix = {h: dict.fromkeys(rs.ENFORCEMENT_CHANNELS, "contract-tested") for h in thresholds["enforcement"]["hosts"]}
-    matrix["claude-code"]["prompt"] = matrix["codex"]["prompt"] = "verified"
-    verified_on = {"claude-code": {"prompt": "2026-10-30"}, "codex": {"prompt": "2026-10-31"}}  # 30 and 29 days
-    write_evidence(tmp_path, "enforcement", {"matrix": matrix, "verified_on": verified_on})
+    for host in matrix:
+        matrix[host]["prompt"] = "verified"
+    verified_on = {
+        "claude-code": {"prompt": "2026-10-30"},
+        "codex": {"prompt": "2026-10-31"},
+        "copilot": {"prompt": "2026-10-30"},
+        "cursor": {"prompt": "2026-10-30"},
+    }
+    contract = {"claude-code": {"prompt": "2026-11-29"}, "cursor": {"prompt": "2026-10-29"}}
+    write_evidence(tmp_path, "enforcement", {"matrix": matrix, "verified_on": verified_on, "contract_tested_on": contract})
     score = rs.compute(thresholds, baseline, tmp_path, TODAY).dimensions[2].score
-    assert score == pytest.approx(10 * 0.25 * (15 * 0.6 + 1.0) / 4)
+    assert score == pytest.approx(round(10 * 0.25 * (12 * 0.6 + 1.0 + 0.6) / 4, 2))
 
 
 @pytest.mark.parametrize("verified_on", ["2026-11-01", {"codex": {"prompt": "2099-01-01"}}, {"codex": {"prompt": "soon"}}])
 def test_malformed_verified_dates_are_an_error(thresholds, baseline, tmp_path, verified_on):
     matrix = {"codex": {"prompt": "verified"}}
     write_evidence(tmp_path, "enforcement", {"matrix": matrix, "verified_on": verified_on})
+    with pytest.raises(rs.EvidenceError):
+        rs.compute(thresholds, baseline, tmp_path, TODAY)
+
+
+@pytest.mark.parametrize("contract", ["2026-11-01", {"codex": {"prompt": "2099-01-01"}}, {"codex": {"prompt": "soon"}}])
+def test_malformed_contract_test_dates_are_an_error(thresholds, baseline, tmp_path, contract):
+    metrics = {"matrix": {"codex": {"prompt": "verified"}}, "verified_on": {"codex": {"prompt": "2026-10-01"}}}
+    write_evidence(tmp_path, "enforcement", {**metrics, "contract_tested_on": contract})
     with pytest.raises(rs.EvidenceError):
         rs.compute(thresholds, baseline, tmp_path, TODAY)
 
