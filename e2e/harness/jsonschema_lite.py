@@ -1,7 +1,8 @@
 """A small JSON Schema (2020-12) validator, standard library only, for the keywords the spec
 files use: $ref (local), type, const, enum, required, properties, additionalProperties,
 items, minItems, maxItems, minLength, maxLength, pattern, minimum, maximum, oneOf, anyOf,
-allOf, not. Errors name the location and the keyword, never the value (values may be canaries).
+allOf, not (title, description and examples are annotations). Errors name the location and
+the keyword, never the value (values may be canaries).
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ _TYPES = {
     "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
 }
 _SUPPORTED = {
-    "$schema", "$id", "$defs", "$ref", "title", "description", "type", "const", "enum",
+    "$schema", "$id", "$defs", "$ref", "title", "description", "examples", "type", "const", "enum",
     "required", "properties", "additionalProperties", "items", "minItems", "maxItems",
     "minLength", "maxLength", "pattern", "minimum", "maximum", "oneOf", "anyOf", "allOf", "not",
 }  # fmt: skip

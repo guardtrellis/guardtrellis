@@ -60,6 +60,12 @@ def test_protocol_schema_accepts_a_documented_response_and_rejects_extras() -> N
         jsonschema_lite.validate({**good, "extra": 1}, response)
     with pytest.raises(AssertionError):
         jsonschema_lite.validate({**good, "findings": [{"code": "Bad Code", "start": 0, "end": 1}]}, response)
+    # A draft only from a complete check (B16).
+    drafted = {**good, "action": "warn", "text": "x"}
+    jsonschema_lite.validate(drafted, response)
+    incomplete = [{"code": "mask_limit_exceeded", "start": 0, "end": 0}]
+    with pytest.raises(AssertionError):
+        jsonschema_lite.validate({**drafted, "findings": incomplete}, response)
 
 
 def test_lite_validator_agrees_with_jsonschema_when_available(sandbox) -> None:

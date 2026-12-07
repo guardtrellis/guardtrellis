@@ -3,9 +3,11 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const { test } = require('node:test');
 const protocol = require('../../out/protocol.js');
 const { LIMITS } = require('../../out/protocol.generated.js');
+const { SCHEMA } = require('../../scripts/generate-protocol-types.cjs');
 
 const { CheckError, encodeRequest, parseResponse, readExchange, validateText } = protocol;
 
@@ -85,6 +87,19 @@ test('a draft only with a complete check: bounded text, no incomplete-check code
   }
   assert.deepEqual(parseResponse(line(packet('error', { findings: incomplete })), text).findings, incomplete);
   assert.equal(parseResponse(line(packet('allow', { text: '😀'.repeat(LIMITS.responseTextMaxLength) })), text).action, 'allow');
+});
+
+test('no draft beside any code the schema says makes a check incomplete', () => {
+  // B16: each of $defs.incompleteCode.examples, on each accepted action; error carries it.
+  const { examples } = JSON.parse(fs.readFileSync(SCHEMA, 'utf8')).$defs.incompleteCode;
+  const text = 'fictional';
+  for (const name of examples) {
+    const findings = [{ code: name, start: 0, end: 0 }];
+    for (const action of ['allow', 'warn', 'redact']) {
+      assert.throws(() => parseResponse(line(packet(action, { text, findings })), text), code('invalid-response'), name);
+    }
+    assert.deepEqual(parseResponse(line(packet('error', { findings })), text).findings, findings);
+  }
 });
 
 test('unknown finding codes and unknown response keys are tolerated', () => {

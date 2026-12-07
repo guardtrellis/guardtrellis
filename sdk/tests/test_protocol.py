@@ -485,6 +485,63 @@ def test_an_incomplete_check_says_why_and_withholds_the_draft(profile, stage):
     schema_validator("response").validate(body)
 
 
+# B16: every code that says a check did not cover the whole text, the schema's
+# $defs.incompleteCode.examples. Sahil's second round named the six after the first three.
+INCOMPLETE_CODES = (
+    "over_cap",
+    "finding_limit_exceeded",
+    "coverage_partial_encoded",
+    "mask_limit_exceeded",
+    "deadline_exceeded",
+    "internal_error",
+    "text_limit_exceeded",
+    "output_limit_exceeded",
+    "packet_limit_exceeded",
+    "connection_string_limit_exceeded",
+    "stripe_key_limit_exceeded",
+    "scan_budget_exceeded",
+    "self_protection_budget_exceeded",
+    "scanner_timeout",
+    "callback_timeout",
+    "json_schema_work_limit",
+    "scanner_error",
+    "callback_error",
+    "connection_string_configuration_error",
+    "runtime_error",
+    "invalid_policy",
+    "invalid_text_type",
+    "event_too_large",
+    "event_invalid_json",
+    "event_too_deep",
+    "event_bad_shape",
+    "event_unknown",
+    "unknown_request_key",
+)
+
+
+@pytest.mark.parametrize("action", ["allow", "warn", "redact"])
+@pytest.mark.parametrize("code", INCOMPLETE_CODES)
+def test_no_draft_beside_any_incomplete_check_code(monkeypatch, code, action):
+    """B16: the producer answers error with the code and no text; the schema and the reader
+    refuse a draft beside it."""
+    outcome = protocol.Outcome(action, (Finding(code),), "draft")
+    monkeypatch.setattr(protocol, "_scan", lambda request, load_config=None: outcome)
+    assert protocol.handle(stringify(vscode_request("draft"))) == expected("error", [(code, 0, 0)])
+    drafted = {**HEADER, "action": action, "findings": [CODE(code)], "text": "draft"}
+    assert not schema_validator("response").is_valid(drafted)
+    with pytest.raises(protocol.ProtocolError, match="incomplete"):
+        protocol.parse_response(json.dumps(drafted))
+
+
+def test_a_code_shown_as_runtime_error_withholds_the_draft(monkeypatch):
+    """The completeness check reads the codes as sent: a malformed one goes out as
+    runtime_error, which says the check failed."""
+    outcome = protocol.Outcome("warn", (Finding("Custom_Code", 0, 1),), "draft")
+    monkeypatch.setattr(protocol, "_scan", lambda request, load_config=None: outcome)
+    response = protocol.handle(stringify(vscode_request("draft")))
+    assert response == expected("error", [("runtime_error", 0, 1)])
+
+
 def test_an_injected_partial_warning_still_returns_no_draft(monkeypatch):
     """B16: the producer, not only the engine, refuses a draft beside an incomplete check."""
     outcome = protocol.Outcome("warn", (Finding("coverage_partial_encoded"),), "draft")
@@ -852,11 +909,25 @@ def test_incomplete_codes_are_the_schemas_and_the_catalogues():
     assert (
         schema["$defs"]["incompleteCode"]["pattern"] == f"^{protocol.INCOMPLETE_CODE.pattern[:-2]}$"
     )
+    assert schema["$defs"]["incompleteCode"]["examples"] == list(INCOMPLETE_CODES)
+    assert all(protocol.INCOMPLETE_CODE.match(code) for code in INCOMPLETE_CODES)
+    # A scan error says the text was not covered, except the json and tool profiles'
+    # verdicts on a text they did read.
+    verdicts = {
+        "json_invalid",
+        "json_non_finite",
+        "json_duplicate_key",
+        "json_too_deep",
+        "json_object_required",
+        "json_schema_mismatch",
+        "tool_not_allowed",
+    }
     incomplete = {code for code in catalogue.CLASS_BY_CODE if protocol.INCOMPLETE_CODE.match(code)}
+    assert incomplete <= set(INCOMPLETE_CODES)
     assert incomplete == {
         code
         for code, cls in catalogue.CLASS_BY_CODE.items()
-        if cls in ("over_cap", "coverage_partial")
+        if cls in ("over_cap", "coverage_partial") or (cls == "scan_error" and code not in verdicts)
     }
 
 

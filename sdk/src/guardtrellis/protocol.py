@@ -10,9 +10,10 @@ limits); past either, the answer is ``error`` with ``text_limit_exceeded`` and n
 request over 3,000,000 bytes gets ``error`` with ``packet_limit_exceeded`` from ``serve``.
 
 Only a complete check hands text back: an ``allow``, ``warn`` or ``redact`` whose findings
-say the check was incomplete (class ``over_cap``, past the finding cap, or
-``coverage_partial``) becomes ``error`` with those findings and no text, and a text to hand
-back past the limits becomes ``error`` with ``output_limit_exceeded``.
+say the check did not cover the whole text (``INCOMPLETE_CODE``: past the finding cap,
+partial coverage, a limit, budget or deadline reached, a failure, input not scanned) becomes
+``error`` with those findings and no text, and a text to hand back past the limits becomes
+``error`` with ``output_limit_exceeded``.
 
 - The event kind: a draft a person is about to send (stage ``input``) is judged like
   ``tool_output``: the text is masked before it leaves the editor (secrets under every
@@ -125,9 +126,15 @@ ORIGIN = "editor"
 AUTOMATIC_ORIGIN = "hook"
 ACTIONS = ("allow", "warn", "redact", "block", "error")
 ACCEPTED = ("allow", "warn", "redact")
-# Codes that say a check is incomplete (classes over_cap and coverage_partial): the schema's
-# $defs.incompleteCode. A response with one never carries text.
-INCOMPLETE_CODE = re.compile(r"(over_cap|finding_limit_exceeded|coverage_partial_[a-z0-9_]+)\Z")
+# Codes that say a check did not cover the whole text (classes over_cap and coverage_partial,
+# and every scan_error but the json and tool verdicts): the schema's $defs.incompleteCode. A
+# response with one never carries text.
+INCOMPLETE_CODE = re.compile(
+    r"(over_cap|coverage_partial_[a-z0-9_]+"
+    r"|[a-z0-9_]+_(limit_exceeded|budget_exceeded|timeout|error)|deadline_exceeded"
+    r"|json_schema_work_limit|invalid_[a-z0-9_]+|event_[a-z0-9_]+"
+    r"|unknown_request_key(_[a-z0-9_]+)?)\Z"
+)
 REQUIRED_KEYS = (
     "text",
     "stage",
@@ -440,7 +447,7 @@ def _listed(findings: Sequence[Finding]) -> list[Finding]:
 def _response(request: Request, outcome: Outcome) -> dict[str, Any]:
     findings = _listed(outcome.findings)
     utf16 = _Utf16(request.text) if any(item.start is not None for item in findings) else None
-    listed = []
+    listed: list[dict[str, Any]] = []
     for item in findings:
         start = end = 0
         if utf16 and item.revision == 0 and item.start is not None and item.end is not None:
@@ -448,7 +455,7 @@ def _response(request: Request, outcome: Outcome) -> dict[str, Any]:
         code = item.code if _CODE.match(item.code) else "runtime_error"
         listed.append({"code": code, "start": start, "end": end})
     action = outcome.action
-    if action in ACCEPTED and any(INCOMPLETE_CODE.match(item.code) for item in findings):
+    if action in ACCEPTED and any(INCOMPLETE_CODE.match(item["code"]) for item in listed):
         # An incomplete check hands back no draft: its findings say why.
         action = "error"
     response: dict[str, Any] = {
@@ -571,11 +578,10 @@ def parse_response(raw: bytes | str) -> Response:
     if action not in ACCEPTED:
         if "text" in value:
             raise ProtocolError("Text must accompany exactly the accepted actions")
+    elif any(INCOMPLETE_CODE.match(item.code) for item in parsed):
+        raise ProtocolError("No draft may accompany an incomplete check")
     elif (
-        not isinstance(text, str)
-        or len(text) > MAX_TEXT_CHARS
-        or _utf8_size(text) > MAX_TEXT_BYTES
-        or any(INCOMPLETE_CODE.match(item.code) for item in parsed)
+        not isinstance(text, str) or len(text) > MAX_TEXT_CHARS or _utf8_size(text) > MAX_TEXT_BYTES
     ):
         raise ProtocolError("An accepted action needs the checked text of a complete check")
     return Response(PROTOCOL_VERSION, sdk_version, action, tuple(parsed), text)
