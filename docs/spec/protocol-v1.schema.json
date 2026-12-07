@@ -194,8 +194,38 @@
     },
     "incompleteCode": {
       "type": "string",
-      "pattern": "^(over_cap|finding_limit_exceeded|coverage_partial_[a-z0-9_]+)$",
-      "description": "Finding codes that say a check was incomplete: past the finding cap (over_cap, the marker after the first 255 findings) or with partial coverage (coverage_partial_*, such as coverage_partial_encoded when the encoded pass ran out of budget). A response with one carries no text."
+      "pattern": "^(over_cap|coverage_partial_[a-z0-9_]+|[a-z0-9_]+_(limit_exceeded|budget_exceeded|timeout|error)|deadline_exceeded|json_schema_work_limit|invalid_[a-z0-9_]+|event_[a-z0-9_]+|unknown_request_key(_[a-z0-9_]+)?)$",
+      "description": "Finding codes that say a check did not cover the whole text: past the finding cap (over_cap, finding_limit_exceeded), partial coverage (coverage_partial_*, such as coverage_partial_encoded when the encoded pass ran out of budget), a limit or budget reached (*_limit_exceeded, *_budget_exceeded), work that did not finish in time (*_timeout, deadline_exceeded, json_schema_work_limit), a failure (*_error), and input or a request that was not scanned (invalid_*, event_*, unknown_request_key*). A response with one carries no text. The examples are every such code the SDK emits today; a new code in these families is incomplete too.",
+      "examples": [
+        "over_cap",
+        "finding_limit_exceeded",
+        "coverage_partial_encoded",
+        "mask_limit_exceeded",
+        "deadline_exceeded",
+        "internal_error",
+        "text_limit_exceeded",
+        "output_limit_exceeded",
+        "packet_limit_exceeded",
+        "connection_string_limit_exceeded",
+        "stripe_key_limit_exceeded",
+        "scan_budget_exceeded",
+        "self_protection_budget_exceeded",
+        "scanner_timeout",
+        "callback_timeout",
+        "json_schema_work_limit",
+        "scanner_error",
+        "callback_error",
+        "connection_string_configuration_error",
+        "runtime_error",
+        "invalid_policy",
+        "invalid_text_type",
+        "event_too_large",
+        "event_invalid_json",
+        "event_too_deep",
+        "event_bad_shape",
+        "event_unknown",
+        "unknown_request_key"
+      ]
     }
   }
 }
