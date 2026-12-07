@@ -90,6 +90,17 @@ def test_private_key_redaction_covers_entire_envelope_and_preserves_suffix():
     assert result.text == "prefix [SECRET] suffix"
 
 
+def test_private_key_redaction_runs_to_the_last_footer_before_the_next_header():
+    # A footer can also appear inside the body: the envelope ends at the last one before
+    # the next header, never early (PR 148, A08); the next envelope is a mask of its own.
+    header, footer = "-----BEGIN RSA PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----"
+    first = f"{header}\nfake{footer}inside\nmore\n{footer}\nmore\n{footer}"
+    second = f"{header}\nfake\n{footer}"
+    text = f"prefix {first} between {second} suffix"
+    result = Guard(input_scanners=[SecretScanner(action=Action.REDACT)]).scan(text)
+    assert result.text == "prefix [SECRET] between [SECRET] suffix"
+
+
 def test_missing_key_footer_redacts_to_end():
     # The 0.2.1 behaviour, kept by legacy-0.2. The default profile bounds the envelope to
     # the body that follows the header (tests/test_detection_review_fixes.py).
