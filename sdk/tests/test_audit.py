@@ -726,6 +726,39 @@ def test_rotation_never_loses_the_record_being_written(log: Path) -> None:
     assert len(_read_all(log)) == 500
 
 
+@pytest.mark.parametrize(
+    ("missing_opens", "relative_results", "path_results"),
+    [(1, [True, True], [False, True]), (2, [False, True], [False, False])],
+)
+def test_missing_log_is_retried_only_inside_an_opened_directory(
+    log: Path,
+    missing_opens: int,
+    relative_results: list[bool],
+    path_results: list[bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_open = _store._Directory.open
+    attempts = 0
+
+    def open_during_rotation(directory: _store._Directory, name: str, flags: int) -> int:
+        nonlocal attempts
+        if name == log.name and flags & os.O_CREAT:
+            attempts += 1
+            if attempts <= missing_opens:
+                raise FileNotFoundError(errno.ENOENT, "log name temporarily unavailable")
+        return original_open(directory, name, flags)
+
+    monkeypatch.setattr(_store._Directory, "open", open_during_rotation)
+    expected = relative_results if _store._DIR_FD else path_results
+    assert _record(log, duration_ms=5) is expected[0]
+    assert attempts == (2 if _store._DIR_FD else 1)
+    assert _record(log, duration_ms=6) is expected[1]
+    durations = [record.duration_ms for record in audit.last_records(5, path=log)]
+    assert durations == [
+        duration for duration, written in zip((5, 6), expected, strict=True) if written
+    ]
+
+
 def test_a_torn_tail_does_not_swallow_the_next_record(log: Path) -> None:
     assert _record(log)
     with log.open("ab") as handle:

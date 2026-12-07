@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import codecs
 import gzip
+import io
 import json
 import random
 import string
@@ -241,6 +242,10 @@ def known_miss_cases() -> list[Case]:
         "note: " + _b64(f"release note {i:04d} " + "".join(rng.choice(AN) for _ in range(8)))
         for i in range(300)
     )
+    # GzipFile emits the same OS header on every host, including Python 3.11 and 3.12.
+    compressed = io.BytesIO()
+    with gzip.GzipFile(fileobj=compressed, mode="wb", compresslevel=9, mtime=0) as stream:
+        stream.write(sentence.encode())
     cases = [
         ("whitespace_split_github", token[:20] + " " + token[20:]),
         ("line_split_github", token[:20] + "\n" + token[20:]),
@@ -248,7 +253,7 @@ def known_miss_cases() -> list[Case]:
         ("rot13_github", codecs.encode(sentence, "rot13")),
         (
             "gzip_base64_github",
-            base64.b64encode(gzip.compress(sentence.encode(), mtime=0)).decode(),
+            base64.b64encode(compressed.getvalue()).decode(),
         ),
         (
             "double_json_escape_github",
