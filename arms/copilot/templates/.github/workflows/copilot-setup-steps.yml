@@ -1,0 +1,131 @@
+# GuardTrellis for the Copilot cloud agent (arms/copilot/README.md).
+#
+# Commit this as .github/workflows/copilot-setup-steps.yml on the default branch, beside
+# .github/hooks/guardtrellis.json (`guardtrellis install copilot --scope project --portable`).
+# Those hooks run GuardTrellis at its stable path ($XDG_DATA_HOME, or else $HOME/.local/share,
+# then guardtrellis/bin/guardtrellis; both must be absolute); these steps install that
+# binary, verified, before the agent starts, and check that it answers there. If a step
+# fails, the agent starts without the binary, and Copilot then denies every tool call (a
+# hook that cannot run fails closed on preToolUse).
+#
+# The three pins come from one GuardTrellis release. A release publishes this file with them
+# filled in (packaging/render.py); in this template they are empty, and the steps refuse to
+# run until they are filled from the release page. Never replace the checks with
+# `curl ... | sh`.
+name: Copilot setup steps
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/copilot-setup-steps.yml
+  pull_request:
+    paths:
+      - .github/workflows/copilot-setup-steps.yml
+
+permissions:
+  contents: read
+
+jobs:
+  # Copilot runs only a job with exactly this name.
+  copilot-setup-steps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      GT_VERSION: "" # @rendered version
+      GT_INSTALL_SH_SHA256: "" # @rendered install-sh
+      GT_SHA256SUMS_SHA256: "" # @rendered sha256sums
+    steps:
+      # Every step names bash, so it runs with -eo pipefail.
+      - name: Refuse to run unpinned
+        shell: bash
+        run: |
+          for pin in "$GT_INSTALL_SH_SHA256" "$GT_SHA256SUMS_SHA256"; do
+            if ! printf '%s' "$pin" | grep -Eqx '[0-9a-f]{64}'; then
+              echo "::error::pin GT_INSTALL_SH_SHA256 and GT_SHA256SUMS_SHA256 to one GuardTrellis release"
+              exit 1
+            fi
+          done
+          if ! printf '%s' "$GT_VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "::error::pin GT_VERSION to one GuardTrellis release"
+            exit 1
+          fi
+
+      - name: Download the install script and SHA256SUMS
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/guardtrellis"
+          cd "$RUNNER_TEMP/guardtrellis"
+          base="https://github.com/guardtrellis/guardtrellis/releases/download/v$GT_VERSION"
+          curl -fsSL --proto '=https' --tlsv1.2 -o install.sh "$base/install.sh"
+          curl -fsSL --proto '=https' --tlsv1.2 -o SHA256SUMS "$base/SHA256SUMS"
+
+      - name: Check both against the pinned SHA-256s and the release attestation
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/guardtrellis"
+          printf '%s  install.sh\n%s  SHA256SUMS\n' \
+            "$GT_INSTALL_SH_SHA256" "$GT_SHA256SUMS_SHA256" | sha256sum --check --strict -
+          gh attestation verify install.sh --repo guardtrellis/guardtrellis \
+            --signer-workflow guardtrellis/guardtrellis/.github/workflows/release.yml \
+            --source-ref "refs/tags/v$GT_VERSION"
+
+      # The pinned SHA256SUMS names the archive's SHA-256; install.sh must install exactly
+      # that archive (--archive-sha256), besides checking its own pinned SHA256SUMS and the
+      # archive's attestation.
+      - name: Take this runner's archive hash from the pinned SHA256SUMS
+        shell: bash
+        run: |
+          case "$(uname -m)" in
+            x86_64|amd64) target=linux-x64 ;;
+            aarch64|arm64) target=linux-arm64 ;;
+            *) echo "::error::no GuardTrellis build for $(uname -m)"; exit 1 ;;
+          esac
+          archive="guardtrellis-$GT_VERSION-$target.tar.gz"
+          hash=$(awk -v name="$archive" \
+            '$2 == name || $2 == "*" name { n++; h = $1 } END { if (n == 1) print h }' \
+            "$RUNNER_TEMP/guardtrellis/SHA256SUMS")
+          if ! printf '%s' "$hash" | grep -Eqx '[0-9a-f]{64}'; then
+            echo "::error::SHA256SUMS has no single entry for $archive"
+            exit 1
+          fi
+          echo "GT_ARCHIVE_SHA256=$hash" >> "$GITHUB_ENV"
+
+      - name: Install GuardTrellis at its stable path
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh "$RUNNER_TEMP/guardtrellis/install.sh" --archive-sha256 "$GT_ARCHIVE_SHA256"
+
+      # The cloud agent's hooks may run with HOME=/root: install there too, so the path
+      # the hooks call exists for either user.
+      - name: Install it for root too
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(id -u)" -ne 0 ]; then
+            sudo --preserve-env=GH_TOKEN,PATH env HOME=/root XDG_DATA_HOME= \
+              sh "$RUNNER_TEMP/guardtrellis/install.sh" --archive-sha256 "$GT_ARCHIVE_SHA256"
+          fi
+
+      - name: Check the binary answers where the hooks call it
+        shell: bash
+        run: |
+          event='{"sessionId":"setup-check","timestamp":0,"cwd":"/tmp","toolName":"bash","toolArgs":"{\"command\":\"true\"}"}'
+          check() {
+            "$@" version --json \
+              | jq -e --arg v "$GT_VERSION" '.version == $v and (.protocols | index(1)) != null' > /dev/null
+            printf '%s' "$event" | "$@" hook copilot --protocol 1 --event preToolUse > /dev/null
+          }
+          # Where the hooks find it, by their own guarded form: it refuses (exit 2) where
+          # XDG_DATA_HOME or HOME is not an absolute path, and so does this step.
+          d=$(case "${XDG_DATA_HOME-}" in /*) d=$XDG_DATA_HOME ;; "") case "${HOME-}" in /*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac; printf '%s' "$d")
+          check "$d/guardtrellis/bin/guardtrellis"
+          if [ "$(id -u)" -ne 0 ]; then
+            check sudo env HOME=/root /root/.local/share/guardtrellis/bin/guardtrellis
+          fi

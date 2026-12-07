@@ -1,51 +1,65 @@
 name: CodeQL
 
-# Draft advanced workflow: activate only through the separately approved transition from
-# default setup. Default setup blocks advanced CodeQL uploads; see CONTRIBUTING.md.
+# Code scanning for the platform (docs/runbook.md, "Before the first push", item 2), adapted
+# from the SDK's advanced workflow (sdk/.github/workflows/codeql.yml, the reference copy):
+#   python                  sdk/ and scripts/
+#   javascript-typescript   arms/vscode (the VS Code extension)
+#   actions                 this repository's workflows
+# Default query suite, remote-source threat model, no build (build-mode none), no
+# dependency installation. Pull requests into the trunk and main, pushes to them (so each
+# has a baseline to compare against), and weekly.
+# Activation: GitHub's default setup blocks advanced uploads (sdk/CONTRIBUTING.md, "CodeQL
+# workflow draft and activation"); the owner switches the repository from default setup to
+# this workflow, then requires its checks.
+
 on:
   pull_request:
-    branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
+    branches: [feat/platform, main]
   push:
-    branches: [main]
+    branches: [feat/platform, main]
   schedule:
-    # Weekly on Friday at 07:35 UTC, matching the previously observed scan time.
-    - cron: '35 7 * * 5'
+    - cron: "35 7 * * 5" # Fridays 07:35 UTC, the SDK's previous scan time
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: codeql-advanced-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: codeql-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
+      # actions: read lets CodeQL read the run's workflow on a private repository.
+      actions: read
       contents: read
       security-events: write
     strategy:
       fail-fast: false
       matrix:
-        language: [actions, python]
+        include:
+          - language: python
+            paths: '["sdk", "scripts"]'
+          - language: javascript-typescript
+            paths: '["arms/vscode"]'
+          - language: actions
+            paths: '[".github"]'
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
       - name: Initialize CodeQL
         uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
           languages: ${{ matrix.language }}
           build-mode: none
-          # Retain the default query suite and remote-source threat model.
-          # No custom queries, packs, builds or application dependency installation.
-
+          config: |
+            paths: ${{ matrix.paths }}
       - name: Analyze and upload results
         uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:

@@ -1,0 +1,15 @@
+{
+  "extraKnownMarketplaces": {
+    "guardtrellis": {
+      "source": {
+        "source": "github",
+        "repo": "guardtrellis/guardtrellis",
+        "ref": "v@VERSION@",
+        "path": "arms/claude-code/.claude-plugin/marketplace.json"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "guardtrellis@guardtrellis": true
+  }
+}

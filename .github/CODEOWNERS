@@ -1,1 +1,60 @@
-* @sahilmathur254 @GhagSagar23 @omkartralsawala
+# Owners: Sahil, GhagSagar23 and Omkar own every file, and any one of them can approve
+# (decided 2 Dec 2026). GitHub uses the last matching line, so each protected path repeats
+# all three.
+#
+# Protected paths. A pull request that changes any of these needs an approving review
+# from a listed owner on its head commit. Everything else is reviewed by a reviewer agent
+# and still requests review from the owners. See docs/runbook.md.
+#
+# The list covers what a gate depends on: the numbers, the scripts that compute verdicts,
+# the CI that runs them, the specs and fixtures, the tests that grade the work, the test
+# configuration that could switch tests off, and the dependency set.
+
+*                            @sahilmathur254 @GhagSagar23 @omkartralsawala
+
+/VERSION                     @sahilmathur254 @GhagSagar23 @omkartralsawala
+/.github/                    @sahilmathur254 @GhagSagar23 @omkartralsawala
+/gates/                      @sahilmathur254 @GhagSagar23 @omkartralsawala
+/scripts/                    @sahilmathur254 @GhagSagar23 @omkartralsawala
+/tests/                      @sahilmathur254 @GhagSagar23 @omkartralsawala
+/docs/spec/                  @sahilmathur254 @GhagSagar23 @omkartralsawala
+/packaging/                  @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/pyproject.toml          @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/uv.lock                 @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/scripts/                @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/evaluation/             @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/conftest.py       @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/quarantine.txt    @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/contracts/        @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/_secret_corpus.py @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/.importlinter           @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/conftest.py             @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/pytest.ini              @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tox.ini                 @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/setup.cfg               @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/src/guardtrellis/decision-table.json @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/test_policies.py  @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/scan_differential_v1.json @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/_scan_differential.py @sahilmathur254 @GhagSagar23 @omkartralsawala
+/install/                    @sahilmathur254 @GhagSagar23 @omkartralsawala
+
+# The tests the Wave 1 robustness evidence reads (scripts/evidence/robustness.py): weakening
+# them would weaken the gate.
+/sdk/tests/hooks/test_hook_output_writes.py   @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/hooks/test_hooks_audit_scan_errors.py @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/hooks/test_hooks_depth.py          @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/hooks/test_hooks_fail_closed.py    @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/hooks/test_hooks_hostile_content.py @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/hooks/test_hooks_over_cap.py       @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/hooks/test_host_failure_modes.py   @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/hooks/test_unsupported_protocol.py @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/test_cli.py                        @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/test_engine.py                     @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/test_engine_properties.py          @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/test_finding_cap.py                @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/test_fuzz_parsers.py               @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/test_guard.py                      @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/test_json_tools.py                 @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/test_protocol.py                   @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/hooks/conftest.py                  @sahilmathur254 @GhagSagar23 @omkartralsawala
+/sdk/tests/hooks/hookutil.py                  @sahilmathur254 @GhagSagar23 @omkartralsawala

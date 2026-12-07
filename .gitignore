@@ -1,6 +1,6 @@
-.venv/
 __pycache__/
-*.py[cod]
+*.pyc
+.venv/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
@@ -8,6 +8,11 @@ dist/
 build/
 *.egg-info/
 .DS_Store
-.env
-.env.*
-handoff.md
+gates/evidence/*.json
+!gates/evidence/.gitkeep
+# The E2E workflow's report directory (junit, matrix, readiness); uploaded, never committed.
+e2e-report/
+# Real-host evidence is written by the E2E real-hosts tier (e2e/evidence/README.md); never committed.
+e2e/evidence/*
+!e2e/evidence/README.md
+e2e/host-clis/node_modules/

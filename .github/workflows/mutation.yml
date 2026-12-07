@@ -1,0 +1,136 @@
+name: mutation
+
+# Mutation testing of the gate's `[mutation]` targets (gates/thresholds.toml: the
+# detectors, engine.py and the hooks) with mutmut, every mutant, weekly and by hand
+# (scripts/mutation/run.py; docs/runbook.md, "Mutation testing"). Four shards each run the
+# SDK suite once to learn which tests reach which mutated function, then their share of the
+# mutants, each against those tests only. The merge job joins the shards into one report
+# and writes the code_quality evidence with its mutation_score
+# (scripts/evidence/code_quality.py --mutation), which the gate takes only from a complete
+# run of the checked-out commit. Every job checks out the run's own commit (github.sha), so
+# the shards cannot straddle a push. GitHub starts scheduled runs from the default branch's
+# copy of this file, in its context, so the scheduled run (job `weekly`) runs no repo code:
+# it only starts this workflow on the trunk (TRUNK), as the sdk workflow's nightly does.
+# mutmut comes from the SDK's locked mutation group.
+
+on:
+  schedule:
+    - cron: "13 21 * * 6" # Sunday 02:43 IST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TRUNK: feat/platform
+  SHARDS: "4"
+
+concurrency:
+  group: mutation-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  weekly:
+    name: weekly (start mutation on the trunk)
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start this workflow on the trunk
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run mutation.yml --ref "$TRUNK"
+
+  shard:
+    name: mutation (shard ${{ matrix.shard }})
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    # The two suite runs take about 20 minutes; a quarter of the 10,881 mutants about three
+    # to five hours (a local sample of 1,025 took 1 h 45 min on two shared cores).
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install uv (pinned, with hashes)
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
+      - name: Install locked dependencies
+        working-directory: sdk
+        run: uv sync --frozen --all-extras --group dev --group build --group observability --group mutation --python 3.12
+      - name: Mutation testing (scripts/mutation/run.py)
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/mutation"
+          uv run --frozen --project sdk python scripts/mutation/run.py --method full \
+            --shard "$SHARD/$SHARDS" --work "$RUNNER_TEMP/work" \
+            --out "$RUNNER_TEMP/mutation/shard-$SHARD.json" \
+            --survivors "$RUNNER_TEMP/mutation/survivors-$SHARD.txt"
+      - name: Upload the shard's report and surviving mutants
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: mutation-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/mutation/
+          if-no-files-found: error
+          retention-days: 30
+
+  merge:
+    name: mutation (report and code-quality evidence)
+    needs: shard
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install uv (pinned, with hashes)
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
+      - name: Install locked dependencies
+        working-directory: sdk
+        run: uv sync --frozen --all-extras --group dev --group build --group observability --group mutation --python 3.12
+      - name: Download the shards
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: mutation-shard-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/shards
+      - name: Merge the shards into one report
+        run: |
+          python scripts/mutation/run.py merge --out "$RUNNER_TEMP/mutation/mutation.json" "$RUNNER_TEMP"/shards/shard-*.json | tee -a "$GITHUB_STEP_SUMMARY"
+      # The SDK, platform and structure suites, mypy and ruff as in the sdk workflow, plus
+      # the merged report's mutation_score; written only from complete results.
+      - name: Code-quality evidence with mutation_score
+        run: |
+          python scripts/evidence/code_quality.py --mutation "$RUNNER_TEMP/mutation/mutation.json" \
+            --out "$RUNNER_TEMP/evidence/code_quality.json"
+      - name: Upload the mutation report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: mutation-report
+          path: ${{ runner.temp }}/mutation/mutation.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Upload the code-quality evidence
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: evidence-code-quality
+          path: ${{ runner.temp }}/evidence/code_quality.json
+          if-no-files-found: error
+          retention-days: 30

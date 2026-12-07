@@ -1,0 +1,17 @@
+# Scores from the 28 Nov 2026 gap analysis, before any platform work.
+# Used only for a dimension that has no fresh evidence yet; a gate that lists the
+# dimension under `must_measure` fails until real evidence replaces it.
+
+assessed_on = "2026-11-28"
+source = "GuardTrellis production-readiness gap analysis (3.8/10)"
+
+[scores]
+code_quality = 8.0
+detection = 2.0
+enforcement = 2.0
+robustness = 4.0
+platform = 4.0
+install = 3.0
+release_security = 7.0
+docs = 5.0
+distribution = 2.0

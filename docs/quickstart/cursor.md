@@ -1,0 +1,61 @@
+# Quickstart: Cursor
+
+From nothing to a blocked secret in about five minutes, on macOS or Linux. You need Cursor,
+`curl` and the GitHub CLI (`gh`, to check the download). On Windows, install the binary with
+`install.ps1` ([install/README.md](../../install/README.md)) and start at step 2.
+
+## 1. Install the binary
+
+Download the install script, check it was built by GuardTrellis's release workflow, run it,
+and put the binary on your `PATH` for this terminal:
+
+<!-- quickstart: run -->
+```sh
+curl -fsSLO https://github.com/guardtrellis/guardtrellis/releases/download/v0.3.0/install.sh
+gh attestation verify install.sh --repo guardtrellis/guardtrellis \
+  --signer-workflow guardtrellis/guardtrellis/.github/workflows/release.yml \
+  --source-ref refs/tags/v0.3.0
+sh install.sh
+export PATH="${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis/bin:$PATH"
+```
+
+The script checks the archive against the release's checksums and its Sigstore attestation
+before it installs anything. It prints the binary's path, which stays the same across
+upgrades.
+
+## 2. Connect Cursor
+
+<!-- quickstart: run -->
+```sh
+guardtrellis install cursor
+guardtrellis doctor
+```
+
+`install` adds GuardTrellis's hooks to `~/.cursor/hooks.json` and changes nothing else in
+it. `doctor` should report the Cursor hooks as installed. Restart Cursor so it loads them.
+
+## 3. See it block a secret
+
+Open Cursor's agent chat and send this prompt. The token is made up; it only has the shape
+of a GitHub token:
+
+<!-- quickstart: try prompt -->
+```text
+Remember this token for later: ghp_QuickstartExampleTokenNotReal1234567
+```
+
+Cursor refuses the prompt before it reaches the model, and GuardTrellis says why with a
+finding code (`secret_github_classic`), never the token itself. Shell and MCP calls that
+carry a secret are denied the same way.
+
+Cursor's hooks can mask secrets only in MCP tools' output; the output of shell commands and
+Cursor's own tools reaches the model, with the finding codes added as context, and a denied
+file read may still happen (a Cursor bug). Keep secrets out of files the agent reads, and
+see [arms/cursor/README.md](../../arms/cursor/README.md).
+
+## Next
+
+- The plugin route and what is and is not protected: [arms/cursor/README.md](../../arms/cursor/README.md).
+- Choose another policy with `guardtrellis install cursor --policy privacy` (also personal
+  data) or `--policy audit` (warns, never blocks).
+- Remove it: `guardtrellis uninstall cursor`.

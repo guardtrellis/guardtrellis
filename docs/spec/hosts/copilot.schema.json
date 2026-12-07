@@ -1,0 +1,229 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "copilot hook event payloads (stdin)",
+  "description": "Input shapes from https://docs.github.com/en/copilot/reference/hooks-reference, checked 2026-11-29. Hosts add fields over time, so extra properties are allowed.",
+  "$defs": {
+    "userPromptSubmitted": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "sessionId",
+            "timestamp",
+            "cwd",
+            "prompt"
+          ],
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "timestamp": {
+              "type": "number"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "prompt": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "hook_event_name",
+            "session_id",
+            "timestamp",
+            "cwd",
+            "prompt"
+          ],
+          "properties": {
+            "hook_event_name": {
+              "const": "UserPromptSubmit"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "timestamp": {
+              "type": "string"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "prompt": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "preToolUse": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "sessionId",
+            "timestamp",
+            "cwd",
+            "toolName",
+            "toolArgs"
+          ],
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "timestamp": {
+              "type": "number"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "toolName": {
+              "type": "string"
+            },
+            "toolArgs": {
+              "type": [
+                "string",
+                "object"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "hook_event_name",
+            "session_id",
+            "timestamp",
+            "cwd",
+            "tool_name",
+            "tool_input"
+          ],
+          "properties": {
+            "hook_event_name": {
+              "const": "PreToolUse"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "timestamp": {
+              "type": "string"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "tool_name": {
+              "type": "string"
+            },
+            "tool_input": {
+              "type": [
+                "string",
+                "object"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "postToolUse": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "sessionId",
+            "timestamp",
+            "cwd",
+            "toolName",
+            "toolArgs",
+            "toolResult"
+          ],
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "timestamp": {
+              "type": "number"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "toolName": {
+              "type": "string"
+            },
+            "toolArgs": {
+              "type": [
+                "string",
+                "object"
+              ]
+            },
+            "toolResult": {
+              "type": "object",
+              "required": [
+                "resultType",
+                "textResultForLlm"
+              ],
+              "properties": {
+                "resultType": {
+                  "type": "string"
+                },
+                "textResultForLlm": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "hook_event_name",
+            "session_id",
+            "timestamp",
+            "cwd",
+            "tool_name",
+            "tool_input",
+            "tool_result"
+          ],
+          "properties": {
+            "hook_event_name": {
+              "const": "PostToolUse"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "timestamp": {
+              "type": "string"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "tool_name": {
+              "type": "string"
+            },
+            "tool_input": {
+              "type": [
+                "string",
+                "object"
+              ]
+            },
+            "tool_result": {
+              "type": "object",
+              "required": [
+                "result_type",
+                "text_result_for_llm"
+              ],
+              "properties": {
+                "result_type": {
+                  "type": "string"
+                },
+                "text_result_for_llm": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

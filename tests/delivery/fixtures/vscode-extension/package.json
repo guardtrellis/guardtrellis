@@ -1,0 +1,13 @@
+{
+  "name": "guardtrellis-fixture",
+  "displayName": "GuardTrellis packaging fixture",
+  "description": "Minimal extension used to test platform VSIX packaging.",
+  "publisher": "guardtrellis-test",
+  "version": "0.3.0",
+  "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "https://github.com/guardtrellis/guardtrellis" },
+  "engines": { "vscode": "^1.100.0" },
+  "activationEvents": ["onStartupFinished"],
+  "main": "./extension.js",
+  "files": ["extension.js", "LICENSE", "README.md"]
+}

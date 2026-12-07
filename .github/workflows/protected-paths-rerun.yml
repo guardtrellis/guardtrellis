@@ -1,0 +1,40 @@
+name: protected-paths-rerun
+
+# A review (approval, change request or dismissal) changes the protected-paths verdict, but
+# pull_request_target does not fire on reviews. This re-runs the latest protected-paths run
+# for the pull request's head commit. It runs from the pull request's own files, which is
+# harmless: it can only trigger a re-run of the base-branch check, never produce a result.
+
+on:
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  rerun:
+    name: re-run protected paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-run the check for the head commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          run_id=$(gh api "repos/$REPO/actions/workflows/protected-paths.yml/runs?head_sha=$HEAD_SHA&event=pull_request_target&per_page=1" --jq '.workflow_runs[0].id // empty')
+          if [ -z "$run_id" ]; then
+            echo "::error::No protected-paths run found for $HEAD_SHA. Re-run 'protected-paths' by hand from the pull request's Checks tab."
+            exit 1
+          fi
+          status=$(gh api "repos/$REPO/actions/runs/$run_id" --jq '.status')
+          if [ "$status" != "completed" ]; then
+            echo "::error::The protected-paths run is still $status; re-run it by hand once it finishes."
+            exit 1
+          fi
+          gh run rerun "$run_id" --repo "$REPO"

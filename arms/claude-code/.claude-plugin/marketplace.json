@@ -1,0 +1,20 @@
+{
+  "name": "guardtrellis",
+  "owner": {
+    "name": "GuardTrellis",
+    "url": "https://github.com/guardtrellis"
+  },
+  "description": "GuardTrellis keeps secrets and personal data out of what AI coding agents read and send",
+  "metadata": {
+    "version": "0.3.0"
+  },
+  "plugins": [
+    {
+      "name": "guardtrellis",
+      "source": "./plugin",
+      "description": "Checks prompts, tool calls and tool output for secrets on this machine, with the GuardTrellis binary, before they reach the model",
+      "category": "security",
+      "tags": ["security", "secrets", "hooks"]
+    }
+  ]
+}
