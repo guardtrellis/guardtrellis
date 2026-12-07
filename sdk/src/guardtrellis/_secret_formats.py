@@ -836,13 +836,22 @@ _SNIFF_CHARS = 64
 _PRINTABLE_RUN = re.compile(rb"[\x20-\x7e\t\r\n]{16,}")
 
 
+def envelope_end(text: str, footer: str, first: int, stop: int) -> int:
+    """Where a private-key envelope whose first ``footer`` is at ``first`` ends. A footer
+    can also appear inside the body, so it runs to the last one before the next header (and
+    ``stop``): a mask never ends before key material (PR 148, A08)."""
+    after = ANY_PRIVATE_KEY_HEADER.search(text, first + len(footer), stop)
+    return text.rfind(footer, first, after.start() if after else stop) + len(footer)
+
+
 def private_key_spans(
     text: str, header: re.Pattern[str] = ANY_PRIVATE_KEY_HEADER
 ) -> Iterator[tuple[int, int]]:
     """Private-key envelopes that hold a key, not a marker; one rule for every pass.
 
-    An envelope ends at its footer (searched for MAX_PEM_CHARS) or, without one, at the
-    end of the base64 body after the header.
+    An envelope ends at its last footer before the next header (searched for
+    MAX_PEM_CHARS, ``envelope_end``) or, without one, at the end of the base64 body after
+    the header. Whether it is a marker is judged up to its first footer.
     """
     for match in header.finditer(text):
         footer = f"-----END {match.group(1)}-----"
@@ -854,6 +863,8 @@ def private_key_spans(
             body = PEM_BODY.match(text, match.end(), limit)
             end = body.end() if body else match.end()
         if not key_marker(text, match.end(), end):
+            if close >= 0:
+                end = envelope_end(text, footer, close, limit + len(footer))
             yield match.start(), end
 
 

@@ -26,7 +26,9 @@ How ``decide`` works:
 3. **Track key blocks.** A private-key block is re-measured on the whole normalised view
    (the text itself when there is none) from its ``-----BEGIN`` header to the matching
    ``-----END`` footer, however many windows it spans, and its end mapped back to the
-   text; with no footer it runs to the end of the text, as in a whole-text scan.
+   text; with no footer it runs to the end of the text, as in a whole-text scan. A footer
+   can also appear inside the body, so the block runs to the last one before the next
+   header, within MAX_PEM_CHARS of the first.
 4. **Cap the report.** Past the finding cap a detector lists its first findings and an
    ``over_cap`` marker, and the engine reports at most ``MAX_FINDINGS`` findings (the first
    of every ``scan_error`` code, and the span-less notes such as
@@ -72,10 +74,10 @@ from typing import TYPE_CHECKING
 
 from . import policies
 from ._connection_strings import ConnectionStringLimitError, find_connection_strings
-from ._secret_formats import shared_views
+from ._secret_formats import envelope_end, shared_views
 from ._stripe_keys import StripeKeyLimitError, find_stripe_keys
 from .detectors.limits import MAX_CHUNK_CHARS, MAX_MATCH_CHARS
-from .detectors.secrets import CONTEXT_BEFORE, TOKEN_START
+from .detectors.secrets import CONTEXT_BEFORE, MAX_PEM_CHARS, TOKEN_START
 from .guard import (
     FINDING_LIMIT_EXCEEDED,
     MASK_LIMIT_EXCEEDED,
@@ -610,7 +612,7 @@ class _KeyBlocks:
     def __init__(self, view: str, normalized: NormalizedText | None = None):
         self.view = view
         self.normalized = normalized
-        self.known: dict[str, tuple[int, int]] = {}
+        self.known: dict[str, tuple[int, int, int]] = {}
 
     def end(self, start: int, fallback: int) -> int:
         view = self.normalized
@@ -631,11 +633,14 @@ class _KeyBlocks:
         if header is None:
             return None
         footer = f"-----END {header.group(1)}-----"
-        searched, found = self.known.get(footer, (-1, -1))
+        searched, found, end = self.known.get(footer, (-1, -1, -1))
         if not (0 <= searched <= header.end() and (found < 0 or header.end() <= found)):
             searched, found = header.end(), text.find(footer, header.end())
-            self.known[footer] = (searched, found)
-        return -1 if found < 0 else found + len(footer)
+            # The last footer within one body's length of the first: never ending early.
+            stop = found + MAX_PEM_CHARS + len(footer)
+            end = -1 if found < 0 else envelope_end(text, footer, found, stop)
+            self.known[footer] = (searched, found, end)
+        return end
 
 
 def _windows(size: int, chunk: int, overlap: int) -> list[tuple[int, int, int | None]]:

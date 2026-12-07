@@ -564,19 +564,20 @@ DISGUISED_FOOTERS = {
     "fullwidth-end": lambda label: f"-----\uff25\uff2e\uff24 {label}-----",
     "zero-width-space": lambda label: f"-----END\u200b {label}-----",
 }
+FOOTERS = {"raw": lambda label: f"-----END {label}-----", **DISGUISED_FOOTERS}
 
 
 ALPHANUMERIC = string.ascii_letters + string.digits
 
 
 def disguised_pem(rng: random.Random, disguise: str, body_chars: int = 400) -> str:
-    """A key block of ``body_chars`` between header and footer, closed by a disguised
-    footer."""
+    """A key block of ``body_chars`` between header and footer, closed by the ``disguise``
+    footer (FOOTERS)."""
     label = "RSA PRIVATE KEY"
     letters = [rng.choice(string.ascii_letters) for _ in range(body_chars - 2)]
     for at in range(64, len(letters), 65):
         letters[at] = "\n"
-    return f"-----BEGIN {label}-----\n{''.join(letters)}\n{DISGUISED_FOOTERS[disguise](label)}"
+    return f"-----BEGIN {label}-----\n{''.join(letters)}\n{FOOTERS[disguise](label)}"
 
 
 def key_spans(decision: Decision) -> list[tuple[int | None, int | None]]:
@@ -649,6 +650,121 @@ def test_the_longest_key_block_across_a_window_edge_keeps_the_text_around_it():
     assert len(block) > engine.OVERLAP_CHARS - 200
     before = "".join(random.Random(11).choice("ab cd\n") for _ in range(90_000))
     after = " after \uff41\uff46\uff54\uff45\uff52\n" + "tail " * 2_000
+    text = before + block + after
+    decision = run(text, kind="tool_output")
+    assert key_spans(decision) == [(len(before), len(before) + len(block))]
+    assert decision.text == before + "[SECRET]" + after
+
+
+# PR 148 acceptance, round 2 (A08, A10): a footer can also appear inside a key's body, so
+# where the closing boundary is ambiguous the mask runs to the last candidate before the
+# next header, never ending before key material.
+SUFFIXES = (" harmless, résumé ｆｕｌｌ\n" * 3, " harmless, plain\n" * 3)
+
+
+def ambiguous_pem(
+    rng: random.Random, decoy: str, closing: str, inline: bool, body_chars: int = 400
+) -> str:
+    """A key block whose body holds the ``decoy`` footer after its first line (``inline``:
+    inside that line), with more key material after it, closed by ``closing``."""
+    block = disguised_pem(rng, closing, body_chars)
+    at = block.index("\n", block.index("\n") + 1) - (20 if inline else 0)
+    return block[:at] + ("" if inline else "\n") + FOOTERS[decoy]("RSA PRIVATE KEY") + block[at:]
+
+
+@pytest.mark.parametrize("closing", sorted(FOOTERS))
+@pytest.mark.parametrize("decoy", sorted(FOOTERS))
+def test_a_key_block_with_two_candidate_footers_is_masked_to_the_last(decoy, closing):
+    for inline in (False, True):
+        block = ambiguous_pem(random.Random(12), decoy, closing, inline)
+        for suffix in SUFFIXES:
+            text = "before\n" + block + suffix
+            decision = run(text, kind="tool_output")
+            assert key_spans(decision) == [(7, 7 + len(block))], (inline, suffix)
+            assert decision.text == "before\n[SECRET]" + suffix
+
+
+# A closing footer whose last characters come from more original characters than the view
+# shows, or from folded ones: the mask covers every one of them, and no more.
+SEQUENCE_FOOTERS = {
+    "zero-width-in-the-dashes": lambda label: f"-----END {label}----​-",
+    "variation-selector-in-the-dashes": lambda label: f"-----END {label}----️-",
+    "fullwidth-last-dash": lambda label: f"-----END {label}----－",
+    "confusable-letters": lambda label: f"-----END {label[:-3]}KＥY-----",
+}
+
+
+@pytest.mark.parametrize("closing", sorted(SEQUENCE_FOOTERS))
+def test_a_closing_footer_made_of_longer_sequences_is_masked_whole(closing):
+    rng = random.Random(13)
+    for newline in ("\n", "\r\n"):
+        block = ambiguous_pem(rng, "raw", "raw", inline=True)
+        block = block[: block.rindex("\n") + 1] + SEQUENCE_FOOTERS[closing]("RSA PRIVATE KEY")
+        block = block.replace("\n", newline)
+        for suffix in SUFFIXES:
+            text = "before" + newline + block + suffix.replace("\n", newline)
+            decision = run(text, kind="tool_output")
+            start = len("before" + newline)
+            assert key_spans(decision) == [(start, start + len(block))], (newline, suffix)
+            assert decision.text == "before" + newline + "[SECRET]" + suffix.replace("\n", newline)
+
+
+# Headers only the detector's own view decodes: the engine takes the block's end from the
+# detector (private_key_spans), which follows the same rule.
+DETECTOR_ONLY_HEADERS = {
+    "html-reference": "-----BEGIN RSA PRIVATE KEY----&#45;",
+    "percent-encoded": "-----BEGIN RSA PRIVATE KEY----%2D",
+    "escape": "-----BEGIN RSA PRIVATE KEY----\\u002d",
+    "combining-mark": "-----BEGIN RSA PRIVATE KEY-́----",
+}
+
+
+@pytest.mark.parametrize("header", sorted(DETECTOR_ONLY_HEADERS))
+def test_a_key_block_only_the_detector_reads_is_masked_to_the_last_candidate(header):
+    for closing in ("raw", "fullwidth-dashes"):
+        block = ambiguous_pem(random.Random(14), "raw", closing, inline=False)
+        block = DETECTOR_ONLY_HEADERS[header] + block[block.index("\n") :]
+        for suffix in SUFFIXES:
+            text = "before\n" + block + suffix
+            decision = run(text, kind="tool_output")
+            assert key_spans(decision) == [(7, 7 + len(block))], (closing, suffix)
+            assert decision.text == "before\n[SECRET]" + suffix
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_ambiguous_key_blocks_across_window_edges_are_masked_whole(seed):
+    # Fixed seeds: blocks with a decoy footer, longer than the small windows' overlap, at
+    # offsets that put the windows' edges between their candidates; the text between the
+    # blocks stays exact.
+    rng = random.Random(seed)
+    parts: list[str] = []
+    masked: list[str] = []
+    expected: list[tuple[int, int]] = []
+    size = 0
+    for _ in range(5):
+        filler = "".join(rng.choice("ab cd\n") for _ in range(rng.randrange(0, 260))) + " "
+        decoy, closing = rng.choice(sorted(FOOTERS)), rng.choice(sorted(FOOTERS))
+        block = ambiguous_pem(rng, decoy, closing, rng.random() < 0.5, rng.randrange(130, 500))
+        parts += [filler, block, " "]
+        masked += [filler, "[SECRET]", " "]
+        expected.append((size + len(filler), size + len(filler) + len(block)))
+        size += len(filler) + len(block) + 1
+    text = "".join(parts) + "ｅnd"
+    decision = run(text, kind="tool_output", chunk_chars=600, overlap_chars=200)
+    assert key_spans(decision) == expected
+    assert decision.text == "".join(masked) + "ｅnd"
+
+
+def test_a_detector_measured_block_across_a_window_edge_is_masked_to_its_last_footer():
+    # Real sizes: the header only the detector reads is in the first window, its decoy
+    # footer before that window's end and its closing footer after it (A10).
+    rng = random.Random(15)
+    block = ambiguous_pem(rng, "raw", "raw", inline=False, body_chars=12_000)
+    block = DETECTOR_ONLY_HEADERS["html-reference"] + block[block.index("\n") :]
+    before = "".join(rng.choice("ab cd\n") for _ in range(engine.CHUNK_CHARS - 8_000))
+    assert len(before) < engine.CHUNK_CHARS < len(before) + len(block)
+    assert len(before) + block.index("-----END") < engine.CHUNK_CHARS
+    after = " after ａｆｔｅｒ\n" + "tail " * 2_000
     text = before + block + after
     decision = run(text, kind="tool_output")
     assert key_spans(decision) == [(len(before), len(before) + len(block))]
