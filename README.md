@@ -8,6 +8,7 @@ A small Python SDK for local checks around model inputs, complete outputs, retri
 and proposed tool calls. Policies are explicit, composable, and independent of model providers.
 
 [![PyPI Downloads](https://static.pepy.tech/personalized-badge/guardtrellis?period=total&units=INTERNATIONAL_SYSTEM&left_color=BLACK&right_color=GREEN&left_text=downloads)](https://pepy.tech/projects/guardtrellis)
+[![codecov](https://codecov.io/gh/guardtrellis/guardtrellis/graph/badge.svg?branch=main)](https://codecov.io/gh/guardtrellis/guardtrellis)
 
 See the [compatibility policy](https://github.com/guardtrellis/guardtrellis/blob/main/docs/compatibility.md)
 for the historical `0.1.x` API promise and current maintenance scope.
