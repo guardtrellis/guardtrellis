@@ -18,7 +18,7 @@ With no FILE, lints every .github/workflows/*.yml and *.yaml under the root, and
 layout: no workflow file below the top level (GitHub runs only the root's, so one there is
 inert), and .github/workflows/release.yml present with the environments testpypi and pypi
 (PyPI's trusted publisher names that file and those environments).
-Exit codes: 0 clean, 1 actionlint found problems, 2 the check could not run.
+Exit codes: 0 clean, 1 problems found, 2 the check could not run.
 """
 
 from __future__ import annotations
@@ -172,7 +172,7 @@ def layout_problems(root: Path) -> list[str]:
     """Workflow files below the top level, and a missing or renamed PyPI release workflow."""
     problems = []
     for directory, subdirs, names in os.walk(root):
-        subdirs[:] = [d for d in subdirs if d == ".github" or d[0] != "." and d != "node_modules"]
+        subdirs[:] = [d for d in subdirs if d == ".github" or (d[0] != "." and d != "node_modules")]
         here = Path(directory)
         if here.name != "workflows" or here.parent.name != ".github" or here.parent.parent == root:
             continue
