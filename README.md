@@ -15,6 +15,54 @@ it is ready for `main`.
 | `gates/` | Thresholds and baseline every gate checks | Wave 1 |
 | `scripts/` | Readiness score, protected-path and version checks | Wave 1 |
 
+## Quickstart
+
+**Python.** Install the SDK and check text before it reaches a model. Everything stays on
+your machine; `model` is a local stand-in for your model call.
+
+```sh
+python -m pip install guardtrellis
+```
+
+```python
+from guardtrellis import Guard, PIIScanner, SecretScanner
+
+guard = Guard(
+    input_scanners=[SecretScanner(), PIIScanner()],
+    output_scanners=[SecretScanner(), PIIScanner()],
+)
+
+
+def model(text: str) -> str:  # a local stand-in for your model call
+    return f"Received: {text}"
+
+
+accepted = guard.run("Contact casey@example.org", model)
+print(accepted.action.value, accepted.require_text())
+
+rejected = guard.run("Deploy with ghp_QuickstartExampleTokenNotReal1234567", model)
+print(rejected.action.value, rejected.text)
+```
+
+It prints:
+
+```text
+redact Received: Contact [PII]
+block None
+```
+
+The e-mail address is masked before `model` sees it, and the made-up GitHub token is
+blocked, so `model` is never called. More, including the terminal command and why a
+warning still delivers the text: [sdk/README.md](sdk/README.md#quickstart).
+
+**Coding agents and VS Code.** One page per host, from nothing to a blocked secret:
+[Claude Code](docs/quickstart/claude-code.md), [Codex](docs/quickstart/codex.md),
+[GitHub Copilot CLI](docs/quickstart/copilot.md), [Cursor](docs/quickstart/cursor.md) and
+[VS Code](docs/quickstart/vscode.md). What each host lets GuardTrellis protect, and what it
+cannot stop, is in the [security model](docs/security-model.md).
+
+## Working on this repository
+
 Start with [docs/runbook.md](docs/runbook.md) for how work flows, and
 [docs/provenance.md](docs/provenance.md) for where each part came from.
 
