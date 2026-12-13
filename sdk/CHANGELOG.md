@@ -78,10 +78,26 @@ source of detection and policy; agent hosts and editors reach it through one com
   `SUPPORT.md`.
 - **Quickstarts.** `docs/quickstart/` has one page each for Claude Code, Codex, Copilot,
   Cursor and VS Code; the agent pages are run as written against the real host CLIs.
+- **Fail closed on a broken install.** A configuration subsystem that cannot load is an error,
+  not "no settings": the hook gives its fail-closed answer, the editor protocol answers
+  `runtime_error`, and `doctor` reports it. The hook's deadline is armed before configuration
+  loads, so startup counts against it.
+- **Known limits** are one table in `docs/security-model.md` (commands assembled at run time,
+  Copilot prompts, Cursor shell output, weak findings that only warn, the encoded-text
+  budget, `audit`, look-alike scripts, the config pre-check); each quickstart links to its
+  rows.
+- **Release path.** `release.yml`, which publishes the SDK to PyPI through trusted
+  publishing, is back in the root `.github/workflows/` and builds `sdk/`; binaries, the VSIX
+  and agent plugins will be signed by `release-platform.yml`, which install scripts and
+  `doctor` now name.
 
 Upgrade note: every 0.2.1 name imports and resolves as before, and `guardtrellis check`
-without `--protocol` behaves exactly as in 0.2.1. The default detector pack finds more than
-0.2.1 did; select the `legacy-0.2` detector profile to reproduce 0.2.1's detection. The
+without `--protocol` keeps 0.2.1's detectors and decisions; `--profile default` opts in to
+the expanded pack, and `--stripe-keys` works as in the 0.2.x CLI. Any `check` whose scan was
+incomplete exits 3 with no checked text. In Python, the default detector pack finds more
+than 0.2.1 did; select the `legacy-0.2` detector profile to reproduce 0.2.1's detection, and
+note that a warning still delivers the text. See the
+[migration guide](docs/migrating-0.2-to-0.3.md). The
 console script now enters `guardtrellis.cli:run`, which adds the subcommands above. Python
 3.11–3.14; runtime dependencies are unchanged.
 
