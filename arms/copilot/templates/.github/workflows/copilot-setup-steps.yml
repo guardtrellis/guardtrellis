@@ -71,7 +71,7 @@ jobs:
           printf '%s  install.sh\n%s  SHA256SUMS\n' \
             "$GT_INSTALL_SH_SHA256" "$GT_SHA256SUMS_SHA256" | sha256sum --check --strict -
           gh attestation verify install.sh --repo guardtrellis/guardtrellis \
-            --signer-workflow guardtrellis/guardtrellis/.github/workflows/release.yml \
+            --signer-workflow guardtrellis/guardtrellis/.github/workflows/release-platform.yml \
             --source-ref "refs/tags/v$GT_VERSION"
 
       # The pinned SHA256SUMS names the archive's SHA-256; install.sh must install exactly

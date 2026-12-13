@@ -17,7 +17,7 @@ credential in it, and none of them is asked to upload anything.
                            --prebuilt, else a stand-in)
     --skip STAGE           pypi, binary, vsix, arms or render; repeatable (not with --release)
     --require VALIDATOR    fail when this validator could not run; repeatable
-    --release              what release.yml will call: build no binary here (every target
+    --release              what release-platform.yml will call: build no binary here (every target
                            comes from --prebuilt) and fail unless every artifact of every
                            target is here, every validator ran and passed, nothing is a
                            stand-in and no owner item is open
@@ -151,8 +151,8 @@ STORE_ONLY = {
 }
 LATER = [
     "GitHub build-provenance attestations (*.intoto.jsonl) for every artifact, executable, "
-    "build manifest and SHA256SUMS: release.yml (Wave 4), with its OIDC identity",
-    "Sigstore signature bundles (*.sigstore.json): release.yml (Wave 4)",
+    "build manifest and SHA256SUMS: release-platform.yml (Wave 4), with its OIDC identity",
+    "Sigstore signature bundles (*.sigstore.json): release-platform.yml (Wave 4)",
     "macOS signing and notarization and Windows signing of the executables, then the build "
     "manifest written again (build.py --skip-build --no-smoke) before archiving",
     "conformance and the latency gate for each target's binary: binaries.yml, on that "
@@ -1425,12 +1425,12 @@ class DryRun:
         if given is None:
             artifact.stand_in = True
             artifact.note = (
-                "stand-in: pass --trusted-root (release.yml: gh attestation trusted-root)"
+                "stand-in: pass --trusted-root (release-platform.yml: gh attestation trusted-root)"
             )
             artifact.check("trusted-root", NOT_RUN, "no trusted root was given")
             self.blockers.append(
                 "the install scripts pin a stand-in trusted root: pass --trusted-root "
-                "(gh attestation trusted-root, in release.yml)"
+                "(gh attestation trusted-root, in release-platform.yml)"
             )
             path = stand_in
         else:

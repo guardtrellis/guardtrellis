@@ -333,7 +333,7 @@ def trust_root(tmp_path: Path) -> Path:
     return path
 
 
-IDENTITY = f"https://github.com/guardtrellis/guardtrellis/.github/workflows/release.yml@refs/tags/v{VERSION}"
+IDENTITY = f"https://github.com/guardtrellis/guardtrellis/.github/workflows/release-platform.yml@refs/tags/v{VERSION}"
 
 
 def test_offline_gh_verification_binds_to_the_release(

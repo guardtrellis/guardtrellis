@@ -42,12 +42,12 @@ manifest_asset = "guardtrellis-{version}-{target}.manifest.json"
 # workflow. Files named <file><suffix> sit next to what they cover: as release assets
 # for archives, and inside the archive next to the executable for the executable itself.
 repo = "guardtrellis/guardtrellis"
-signer_workflow = "guardtrellis/guardtrellis/.github/workflows/release.yml"
+signer_workflow = "guardtrellis/guardtrellis/.github/workflows/release-platform.yml"
 oidc_issuer = "https://token.actions.githubusercontent.com"
 # Every check is bound to one release: this workflow, run for the tag v{version} on a
 # GitHub-hosted runner (`gh ... --source-ref --deny-self-hosted-runners`, cosign's exact
 # `--certificate-identity`). An attestation made on another branch or tag does not count.
-certificate_identity = "https://github.com/guardtrellis/guardtrellis/.github/workflows/release.yml@refs/tags/v{version}"
+certificate_identity = "https://github.com/guardtrellis/guardtrellis/.github/workflows/release-platform.yml@refs/tags/v{version}"
 source_ref = "refs/tags/v{version}"
 # GitHub build-provenance attestation bundle (`gh attestation verify --bundle`).
 attestation_suffix = ".intoto.jsonl"

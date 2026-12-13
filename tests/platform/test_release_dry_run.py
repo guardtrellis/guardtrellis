@@ -484,7 +484,7 @@ def test_the_dry_run_never_asks_a_tool_to_publish(tmp_path, monkeypatch):
         assert not verbs & words, source.name
 
 
-# --- the workflow release.yml will call, and its summary ----------------------------------------
+# --- the workflow release-platform.yml will call, and its summary ----------------------------------------
 
 
 def test_the_workflow_runs_this_script_and_can_be_called_by_release_yml():

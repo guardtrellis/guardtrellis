@@ -33,10 +33,10 @@ from types import MappingProxyType
 from typing import Any, Literal
 
 REPO = "guardtrellis/guardtrellis"
-SIGNER_WORKFLOW = "guardtrellis/guardtrellis/.github/workflows/release.yml"
+SIGNER_WORKFLOW = "guardtrellis/guardtrellis/.github/workflows/release-platform.yml"
 OIDC_ISSUER = "https://token.actions.githubusercontent.com"
 # Bound to one release: the release workflow, run for the tag of the binary's own version.
-CERTIFICATE_IDENTITY = "https://github.com/guardtrellis/guardtrellis/.github/workflows/release.yml@refs/tags/v{version}"
+CERTIFICATE_IDENTITY = "https://github.com/guardtrellis/guardtrellis/.github/workflows/release-platform.yml@refs/tags/v{version}"
 SOURCE_REF = "refs/tags/v{version}"
 ATTESTATION_SUFFIX = ".intoto.jsonl"
 SIGNATURE_SUFFIX = ".sigstore.json"

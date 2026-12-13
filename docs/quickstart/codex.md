@@ -14,7 +14,7 @@ and put the binary on your `PATH` for this terminal:
 ```sh
 curl -fsSLO https://github.com/guardtrellis/guardtrellis/releases/download/v0.3.0/install.sh
 gh attestation verify install.sh --repo guardtrellis/guardtrellis \
-  --signer-workflow guardtrellis/guardtrellis/.github/workflows/release.yml \
+  --signer-workflow guardtrellis/guardtrellis/.github/workflows/release-platform.yml \
   --source-ref refs/tags/v0.3.0
 sh install.sh
 export PATH="${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis/bin:$PATH"

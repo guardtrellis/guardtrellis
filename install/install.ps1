@@ -85,9 +85,9 @@ $GtTrustedRootSha256 = '' # @rendered trusted-root
 
 $GtRepo = 'guardtrellis/guardtrellis'
 $GtDownloadBase = 'https://github.com/guardtrellis/guardtrellis/releases/download/v{version}'
-$GtSignerWorkflow = 'guardtrellis/guardtrellis/.github/workflows/release.yml'
+$GtSignerWorkflow = 'guardtrellis/guardtrellis/.github/workflows/release-platform.yml'
 $GtOidcIssuer = 'https://token.actions.githubusercontent.com'
-$GtCertIdentity = 'https://github.com/guardtrellis/guardtrellis/.github/workflows/release.yml@refs/tags/v{version}'
+$GtCertIdentity = 'https://github.com/guardtrellis/guardtrellis/.github/workflows/release-platform.yml@refs/tags/v{version}'
 $GtSourceRef = 'refs/tags/v{version}'
 $GtChecksums = 'SHA256SUMS'
 $GtAttestationSuffix = '.intoto.jsonl'

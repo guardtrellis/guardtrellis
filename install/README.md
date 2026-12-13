@@ -24,7 +24,7 @@ Never pipe a download into a shell. Download the script, verify it, then run it:
 ```sh
 curl -fsSLO https://github.com/guardtrellis/guardtrellis/releases/download/v<VERSION>/install.sh
 gh attestation verify install.sh --repo guardtrellis/guardtrellis \
-  --signer-workflow guardtrellis/guardtrellis/.github/workflows/release.yml \
+  --signer-workflow guardtrellis/guardtrellis/.github/workflows/release-platform.yml \
   --source-ref refs/tags/v<VERSION>
 sh install.sh
 ```

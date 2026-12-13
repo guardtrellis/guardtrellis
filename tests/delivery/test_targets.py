@@ -150,7 +150,7 @@ def test_targets_table_is_complete() -> None:
     )
     identity = ATT["certificate_identity"].format(version="0.3.0")
     assert identity == (
-        "https://github.com/guardtrellis/guardtrellis/.github/workflows/release.yml@refs/tags/v0.3.0"
+        "https://github.com/guardtrellis/guardtrellis/.github/workflows/release-platform.yml@refs/tags/v0.3.0"
     )
     assert ATT["source_ref"].format(version="0.3.0") == "refs/tags/v0.3.0"
 

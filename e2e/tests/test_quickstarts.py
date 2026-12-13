@@ -175,7 +175,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 [ "$repo" = guardtrellis/guardtrellis ] || { echo "gh stand-in: wrong repository" >&2; exit 1; }
-[ "$workflow" = guardtrellis/guardtrellis/.github/workflows/release.yml ] \
+[ "$workflow" = guardtrellis/guardtrellis/.github/workflows/release-platform.yml ] \
   || { echo "gh stand-in: wrong workflow" >&2; exit 1; }
 [ "$ref" = refs/tags/v@VERSION@ ] || { echo "gh stand-in: wrong tag" >&2; exit 1; }
 digest=$(sha256sum "$file" | cut -d' ' -f1)

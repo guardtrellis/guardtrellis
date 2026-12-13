@@ -123,7 +123,7 @@ def fake_prebuilt(
     glibc: dict[str, list[str]] | None = None,
 ) -> Path:
     """Release archives, build manifests, SBOMs and macOS packages for ``targets`` (default:
-    all) in the layout packaging/targets.toml names, with the SHA256SUMS release.yml hands
+    all) in the layout packaging/targets.toml names, with the SHA256SUMS release-platform.yml hands
     over with them (``sums``). ``glibc`` gives a target's bundled library ELF version needs."""
     delivery = needs("guardtrellis.delivery")
 

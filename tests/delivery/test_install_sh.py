@@ -500,7 +500,7 @@ def test_help(linux_box: Sandbox) -> None:
 
 # --- attestation ---------------------------------------------------------------------------
 
-IDENTITY = f"https://github.com/guardtrellis/guardtrellis/.github/workflows/release.yml@refs/tags/v{VERSION}"
+IDENTITY = f"https://github.com/guardtrellis/guardtrellis/.github/workflows/release-platform.yml@refs/tags/v{VERSION}"
 
 
 def flag_pairs(call: list[str], start: int) -> dict[str, str]:

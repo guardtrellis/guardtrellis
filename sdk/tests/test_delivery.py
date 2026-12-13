@@ -276,7 +276,7 @@ def test_cosign_needs_its_bundle(binary: Path) -> None:
     assert flags == {
         "--bundle": str(bundle),
         "--certificate-identity": (
-            "https://github.com/guardtrellis/guardtrellis/.github/workflows/release.yml"
+            "https://github.com/guardtrellis/guardtrellis/.github/workflows/release-platform.yml"
             "@refs/tags/v9.8.7"
         ),
         "--certificate-oidc-issuer": delivery.OIDC_ISSUER,

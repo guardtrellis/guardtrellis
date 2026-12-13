@@ -13,7 +13,7 @@ prompt, file read and shell or MCP call.
    ```sh
    curl -fsSLO https://github.com/guardtrellis/guardtrellis/releases/download/v<VERSION>/install.sh
    gh attestation verify install.sh --repo guardtrellis/guardtrellis \
-     --signer-workflow guardtrellis/guardtrellis/.github/workflows/release.yml \
+     --signer-workflow guardtrellis/guardtrellis/.github/workflows/release-platform.yml \
      --source-ref refs/tags/v<VERSION>
    sh install.sh
    ```

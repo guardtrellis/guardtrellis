@@ -57,9 +57,9 @@ GT_TRUSTED_ROOT_SHA256='' # @rendered trusted-root
 
 GT_REPO='guardtrellis/guardtrellis'
 GT_DOWNLOAD_BASE='https://github.com/guardtrellis/guardtrellis/releases/download/v{version}'
-GT_SIGNER_WORKFLOW='guardtrellis/guardtrellis/.github/workflows/release.yml'
+GT_SIGNER_WORKFLOW='guardtrellis/guardtrellis/.github/workflows/release-platform.yml'
 GT_OIDC_ISSUER='https://token.actions.githubusercontent.com'
-GT_CERT_IDENTITY='https://github.com/guardtrellis/guardtrellis/.github/workflows/release.yml@refs/tags/v{version}'
+GT_CERT_IDENTITY='https://github.com/guardtrellis/guardtrellis/.github/workflows/release-platform.yml@refs/tags/v{version}'
 GT_SOURCE_REF='refs/tags/v{version}'
 GT_CHECKSUMS='SHA256SUMS'
 GT_ATTESTATION_SUFFIX='.intoto.jsonl'
