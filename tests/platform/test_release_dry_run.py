@@ -550,6 +550,14 @@ def test_a_prebuilt_archive_that_differs_from_its_manifest_fails_the_run(tmp_pat
     assert code == 1 and manifest["result"] == "failed"
 
 
+@pytest.fixture
+def host_archive():
+    config = gt_targets.load(ROOT / "packaging" / "targets.toml")
+    target = needs("guardtrellis.delivery").current_target()
+    assert target is not None, "these prebuilt binary tests need a supported host"
+    return target, config.archive_name(VERSION, target)
+
+
 def passing_conformance(monkeypatch, calls: list | None = None):
     """Stand in for the conformance suite (a fake binary cannot pass it), recording calls."""
 
@@ -561,7 +569,9 @@ def passing_conformance(monkeypatch, calls: list | None = None):
     monkeypatch.setattr(dr.DryRun, "run_conformance", fake)
 
 
-def test_with_every_target_and_the_trusted_root_nothing_pins_a_stand_in(tmp_path, monkeypatch):
+def test_with_every_target_and_the_trusted_root_nothing_pins_a_stand_in(
+    tmp_path, monkeypatch, host_archive
+):
     calls: list = []
     passing_conformance(monkeypatch, calls)
     prebuilt = fake_prebuilt(tmp_path / "prebuilt")
@@ -583,7 +593,9 @@ def test_with_every_target_and_the_trusted_root_nothing_pins_a_stand_in(tmp_path
     assert f"GT_SHA256SUMS_SHA256='{sums}' # @rendered sha256sums" in text
     assert f"'{dr.checks.sha256_file(root_file)}' # @rendered trusted-root" in text
     assert not any("stand-in" in blocker for blocker in manifest["blockers"])
-    assert calls and calls[0][0] == "linux-x64"  # the host's archive ran the suite here
+    expected_host, _ = host_archive
+    assert manifest["host_target"] == expected_host
+    assert [target for target, _ in calls] == [expected_host]
     assert "STAND-IN" not in (tmp_path / "out" / items["guardtrellis.rb"]["path"]).read_text()
     for name in (
         "guardtrellis.rb",
@@ -622,7 +634,9 @@ def record_tools(monkeypatch) -> list[list[str]]:
     return started
 
 
-def test_release_mode_builds_no_binary_and_takes_every_target_from_prebuilt(tmp_path, monkeypatch):
+def test_release_mode_builds_no_binary_and_takes_every_target_from_prebuilt(
+    tmp_path, monkeypatch, host_archive
+):
     started = record_tools(monkeypatch)
     calls: list = []
     passing_conformance(monkeypatch, calls)
@@ -634,22 +648,29 @@ def test_release_mode_builds_no_binary_and_takes_every_target_from_prebuilt(tmp_
     for target in ("linux-x64", "linux-arm64", "darwin-arm64", "darwin-x64"):
         archive = items[f"guardtrellis-{VERSION}-{target}.tar.gz"]
         assert archive["origin"] == "prebuilt" and archive["result"] == "passed", archive
-    assert calls == [("linux-x64", calls[0][1])]
+    expected_host, _ = host_archive
+    assert manifest["host_target"] == expected_host
+    assert [target for target, _ in calls] == [expected_host]
     assert manifest["mode"] == "release" and code == 1  # no PyPI build or VSIX here
 
 
-def test_without_release_a_prebuilt_host_archive_is_taken_not_rebuilt(tmp_path, monkeypatch):
+def test_without_release_a_prebuilt_host_archive_is_taken_not_rebuilt(
+    tmp_path, monkeypatch, host_archive
+):
     started = record_tools(monkeypatch)
     passing_conformance(monkeypatch)
-    prebuilt = fake_prebuilt(tmp_path / "prebuilt", ["linux-x64"])
+    target, archive = host_archive
+    prebuilt = fake_prebuilt(tmp_path / "prebuilt", [target])
     code, manifest = run(
         tmp_path / "out", "--skip", "pypi", "--skip", "vsix", "--skip", "arms", "--skip",
         "render", "--prebuilt", str(prebuilt),
     )  # fmt: skip
     assert built_binaries(started) == []
-    host = by_name(manifest)[f"guardtrellis-{VERSION}-linux-x64.tar.gz"]
+    host = by_name(manifest)[archive]
     assert host["origin"] == "prebuilt" and host["result"] == "passed"
-    assert validator(host, "glibc-floor")["result"] == "passed"
+    assert validator(host, "conformance")["result"] == "passed"
+    if target.startswith("linux-"):
+        assert validator(host, "glibc-floor")["result"] == "passed"
 
 
 def test_a_prebuilt_file_must_match_the_sha256sums_it_came_with(tmp_path):
@@ -692,13 +713,14 @@ def test_the_glibc_floor_is_the_manylinux_builds(tmp_path):
     assert floor and tuple(map(int, floor.groups())) == dr.GLIBC_FLOOR
 
 
-def test_the_hosts_prebuilt_archive_runs_the_conformance_suite(tmp_path):
-    prebuilt = fake_prebuilt(tmp_path / "prebuilt", ["linux-x64"])
+def test_the_hosts_prebuilt_archive_runs_the_conformance_suite(tmp_path, host_archive):
+    target, archive = host_archive
+    prebuilt = fake_prebuilt(tmp_path / "prebuilt", [target])
     code, manifest = run(
         tmp_path / "out", "--skip", "pypi", "--skip", "vsix", "--skip", "arms", "--skip",
         "render", "--prebuilt", str(prebuilt),
     )  # fmt: skip
-    host = by_name(manifest)[f"guardtrellis-{VERSION}-linux-x64.tar.gz"]
+    host = by_name(manifest)[archive]
     assert validator(host, "conformance")["result"] == "failed"  # a fake binary cannot pass
     assert code == 1
 

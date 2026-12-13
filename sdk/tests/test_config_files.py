@@ -539,24 +539,24 @@ def test_posix_managed_files_must_be_roots_and_unwritable_by_others(tmp_path):
         def __init__(self, uid, mode, gid=0):
             self.st_uid, self.st_mode, self.st_gid = uid, mode, gid
 
-    def fake(table):
-        return lambda path: table[str(path)]
-
     root_dir, root_file = Info(0, 0o040755), Info(0, 0o100644)
-    good = {"/": root_dir, "/etc": root_dir, "/etc/gt": root_dir, "/etc/gt/c.toml": root_file}
-    path = Path("/etc/gt/c.toml")
-    assert _posix_problem(path, fake(good)) is None
+    path = tmp_path.resolve() / "managed" / "gt" / "c.toml"
+    good = {parent: root_dir for parent in path.parents}
+    good[path] = root_file
+    assert _posix_problem(path, good.__getitem__) is None
     for entry, info, problem in [
-        ("/etc/gt/c.toml", Info(1000, 0o100644), "is not owned by root"),
-        ("/etc/gt/c.toml", Info(0, 0o100664, gid=20), "can be written"),
-        ("/etc/gt/c.toml", Info(0, 0o100646), "can be written"),
-        ("/etc/gt", Info(1000, 0o040755), "is not owned by root"),
-        ("/etc/gt", Info(0, 0o040775, gid=80), "can be written"),
-        ("/etc", Info(0, 0o041777), "can be written"),
+        (path, Info(1000, 0o100644), "is not owned by root"),
+        (path, Info(0, 0o100664, gid=20), "can be written"),
+        (path, Info(0, 0o100646), "can be written"),
+        (path.parent, Info(1000, 0o040755), "is not owned by root"),
+        (path.parent, Info(0, 0o040775, gid=80), "can be written"),
+        (path.parent.parent, Info(0, 0o041777), "can be written"),
     ]:
-        assert problem in _posix_problem(path, fake({**good, entry: info})), entry
+        table = {**good, entry: info}
+        assert problem in _posix_problem(path, table.__getitem__), entry
     # A group write bit for root's own group is root's.
-    assert _posix_problem(path, fake({**good, "/etc/gt": Info(0, 0o040775, gid=0)})) is None
+    good[path.parent] = Info(0, 0o040775, gid=0)
+    assert _posix_problem(path, good.__getitem__) is None
 
     def failing(path):
         raise PermissionError(13, "Permission denied")

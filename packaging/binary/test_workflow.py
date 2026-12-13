@@ -1,7 +1,6 @@
 """.github/workflows/binaries.yml, read as data (WS1.4b review S1, S2 and nits 1-2).
 
-- S1: the manylinux2014 images run only by digest. Until the digests are filled in, the
-  pin check fails every Linux build.
+- S1: both manylinux2014 images have a pin and the Linux builds run them by digest.
 - S2: the container runs as the runner's user, with a writable HOME, so nothing it writes
   into the checkout belongs to root. The latency step creates and names its own output
   directory.
@@ -105,6 +104,8 @@ def _run_pin_check(
 def test_the_digests_live_in_one_marked_place(workflow):
     names = sorted(name for name in workflow.get("env", {}) if name.startswith("MANYLINUX2014_"))
     assert names == ["MANYLINUX2014_AARCH64_DIGEST", "MANYLINUX2014_X86_64_DIGEST"]
+    for name in names:
+        assert re.fullmatch(r"sha256:[0-9a-f]{64}", workflow["env"][name]), name
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "PIN REQUIRED" in text
     for entry in _linux(workflow):
