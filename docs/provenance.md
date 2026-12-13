@@ -15,11 +15,12 @@ history follows with `git log --follow`.
   revision and some markers were rewritten by that uv version. It also added stub modules,
   `sdk/tests/conftest.py`, `sdk/tests/quarantine.txt` and `sdk/tests/test_platform_structure.py`.
   import-linter has no contract yet; WS1.4a adds it.
-- `sdk/.github/` holds the SDK's former root workflows unchanged. GitHub only runs workflows
-  from the repo root, so they are inert there; the SDK's tests still read
-  `sdk/.github/workflows/release.yml`. Bringing `codeql.yml` back to the root is on the runbook's
-  "Before the first push" list, and `release.yml` on "Before `feat/platform` merges into
-  `main`".
+- The move put `main`'s `.github/` under `sdk/.github/`, where GitHub never reads it. PR #148
+  (round 3) emptied it: `release.yml` is back in the root `.github/workflows/` under the same
+  name and environments, building `sdk/`; the root `sdk.yml` and `codeql.yml` replace `ci.yml`
+  and `codeql.yml`; the issue templates are in `.github/ISSUE_TEMPLATE/`; the pull request
+  template is merged into the root one; and the root `CODEOWNERS` and `dependabot.yml` cover
+  the SDK's. `scripts/check_workflows.py` fails on any workflow below the top level.
 - The platform work before 2 Dec 2026 was done in a private repo with the SDK as a squashed
   import of the same commit. Every later commit was replayed here with an identical tree, so
   the reviewed states carry over exactly.

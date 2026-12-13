@@ -559,10 +559,16 @@ def test_the_root_workflow_builds_and_gates_on_the_sdk_directory(release_workflo
 def test_publishing_repository_matches_canonical_package_and_generated_links():
     project = release.canonical_project()
     repository_url = f"https://github.com/{REPOSITORY}"
-    assert project["urls"]["Source"] == repository_url
+    assert project["urls"]["Homepage"] == repository_url
+    assert project["urls"]["Source"] == f"{repository_url}/tree/main/sdk"
     assert project["urls"]["Issues"] == f"{repository_url}/issues"
-    assert project["urls"]["Documentation"] == f"{repository_url}/blob/main/docs/api.md"
-    assert project["urls"]["Changelog"] == f"{repository_url}/blob/main/CHANGELOG.md"
+    assert project["urls"]["Documentation"] == f"{repository_url}/blob/main/sdk/docs/api.md"
+    assert project["urls"]["Changelog"] == f"{repository_url}/blob/main/sdk/CHANGELOG.md"
+    # The SDK lives in sdk/: in a checkout, every link into a branch names a real path.
+    for url in project["urls"].values():
+        found = re.fullmatch(re.escape(repository_url) + r"/(?:blob|tree)/main/(.+)", url)
+        if found and WORKFLOW.is_file():
+            assert (release.ROOT.parent / found[1]).exists(), url
     assert f"[release notes]({repository_url}/releases)" in release.release_block(project)
     # The organization roadmap was copied separately; the personal Project is preserved.
     assert project["urls"]["Roadmap"] == "https://github.com/orgs/guardtrellis/projects/1"

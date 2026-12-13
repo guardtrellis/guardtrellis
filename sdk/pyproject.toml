@@ -26,10 +26,11 @@ classifiers = [
 guardtrellis = "guardtrellis.cli:run"
 
 [project.urls]
-Source = "https://github.com/guardtrellis/guardtrellis"
+Homepage = "https://github.com/guardtrellis/guardtrellis"
+Source = "https://github.com/guardtrellis/guardtrellis/tree/main/sdk"
 Issues = "https://github.com/guardtrellis/guardtrellis/issues"
-Documentation = "https://github.com/guardtrellis/guardtrellis/blob/main/docs/api.md"
-Changelog = "https://github.com/guardtrellis/guardtrellis/blob/main/CHANGELOG.md"
+Documentation = "https://github.com/guardtrellis/guardtrellis/blob/main/sdk/docs/api.md"
+Changelog = "https://github.com/guardtrellis/guardtrellis/blob/main/sdk/CHANGELOG.md"
 Roadmap = "https://github.com/orgs/guardtrellis/projects/1"
 
 [project.optional-dependencies]

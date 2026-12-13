@@ -228,13 +228,20 @@ The owner decides when. Until then this list grows; the integrator works through
 Sahil merges; these must hold first, because GitHub reads them from the default branch.
 
 1. **Releases.** `release.yml` publishes to PyPI through trusted publishing, which is tied to
-   this repo, that file name and its `testpypi` and `pypi` environments. Bring it back to
-   `.github/workflows/` with the same name and environments, adapted to `sdk/`. `sdk/.github/`
-   stays as the reference copy the SDK's tests read, or the tests move with it.
-2. **Community files.** Restore the SDK's issue templates under `.github/`, and keep
+   this repo, that file name and its `testpypi` and `pypi` environments. It is back in
+   `.github/workflows/` under that name and those environments, building `sdk/`
+   (`sdk/docs/releasing.md`); `scripts/check_workflows.py` fails if it moves or loses an
+   environment. Publication now needs a green push run of `sdk.yml` (every job, the wave
+   gates included) on the `main` commit. The binaries and marketplaces get their own
+   `release-platform.yml` (Wave 4).
+2. **Required checks on `main`.** `main`'s ruleset requires the old `checks` workflow's
+   `test (…, Python …)` contexts, which nothing reports after the merge, and `candidate`, which
+   `release.yml` now reports only on pull requests that change `sdk/` or the workflow. Replace
+   them with `sdk.yml`'s and `platform.yml`'s checks when the merge lands.
+3. **Community files.** The SDK's issue templates are in `.github/ISSUE_TEMPLATE/`. Keep
    `SECURITY.md`, `CONTRIBUTING.md` and `LICENSE` at the root, so GitHub still shows the
-   security policy and the licence.
-3. **Links and installs.** Links into `src/` on `main` and `pip install git+https://…` need the
+   security policy and the licence (`CONTRIBUTING.md` is only in `sdk/` so far).
+4. **Links and installs.** Links into `src/` on `main` and `pip install git+https://…` need the
    `sdk/` path (`#subdirectory=sdk`). Say so in the release notes.
 
 ## History of this repo's platform work

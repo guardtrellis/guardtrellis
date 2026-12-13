@@ -12,10 +12,8 @@ Use GitHub's private vulnerability reporting:
 [report a vulnerability](https://github.com/guardtrellis/guardtrellis/security/advisories/new).
 Do not open a public issue, pull request or discussion about an undisclosed vulnerability.
 
-If private reporting is not available to you, write to
-**`[security contact address: to be set by the owner]`** with the subject "GuardTrellis
-security", or open an issue asking for a private contact. Leave out every detail of the
-vulnerability; we will reply with a private channel.
+If the private reporting form is unavailable, open an issue asking for a private contact
+without including vulnerability details; we will reply with a private channel.
 
 Please include:
 
