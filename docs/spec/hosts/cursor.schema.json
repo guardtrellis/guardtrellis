@@ -1,0 +1,434 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "cursor hook event payloads (stdin)",
+  "description": "Input shapes from https://cursor.com/docs/agent/hooks, checked 2026-11-29. Hosts add fields over time, so extra properties are allowed.",
+  "$defs": {
+    "beforeSubmitPrompt": {
+      "type": "object",
+      "required": [
+        "conversation_id",
+        "generation_id",
+        "hook_event_name",
+        "workspace_roots",
+        "prompt"
+      ],
+      "properties": {
+        "conversation_id": {
+          "type": "string"
+        },
+        "generation_id": {
+          "type": "string"
+        },
+        "hook_event_name": {
+          "const": "beforeSubmitPrompt"
+        },
+        "workspace_roots": {
+          "type": "array"
+        },
+        "model": {
+          "type": "string"
+        },
+        "cursor_version": {
+          "type": "string"
+        },
+        "user_email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transcript_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "attachments": {
+          "type": "array"
+        }
+      }
+    },
+    "beforeReadFile": {
+      "type": "object",
+      "required": [
+        "conversation_id",
+        "generation_id",
+        "hook_event_name",
+        "workspace_roots",
+        "file_path",
+        "content"
+      ],
+      "properties": {
+        "conversation_id": {
+          "type": "string"
+        },
+        "generation_id": {
+          "type": "string"
+        },
+        "hook_event_name": {
+          "const": "beforeReadFile"
+        },
+        "workspace_roots": {
+          "type": "array"
+        },
+        "model": {
+          "type": "string"
+        },
+        "cursor_version": {
+          "type": "string"
+        },
+        "user_email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transcript_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file_path": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "attachments": {
+          "type": "array"
+        }
+      }
+    },
+    "beforeTabFileRead": {
+      "type": "object",
+      "required": [
+        "conversation_id",
+        "generation_id",
+        "hook_event_name",
+        "workspace_roots",
+        "file_path",
+        "content"
+      ],
+      "properties": {
+        "conversation_id": {
+          "type": "string"
+        },
+        "generation_id": {
+          "type": "string"
+        },
+        "hook_event_name": {
+          "const": "beforeTabFileRead"
+        },
+        "workspace_roots": {
+          "type": "array"
+        },
+        "model": {
+          "type": "string"
+        },
+        "cursor_version": {
+          "type": "string"
+        },
+        "user_email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transcript_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file_path": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        }
+      }
+    },
+    "beforeShellExecution": {
+      "type": "object",
+      "required": [
+        "conversation_id",
+        "generation_id",
+        "hook_event_name",
+        "workspace_roots",
+        "command",
+        "cwd"
+      ],
+      "properties": {
+        "conversation_id": {
+          "type": "string"
+        },
+        "generation_id": {
+          "type": "string"
+        },
+        "hook_event_name": {
+          "const": "beforeShellExecution"
+        },
+        "workspace_roots": {
+          "type": "array"
+        },
+        "model": {
+          "type": "string"
+        },
+        "cursor_version": {
+          "type": "string"
+        },
+        "user_email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transcript_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "command": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "sandbox": {
+          "type": "boolean"
+        }
+      }
+    },
+    "beforeMCPExecution": {
+      "type": "object",
+      "required": [
+        "conversation_id",
+        "generation_id",
+        "hook_event_name",
+        "workspace_roots",
+        "tool_name",
+        "tool_input",
+        "mcp_server_name"
+      ],
+      "properties": {
+        "conversation_id": {
+          "type": "string"
+        },
+        "generation_id": {
+          "type": "string"
+        },
+        "hook_event_name": {
+          "const": "beforeMCPExecution"
+        },
+        "workspace_roots": {
+          "type": "array"
+        },
+        "model": {
+          "type": "string"
+        },
+        "cursor_version": {
+          "type": "string"
+        },
+        "user_email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transcript_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool_name": {
+          "type": "string"
+        },
+        "tool_input": {
+          "type": "string"
+        },
+        "mcp_server_name": {
+          "type": "string"
+        }
+      }
+    },
+    "postToolUse": {
+      "type": "object",
+      "required": [
+        "conversation_id",
+        "generation_id",
+        "hook_event_name",
+        "workspace_roots",
+        "tool_name",
+        "tool_input",
+        "tool_output"
+      ],
+      "properties": {
+        "conversation_id": {
+          "type": "string"
+        },
+        "generation_id": {
+          "type": "string"
+        },
+        "hook_event_name": {
+          "const": "postToolUse"
+        },
+        "workspace_roots": {
+          "type": "array"
+        },
+        "model": {
+          "type": "string"
+        },
+        "cursor_version": {
+          "type": "string"
+        },
+        "user_email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transcript_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool_name": {
+          "type": "string"
+        },
+        "tool_input": {},
+        "tool_output": {
+          "type": "string"
+        },
+        "tool_use_id": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "duration": {
+          "type": "number"
+        }
+      }
+    },
+    "postToolUse:mcp": {
+      "type": "object",
+      "required": [
+        "conversation_id",
+        "generation_id",
+        "hook_event_name",
+        "workspace_roots",
+        "tool_name",
+        "tool_input",
+        "tool_output"
+      ],
+      "properties": {
+        "conversation_id": {
+          "type": "string"
+        },
+        "generation_id": {
+          "type": "string"
+        },
+        "hook_event_name": {
+          "const": "postToolUse"
+        },
+        "workspace_roots": {
+          "type": "array"
+        },
+        "model": {
+          "type": "string"
+        },
+        "cursor_version": {
+          "type": "string"
+        },
+        "user_email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transcript_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool_name": {
+          "type": "string",
+          "description": "How Cursor names MCP tools in postToolUse is not documented; confirm with a capture."
+        },
+        "tool_input": {},
+        "tool_output": {
+          "type": "string"
+        },
+        "tool_use_id": {
+          "type": "string"
+        },
+        "duration": {
+          "type": "number"
+        }
+      }
+    },
+    "afterShellExecution": {
+      "type": "object",
+      "required": [
+        "conversation_id",
+        "generation_id",
+        "hook_event_name",
+        "workspace_roots",
+        "command",
+        "output"
+      ],
+      "properties": {
+        "conversation_id": {
+          "type": "string"
+        },
+        "generation_id": {
+          "type": "string"
+        },
+        "hook_event_name": {
+          "const": "afterShellExecution"
+        },
+        "workspace_roots": {
+          "type": "array"
+        },
+        "model": {
+          "type": "string"
+        },
+        "cursor_version": {
+          "type": "string"
+        },
+        "user_email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transcript_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "command": {
+          "type": "string"
+        },
+        "output": {
+          "type": "string"
+        },
+        "duration": {
+          "type": "number"
+        },
+        "sandbox": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

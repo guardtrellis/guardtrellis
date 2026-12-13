@@ -1,0 +1,22 @@
+# uv for CI, pinned with the SHA-256 of every wheel PyPI publishes for it, so
+# `pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt`
+# installs exactly these files on any runner. Update all hashes together with the version.
+uv==0.8.17 \
+    --hash=sha256:1824b76911a14aaa9eee65ad9e180e6a4d2d7c86826232c2f28ae86aee56ed0e \
+    --hash=sha256:2076119783e4a6d3c9e25638956cb123f0eabf4d7d407d9661cdf7f84818dcb9 \
+    --hash=sha256:3941cecd9a6a46d3d4505753912c9cf3e8ae5eea30b9d0813f3656210f8c5d01 \
+    --hash=sha256:505854bc75c497b95d2c65590291dc820999a4a7d9dfab4f44a9434a6cff7b5f \
+    --hash=sha256:64d649a8c4c3732b05dc712544963b004cf733d95fdc5d26f43c5493553ff0a7 \
+    --hash=sha256:707a55660d302924fdbcb509e63dfec8842e19d35b69bcc17af76c25db15ad6f \
+    --hash=sha256:84d56ae50ca71aec032577adf9737974554a82a94e52cee57722745656c1d383 \
+    --hash=sha256:85c2140f8553b9a4387a7395dc30cd151ef94046785fe8b198f13f2c380fb39b \
+    --hash=sha256:a1d11cd805be6d137ffef4a8227905f87f459031c645ac5031c30a3bcd08abd6 \
+    --hash=sha256:b009f1ec9e28de00f76814ad66e35aaae82c98a0f24015de51943dcd1c2a1895 \
+    --hash=sha256:b6d30d02fb65193309fc12a20f9e1a9fab67f469d3e487a254ca1145fd06788f \
+    --hash=sha256:bb9b515cc813fb1b08f1e7592f76e437e2fb44945e53cde4fee11dee3b16d0c3 \
+    --hash=sha256:c28fba6d7bb5c34ade2c8da5000faebe8425a287f42a043ca01ceb24ebc81590 \
+    --hash=sha256:c51c9633ca93ef63c07df2443941e6264efd2819cc9faabfd9fe11899c6a0d6a \
+    --hash=sha256:cd0ad366cfe4cbe9212bd660b5b9f3a827ff35a7601cefdac2d153bfc8079eb7 \
+    --hash=sha256:cf85b84b81b41d57a9b6eeded8473ec06ace8ee959ad0bb57e102b5ad023bd34 \
+    --hash=sha256:d13a616eb0b2b33c7aa09746cc85860101d595655b58653f0b499af19f33467c \
+    --hash=sha256:dc479f661da449df37d68b36fdffa641e89fb53ad38c16a5c9f98f3211785b63

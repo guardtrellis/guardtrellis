@@ -1,0 +1,54 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"${XDG_DATA_HOME-}\" in /*) d=$XDG_DATA_HOME ;; \"\") case \"${HOME-}\" in /*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac; exec \"$d/guardtrellis/bin/guardtrellis\" hook claude-code --protocol 1 --event UserPromptSubmit",
+            "timeout": 30,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"${XDG_DATA_HOME-}\" in /*) d=$XDG_DATA_HOME ;; \"\") case \"${HOME-}\" in /*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac; exec \"$d/guardtrellis/bin/guardtrellis\" hook claude-code --protocol 1 --event PreToolUse",
+            "timeout": 30,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"${XDG_DATA_HOME-}\" in /*) d=$XDG_DATA_HOME ;; \"\") case \"${HOME-}\" in /*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac; exec \"$d/guardtrellis/bin/guardtrellis\" hook claude-code --protocol 1 --event PostToolUse",
+            "timeout": 30,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"${XDG_DATA_HOME-}\" in /*) d=$XDG_DATA_HOME ;; \"\") case \"${HOME-}\" in /*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac; exec \"$d/guardtrellis/bin/guardtrellis\" hook claude-code --protocol 1 --event PostToolUseFailure",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

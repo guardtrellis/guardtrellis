@@ -1,0 +1,86 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "guardtrellis"
+version = "0.3.0"
+description = "Provider-independent local checks for model inputs, outputs, retrieval, and tool calls"
+authors = [{ name = "Sahil Mathur" }]
+readme = "README.md"
+requires-python = ">=3.11,<3.15"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = ["jsonschema>=4.23,<5", "referencing>=0.35,<0.38"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Typing :: Typed",
+]
+
+[project.scripts]
+guardtrellis = "guardtrellis.cli:run"
+
+[project.urls]
+Source = "https://github.com/guardtrellis/guardtrellis"
+Issues = "https://github.com/guardtrellis/guardtrellis/issues"
+Documentation = "https://github.com/guardtrellis/guardtrellis/blob/main/docs/api.md"
+Changelog = "https://github.com/guardtrellis/guardtrellis/blob/main/CHANGELOG.md"
+Roadmap = "https://github.com/orgs/guardtrellis/projects/1"
+
+[project.optional-dependencies]
+fastapi = ["fastapi>=0.115,<1", "httpx>=0.27,<1", "uvicorn>=0.30,<1"]
+langgraph = ["langgraph>=1,<2", "langsmith>=0.3,<1"]
+openai = [
+    "httpx2>=2.12,<3",
+    "openai>=3,<4",
+]
+gemini = ["google-genai>=3.0.0,<4", "httpx2>=2.12,<3"]
+
+[dependency-groups]
+build = [
+    "hatchling>=1.27,<2",
+]
+dev = [{include-group = "build"}, "pyyaml>=6,<7", "pytest>=8.3,<10", "pytest-asyncio>=0.24,<2", "ruff>=0.11,<1", "mypy>=1.15,<3", "types-jsonschema>=4.23", "hypothesis>=6.120,<7", "import-linter>=2.1,<3"]
+# Source-checkout recipe/test support only; this is not an installed SDK extra.
+observability = ["opentelemetry-api>=1.45.2,<2", "opentelemetry-sdk>=1.45.2,<2"]
+release = ["twine>=7,<8"]
+# Standalone CLI binaries (WS1.4b); kept out of dev so ordinary test runs stay light.
+binary = ["pyinstaller>=6.11,<7"]
+# Mutation testing (scripts/mutation/run.py, .github/workflows/mutation.yml); kept out of dev too.
+mutation = ["mutmut==3.10.0"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/guardtrellis"]
+core-metadata-version = "2.4"
+
+[tool.hatch.build.targets.sdist]
+core-metadata-version = "2.4"
+include = ["/src", "/tests", "/examples", "/evaluation", "/docs", "/scripts", "/README.md", "/CONTRIBUTING.md", "/ROADMAP.md", "/CHANGELOG.md", "/LICENSE", "/pyproject.toml", "/uv.lock"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]
+
+[tool.ruff.format]
+# Keep the externally receipted protocol bytes immutable after observation.
+exclude = ["evaluation/scan_performance/PROTOCOL_v1.md"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src/guardtrellis"]

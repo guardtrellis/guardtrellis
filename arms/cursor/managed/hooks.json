@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeSubmitPrompt": [
+      {
+        "command": "/usr/local/guardtrellis/bin/guardtrellis hook cursor --protocol 1 --event beforeSubmitPrompt",
+        "failClosed": true
+      }
+    ],
+    "beforeReadFile": [
+      {
+        "command": "/usr/local/guardtrellis/bin/guardtrellis hook cursor --protocol 1 --event beforeReadFile",
+        "failClosed": true
+      }
+    ],
+    "beforeTabFileRead": [
+      {
+        "command": "/usr/local/guardtrellis/bin/guardtrellis hook cursor --protocol 1 --event beforeTabFileRead",
+        "failClosed": true
+      }
+    ],
+    "beforeShellExecution": [
+      {
+        "command": "/usr/local/guardtrellis/bin/guardtrellis hook cursor --protocol 1 --event beforeShellExecution",
+        "failClosed": true
+      }
+    ],
+    "beforeMCPExecution": [
+      {
+        "command": "/usr/local/guardtrellis/bin/guardtrellis hook cursor --protocol 1 --event beforeMCPExecution",
+        "failClosed": true
+      }
+    ],
+    "postToolUse": [
+      {
+        "command": "/usr/local/guardtrellis/bin/guardtrellis hook cursor --protocol 1 --event postToolUse",
+        "failClosed": true
+      }
+    ],
+    "afterShellExecution": [
+      {
+        "command": "/usr/local/guardtrellis/bin/guardtrellis hook cursor --protocol 1 --event afterShellExecution",
+        "failClosed": true
+      }
+    ]
+  }
+}
