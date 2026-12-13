@@ -32,6 +32,11 @@ Called by an agent host's hook config, once per event.
   warning, or its plain allow, and exits 0; the code `deadline_exceeded` goes to stderr and the
   audit log. An internal error is a scan error with the code `internal_error`. Every policy
   but `audit` fails closed at the deadline or on an internal error; `audit` warns and exits 0.
+- **Configuration.** No settings file is no error: the defaults apply. A configuration
+  subsystem that cannot be loaded (`guardtrellis.config` does not import, or has no loader: a
+  broken install) is: the hook fails closed under every policy, `audit` included, since a
+  managed config it cannot read might forbid what it would allow; `check --protocol 1`
+  answers `error` with `runtime_error`; `doctor` warns, with reinstalling as the fix.
 - **Invisible characters.** When the only findings in a window are invisible characters, they
   are removed exactly; `mask_limit_exceeded` never applies to them.
 - **Output:** one JSON object on stdout in the host's own response format, and nothing
@@ -246,7 +251,8 @@ each host's version against the minimum it needs (Claude Code 2.1.295 for `onFai
 whether hooks are installed, trusted (Codex) and not duplicated; whether hook config was
 edited after install; and the policy each scope's entries run, warning when it is `audit`
 (nothing is blocked), when the install receipt is missing, or when the entries and the
-receipt disagree. A fix that reinstalls names the scope, and the `--policy` install recorded
+receipt disagree; and whether config loads (a config file that fails closed, or a broken
+configuration subsystem). A fix that reinstalls names the scope, and the `--policy` install recorded
 only when the entries run it; otherwise `--policy NAME`. A host plugin counts as a
 GuardTrellis route only when it runs: identified by its manifest, its hook commands
 canonical, its winning `enabledPlugins` entry `true` at every scope that applies, hooks not

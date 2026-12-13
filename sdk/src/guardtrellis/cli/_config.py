@@ -2,9 +2,11 @@
 project, with managed floors) and the engine calls bound to it, so a change to that API is
 a one-place edit here.
 
-While ``guardtrellis.config`` has no ``load_effective`` (WS1.6 not merged), the policy is
-``--policy`` or ``agent-default`` and the engine is called without a config, exactly as the
-engine behaves when no config file exists. Locations are never taken from CLI flags.
+A valid install without any settings file gets ``load_effective``'s defaults. A broken
+configuration subsystem (``guardtrellis.config`` does not import, or has no loader) is not
+that: managed restrictions could silently vanish, so every call here raises ``Unavailable``
+and its caller fails closed (the hook's block, the editor protocol's ``runtime_error``,
+``doctor``'s warning). Locations are never taken from CLI flags.
 """
 
 from __future__ import annotations
@@ -18,12 +20,18 @@ if TYPE_CHECKING:
     from ..models import Decision
 
 
-def _module() -> Any | None:
+class Unavailable(RuntimeError):
+    """The configuration subsystem is broken (not a missing settings file)."""
+
+
+def _module() -> Any:
     try:
         from .. import config
-    except ImportError:
-        return None
-    return config if hasattr(config, "load_effective") else None
+    except Exception:
+        raise Unavailable("guardtrellis.config cannot be imported") from None
+    if not callable(getattr(config, "load_effective", None)):
+        raise Unavailable("guardtrellis.config has no load_effective")
+    return config
 
 
 @dataclass(frozen=True)
@@ -73,21 +81,19 @@ def _project_root(module: Any, cwd: str | None) -> str | None:
 
 
 def project_root(cwd: str | None) -> str | None:
-    """The project the config for ``cwd`` would come from (None without one or WS1.6)."""
-    module = _module()
-    return None if module is None else _project_root(module, cwd)
+    """The project the config for ``cwd`` would come from (None without one)."""
+    return _project_root(_module(), cwd)
 
 
 def load(cwd: str | None, policy: str | None) -> Settings:
-    """The settings for one hook event. ValueError for an unknown ``--policy``; any other
-    problem reading config fails closed inside WS1.6 (``failed_closed``), never here."""
+    """The settings for one hook event. ValueError for an unknown ``--policy``;
+    ``Unavailable`` when the configuration subsystem is broken; any problem reading a config
+    file fails closed inside WS1.6 (``failed_closed``)."""
     from .. import policies
 
     if policy is not None and policy not in policies.policy_names():
         raise ValueError("Unknown policy")
     module = _module()
-    if module is None:
-        return Settings(policy or policies.DEFAULT_POLICY)
     root = _project_root(module, cwd)
     effective = module.load_effective(root, policy=policy)
     return Settings(
@@ -100,10 +106,8 @@ def load(cwd: str | None, policy: str | None) -> Settings:
 
 
 def explain(cwd: str | None) -> dict[str, Any] | None:
-    """What doctor shows about config (WS1.6's ``explain()``), or None without WS1.6."""
+    """What doctor shows about config (WS1.6's ``explain()``); ``Unavailable`` as ``load``."""
     module = _module()
-    if module is None:
-        return None
     effective = module.load_effective(_project_root(module, cwd))
     result: dict[str, Any] = effective.explain()
     return result

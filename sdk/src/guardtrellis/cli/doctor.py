@@ -559,11 +559,19 @@ def run(
     checks.append(Check("version", True, f"guardtrellis {__version__}, hook protocol 1"))
     try:
         explained = _config.explain(str(loc.project))
+    except _config.Unavailable as error:
+        explained = None
+        checks.append(
+            Check(
+                "config",
+                False,
+                f"the configuration subsystem is broken ({error}); every hook event is blocked",
+                "reinstall GuardTrellis",
+            )
+        )
     except Exception:
         explained = {"failed_closed": True, "issues": ["config could not be read"]}
-    if explained is None:
-        checks.append(Check("config", True, "config support is not in this build", info=True))
-    elif explained.get("failed_closed"):
+    if explained is not None and explained.get("failed_closed"):
         issues = "; ".join(str(item) for item in explained.get("issues", [])) or "unusable"
         checks.append(
             Check(
@@ -573,7 +581,7 @@ def run(
                 "fix the named file",
             )
         )
-    else:
+    elif explained is not None:
         checks.append(Check("config", True, f"policy {explained.get('policy')}"))
     audit = _audit.summary()
     if audit is not None:
