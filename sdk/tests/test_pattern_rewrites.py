@@ -4,7 +4,7 @@ The rewrites only move a lookbehind from before a pattern's first literal (or le
 just after it, factor a prefix shared by every alternative out of an alternation, and spell
 the SSN area-number rule as lookbehinds; regex engines skip ahead to a literal or a small
 character class, but try a leading lookbehind at every position. ``BEFORE`` holds the
-sources and flags as they were at 8743877 (WS1.3 head). Each pair is compared match for
+sources and flags as they were at f06e60d (WS1.3 head). Each pair is compared match for
 match, span and groups, on every pairing of boundary characters around valid tokens and
 near misses, and on generated text.
 """

@@ -49,7 +49,7 @@ Same 2-core sandbox, shared with other agents (load average 0.9 to 1.7 during th
 The command is now the real one: `guardtrellis hook claude-code --protocol 1` answering a
 10 KB `PostToolUse` event whose Bash output is ordinary source text (an allow).
 `scripts/measure_latency.py` times 50 runs after 3 warm-ups and also records the child's
-CPU time, which waiting for a busy CPU does not inflate. "Before" is WS1.3's head 8743877;
+CPU time, which waiting for a busy CPU does not inflate. "Before" is WS1.3's head f06e60d;
 its frozen build is that code with the WS1.0a spec plus the decision table it needs. All
 eight builds ran interleaved, one run each in turn, so load fell on them alike.
 
@@ -101,7 +101,7 @@ interpreter is CPython 3.12.13.
   start-up was not tuned further.
 - **This machine's speed varies.** The child's CPU time, which waiting does not inflate,
   moved by up to 25 ms between rounds with nothing else running. An interleaved A/B
-  between WS1.4b's head (808a944) and this branch, on the old ASCII event, gave p95
+  between WS1.4b's head (fe6a63b) and this branch, on the old ASCII event, gave p95
   183, 142, 129 ms and 176, 170, 127 ms, round by round. The integration did not make
   the hook slower; the 103 ms above came from a faster spell of the same machine.
 - **The gate is stricter now** (review nit 6): it reports the median set of three, not
@@ -125,8 +125,8 @@ engine, so the engine's figures for the hook policies are shown too (review nit 
 | Engine, `agent-default`, prompt | 182 ms | 86 ms | 99 ms | 85 ms |
 | Engine, `agent-default`, tool output | 105 ms | 44 ms | 56 ms | 40 ms |
 
-The first two rows are against 8743877 (2 Dec). The last two were measured on 3 Dec
-against a407091, the integrated code just before the speed-up, which also gave Guard
+The first two rows are against f06e60d (2 Dec). The last two were measured on 3 Dec
+against 059fe59, the integrated code just before the speed-up, which also gave Guard
 107/45 ms and privacy 180/87 ms on 3.12. The hook's prompt and `privacy` decisions stay
 over 60 ms per 100,000 characters. On a 10 KB event that is about 9 ms, and the
 start-up measured above dominates.
@@ -135,7 +135,7 @@ The speed-up changes no result: `sdk/tests/test_scan_differential.py` holds a di
 every result of 25 configurations on the readiness corpus, every string of the frozen
 evaluations, 300 seeded random texts and every format's value beside every edge character
 (4,128 texts, added on 3 Dec), for Python 3.11 to 3.14. The digests were recorded with
-`--reference` from the code before the speed-up: first 8743877, then a407091 once
+`--reference` from the code before the speed-up: first f06e60d, then 059fe59 once
 integrated. The larger random comparisons (3,000 texts, 155,675 results) are live
 `--reference` runs and are not in the record.
 

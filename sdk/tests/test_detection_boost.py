@@ -225,7 +225,7 @@ def test_environment_assignments_still_read_generated_values():
 def test_random_text_holds_no_secret(alphabet):
     # Review 1: random_seed_1 #249 of the scan differential went past the 256-finding cap.
     # That text is one 2,497-character fragment repeated 40 times, with eight generated
-    # credentials in each copy: 320 findings, against 240 on ad4fc3d, because an
+    # credentials in each copy: 320 findings, against 240 on 609fa60, because an
     # Authorization bearer token and an OpenAI key glued to a digit are now read. No
     # detector fires on random text itself.
     rng = random.Random(len(alphabet))

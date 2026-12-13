@@ -19,8 +19,8 @@
 #   data                  detectors (pattern data) and modules that only hold data or
 #                         detection helpers: models, policies (the decision table) and the
 #                         secret-format helpers
-# This order keeps the graphs of feat/ws1-integration, WS1.1 (19a6d48), WS1.6 (1c5d7b1)
-# and WS1.7 (3581d90, 5d44b7f).
+# This order keeps the graphs of feat/ws1-integration, WS1.1 (a2dae42), WS1.6 (84a738a)
+# and WS1.7 (5d5c2de, f2d1b27).
 #
 # Every top-level module must be named in the first contract (`exhaustive`), so a new
 # module cannot escape the layering by being left out. A module in parentheses is
@@ -34,7 +34,7 @@
 # Still to come: the plan's "arms import only the CLI or public API" contract waits for
 # the arms (Wave 2); until then the duplication guard keeps Python out of arms/.
 #
-# Import graph when this was written (feat/ws1-integration at 3ec1143), all kept:
+# Import graph when this was written (feat/ws1-integration at 44dcaef), all kept:
 #   models -> policies (a lazy import for severities); policies imports nothing;
 #   _stripe_keys, _connection_strings, guard, json_check -> models;
 #   scanners -> guard, models, _stripe_keys, _connection_strings;

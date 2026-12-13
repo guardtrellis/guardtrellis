@@ -6,7 +6,7 @@
   "date": "2026-12-03T18:53:21+00:00",
   "binary": "/tmp/venv-og-ws2-arms-r4/bin/guardtrellis",
   "binary_version": "0.3.0",
-  "binary_identity": "git:f5c119f277cb96d76e2040f27ff049f36d1f8219",
+  "binary_identity": "git:995209446df20ae7302901858ce1b10be870d6b4",
   "results": [
     {
       "name": "user scope: prompt blocked (hooks trusted)",
