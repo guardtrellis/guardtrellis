@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import binascii
 import codecs
+import json
 import math
 import re
 import string
@@ -84,6 +85,9 @@ MAX_ENCODED_CHARS = 16_384  # longer runs are decoded only if their start decode
 MAX_DECODED_BYTES = 1_000_000
 MAX_ENCODED_DEPTH = 2  # base64 inside base64, once
 COVERAGE_PARTIAL_ENCODED = "coverage_partial_encoded"
+
+MAX_JSON_STRING_CHARS = 500_000
+COVERAGE_PARTIAL_JSON = "coverage_partial_json"
 
 # Pattern data lives in guardtrellis.detectors; these names stay importable from here.
 WEAK_CODES = frozenset(code for code, kind in CLASS_BY_CODE.items() if kind == "secret_weak")
@@ -1077,3 +1081,177 @@ def find_encoded(text: str, *, legacy: Mapping[str, re.Pattern[str]]) -> Iterato
         yield Finding(f"secret_encoded_{name}", start, end)
     if budget.exhausted:
         yield Finding(COVERAGE_PARTIAL_ENCODED)
+
+
+# ---------------------------------------------------------------------------
+# JSON string value extraction: secrets inside parsed JSON string values whose
+# double-encoded escapes (\\uXXXX) the direct and view passes cannot see.
+# ---------------------------------------------------------------------------
+
+
+# ponytail: structural sniff ({/[) skips full json.loads on non-JSON text;
+# ceiling is false negatives on JSON not starting with { or [ (bare strings,
+# numbers) — upgrade to try-always if real payloads need it.
+def _find_json_string(
+    text: str, value: str, search_start: int
+) -> tuple[int, list[tuple[int, int]]] | None:
+    """Find the JSON string literal for ``value`` in ``text`` starting from
+    ``search_start``.  Returns (position_after_closing_quote, offset_map) where
+    offset_map[i] = (original_offset, original_length) for decoded char i.
+
+    Walks every ``"``-delimited run from ``search_start``, decoding it on the
+    fly and comparing to ``value`` char by char; stops at the first match.
+    """
+    pos = search_start
+    while True:
+        pos = text.find('"', pos)
+        if pos < 0:
+            return None
+        orig = pos + 1  # skip opening quote
+        mapping: list[tuple[int, int]] = []
+        decoded_idx = 0
+        matched = True
+        while orig < len(text) and decoded_idx < len(value):
+            ch = text[orig]
+            if ch == '"':
+                break
+            # Decode one JSON character and compare to expected.
+            decoded_ch: str | None = None
+            span = 1
+            if ch == "\\" and orig + 1 < len(text):
+                next_ch = text[orig + 1]
+                if next_ch == "u":
+                    # Check surrogate pair.
+                    if orig + 11 < len(text) and text[orig + 6 : orig + 8] == "\\u":
+                        try:
+                            high = int(text[orig + 2 : orig + 6], 16)
+                            low = int(text[orig + 8 : orig + 12], 16)
+                        except ValueError:
+                            high = low = 0
+                        if 0xD800 <= high <= 0xDBFF and 0xDC00 <= low <= 0xDFFF:
+                            cp = 0x10000 + (high - 0xD800) * 0x400 + (low - 0xDC00)
+                            decoded_ch = chr(cp)
+                            span = 12
+                    if decoded_ch is None:
+                        try:
+                            decoded_ch = chr(int(text[orig + 2 : orig + 6], 16))
+                        except (ValueError, OverflowError):
+                            decoded_ch = None
+                        span = 6
+                elif next_ch in '"\\/bfnrt':
+                    _ESC_MAP = {
+                        '"': '"',
+                        "\\": "\\",
+                        "/": "/",
+                        "b": "\b",
+                        "f": "\f",
+                        "n": "\n",
+                        "r": "\r",
+                        "t": "\t",
+                    }
+                    decoded_ch = _ESC_MAP[next_ch]
+                    span = 2
+                else:
+                    decoded_ch = ch
+                    span = 1
+            else:
+                decoded_ch = ch
+                span = 1
+            if decoded_ch is None or decoded_ch != value[decoded_idx]:
+                matched = False
+                break
+            mapping.append((orig, span))
+            orig += span
+            decoded_idx += 1
+        # Did we decode exactly ``value``?
+        if matched and decoded_idx == len(value) and orig < len(text) and text[orig] == '"':
+            closing = orig + 1
+            # Skip JSON keys: a colon after the closing quote (ignoring whitespace) means
+            # this quoted string is an object key, not a value.
+            after = closing
+            while after < len(text) and text[after] in " \t\n\r":
+                after += 1
+            if after < len(text) and text[after] == ":":
+                pos = closing
+                continue
+            return closing, mapping
+        # Not this string; try the next quote.
+        pos = (orig + 1) if orig < len(text) else orig
+        if pos >= len(text):
+            return None
+
+
+def _walk_json(obj: object) -> Iterator[str]:
+    """Yield all string values from a parsed JSON structure, depth-first.
+
+    Iterative to avoid RecursionError on deeply nested input.
+    """
+    stack: list[object] = [obj]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, str):
+            yield node
+        elif isinstance(node, dict):
+            # Reverse so values() order is preserved after pop.
+            stack.extend(reversed(list(node.values())))
+        elif isinstance(node, list):
+            stack.extend(reversed(node))
+
+
+def find_json_strings(
+    text: str,
+    find: Callable[[str], Iterable[Finding]],
+) -> Iterator[Finding]:
+    """Supplementary, bounded best-effort pass: parse JSON, scan string values.
+
+    Catches secrets in double-encoded content (\\\\uXXXX → \\uXXXX in the
+    parsed value) that the direct and view passes miss.  Budget-capped at
+    MAX_JSON_STRING_CHARS total decoded chars; emits coverage_partial_json
+    if exhausted.
+    """
+    # Quick structural sniff.
+    stripped = text.lstrip()
+    if not stripped or stripped[0] not in "{[":
+        return
+    try:
+        parsed = json.loads(text)
+    except (json.JSONDecodeError, ValueError, RecursionError):
+        return
+
+    budget = 0
+    exhausted = False
+    # Track position in original text for sequential string search.
+    search_pos = 0
+
+    for value in _walk_json(parsed):
+        if not value:
+            continue
+        budget += len(value)
+        if budget > MAX_JSON_STRING_CHARS:
+            exhausted = True
+            break
+
+        inner_findings = list(find(value))
+        if not inner_findings:
+            continue
+
+        # Map findings back to original text offsets.
+        result = _find_json_string(text, value, search_pos)
+        if result is None:
+            continue
+        next_pos, mapping = result
+        search_pos = next_pos
+
+        for finding in inner_findings:
+            if finding.start is None or finding.end is None:
+                yield finding
+                continue
+            if finding.start >= len(mapping) or finding.end - 1 >= len(mapping):
+                continue
+            orig_start = mapping[finding.start][0]
+            last = mapping[min(finding.end - 1, len(mapping) - 1)]
+            orig_end = last[0] + last[1]
+            yield Finding(finding.code, orig_start, orig_end)
+
+    if exhausted:
+        yield Finding(COVERAGE_PARTIAL_JSON)

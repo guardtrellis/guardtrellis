@@ -48,6 +48,7 @@ DYNAMIC_SITES = {
     ("_connection_strings.py", "code"),  # _CODES values (URI_CODES)
     ("_stripe_keys.py", "_CODES[match.group()]"),  # STRIPE_CODES
     ("_secret_formats.py", "COVERAGE_PARTIAL_ENCODED"),
+    ("_secret_formats.py", "COVERAGE_PARTIAL_JSON"),
     # The default pack's Stripe live keys and connection URIs: the opt-in families' codes
     # (_STRIPE_LIVE values in STRIPE_CODES, _URI_FAMILIES codes in URI_CODES).
     ("_secret_formats.py", "code"),
@@ -115,6 +116,7 @@ def _every_emittable_code() -> set[str]:
         codes |= family
     codes |= set(_connection_strings._CODES.values()) | set(_stripe_keys._CODES.values())
     codes.add(_secret_formats.COVERAGE_PARTIAL_ENCODED)
+    codes.add(_secret_formats.COVERAGE_PARTIAL_JSON)
     codes |= {guard.OVER_CAP, guard.FINDING_LIMIT_EXCEEDED}
     codes |= {engine.SCANNER_ERROR, engine.SCAN_BUDGET_EXCEEDED}
     return codes

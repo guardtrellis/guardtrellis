@@ -114,6 +114,7 @@ A pass could not finish; something may have been missed. Every policy warns. `Se
 | Code | Class | Where | What it matches |
 | --- | --- | --- | --- |
 | `coverage_partial_encoded` | coverage_partial | default | The base64 pass ran out of budget; later encoded runs were not checked |
+| `coverage_partial_json` | coverage_partial | default | The JSON string pass ran out of budget; later string values were not checked |
 
 ## over_cap
 

@@ -105,6 +105,7 @@ def _build() -> dict[str, str]:
     add((f"pii_{name}" for name in pii.PATTERNS), "pii")
     add(("invisible_control",), "invisible")
     add(("coverage_partial_encoded",), "coverage_partial")
+    add(("coverage_partial_json",), "coverage_partial")
     # Past the finding cap: the 0.2.1 error, and the engine's marker after the capped list.
     add(("finding_limit_exceeded", "over_cap"), "over_cap")
     add(SCAN_ERROR_CODES, "scan_error")

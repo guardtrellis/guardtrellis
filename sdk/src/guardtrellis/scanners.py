@@ -15,6 +15,7 @@ from ._secret_formats import (
     find_encoded,
     find_formats,
     find_joined_literals,
+    find_json_strings,
     needs_view,
     private_key_spans,
     shared_view,
@@ -371,7 +372,13 @@ class PIIScanner:
     def _find(self, text: str) -> Iterable[Finding]:
         if not self._normalize:
             return self._direct(text)
-        return _unique(chain(self._direct(text), _in_view(text, self._direct)))
+        return _unique(
+            chain(
+                self._direct(text),
+                _in_view(text, self._direct),
+                find_json_strings(text, self._direct),
+            )
+        )
 
     def scan(self, text: str, *, stage: Stage) -> Check:
         if self._legacy:
@@ -502,6 +509,7 @@ class SecretScanner:
                 _in_view(text, self._direct),
                 find_encoded(text, legacy=self._patterns),
                 find_joined_literals(text, self._direct),
+                find_json_strings(text, self._direct),
             )
         )
 
