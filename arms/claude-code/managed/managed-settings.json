@@ -45,7 +45,8 @@
           {
             "type": "command",
             "command": "/usr/local/guardtrellis/bin/guardtrellis hook claude-code --protocol 1 --event PostToolUseFailure",
-            "timeout": 30
+            "timeout": 30,
+            "onFailure": "continue"
           }
         ]
       }

@@ -4,7 +4,8 @@ One route per host:
 
 - **Claude Code**: ``settings.json`` (``~/.claude``, the project's ``.claude``, or the
   managed-settings file); one matcher group per event, each handler with ``timeout`` 30 and
-  ``onFailure: "block"`` (Claude Code 2.1.295+) on the events that can block.
+  ``onFailure: "block"`` (Claude Code 2.1.295+) on the events that can block, ``"continue"``
+  on ``PostToolUseFailure``, which can only warn.
 - **Codex**: ``hooks.json`` (``~/.codex``, the project's ``.codex``, or ``/etc/codex``),
   every handler with ``onFailure: "block"`` (Codex 0.173+). The command never changes
   between upgrades of a binary at the same path, because Codex trusts hooks by their hash.
@@ -53,7 +54,10 @@ EVENTS = {
         "afterShellExecution",
     ),
 }
-# Claude Code events where a failed hook should block (it can only add context elsewhere).
+# Claude Code events where a failed hook should block. PostToolUseFailure can only warn
+# (decision table): there "block" does what exit 2 does, which only shows stderr to the model
+# once the tool has failed, so its entry says "continue" rather than leaving it unset, which
+# Claude Code does not promise is the same (Sagar M1).
 _BLOCK_ON_FAILURE = ("UserPromptSubmit", "PreToolUse", "PostToolUse")
 # Events that take no matcher.
 _NO_MATCHER = ("UserPromptSubmit",)
@@ -370,8 +374,8 @@ def entries(
                 "command": command(host, binary, event, windows, policy),
                 "timeout": TIMEOUT_SECONDS,
             }
-            if host == "codex" or event in _BLOCK_ON_FAILURE:
-                handler["onFailure"] = "block"
+            blocks = host == "codex" or event in _BLOCK_ON_FAILURE
+            handler["onFailure"] = "block" if blocks else "continue"
             group: dict[str, Any] = {} if event in _NO_MATCHER else {"matcher": "*"}
             group["hooks"] = [handler]
             out[event] = group

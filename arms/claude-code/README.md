@@ -7,6 +7,8 @@ these docs. Every hook calls `guardtrellis hook claude-code --protocol 1 --event
 
 Requires Claude Code 2.1.295 or later: from that version a hook that fails (a crash, a
 timeout, a missing binary) blocks the action instead of letting it through (`onFailure`).
+The exception is `PostToolUseFailure` (`onFailure: "continue"`): the tool has already failed
+and its error text can only be warned about, so there is nothing for a failed hook to block.
 
 ## Install
 

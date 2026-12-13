@@ -181,7 +181,9 @@ to before. One install route per host: when a GuardTrellis plugin for that host 
 active, `install` says so and stops.
 
 Every GuardTrellis entry is written in its canonical form from `install`'s own arguments
-(binary, host, event, `--policy`). Nothing is copied from existing entries, so an edited entry
+(binary, host, event, `--policy`). Claude Code handlers set `onFailure: "block"` on the events
+that can block and `onFailure: "continue"` on `PostToolUseFailure`, which can only warn (there
+`block` would do what exit 2 does: show stderr to the model after the tool has failed). Nothing is copied from existing entries, so an edited entry
 is replaced and never spreads. The same arguments, with the binary at the same path, leave the
 file byte-identical. `--policy` applies to every entry and is recorded in the install
 receipt. `upgrade` keeps the policy the entries run only when every entry is as install wrote

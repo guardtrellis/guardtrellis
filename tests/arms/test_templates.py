@@ -125,7 +125,7 @@ def test_plugin_hooks_fail_closed_where_the_host_lets_them(templates):
     claude = json.loads(templates["arms/claude-code/plugin/hooks/hooks.json"])["hooks"]
     for event, groups in claude.items():
         handler = groups[0]["hooks"][0]
-        expected = "block" if event != "PostToolUseFailure" else None
+        expected = "block" if event != "PostToolUseFailure" else "continue"  # warns only
         assert handler.get("onFailure") == expected, event
     cursor = json.loads(templates["arms/cursor/plugin/hooks/hooks.json"])["hooks"]
     assert all(items[0]["failClosed"] is True for items in cursor.values())

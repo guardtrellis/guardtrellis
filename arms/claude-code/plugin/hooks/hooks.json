@@ -45,7 +45,8 @@
           {
             "type": "command",
             "command": "case \"${XDG_DATA_HOME-}\" in /*) d=$XDG_DATA_HOME ;; \"\") case \"${HOME-}\" in /*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac; exec \"$d/guardtrellis/bin/guardtrellis\" hook claude-code --protocol 1 --event PostToolUseFailure",
-            "timeout": 30
+            "timeout": 30,
+            "onFailure": "continue"
           }
         ]
       }
