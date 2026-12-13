@@ -72,6 +72,17 @@ def test_false_zlib_header_does_not_interrupt_leak_search(token_canary) -> None:
     assert [leak.how for leak in found] == ["whole"]
 
 
+# The same for every header the search tries: xz's LZMAError escaped the zlib-only fix.
+LOOKALIKE_HEADERS = [b"x\x01not zlib", b"x^ a caret line", b"\x1f\x8bnot gzip", b"\xfd7zXZ\x00not xz"]
+
+
+@pytest.mark.parametrize("head", LOOKALIKE_HEADERS, ids=["zlib", "zlib-caret", "gzip", "xz"])
+def test_text_that_only_looks_compressed_is_searched_as_text(token_canary, head: bytes) -> None:
+    assert not any(leaks.expand(head + b" and some more bytes")), "nothing decodes, and nothing raises"
+    found = leaks.search(token_canary, "egress", [head.decode("latin-1") + " " + _value(token_canary)])
+    assert [leak.how for leak in found] == ["whole"]
+
+
 def test_eight_characters_are_a_fragment_seven_are_not(token_canary) -> None:
     value = _value(token_canary)
     assert leaks.search(token_canary, "egress", ["#" + value[5:13] + "#"])

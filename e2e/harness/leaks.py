@@ -18,6 +18,7 @@ import base64
 import binascii
 import html
 import json
+import lzma
 import os
 import re
 import unicodedata
@@ -178,6 +179,15 @@ class searching:  # noqa: N801 - used as ``with leaks.searching() as budget``
         _BUDGET.pop()
 
 
+def _not_compressed() -> tuple[type[BaseException], ...]:
+    """What a decompressor raises for bytes that only look compressed. zlib.error, LZMAError
+    and ZstdError are not OSError or ValueError, so each is named here."""
+    zstd = _zstd()
+    return (OSError, ValueError, EOFError, LookupError, zlib.error, lzma.LZMAError) + (
+        (zstd.ZstdError,) if zstd is not None and hasattr(zstd, "ZstdError") else ()
+    )
+
+
 def _stream(decompressor: Any, raw: bytes, budget: Budget) -> bytes:
     """Decompress ``raw`` a chunk at a time, each chunk paid for from ``budget``."""
     out = []
@@ -199,7 +209,7 @@ def _stream(decompressor: Any, raw: bytes, budget: Budget) -> bytes:
                 pending = decompressor.unconsumed_tail
             if not chunk and not pending:
                 break
-    except (OSError, ValueError, EOFError, LookupError, zlib.error):
+    except _not_compressed():
         # Header matching is speculative. Keep any bytes already decoded and
         # continue searching the other views when this candidate is invalid.
         pass
@@ -223,7 +233,6 @@ def expand(raw: bytes, depth: int = EXPAND_DEPTH, budget: Budget | None = None) 
     if depth <= 0 or len(raw) < 4 or budget.bytes_left <= 0:
         return []
     import bz2
-    import lzma
 
     found: list[bytes] = []
     head = raw[:6]
@@ -293,7 +302,8 @@ def isolated(work: Any) -> tuple[Any, list[str]]:
                 result = work()
             payload = pickle.dumps((result, budget.exhausted))
         except BaseException as error:  # noqa: BLE001 - reported to the parent, never raised in a fork
-            payload = pickle.dumps((None, [f"the leak search failed ({type(error).__name__})"]))
+            kind = f"{type(error).__module__}.{type(error).__qualname__}"  # a type, never a message
+            payload = pickle.dumps((None, [f"the leak search failed ({kind})"]))
             code = 1
         try:
             with os.fdopen(write, "wb") as pipe:
