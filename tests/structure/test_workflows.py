@@ -21,6 +21,26 @@ jobs:
       - run: echo "fine"
 """
 
+# The two environments PyPI's trusted publisher names, in both forms GitHub accepts.
+RELEASE = """\
+name: release
+on: [workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  testpypi:
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+    steps:
+      - run: echo "publish"
+  pypi:
+    runs-on: ubuntu-latest
+    environment: pypi
+    steps:
+      - run: echo "publish"
+"""
+
 
 @pytest.fixture(scope="module")
 def tools(workflows) -> Path:
@@ -34,9 +54,11 @@ def tools(workflows) -> Path:
 
 
 def make_root(tmp_path: Path, files: dict[str, str]) -> Path:
+    """A repository with these workflows (a name with a / is a path from the root) and,
+    unless given, a good release.yml."""
     root = tmp_path / "repo"
-    for name, content in files.items():
-        path = root / ".github" / "workflows" / name
+    for name, content in {"release.yml": RELEASE, **files}.items():
+        path = root / name if "/" in name else root / ".github" / "workflows" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
     return root
@@ -102,6 +124,57 @@ def test_actions_must_be_pinned_to_a_commit(workflows, tmp_path, tools, capsys, 
         assert "not pinned" not in out, out
     else:
         assert code == 1 and "pin.yml:9: uses: not pinned to a 40-hex commit SHA" in out, out
+
+
+@pytest.mark.parametrize(
+    "where", ["sdk/.github/workflows/ci.yml", "arms/vscode/.github/workflows/checks.yaml"]
+)
+def test_a_workflow_below_the_top_level_fails(workflows, tmp_path, tools, capsys, where):
+    # GitHub runs only the top level's: the SDK import left release.yml inert in sdk/.github.
+    code, out = run(workflows, make_root(tmp_path, {"good.yml": GOOD, where: GOOD}), tools, capsys)
+    assert code == 1 and f"{where}: below the top level" in out, out
+
+
+def test_the_copilot_template_and_ignored_trees_may_hold_workflows(
+    workflows, tmp_path, tools, capsys
+):
+    nested = {
+        "arms/copilot/templates/.github/workflows/copilot-setup-steps.yml": GOOD,
+        "arms/vscode/node_modules/pkg/.github/workflows/ci.yml": GOOD,
+        "sdk/.venv/lib/pkg/.github/workflows/ci.yml": GOOD,
+    }
+    code, out = run(workflows, make_root(tmp_path, {"good.yml": GOOD, **nested}), tools, capsys)
+    assert code == 0, out
+
+
+@pytest.mark.parametrize(
+    ("release", "message"),
+    [
+        (None, "missing"),
+        (
+            RELEASE.replace("name: testpypi", "name: test-pypi"),
+            "no job uses the environment testpypi",
+        ),
+        (RELEASE.replace("    environment: pypi\n", ""), "no job uses the environment pypi "),
+    ],
+    ids=["missing", "renamed-environment", "no-environment"],
+)
+def test_the_pypi_release_workflow_must_keep_its_name_and_environments(
+    workflows, tmp_path, tools, capsys, release, message
+):
+    root = make_root(tmp_path, {"good.yml": GOOD, "release.yml": release or GOOD})
+    if release is None:
+        (root / ".github" / "workflows" / "release.yml").unlink()
+    code, out = run(workflows, root, tools, capsys)
+    assert code == 1 and f".github/workflows/release.yml: {message}" in out, out
+
+
+def test_linting_named_files_skips_the_layout(workflows, tmp_path, tools, capsys):
+    root = make_root(tmp_path, {"good.yml": GOOD, "sdk/.github/workflows/ci.yml": GOOD})
+    (root / ".github" / "workflows" / "release.yml").unlink()
+    good = root / ".github" / "workflows" / "good.yml"
+    code = workflows.main(["--root", str(root), "--tools-dir", str(tools), str(good)])
+    assert code == 0, capsys.readouterr().out
 
 
 def test_the_binary_is_replaced_not_rewritten_in_place(workflows, tools):

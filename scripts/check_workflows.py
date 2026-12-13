@@ -14,7 +14,10 @@ It also fails a `uses:` that names an action by tag or branch instead of a 40-he
 SHA (local ./ actions excepted).
 
 Usage:  python scripts/check_workflows.py [--root DIR] [--tools-dir DIR] [FILE ...]
-With no FILE, lints every .github/workflows/*.yml and *.yaml under the root.
+With no FILE, lints every .github/workflows/*.yml and *.yaml under the root, and checks the
+layout: no workflow file below the top level (GitHub runs only the root's, so one there is
+inert), and .github/workflows/release.yml present with the environments testpypi and pypi
+(PyPI's trusted publisher names that file and those environments).
 Exit codes: 0 clean, 1 actionlint found problems, 2 the check could not run.
 """
 
@@ -158,6 +161,35 @@ def workflow_files(root: Path) -> list[Path]:
     return files
 
 
+# Not run here: users commit the Copilot cloud agent's template to their own repositories.
+NESTED_ALLOWED = {"arms/copilot/templates/.github/workflows/copilot-setup-steps.yml"}
+RELEASE = ".github/workflows/release.yml"
+RELEASE_ENVIRONMENTS = ("testpypi", "pypi")
+_ENVIRONMENT = re.compile(r"^\s+environment:[ \t]*(?:\n[ \t]+name:[ \t]*)?([\w.-]+)", re.M)
+
+
+def layout_problems(root: Path) -> list[str]:
+    """Workflow files below the top level, and a missing or renamed PyPI release workflow."""
+    problems = []
+    for directory, subdirs, names in os.walk(root):
+        subdirs[:] = [d for d in subdirs if d == ".github" or d[0] != "." and d != "node_modules"]
+        here = Path(directory)
+        if here.name != "workflows" or here.parent.name != ".github" or here.parent.parent == root:
+            continue
+        for name in sorted(names + subdirs):
+            where = (here / name).relative_to(root).as_posix()
+            if where not in NESTED_ALLOWED:
+                problems.append(f"{where}: below the top level, where GitHub never runs it")
+    release = root / RELEASE
+    if not release.is_file():
+        return [*problems, f"{RELEASE}: missing; PyPI publishes the SDK only from this file"]
+    found = set(_ENVIRONMENT.findall(release.read_text(encoding="utf-8")))
+    for environment in RELEASE_ENVIRONMENTS:
+        if environment not in found:
+            problems.append(f"{RELEASE}: no job uses the environment {environment} PyPI trusts")
+    return problems
+
+
 _USES = re.compile(r"^\s*(?:-\s+)?uses:\s*([^\s#]+)")
 _PINNED = re.compile(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}")
 
@@ -215,10 +247,10 @@ def main(argv: list[str] | None = None) -> int:
     output = (result.stdout + result.stderr).strip()
     if output:
         print(output)
-    unpinned = unpinned_actions(files, root)
-    for problem in unpinned:
+    problems = unpinned_actions(files, root) + ([] if args.files else layout_problems(root))
+    for problem in problems:
         print(problem)
-    if result.returncode == 0 and unpinned:
+    if result.returncode == 0 and problems:
         return 1
     if result.returncode == 0:
         print(
