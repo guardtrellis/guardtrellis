@@ -51,7 +51,20 @@ carry a secret are denied the same way.
 Cursor's hooks can mask secrets only in MCP tools' output; the output of shell commands and
 Cursor's own tools reaches the model, with the finding codes added as context, and a denied
 file read may still happen (a Cursor bug). Keep secrets out of files the agent reads, and
-see [arms/cursor/README.md](../../arms/cursor/README.md).
+see [known limits](../security-model.md#limit-cursor-shell-output) and
+[arms/cursor/README.md](../../arms/cursor/README.md).
+
+## What it does not stop
+
+GuardTrellis reads each command before it runs, not what it does when it runs. A command
+that is put together only when it runs can get past it: text built by `printf` and piped
+to a shell, base64 decoded and then run, or `curl … | sh`. Such a command can remove
+GuardTrellis's hooks. Run `guardtrellis doctor` after a session you did not watch: it
+reports hook entries that were changed or removed
+([known limits](../security-model.md#limit-runtime-commands)).
+
+Weaker evidence, such as a JWT or a Google API key, only warns, and a warning lets the text
+through ([known limits](../security-model.md#limit-weak-findings)).
 
 ## Next
 

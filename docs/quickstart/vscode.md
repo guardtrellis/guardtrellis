@@ -47,7 +47,19 @@ Run **GuardTrellis: Set Up GitHub Copilot Hooks**. It shows the change to
 `~/.copilot/hooks/guardtrellis.json` as a diff and writes it when you confirm. From then on,
 a Copilot agent tool call whose arguments carry a secret is denied, and secrets in a tool's
 output are masked before the model reads them. Copilot's hooks cannot check prompts: never
-paste a secret into one.
+paste a secret into one ([known limits](../security-model.md#limit-copilot-prompts)).
+
+## What it does not stop
+
+GuardTrellis reads each command before it runs, not what it does when it runs. A command
+that is put together only when it runs can get past it: text built by `printf` and piped
+to a shell, base64 decoded and then run, or `curl … | sh`. Such a command can remove
+GuardTrellis's hooks. Run the binary's `guardtrellis doctor` (at the stable path from
+step 2) after a session you did not watch: it reports hook entries that were changed or
+removed ([known limits](../security-model.md#limit-runtime-commands)).
+
+Weaker evidence, such as a JWT or a Google API key, only warns, and a warning lets the text
+through ([known limits](../security-model.md#limit-weak-findings)).
 
 ## Next
 

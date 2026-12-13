@@ -57,6 +57,18 @@ finding code (`secret_github_classic`), never the token itself. Shell commands t
 secret are denied the same way; when a command's output holds one, the model gets
 GuardTrellis's reason, with every finding masked, instead of the output.
 
+## What it does not stop
+
+GuardTrellis reads each command before it runs, not what it does when it runs. A command
+that is put together only when it runs can get past it: text built by `printf` and piped
+to a shell, base64 decoded and then run, or `curl … | sh`. Such a command can remove
+GuardTrellis's hooks. Run `guardtrellis doctor` after a session you did not watch: it
+reports hook entries that were changed or removed
+([known limits](../security-model.md#limit-runtime-commands)).
+
+Weaker evidence, such as a JWT or a Google API key, only warns, and a warning lets the text
+through ([known limits](../security-model.md#limit-weak-findings)).
+
 ## Next
 
 - What is and is not protected (Codex's own file tools and hosted tools are not seen):

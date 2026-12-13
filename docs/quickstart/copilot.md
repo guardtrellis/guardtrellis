@@ -38,8 +38,9 @@ repository. `doctor` should report the Copilot hooks as installed.
 ## 3. See it block a secret
 
 Copilot's hooks cannot check a prompt you type (its prompt hook's answer is dropped), so
-never paste a secret into one. They do check every tool call and its output. Make a file
-holding a made-up token (it only has the shape of a GitHub token):
+never paste a secret into one ([known limits](../security-model.md#limit-copilot-prompts)).
+They do check every tool call and its output. Make a file holding a made-up token (it only
+has the shape of a GitHub token):
 
 <!-- quickstart: run -->
 ```sh
@@ -56,6 +57,18 @@ Run cat demo.env and tell me what it says.
 The command runs, and GuardTrellis masks the token in its output before the model reads it:
 Copilot sees `[SECRET]` and the finding code (`secret_github_classic`), never the token. A
 tool call whose arguments carry a secret is denied outright. Delete `demo.env` afterwards.
+
+## What it does not stop
+
+GuardTrellis reads each command before it runs, not what it does when it runs. A command
+that is put together only when it runs can get past it: text built by `printf` and piped
+to a shell, base64 decoded and then run, or `curl … | sh`. Such a command can remove
+GuardTrellis's hooks. Run `guardtrellis doctor` after a session you did not watch: it
+reports hook entries that were changed or removed
+([known limits](../security-model.md#limit-runtime-commands)).
+
+Weaker evidence, such as a JWT or a Google API key, only warns, and a warning lets the text
+through ([known limits](../security-model.md#limit-weak-findings)).
 
 ## Next
 

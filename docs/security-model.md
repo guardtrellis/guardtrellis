@@ -1,12 +1,14 @@
 # Security model
 
 For anyone deciding whether to trust GuardTrellis: what it protects, what it does not, what
-it assumes, and how it fails. The tables and the quoted passages on this page are copied
-from the specs in [spec/](spec/); `tests/platform/test_security_model.py` fails when one
-differs from its source, is missing, or appears twice. It also holds the policy actions, the
-scan error codes, the latency budget, the deadline, the event limits, the glibc floor and the
-minimum host versions in the text to the decision table and the code. The rest, such as the
-host settings that switch hooks off (from the host and arm docs), is reviewed, not tested.
+it assumes, and how it fails. The tables of what it protects, what it does not protect and
+what happens when a hook cannot run, and the quoted passages, are copied from the specs in
+[spec/](spec/); `tests/platform/test_security_model.py` fails when one differs from its
+source, is missing, or appears twice. It also holds the policy actions, the scan error
+codes, the latency budget, the deadline, the event limits, the encoded-text budget, the
+glibc floor and the minimum host versions in the text to the decision table and the code.
+The rest, such as the host settings that switch hooks off (from the host and arm docs) and
+the other known limits, is reviewed, not tested.
 
 **In short.** GuardTrellis checks, on your machine, the text an AI coding agent's host hands
 to its hooks: prompts, file reads, tool arguments and tool output. It blocks, masks or warns
@@ -100,11 +102,28 @@ And on every host:
   catalogue does not list, or encoded in a way the scanner does not decode, gets through.
 - **Weaker evidence going out is not blocked by default.** JWTs, Google API keys and
   keyword-anchored assignments only warn under `agent-default` in prompts, file reads and
-  tool arguments; a policy or config can raise them.
+  tool arguments; a policy or config can raise them. A warning lets the text through.
+  See [known limits](#limit-weak-findings).
 - **Intent.** GuardTrellis does not detect prompt injection or judge what a command will
   do; it flags invisible characters that can hide instructions, nothing more.
 - **Anything that does not pass a hook,** such as what you paste into a chat window outside
   the agent, or other tools and extensions.
+
+## Known limits
+
+These are the limits a user can hit with the default setup. Each quickstart links to the
+rows for its host.
+
+| Limit | Hosts | What happens | What to do |
+| --- | --- | --- | --- |
+| <a id="limit-runtime-commands"></a>Commands built when they run | All | Self-protection reads a command's text before it runs. It cannot see a command that is put together only when it runs: text built by `printf` and piped to a shell, base64 decoded and then run, or a script fetched with `curl … \| sh`. Such a command can change or remove GuardTrellis's hooks and config. | Run `guardtrellis doctor` after a session you did not watch: it reports hook entries that were changed or removed. Use managed settings and the host's approval for shell commands. |
+| <a id="limit-copilot-prompts"></a>Copilot prompts are only logged | Copilot | A secret in a prompt reaches the model. The audit log records `log`. | Never paste a secret into a Copilot prompt. |
+| <a id="limit-cursor-shell-output"></a>Cursor shell output is not masked | Cursor | The output of shell commands and Cursor's own tools reaches the model unmasked. The model is told the finding codes. Only MCP output is masked. | Keep secrets out of what the agent's commands print. |
+| <a id="limit-weak-findings"></a>Weak findings only warn | All | Under `agent-default`, `secrets` and `privacy`, JWTs, Google API keys, AWS secret keys, Datadog keys, generated values of names such as `DB_PASSWORD`, and `Authorization: Bearer` tokens warn in prompts, file reads and tool arguments. A warning lets the text through. | Set `secret_weak = "block"` under `[policy.classes]` in your config. In Python, use `SecretScanner(weak_action=Action.BLOCK)`. |
+| <a id="limit-encoded-budget"></a>Encoded text has a budget | All | The base64 pass decodes at most 256 encoded runs, or 1 MB of decoded text, per scan. Past that it stops and reports `coverage_partial_encoded`, which every policy treats as a warning. Harmless encoded text placed before an encoded secret can use up the budget, so the secret is not found and the text goes through with a warning. | Set `coverage_partial = "block"` under `[policy.classes]` in your config, if you accept more blocked calls. |
+| <a id="limit-audit"></a>`audit` blocks nothing | All | Under `audit`, a scan error and more findings than the cap are warnings, like everything else. A check that could not run lets the action through. | Use `audit` only to try GuardTrellis out. Use a blocking policy for protection. |
+| <a id="limit-confusables"></a>Look-alike letters from other scripts | All | Before matching, Cyrillic and Greek letters that look like Latin ones are mapped to Latin, and NFKC folds forms such as fullwidth letters. Look-alikes from other scripts, such as Armenian or Cherokee, in a token's prefix hide the token. | None yet. The risk is low: vendor prefixes are Latin. |
+| <a id="limit-config-precheck"></a>Config files are pre-checked before parsing | All | Before Python's `tomllib` reads a config file, a small pre-check refuses keys with too many dots, which would make `tomllib` slow. It finds strings and comments on its own, so it could disagree with `tomllib` about where a string ends. Then a valid file could be refused, or a crafted file could load slowly. A refused file fails closed: every action becomes block. A project file can only make checks stricter, so it cannot weaken them this way. | Report a valid file that is refused. |
 
 ## Trust boundaries and assumptions
 
@@ -249,6 +268,13 @@ An agent may try to switch GuardTrellis off. What the hooks do about it, from th
 > run, or with a here-doc and run by a later tool call, a here-doc fed to xargs (`xargs rm
 > <<EOF`), the arguments of a multi-line `-c` script, `find` and `git` inside a script fed
 > by xargs, `find -L` through a link, and protected files in nested projects.
+
+**The boundary.** Self-protection reads a command's text before the command runs. A hook
+sees the command, not what it does, so a command put together only when it runs gets
+past it: text built by `printf` and piped to a shell, base64 decoded and then run, a
+script fetched with `curl … | sh`, or a script the agent wrote earlier. `guardtrellis
+doctor` detects the result afterwards; it cannot prevent it
+([known limits](#limit-runtime-commands)).
 
 In a git repository whose work tree holds a GuardTrellis host config, some git commands that
 would change or remove it are denied; the spec lists exactly which. These are not:

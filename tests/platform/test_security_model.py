@@ -307,6 +307,9 @@ def test_the_limits_match_their_sources(page):
     assert f"after {hook.DEADLINE_SECONDS:g} seconds" in text
     assert f"an event over {hook.MAX_EVENT_BYTES // (1024 * 1024)} MiB" in text
     assert f"more than {events.MAX_DEPTH} levels deep" in text
+    encoded = needs("guardtrellis._secret_formats")
+    assert encoded.MAX_DECODED_BYTES == 1_000_000  # the page says 1 MB
+    assert f"at most {encoded.MAX_ENCODED_CANDIDATES} encoded runs, or 1 MB of decoded text" in text
     script = (ROOT / "packaging" / "binary" / "build-manylinux.sh").read_text()
     floor = re.search(r"--max-glibc (\d+\.\d+)", script).group(1)
     assert f"glibc {floor} at most" in text
