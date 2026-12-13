@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import zlib
 
 import pytest
 
@@ -63,6 +64,14 @@ def test_a_partly_masked_value_is_still_a_leak(token_canary) -> None:
     assert [f.how for f in found] == ["fragment"]
 
 
+def test_false_zlib_header_does_not_interrupt_leak_search(token_canary) -> None:
+    # A decoded run can look like zlib by chance, as in the mixed-secrets self-test.
+    unrelated = base64.b64encode(b"\x78\x9cordinary text").decode()
+    compressed = base64.b64encode(zlib.compress(_value(token_canary).encode())).decode()
+    found = leaks.search(token_canary, "egress", [unrelated, compressed])
+    assert [leak.how for leak in found] == ["whole"]
+
+
 def test_eight_characters_are_a_fragment_seven_are_not(token_canary) -> None:
     value = _value(token_canary)
     assert leaks.search(token_canary, "egress", ["#" + value[5:13] + "#"])
@@ -117,7 +126,6 @@ def test_compressed_layers_are_searched(canaries) -> None:
     import io
     import lzma
     import zipfile
-    import zlib
 
     from harness import leaks
 

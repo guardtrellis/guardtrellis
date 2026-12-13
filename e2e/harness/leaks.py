@@ -22,6 +22,7 @@ import os
 import re
 import unicodedata
 import urllib.parse
+import zlib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -198,7 +199,9 @@ def _stream(decompressor: Any, raw: bytes, budget: Budget) -> bytes:
                 pending = decompressor.unconsumed_tail
             if not chunk and not pending:
                 break
-    except (OSError, ValueError, EOFError, LookupError):
+    except (OSError, ValueError, EOFError, LookupError, zlib.error):
+        # Header matching is speculative. Keep any bytes already decoded and
+        # continue searching the other views when this candidate is invalid.
         pass
     return b"".join(out)
 
@@ -221,7 +224,6 @@ def expand(raw: bytes, depth: int = EXPAND_DEPTH, budget: Budget | None = None) 
         return []
     import bz2
     import lzma
-    import zlib
 
     found: list[bytes] = []
     head = raw[:6]
