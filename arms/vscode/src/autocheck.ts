@@ -1,8 +1,8 @@
 // Automatic checks: open documents are checked after each change or save (debounced), and the
 // findings go to the Problems panel as diagnostics that name finding codes, never the text.
 // Each check sends the whole document to `guardtrellis check --protocol 1` and shows the
-// SDK's answer, including the error it gives for text past the protocol's limits: the arm
-// neither splits nor scans text itself. Checks run in the binary, off the UI
+// SDK's answer; a document past the protocol's text limits (100,000 characters, 400,000 UTF-8
+// bytes) is not sent and says it was not checked: the arm neither splits nor scans text itself. Checks run in the binary, off the UI
 // thread; a newer edit cancels a stale run, and at most MAX_CONCURRENT run at once. Secrets
 // only by default.
 //
@@ -10,11 +10,12 @@
 // limit, a file that could not be checked, and every file while the binary is missing get an
 // informational "not checked" diagnostic, until that changes.
 import * as vscode from 'vscode';
-import { CheckError, type CheckResult, type Finding, type Request } from './protocol';
+import { CheckError, overTextLimit, type CheckResult, type Finding, type Request } from './protocol';
+import { LIMITS } from './protocol.generated';
 
 export const DEBOUNCE_MS = 500;
 export const MAX_CONCURRENT = 2;
-export const DEFAULT_MAX_FILE_SIZE = 1_000_000;
+export const DEFAULT_MAX_FILE_SIZE = 400_000; // editor protocol v1's byte limit
 export const DIAGNOSTIC_SOURCE = 'GuardTrellis';
 export const NOT_CHECKED = 'not-checked';
 export const CHECKED_SCHEMES: ReadonlySet<string> = new Set(['file', 'untitled']);
@@ -202,11 +203,13 @@ export class AutoChecker implements vscode.Disposable {
         this.diagnostics.delete(document.uri);
         return;
       }
-      if (utf8Size(text, settings.maxFileSize) > settings.maxFileSize) {
-        this.diagnostics.set(document.uri, [notice(
-          `GuardTrellis did not check this file: it is larger than ${settings.maxFileSize} bytes `
-          + '(guardtrellis.autoCheck.maxFileSize).',
-        )]);
+      const tooLarge = utf8Size(text, settings.maxFileSize) > settings.maxFileSize
+        ? `it is larger than ${settings.maxFileSize} bytes (guardtrellis.autoCheck.maxFileSize)`
+        : overTextLimit(text)
+          ? `it is longer than ${LIMITS.textMaxLength} characters, the most a check takes`
+          : undefined;
+      if (tooLarge !== undefined) {
+        this.diagnostics.set(document.uri, [notice(`GuardTrellis did not check this file: ${tooLarge}.`)]);
         return;
       }
       // An automatic check: a file's content, checked unasked, so inline suppression markers in

@@ -147,10 +147,10 @@
         },
         "guardtrellis.autoCheck.maxFileSize": {
           "type": "number",
-          "default": 1000000,
+          "default": 400000,
           "minimum": 0,
           "scope": "machine",
-          "markdownDescription": "Files larger than this many UTF-8 bytes are not checked automatically."
+          "markdownDescription": "Files larger than this many UTF-8 bytes are not checked automatically. Files over 100,000 characters or 400,000 bytes, the most a check takes, are never checked."
         },
         "guardtrellis.hooks.policy": {
           "type": "string",

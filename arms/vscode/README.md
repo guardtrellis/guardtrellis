@@ -24,7 +24,7 @@ A file GuardTrellis did not check says so in the Problems panel: one larger than
 | --- | --- | --- |
 | `guardtrellis.autoCheck.enabled` | `true` | Turn automatic checks on or off. |
 | `guardtrellis.autoCheck.policy` | `secrets` | `privacy` also reports supported personal details. |
-| `guardtrellis.autoCheck.maxFileSize` | `1000000` | Files larger than this many UTF-8 bytes are not checked, and say so. |
+| `guardtrellis.autoCheck.maxFileSize` | `400000` | Files larger than this many UTF-8 bytes are not checked, and say so. Files over 100,000 characters or 400,000 bytes, the most a check takes, never are. |
 
 Only local files and untitled editors are checked, and only in a trusted workspace. A newer edit cancels a check that is still running, and at most two checks run at once. These settings, like the binary path, are read from User Settings only, so a workspace cannot turn the checks off or point them elsewhere.
 

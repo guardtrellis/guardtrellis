@@ -74,9 +74,9 @@ test('secrets only by default; privacy when the user opts in', async t => {
   assert.equal(calls[1].request.profile, 'privacy');
 });
 
-test('the whole document goes in one request, however long; the SDK judges its limits', async t => {
+test('the whole document goes in one request, up to the protocol limit; an SDK error shows', async t => {
   const { checker, calls, diagnostics, mock } = setup(t);
-  const text = 'fictional line\n'.repeat(20_000); // 300,000 characters, past the protocol limit
+  const text = 'fictional line\n'.repeat(6_000); // 90,000 characters, one request
   const document = doc(text);
   checker.schedule(document);
   t.mock.timers.tick(500);
@@ -197,9 +197,36 @@ test('a file over the size limit (UTF-8 bytes) says it was not checked', async t
   assert.equal(calls.length, 1);
 });
 
-test('the defaults: 1 MB, 500 ms, two at once', t => {
+test('text past the protocol limit (100,000 characters) is not sent and says so, whatever the setting', async t => {
+  const { checker, calls, diagnostics, mock } = setup(t, { maxFileSize: 5_000_000 });
+  const cases = [
+    ['a'.repeat(100_000), true],
+    ['a'.repeat(100_001), false], // the binary would answer text_limit_exceeded
+    ['\u{1F600}'.repeat(100_000), true], // 100,000 code points: 200,000 UTF-16 units, 400,000 bytes
+    ['\u{1F600}'.repeat(100_001), false],
+  ];
+  for (const [text, sent] of cases) {
+    const document = doc(text);
+    const before = calls.length;
+    checker.schedule(document);
+    t.mock.timers.tick(500);
+    await flush();
+    assert.equal(calls.length - before, sent ? 1 : 0, `${text.length} UTF-16 units`);
+    if (sent) {
+      answer(calls.at(-1), 'allow');
+      await flush();
+      continue;
+    }
+    const [notice] = diagnostics.get(document.uri.toString());
+    assert.equal(notice.severity, mock.api.DiagnosticSeverity.Information);
+    assert.equal(notice.code, 'not-checked');
+    assert.match(notice.message, /did not check this file: it is longer than 100000 characters/);
+  }
+});
+
+test('the defaults: 400,000 bytes (the protocol limit), 500 ms, two at once', t => {
   const { autocheck } = setup(t);
-  assert.equal(autocheck.DEFAULT_MAX_FILE_SIZE, 1_000_000);
+  assert.equal(autocheck.DEFAULT_MAX_FILE_SIZE, 400_000);
   assert.equal(autocheck.DEBOUNCE_MS, 500);
   assert.equal(autocheck.MAX_CONCURRENT, 2);
 });

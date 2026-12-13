@@ -71,6 +71,15 @@ export function validateText(text: string): void {
   }
 }
 
+/**
+ * Past editor protocol v1's text limit the binary answers an error naming it: more than
+ * 100,000 characters (code points, as the SDK counts them). Each is at most 4 UTF-8 bytes, so
+ * text within it is also within the protocol's 400,000 bytes.
+ */
+export function overTextLimit(text: string): boolean {
+  return codePoints(text, LIMITS.textMaxLength) > LIMITS.textMaxLength;
+}
+
 function validName(value: unknown): boolean {
   if (value === undefined) {
     return true;

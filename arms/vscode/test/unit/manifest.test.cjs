@@ -62,7 +62,7 @@ test('settings that choose the binary or the checks are User Settings only', () 
   }
   assert.equal(properties['guardtrellis.autoCheck.policy'].default, 'secrets');
   assert.deepEqual(properties['guardtrellis.autoCheck.policy'].enum, ['secrets', 'privacy']);
-  assert.equal(properties['guardtrellis.autoCheck.maxFileSize'].default, 1_000_000);
+  assert.equal(properties['guardtrellis.autoCheck.maxFileSize'].default, 400_000);
   assert.equal(properties['guardtrellis.autoCheck.enabled'].default, true);
   assert.equal(properties['guardtrellis.pythonPath'], undefined);
   assert.deepEqual(properties['guardtrellis.hooks.policy'].enum, ['agent-default', 'secrets', 'privacy', 'audit']);
