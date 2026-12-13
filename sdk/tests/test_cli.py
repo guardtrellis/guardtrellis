@@ -14,6 +14,7 @@ from guardtrellis import Action, Guard, PIIScanner, Result, SecretScanner, Stage
 BASE = ["check", "--stdin", "--stage", "retrieval", "--policy", "privacy", "--format", "json"]
 CANARY = "DoNotDiscloseFixtureOrPath42"
 URI = "postgresql://app:SyntheticFixture42@db.example.invalid/demo"
+STRIPE = "sk_test_" + "Q" * 24
 
 
 def install_streams(monkeypatch, data=b"Public opening hours", *, out=None, err=None):
@@ -45,6 +46,7 @@ def run(argv, data=b"", **kwargs):
 
 @pytest.mark.parametrize("stage", list(Stage))
 @pytest.mark.parametrize("policy", ["secrets", "privacy"])
+@pytest.mark.parametrize("profile", [None, "legacy-0.2", "default"])
 @pytest.mark.parametrize(
     "text,options",
     [
@@ -55,9 +57,14 @@ def run(argv, data=b"", **kwargs):
         (URI, []),
         (URI, ["--connection-strings"]),
         ("Contact demo@example.org " + "ghp_" + "B" * 36, []),
+        ("key " + STRIPE, []),
+        ("key " + STRIPE, ["--stripe-keys"]),
     ],
 )
-def test_exact_sdk_policy_parity(monkeypatch, stage, policy, text, options):
+def test_exact_sdk_policy_parity(monkeypatch, stage, policy, profile, text, options):
+    # Without --profile the CLI runs the 0.2.1 detectors (legacy-0.2), as 0.2.1 did.
+    options = [*options, *(["--profile", profile] if profile else [])]
+    stripe = "--stripe-keys" in options
     if policy == "secrets" and "--phone-mode" in options:
         argv = ["check", "--stdin", "--stage", stage.value, "--policy", policy, *options]
         status, stdout, stderr, read, _ = capture(monkeypatch, argv, text.encode())
@@ -81,11 +88,19 @@ def test_exact_sdk_policy_parity(monkeypatch, stage, policy, text, options):
         "checked-text",
         *options,
     ]
-    scanners = [SecretScanner(connection_strings="--connection-strings" in options)]
+    detectors = profile or "legacy-0.2"
+    scanners = [
+        SecretScanner(
+            connection_strings="--connection-strings" in options,
+            stripe_keys=stripe,
+            profile=detectors,
+        )
+    ]
     if policy == "privacy":
         scanners.append(
             PIIScanner(
-                phone_mode="formatted" if options == ["--phone-mode", "formatted"] else "contiguous"
+                phone_mode="formatted" if "--phone-mode" in options else "contiguous",
+                profile=detectors,
             )
         )
     expected = Guard(**{f"{stage.value}_scanners": scanners}).scan(text, stage=stage)
@@ -102,7 +117,11 @@ def test_exact_sdk_policy_parity(monkeypatch, stage, policy, text, options):
         "result",
         "error",
     }
-    assert type(report["report_version"]) is int and report["report_version"] == 1
+    selected = {"stripe_keys": True} if stripe else {}
+    if profile == "default":
+        selected["profile"] = "default"
+    assert type(report["report_version"]) is int
+    assert report["report_version"] == (2 if selected else 1)
     assert report["sdk_version"] == __version__
     assert report["stage"] == stage.value and report["policy"] == policy
     assert report["options"] == {
@@ -110,6 +129,7 @@ def test_exact_sdk_policy_parity(monkeypatch, stage, policy, text, options):
         "phone_mode": ("formatted" if "--phone-mode" in options else "contiguous")
         if policy == "privacy"
         else None,
+        **selected,
     }
     assert report["result"] == expected.diagnostics() and report["error"] is None
     assert stderr.endswith(b"\n") and len(stderr.splitlines()) == 1

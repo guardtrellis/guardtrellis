@@ -1,8 +1,13 @@
 """Bounded local policy checks. Reports deliberately never serialize checked text.
 
-This is ``guardtrellis check`` exactly as in 0.2.1 (``check_main``). ``main`` is the console
-script's entry until it points at ``guardtrellis.cli:main``; it delegates there, and the
-dispatcher sends every argument list that is not a newer command back to ``check_main``.
+This is ``guardtrellis check`` as in 0.2.1 (``check_main``): by default it runs the
+``legacy-0.2`` detector profile, so a 0.2.1 command line decides as it did. Two opt-ins
+select newer behaviour and report version 2: ``--profile default`` (the current detector
+pack) and ``--stripe-keys`` (as in 0.2.2, #117). In either profile a check that did not
+cover the whole text (an incomplete-check code, as the editor protocol defines it) exits 3
+and hands back no text. ``main`` is the console script's entry until it points at
+``guardtrellis.cli:main``; it delegates there, and the dispatcher sends every argument list
+that is not a newer command back to ``check_main``.
 """
 
 from __future__ import annotations
@@ -31,7 +36,9 @@ _HELP = b"""Usage: guardtrellis check (--file PATH | --stdin)
 Check one explicit UTF-8 source using local SDK scanners. No network or file rewriting.
   --stage input|output|retrieval|tool       Required text-scanning stage
   --policy secrets|privacy                Block secrets; privacy also redacts PII
+  --profile legacy-0.2|default            Detectors; default legacy-0.2 (as in 0.2.1)
   --connection-strings                    Opt in to supported credential URIs
+  --stripe-keys                           Opt in to supported Stripe account keys
   --phone-mode contiguous|formatted        Privacy only; default contiguous
   --format text|json                      Metadata format; default text
   --output metadata|checked-text           Default metadata; checked text requires a pipe/file
@@ -39,7 +46,8 @@ Check one explicit UTF-8 source using local SDK scanners. No network or file rew
   --version                               Show SDK version without reading input
 
 Example: guardtrellis check --stdin --stage retrieval --policy privacy --format json
-Exit: 0 accepted/help/version, 1 blocked, 2 invalid configuration/input, 3 failure, 130 interrupted.
+Exit: 0 accepted/help/version, 1 blocked, 2 invalid configuration/input, 3 failure or
+incomplete check, 130 interrupted. A warning exits 0 and still delivers checked text.
 Consume checked stdout only after exit 0. Never redirect either stream to the input file.
 """
 _OVERVIEW = (
@@ -77,7 +85,9 @@ class _Config:
     file: str | None
     stage: Stage
     policy: str
+    profile: str
     connection_strings: bool
+    stripe_keys: bool
     phone_mode: str | None
     format: str
     output: str
@@ -92,8 +102,8 @@ def _parse(argv: Sequence[str]) -> _Config | bytes:
         return f"guardtrellis {__version__}\n".encode("ascii")
     if not argv or argv[0] != "check":
         raise _Failure("invalid_command")
-    flags = {"--stdin", "--connection-strings"}
-    valued = {"--file", "--stage", "--policy", "--phone-mode", "--format", "--output"}
+    flags = {"--stdin", "--connection-strings", "--stripe-keys"}
+    valued = {"--file", "--stage", "--policy", "--profile", "--phone-mode", "--format", "--output"}
     options: dict[str, str | bool] = {}
     index = 1
     while index < len(argv):
@@ -120,6 +130,7 @@ def _parse(argv: Sequence[str]) -> _Config | bytes:
     choices = {
         "--stage": {item.value for item in Stage},
         "--policy": {"secrets", "privacy"},
+        "--profile": {"legacy-0.2", "default"},
         "--phone-mode": {"contiguous", "formatted"},
         "--format": {"text", "json"},
         "--output": {"metadata", "checked-text"},
@@ -133,7 +144,9 @@ def _parse(argv: Sequence[str]) -> _Config | bytes:
         cast(str | None, options.get("--file")),
         Stage(str(options["--stage"])),
         policy,
+        str(options.get("--profile", "legacy-0.2")),
         "--connection-strings" in options,
+        "--stripe-keys" in options,
         str(options.get("--phone-mode", "contiguous")) if policy == "privacy" else None,
         str(options.get("--format", "text")),
         str(options.get("--output", "metadata")),
@@ -254,13 +267,20 @@ def _scan(config: _Config, text: str) -> Result:
     from .guard import Guard
     from .scanners import PIIScanner, SecretScanner
 
-    secret = SecretScanner(action=Action.BLOCK, connection_strings=config.connection_strings)
+    profile = cast(Literal["legacy-0.2", "default"], config.profile)
+    secret = SecretScanner(
+        action=Action.BLOCK,
+        connection_strings=config.connection_strings,
+        stripe_keys=config.stripe_keys,
+        profile=profile,
+    )
     scanners: list[SecretScanner | PIIScanner] = [secret]
     if config.policy == "privacy":
         scanners.append(
             PIIScanner(
                 action=Action.REDACT,
                 phone_mode=cast(Literal["contiguous", "formatted"], config.phone_mode),
+                profile=profile,
             )
         )
     guard = Guard(
@@ -274,15 +294,25 @@ def _scan(config: _Config, text: str) -> Result:
 
 
 def _report(config: _Config, result: Result | None, error: str | None) -> bytes:
+    # Each opt-in 0.2.1 did not have is named only when selected, in report version 2 (#117).
+    selected: dict[str, bool | str] = {}
+    if config.stripe_keys:
+        selected["stripe_keys"] = True
+    if config.profile == "default":
+        selected["profile"] = "default"
+    marker = "".join(
+        f" {name}={'true' if value is True else value}" for name, value in selected.items()
+    )
     if config.format == "json":
         body = {
-            "report_version": 1,
+            "report_version": 2 if selected else 1,
             "sdk_version": __version__,
             "stage": config.stage.value,
             "policy": config.policy,
             "options": {
                 "connection_strings": config.connection_strings,
                 "phone_mode": config.phone_mode,
+                **selected,
             },
             "result": result.diagnostics() if result is not None else None,
             "error": {"code": error} if error is not None else None,
@@ -292,10 +322,10 @@ def _report(config: _Config, result: Result | None, error: str | None) -> bytes:
         codes = ",".join(item.code for item in result.findings)
         report = (
             f"stage={config.stage.value} action={result.action.value} "
-            f"findings={len(result.findings)} codes={codes}\n"
+            f"findings={len(result.findings)} codes={codes}{marker}\n"
         ).encode()
     else:
-        report = f"stage={config.stage.value} error={error}\n".encode("ascii")
+        report = f"stage={config.stage.value} error={error}{marker}\n".encode("ascii")
     if len(report) > MAX_REPORT_BYTES:
         raise _Failure("report_limit_exceeded", 3)
     return report
@@ -303,14 +333,21 @@ def _report(config: _Config, result: Result | None, error: str | None) -> bytes:
 
 def _prepare(config: _Config) -> tuple[bytes, bytes | None, int]:
     try:
+        from .protocol import INCOMPLETE_CODE
+
         result = _scan(config, _read(config))
+        # A check that did not cover the whole text is no pass: no text, exit 3, as the
+        # editor protocol withholds a draft. A block stays a block.
+        incomplete = result.accepted and any(
+            INCOMPLETE_CODE.match(item.code) for item in result.findings
+        )
         payload = None
-        if result.accepted and config.output == "checked-text":
+        if result.accepted and not incomplete and config.output == "checked-text":
             text = result.require_text()
             payload = text.encode("utf-8", errors="strict")
             if len(text) > MAX_CHARS or len(payload) > MAX_BYTES:
                 raise _Failure("checked_output_limit_exceeded", 3)
-        status = 3 if result.action == Action.ERROR else (0 if result.accepted else 1)
+        status = 3 if result.action == Action.ERROR or incomplete else 0 if result.accepted else 1
         return _report(config, result, None), payload, status
     except _Failure as error:
         code, status = error.code, error.status

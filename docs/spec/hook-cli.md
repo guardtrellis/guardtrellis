@@ -132,9 +132,15 @@ Called by an agent host's hook config, once per event.
 
 ## `guardtrellis check [--protocol 1]`
 
-The editor protocol. Without `--protocol`, the 0.2.1 behaviour (one file or stdin, a stage,
-a policy, text or JSON output) is unchanged. With `--protocol 1`, it reads one request and
-writes one response as defined in `protocol-v1.schema.json`.
+The editor protocol. Without `--protocol`, the 0.2.1 command (one file or stdin, a stage,
+a policy, text or JSON output; `sdk/docs/cli.md`): in 0.3.x it runs the `legacy-0.2` detector
+profile by default, so a 0.2.1 command line decides as it did. `--profile default` opts in to
+the current detector pack (whose weak formats warn, and a warning exits 0 with the text) and
+`--stripe-keys` selects the Stripe account-key detector as in 0.2.2 (#117); either one makes the
+report version 2 and names itself in it. In both profiles a check that would accept the text
+but carries an incomplete-check code (the schema's `incompleteCode`) exits 3 with no checked
+text. With `--protocol 1`, it reads one request and writes one response as defined in
+`protocol-v1.schema.json`.
 
 Each request is decided as the hooks decide: the engine, with the effective config for the
 working directory (managed floors, allowlist, inline suppressions). A draft (stage `input`)
