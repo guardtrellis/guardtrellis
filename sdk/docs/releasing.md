@@ -4,8 +4,11 @@ Use [PyPI](https://pypi.org/project/guardtrellis/) for current availability and
 [release notes](https://github.com/guardtrellis/guardtrellis/releases) for retained evidence.
 Use each new candidate's version and rehearsal run rather than rerunning a completed upload.
 The release workflow is
-`.github/workflows/release.yml`. It validates on pull requests and offers three manual
-targets: `validate`, `testpypi`, and `pypi`. It never publishes on a push, pull request, or tag.
+`.github/workflows/release.yml` at the repository root, the file PyPI's trusted publisher
+names; it builds this directory, `sdk/`. It validates on pull requests that change `sdk/` or
+the workflow and offers three manual targets: `validate`, `testpypi`, and `pypi`. It never
+publishes on a push, pull request, or tag. Run the commands in this guide from `sdk/`.
+Binaries and the editor and agent marketplaces are released separately.
 
 ## What the workflow does
 
@@ -15,13 +18,14 @@ targets: `validate`, `testpypi`, and `pypi`. It never publishes on a push, pull 
    that upload's fixed artifact ID to dependent jobs.
    A separate runner downloads a disposable copy and installs both distributions outside
    the checkout with core and optional example smokes.
-2. **TestPyPI:** on an explicit dispatch from this repository's `main`, require successful
-   push CI for that commit, successful candidate smokes, and a reviewer-protected `testpypi`
-   environment. Await environment approval and upload with Trusted Publishing. Download
-   the actual index files, match both hashes and the published description, and smoke-test
-   those downloads. Each consumer downloads by the producer's artifact ID. After success,
-   a clean runner retrieves that same ID from GitHub and retains it as `testpypi-verified`.
-   Smoke runners never upload package bundles.
+2. **TestPyPI:** on an explicit dispatch from this repository's `main`, require a successful
+   push run of the SDK's CI (`.github/workflows/sdk.yml`) for that commit, successful
+   candidate smokes, and a reviewer-protected `testpypi` environment. Await environment
+   approval and upload with Trusted Publishing. Download the actual index files, match both
+   hashes and the published description, and smoke-test those downloads. Each consumer
+   downloads by the producer's artifact ID. After success, a clean runner retrieves that
+   same ID from GitHub and retains it as `testpypi-verified`. Smoke runners never upload
+   package bundles.
 3. **PyPI:** on a separate dispatch, require a successful TestPyPI run from this same
    `main` commit and the original candidate artifact ID recorded from its producer's upload
    step. Require GitHub's job records to show that `candidate`, `smoke-candidate`, `testpypi`,

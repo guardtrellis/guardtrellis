@@ -1,7 +1,15 @@
 name: release
 
+# Publishes the SDK (sdk/) to TestPyPI and PyPI with Trusted Publishing (sdk/docs/releasing.md).
+# PyPI trusts this repository, this file name (release.yml) and the environments `testpypi` and
+# `pypi`: renaming or moving any of them stops publication (scripts/check_workflows.py checks
+# them). Binaries and the marketplaces will have their own release-platform.yml (Wave 4).
+
 on:
   pull_request:
+    paths:
+      - "sdk/**"
+      - ".github/workflows/release.yml"
   workflow_dispatch:
     inputs:
       target:
@@ -21,6 +29,12 @@ on:
 
 permissions:
   contents: read
+
+# Run steps work in the Python project; the publishing jobs, which check nothing out, name
+# their own directory.
+defaults:
+  run:
+    working-directory: sdk
 
 concurrency:
   group: release-${{ github.event_name == 'workflow_dispatch' && 'manual' || github.ref }}
@@ -50,7 +64,7 @@ jobs:
         run: |
           test "$GITHUB_REPOSITORY" = guardtrellis/guardtrellis
           test "$GITHUB_REF" = refs/heads/main
-          gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" \
+          gh run list --repo "$GITHUB_REPOSITORY" --workflow sdk.yml --commit "$GITHUB_SHA" \
             --event push --limit 1 --json status,conclusion,headSha |
             jq -e --arg sha "$GITHUB_SHA" 'length == 1 and .[0].headSha == $sha and .[0].status == "completed" and .[0].conclusion == "success"'
           gh api "repos/$GITHUB_REPOSITORY/environments/testpypi" |

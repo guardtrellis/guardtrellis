@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,8 @@ RUN = "12345"
 ARTIFACT = "67890"
 REPOSITORY = "guardtrellis/guardtrellis"
 REHEARSAL_JOBS = ("candidate", "smoke-candidate", "testpypi", "verify-testpypi", "retain-testpypi")
+# GitHub runs only the repository root's workflows, and PyPI trusts this file by name.
+WORKFLOW = release.ROOT.parent / ".github/workflows/release.yml"
 
 
 @pytest.fixture
@@ -369,10 +372,9 @@ def test_downloaded_bytes_must_match_the_index_and_manifest(bundle, tmp_path, mo
 @pytest.fixture
 def release_workflow():
     # YAML is a dev-only dependency; workflows are not shipped in the source archive.
-    path = release.ROOT / ".github/workflows/release.yml"
-    if not path.is_file():
+    if not WORKFLOW.is_file():
         pytest.skip("Release workflow checks require the repository checkout")
-    return yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
 
 
 def artifact_steps(job, action):
@@ -514,10 +516,7 @@ def test_promotion_validates_manual_ids_before_any_download(release_workflow):
 
 
 def test_release_preserves_manual_targets_and_limits_publishing_identity(release_workflow):
-    definition = yaml.load(
-        (release.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"),
-        Loader=yaml.BaseLoader,
-    )
+    definition = yaml.load(WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
     assert set(definition["on"]) == {"pull_request", "workflow_dispatch"}
     inputs = definition["on"]["workflow_dispatch"]["inputs"]
     assert inputs["target"]["options"] == ["validate", "testpypi", "pypi"]
@@ -532,6 +531,29 @@ def test_release_preserves_manual_targets_and_limits_publishing_identity(release
             assert job["environment"]["name"] == name
         else:
             assert "id-token" not in permissions
+
+
+def test_the_root_workflow_builds_and_gates_on_the_sdk_directory(release_workflow):
+    definition = yaml.load(WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    paths = definition["on"]["pull_request"]["paths"]
+    assert paths == ["sdk/**", ".github/workflows/release.yml"]
+    assert definition["defaults"] == {"run": {"working-directory": "sdk"}}
+    for name, job in release_workflow.items():
+        checks_out = any(s.get("uses", "").startswith("actions/checkout@") for s in job["steps"])
+        for step in (s for s in job["steps"] if "run" in s):
+            # sdk/ exists only after a checkout; the others name their own directory.
+            assert checks_out or "working-directory" in step, (name, step.get("name"))
+            for script in re.findall(r"scripts/[\w/]+\.py", step["run"]):
+                assert (release.ROOT / script).is_file(), (name, script)
+    # Publication needs a green push run, on that commit, of the workflow that tests sdk/.
+    gate = next(
+        step
+        for step in release_workflow["candidate"]["steps"]
+        if step.get("name") == "Check publication prerequisites"
+    )
+    assert "--workflow sdk.yml " in gate["run"]
+    tests = yaml.load((WORKFLOW.parent / "sdk.yml").read_text(encoding="utf-8"), yaml.BaseLoader)
+    assert "main" in tests["on"]["push"]["branches"]
 
 
 def test_publishing_repository_matches_canonical_package_and_generated_links():
