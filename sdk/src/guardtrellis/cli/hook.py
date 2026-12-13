@@ -24,10 +24,12 @@ an unread payload is read to decide it. The code is on stderr and in the audit r
 either way.
 
 The event is read and parsed before anything heavy is imported. The internal deadline
-(``DEADLINE_SECONDS``) is shorter than every timeout ``guardtrellis install`` writes, so a
-slow scan fails closed here instead of timing out on a host where a timeout lets the call
+(``DEADLINE_SECONDS``, counted from the start of ``main``, so config loading is inside it)
+is shorter than every timeout ``guardtrellis install`` writes, so a slow config load or
+scan fails closed here instead of timing out on a host where a timeout lets the call
 through (Copilot). Under ``audit``, which never blocks, the deadline answers the host's
-warning (or plain allow) with exit 0 instead, and ``deadline_exceeded`` is logged.
+warning (or plain allow) with exit 0 instead, and ``deadline_exceeded`` is logged; before
+config is loaded the policy in force is not known, and the deadline fails closed.
 
 Each event's audit record is written before its answer, so a host that kills the hook once
 it has read the answer keeps the record. The record waits for the log's lock at most
@@ -390,9 +392,8 @@ class _Run:
         self.last: Mapping[str, Any] = {}
         self.parsed = False
         # The settings last loaded (always in the main thread): those of the directory the
-        # host started the hook in, read before the deadline is armed, then the payload's
-        # project's. The deadline timer only reads this, so it never does I/O (review 3,
-        # N4).
+        # host started the hook in, then the payload's project's. The deadline timer only
+        # reads this, so it never does I/O (review 3, N4).
         self.settings: Any = None
 
     def settings_for(self, cwd: str | None) -> Any:
@@ -582,7 +583,7 @@ class _Run:
             if self.parsed:
                 settings = self.settings_for(_cwd(self.payload))
             elif self.settings is not None:
-                settings = self.settings  # the hook's directory: read before the deadline
+                settings = self.settings  # the hook's directory, loaded first
             else:
                 settings = self.settings_for(_process_cwd())
             return self.action_for(settings)
@@ -804,13 +805,14 @@ def _main(run: _Run) -> int:
             return run.fail(_Failure("unknown_policy", "GuardTrellis does not know this policy"))
     from . import _config
 
+    # Armed before config is read, so a slow config load is inside the budget (Sahil, 12
+    # Dec). The timer only reads settings already loaded, never config (review 3, N4).
+    timer = _deadline(run, DEADLINE_SECONDS - (time.perf_counter() - run.started), os._exit)
     try:
-        # Read before the deadline is armed, so its timer never does I/O (review 3, N4).
-        run.settings = _config.load(_process_cwd(), args.policy)
-    except Exception:
-        run.settings = None
-    timer = _deadline(run, DEADLINE_SECONDS, os._exit)
-    try:
+        try:
+            run.settings = _config.load(_process_cwd(), args.policy)
+        except Exception:
+            run.settings = None
         return _decide(run)
     finally:
         timer.cancel()

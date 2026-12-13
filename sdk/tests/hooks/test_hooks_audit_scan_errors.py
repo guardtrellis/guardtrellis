@@ -409,11 +409,13 @@ def test_unreadable_stdin_still_fails_closed_under_audit(env, tmp_path):
     assert proc.returncode == 2 and _blocks(json.loads(proc.stdout))
 
 
+# The deadline includes config loading (about 50 ms), which must finish for audit to warn:
+# a second leaves room on a slow CI machine.
 _SLOW = (
     "import sys, time\n"
     "from guardtrellis import engine\n"
     "from guardtrellis.cli import hook\n"
-    "hook.DEADLINE_SECONDS = 0.5\n"
+    "hook.DEADLINE_SECONDS = 1.0\n"
     "def slow(*a, **k):\n"
     "    time.sleep(60)\n"
     "engine.decide = slow\n"
@@ -544,3 +546,39 @@ def test_review3_n4_the_deadline_timer_reads_no_config(env, isolate, tmp_path):
     out = _answer(proc)
     assert proc.returncode == 0 and not _blocks(out), out
     assert b"deadline_exceeded" in proc.stderr
+
+
+_SLOW_CONFIG = (
+    "import sys, time\n"
+    "from guardtrellis.cli import _config, hook\n"
+    "hook.DEADLINE_SECONDS = 0.5\n"
+    "real = _config.load\n"
+    "def load(*a, **k):\n"
+    "    time.sleep(10)\n"
+    "    return real(*a, **k)\n"
+    "_config.load = load\n"
+    "sys.exit(hook.main(sys.argv[1:]))\n"
+)
+
+
+@pytest.mark.parametrize("policy", [[], ["--policy", "audit"]])
+def test_a_slow_config_load_is_inside_the_deadline(env, isolate, tmp_path, policy):
+    """The deadline is armed before config is read (Sahil, 12 Dec): a config load that
+    outlasts it fails closed, under audit too, since the policy in force is not known."""
+    payload = _payload("claude-code", "PreToolUse")
+    argv = ["claude-code", "--protocol", "1", "--event", "PreToolUse", *policy]
+    started = time.monotonic()
+    proc = subprocess.run(
+        [sys.executable, "-c", _SLOW_CONFIG, *argv],
+        input=json.dumps(payload).encode(),
+        capture_output=True,
+        env=env,
+        cwd=tmp_path,
+        timeout=60,
+    )
+    assert time.monotonic() - started < 8
+    out = _answer(proc)
+    assert proc.returncode == 2 and _blocks(out)
+    assert b"deadline_exceeded" in proc.stderr
+    record = _last_record()
+    assert record["action"] == "block" and record["codes"] == {"deadline_exceeded": 1}

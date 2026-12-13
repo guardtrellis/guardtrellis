@@ -27,10 +27,12 @@ Called by an agent host's hook config, once per event.
   hook after reading the answer does not lose it. The hook waits at most 50 ms for the audit
   log's lock; past that the answer goes out without the record and `lock_timeout` goes to
   stderr.
-- **Deadline and internal errors.** Policy and config are read before the internal deadline is
-  armed, so the deadline's answer needs no I/O. Under `audit` the deadline answers the host's
+- **Deadline and internal errors.** The internal deadline (20 s) is counted from the start of
+  the hook and armed before policy and config are read, so a slow config load is inside it;
+  the deadline's answer reads no config. Under `audit` the deadline answers the host's
   warning, or its plain allow, and exits 0; the code `deadline_exceeded` goes to stderr and the
-  audit log. An internal error is a scan error with the code `internal_error`. Every policy
+  audit log. A deadline that passes before config is loaded fails closed under every policy,
+  `audit` included, since the policy in force is not known yet. An internal error is a scan error with the code `internal_error`. Every policy
   but `audit` fails closed at the deadline or on an internal error; `audit` warns and exits 0.
 - **Configuration.** No settings file is no error: the defaults apply. A configuration
   subsystem that cannot be loaded (`guardtrellis.config` does not import, or has no loader: a
