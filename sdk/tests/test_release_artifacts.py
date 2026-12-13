@@ -536,14 +536,14 @@ def test_release_preserves_manual_targets_and_limits_publishing_identity(release
 def test_the_root_workflow_builds_and_gates_on_the_sdk_directory(release_workflow):
     definition = yaml.load(WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
     paths = definition["on"]["pull_request"]["paths"]
-    assert paths == ["sdk/**", ".github/workflows/release.yml"]
+    assert paths == ["sdk/**", ".github/workflows/release.yml", "scripts/ci-requirements.txt"]
     assert definition["defaults"] == {"run": {"working-directory": "sdk"}}
     for name, job in release_workflow.items():
         checks_out = any(s.get("uses", "").startswith("actions/checkout@") for s in job["steps"])
         for step in (s for s in job["steps"] if "run" in s):
             # sdk/ exists only after a checkout; the others name their own directory.
             assert checks_out or "working-directory" in step, (name, step.get("name"))
-            for script in re.findall(r"scripts/[\w/]+\.py", step["run"]):
+            for script in re.findall(r"(?:\.\./)?scripts/[\w/.-]+\.(?:py|txt)", step["run"]):
                 assert (release.ROOT / script).is_file(), (name, script)
     # Publication needs a green push run, on that commit, of the workflow that tests sdk/.
     gate = next(
