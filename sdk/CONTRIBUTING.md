@@ -247,7 +247,7 @@ The project is Apache-2.0 licensed; preserve applicable notices when adding thir
 
 ## CodeQL workflow draft and activation
 
-The [advanced CodeQL workflow](.github/workflows/codeql.yml) is a candidate for review;
+The [advanced CodeQL workflow](../.github/workflows/codeql.yml) is a candidate for review;
 publishing it does not activate advanced setup. GitHub-managed default setup remains
 enabled until the separately approved transition.
 Python and Actions use the default query suite, remote-source threat model and standard

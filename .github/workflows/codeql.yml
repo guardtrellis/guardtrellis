@@ -1,7 +1,7 @@
 name: CodeQL
 
 # Code scanning for the platform (docs/runbook.md, "Before the first push", item 2), adapted
-# from the SDK's advanced workflow (sdk/.github/workflows/codeql.yml, the reference copy):
+# from the SDK's advanced workflow (main's .github/workflows/codeql.yml at e45c759):
 #   python                  sdk/ and scripts/
 #   javascript-typescript   arms/vscode (the VS Code extension)
 #   actions                 this repository's workflows
@@ -54,14 +54,14 @@ jobs:
         with:
           persist-credentials: false
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: ${{ matrix.language }}
           build-mode: none
           config: |
             paths: ${{ matrix.paths }}
       - name: Analyze and upload results
-        uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: /language:${{ matrix.language }}
           upload: always
