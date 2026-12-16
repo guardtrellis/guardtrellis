@@ -10,6 +10,10 @@ jobs:
     name: test (${{ matrix.os }}, Python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    permissions:
+      contents: read
+      # Codecov upload authenticates with a short-lived OIDC token instead of a stored secret.
+      id-token: write
     defaults:
       run:
         # Fail on any command in a multi-command step, including on Windows.
@@ -55,7 +59,14 @@ jobs:
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.11'
         run: uv run --frozen python scripts/check_gemini_profile.py --profile minimum --regressions
       - name: Test behavior and runnable examples
-        run: uv run --frozen --group observability pytest
+        run: uv run --frozen --group observability pytest --cov=guardtrellis --cov-report=term --cov-report=xml
+      - name: Upload coverage to Codecov
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: coverage.xml
+          use_oidc: true
+          fail_ci_if_error: false
       - name: Check lint, formatting, and types
         run: |
           uv run --frozen ruff check .
