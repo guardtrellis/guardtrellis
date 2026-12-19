@@ -447,11 +447,15 @@ def _run_tool(method: str, command: Sequence[str], timeout: float, run: Runner) 
         os.environ, GH_PROMPT_DISABLED="1", NO_COLOR="1", NoDefaultCurrentDirectoryInExePath="1"
     )
     try:
+        # gh and cosign write UTF-8 whatever the locale (cp1252 on Windows would garble it,
+        # or raise and take doctor down); only a reason string is made from it.
         result = run(
             list(command),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             env=env,
             check=False,

@@ -332,6 +332,37 @@ def test_real_subprocess_with_a_fake_gh_on_path(
     assert log.read_text().splitlines()[:3] == ["attestation", "verify", str(binary)]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="uses a POSIX shell script as the fake gh")
+def test_tool_output_is_read_as_utf8_whatever_the_locale(binary: Path, tmp_path: Path) -> None:
+    """gh and cosign write UTF-8. Read in the locale's encoding (cp1252 on Windows, ASCII
+    under LC_ALL=C here) their output came back garbled, or raised and took doctor down."""
+    gh = tmp_path / "fakebin" / "gh"
+    gh.parent.mkdir()
+    gh.write_bytes(b"#!/bin/sh\nprintf '\\342\\234\\227 no match \\342\\226\\201\\n' >&2\nexit 1\n")
+    gh.chmod(0o755)
+    script = (
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "from guardtrellis import delivery\n"
+        "gh = sys.argv[2]\n"
+        "att = delivery.verify_attestation(\n"
+        "    Path(sys.argv[1]), version='0.3.0', which=lambda name: gh if name == 'gh' else None\n"
+        ")\n"
+        "print(json.dumps([att.state, att.reason]))\n"
+    )
+    env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+    proc = subprocess.run(
+        [sys.executable, "-c", script, str(binary), str(gh)],
+        capture_output=True,
+        env=env,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr.decode(errors="replace")
+    reason = "gh could not verify it (exit 1): \u2717 no match \u2581"
+    assert json.loads(proc.stdout) == ["unverified", reason]
+
+
 def test_to_dict_is_json_ready(binary: Path) -> None:
     write_receipt(binary)
     info = delivery.binary_info(executable=binary, frozen=True, which=which_of(), run=FakeRun())
