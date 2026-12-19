@@ -9,7 +9,6 @@ write is never followed by exit 0.
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import random
@@ -23,6 +22,8 @@ from typing import Any
 import pytest
 
 from guardtrellis.cli import hook
+
+fcntl = pytest.importorskip("fcntl", reason="POSIX pipes (O_NONBLOCK)")
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipes (O_NONBLOCK)")
 

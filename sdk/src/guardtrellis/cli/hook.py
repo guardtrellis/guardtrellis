@@ -502,7 +502,7 @@ class _Run:
     def either_event_replaces(self) -> bool:
         """Whether --event or the event the payload names is one whose output an answer
         replaces (the host module's ``REPLACES_OUTPUT``)."""
-        replacing = getattr(self.module, "REPLACES_OUTPUT", frozenset())
+        replacing: frozenset[str] = getattr(self.module, "REPLACES_OUTPUT", frozenset())
         try:
             named = self.module.hint(self.payload, None) if self.parsed and self.module else None
         except Exception:
