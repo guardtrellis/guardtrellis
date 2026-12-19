@@ -48,6 +48,13 @@ def _git(repo: Path, *args: str, home: Path) -> str:
         "GIT_AUTHOR_EMAIL": "t@example.invalid",
         "GIT_COMMITTER_NAME": "t",
         "GIT_COMMITTER_EMAIL": "t@example.invalid",
+        # No auto-maintenance after a command: on macOS it ran in the background and its
+        # maintenance.lock vanished under a test's rmtree of .git.
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "maintenance.auto",
+        "GIT_CONFIG_VALUE_0": "false",
+        "GIT_CONFIG_KEY_1": "gc.auto",
+        "GIT_CONFIG_VALUE_1": "0",
     }
     proc = subprocess.run(
         ["git", "-C", str(repo), *args], capture_output=True, env=env, timeout=60, check=False
