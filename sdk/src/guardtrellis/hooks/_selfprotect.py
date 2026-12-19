@@ -435,6 +435,12 @@ _LAST_NAMES = (
 
 # More than a name in its directory, as os.path.join reads a word.
 _PARTED = re.compile(r"[/\\:]" if os.name == "nt" else "/").search
+_WINDOWS = os.name == "nt"
+# Windows: past this many names looked up in one directory, it is listed once instead
+# (``_checker``'s ``linked``), up to _LISTED names.
+_LIST_AFTER = 16
+_LISTED = 1 << 17
+_REPARSE = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
 
 
 def _checker(extra: Sequence[str]) -> Callable[[str, str | None], str | None]:
@@ -458,9 +464,44 @@ def _checker(extra: Sequence[str]) -> Callable[[str, str | None], str | None]:
                 return True  # nothing: the path is its directory
         return holds(text) is not None
 
+    asked: dict[str, int] = {}
+    listings: dict[str, dict[str, bool] | None] = {}
+
+    def listing(directory: str) -> dict[str, bool] | None:
+        """Each name in ``directory`` as listed, and whether it is a reparse point (a link,
+        junction or mount point): what one pass of scandir gives on Windows, where each
+        os.lstat opens the file. None when it cannot be read, or past _LISTED names."""
+        found: dict[str, bool] = {}
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if len(found) >= _LISTED:
+                        return None
+                    info = entry.stat(follow_symlinks=False)
+                    attributes = getattr(info, "st_file_attributes", 0)
+                    found[entry.name] = entry.is_symlink() or bool(attributes & _REPARSE)
+        except OSError:
+            return None
+        return found
+
     def linked(path: str) -> bool:
-        # Only a link resolves elsewhere; on Windows also a junction or a short name.
-        return os.path.lexists(path) if os.name == "nt" else os.path.islink(path)
+        # Only a link resolves elsewhere; on Windows also a junction or another reparse
+        # point, or a short (8.3) name. There any existing path is taken as linked, unless
+        # its directory, looked up often, was listed: then a name listed as it is written
+        # and not a reparse point is not (a glob over 30,000 files took the hook past
+        # SHELL_SECONDS on Windows, a full check for each).
+        if not _WINDOWS:
+            return os.path.islink(path)
+        directory, name = os.path.split(path)
+        if directory not in listings:
+            asked[directory] = asked.get(directory, 0) + 1
+            if asked[directory] <= _LIST_AFTER:
+                return os.path.lexists(path)
+            listings[directory] = listing(directory)
+        listed = listings[directory]
+        if listed is None or name not in listed:
+            return os.path.lexists(path)  # unlisted: another spelling, or no such file
+        return listed[name]
 
     def hot(directory: str) -> bool:
         if directory not in whole:

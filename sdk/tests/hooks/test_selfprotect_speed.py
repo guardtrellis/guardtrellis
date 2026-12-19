@@ -87,7 +87,15 @@ def _agree(check, path: str, cwd: str, extra=()) -> str | None:
     return full
 
 
-def test_the_checker_agrees_with_the_full_check(home):
+@pytest.fixture(params=["posix", "windows"])
+def link_test(request, monkeypatch) -> str:
+    """The checker's link test as on POSIX, and as on Windows (where a junction or a short
+    name resolves elsewhere too): each must agree with the full check."""
+    monkeypatch.setattr(_selfprotect, "_WINDOWS", request.param == "windows")
+    return request.param
+
+
+def test_the_checker_agrees_with_the_full_check(home, link_test):
     """Every sample, its variants, what lies under it and the sample named from its own
     directory: the checker and ``protected`` give the same code, and every sample is
     protected. Breaking _LAST_NAMES, the link test or the directory test fails here."""
@@ -107,15 +115,56 @@ def test_the_checker_agrees_with_the_full_check(home):
         assert _agree(check, _paths.expand(other), cwd, extra) is None, other
 
 
-def test_the_checker_follows_links(home):
+def test_the_checker_follows_links(home, link_test):
     (home / "proj" / "notes").symlink_to(home / ".claude" / "settings.json")
     (home / "proj" / "cfg").symlink_to(home / ".codex")
     check = _selfprotect._checker(())
     cwd = str(home / "proj")
+    for number in range(_selfprotect._LIST_AFTER + 1):  # on Windows, enough to list it
+        assert _agree(check, f"f{number}", cwd) is None
     assert _agree(check, "notes", cwd) == CODE
     assert _agree(check, "cfg/x", cwd) == CODE
     assert _agree(check, "x", str(home / "proj" / "cfg")) == CODE
     assert _agree(check, "plain", cwd) is None
+
+
+def test_on_windows_a_directory_named_often_is_listed_once(home, monkeypatch):
+    """On Windows any existing path counted as a link (a junction or a short name may
+    resolve elsewhere), and each took a full check, which opens the file there: a glob
+    over 30,000 files went past SHELL_SECONDS. Past _LIST_AFTER names its directory is
+    listed once: a name listed as written that is no reparse point is no link; a link is;
+    and a path the listing does not hold that exists (an 8.3 name) is still checked in
+    full."""
+    monkeypatch.setattr(_selfprotect, "_WINDOWS", True)
+    build = home / "proj" / "build"
+    build.mkdir()
+    for number in range(200):
+        (build / f"f{number}.o").touch()
+    (build / "notes").symlink_to(home / ".claude" / "settings.json")
+    (build / "alias").touch()
+    real_scandir = os.scandir
+
+    class Hiding:  # "alias" is not listed under that name, as an 8.3 name would not be
+        def __init__(self, path):
+            self.inner = real_scandir(path)
+
+        def __enter__(self):
+            return (entry for entry in self.inner if entry.name != "alias")
+
+        def __exit__(self, *exc):
+            self.inner.close()
+
+    monkeypatch.setattr(os, "scandir", Hiding)
+    full: list[str] = []
+    real = _selfprotect.protected
+    monkeypatch.setattr(_selfprotect, "protected", lambda *a: full.append(a[0]) or real(*a))
+    check = _selfprotect._checker(())
+    for number in range(200):
+        assert check(f"f{number}.o", str(build)) is None
+    assert len(full) <= _selfprotect._LIST_AFTER + 1
+    assert check("notes", str(build)) == CODE  # listed as a link
+    full.clear()
+    assert check("alias", str(build)) is None and full == ["alias"]
 
 
 def test_the_tokenizer_reads_lines_as_shlex_does():
