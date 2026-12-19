@@ -496,8 +496,9 @@ def test_env_chdir_moves_the_command(tmp_path, repo):
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     (repo / HOST_CONFIG).write_text(INSTALLED + " ")
-    assert deny(f"env -C {repo} git reset --hard", elsewhere)
-    assert not deny(f"env -C {elsewhere} git reset --hard", repo)
+    # Paths as a POSIX shell takes them (Git Bash on Windows): a backslash there escapes.
+    assert deny(f"env -C {repo.as_posix()} git reset --hard", elsewhere)
+    assert not deny(f"env -C {elsewhere.as_posix()} git reset --hard", repo)
 
 
 def test_wrappers_nested_past_the_limit_are_denied_when_they_name_a_host_config(tmp_path, repo):

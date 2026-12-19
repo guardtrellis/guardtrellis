@@ -29,6 +29,11 @@ def write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def value(path: Path) -> str:
+    """A path as ``git config`` writes it: a backslash (Windows) escaped."""
+    return str(path).replace("\\", "\\\\")
+
+
 @pytest.mark.parametrize(
     ("rules", "path", "expected"),
     [
@@ -112,16 +117,23 @@ def test_info_exclude_and_the_global_excludes_file_are_read(repo):
 def test_core_excludes_file_in_the_repository_config_names_the_rules(repo, tmp_path, config):
     rules = tmp_path / "my ignore"
     write(rules, "named.json\n")
-    write(repo / ".git" / "config", config.format(path=rules))
+    write(repo / ".git" / "config", config.format(path=value(rules)))
     assert _gitignore.ignored(str(repo), "named.json") is True
+
+
+def test_a_windows_path_in_the_config_is_read_as_git_writes_it(repo):
+    """``git config core.excludesFile C:\\Users\\x`` writes each backslash escaped (git
+    refuses a config holding ``\\U``)."""
+    write(repo / ".git" / "config", "[core]\n\texcludesFile = C:\\\\Users\\\\x\\\\my rules\n")
+    assert _gitignore._excludes_file(str(repo / ".git"))[0] == "C:\\Users\\x\\my rules"
 
 
 def test_the_last_config_that_sets_the_excludes_file_wins(repo, tmp_path):
     first, second = tmp_path / "first", tmp_path / "second"
     write(first, "a.json\n")
     write(second, "b.json\n")
-    write(Path(os.environ["HOME"]) / ".gitconfig", f"[core]\nexcludesFile = {first}\n")
-    write(repo / ".git" / "config", f"[core]\nexcludesFile = {second}\n")
+    write(Path(os.environ["HOME"]) / ".gitconfig", f"[core]\nexcludesFile = {value(first)}\n")
+    write(repo / ".git" / "config", f"[core]\nexcludesFile = {value(second)}\n")
     assert _gitignore.ignored(str(repo), "b.json") is True
     assert _gitignore.ignored(str(repo), "a.json") is False
 
@@ -130,7 +142,8 @@ def test_the_global_config_in_xdg_is_read(repo, tmp_path):
     rules = tmp_path / "xdg-rules"
     write(rules, "x.json\n")
     write(
-        Path(os.environ["XDG_CONFIG_HOME"]) / "git" / "config", f"[core]\nexcludesFile = {rules}\n"
+        Path(os.environ["XDG_CONFIG_HOME"]) / "git" / "config",
+        f"[core]\nexcludesFile = {value(rules)}\n",
     )
     assert _gitignore.ignored(str(repo), "x.json") is True
 
@@ -151,7 +164,7 @@ def test_a_key_only_counts_in_the_core_section(repo, tmp_path):
     write(rules, "x.json\n")
     write(
         repo / ".git" / "config",
-        f"[other]\nexcludesFile = {rules}\n[core]\nexcludesFileX = {rules}\n",
+        f"[other]\nexcludesFile = {value(rules)}\n[core]\nexcludesFileX = {value(rules)}\n",
     )
     assert _gitignore.ignored(str(repo), "x.json") is False
 
@@ -159,7 +172,7 @@ def test_a_key_only_counts_in_the_core_section(repo, tmp_path):
 def test_a_value_holding_an_equals_sign_is_kept_whole(repo, tmp_path):
     rules = tmp_path / "a=b"
     write(rules, "x.json\n")
-    write(repo / ".git" / "config", f"[core]\nexcludesFile = {rules}\n")
+    write(repo / ".git" / "config", f"[core]\nexcludesFile = {value(rules)}\n")
     assert _gitignore.ignored(str(repo), "x.json") is True
 
 

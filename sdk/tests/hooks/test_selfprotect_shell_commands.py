@@ -27,8 +27,9 @@ def home(isolate) -> Path:
 
 
 def decide(home: Path, command: str) -> str | None:
-    settings = home / ".claude" / "settings.json"
-    text = command.replace("{s}", str(settings)).replace("{d}", str(home / ".claude"))
+    # Paths as a POSIX shell takes them (Git Bash on Windows): a backslash there escapes.
+    settings = (home / ".claude" / "settings.json").as_posix()
+    text = command.replace("{s}", settings).replace("{d}", (home / ".claude").as_posix())
     return _selfprotect.inspect("Bash", {"command": text}, cwd=str(home / "proj"))
 
 
