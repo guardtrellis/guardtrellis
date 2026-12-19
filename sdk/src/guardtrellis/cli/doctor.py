@@ -88,8 +88,16 @@ def run_version(argv: Sequence[str]) -> str | None:
     if found is None:
         return None
     try:
+        # As UTF-8 whatever the locale: in cp1252 (Windows) or ASCII a byte the encoding does
+        # not define raised UnicodeDecodeError out of doctor.
         proc = subprocess.run(
-            [found, *argv[1:]], capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL
+            [found, *argv[1:]],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            stdin=subprocess.DEVNULL,
         )
     except (OSError, subprocess.SubprocessError):
         return None

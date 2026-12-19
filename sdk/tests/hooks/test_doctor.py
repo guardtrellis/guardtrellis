@@ -371,6 +371,28 @@ def test_doctor_runs_a_host_cli_from_an_absolute_path_entry(tmp_path, monkeypatc
     assert marker.exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts as fake CLIs")
+def test_a_host_cli_version_is_read_as_utf8_whatever_the_locale(tmp_path):
+    """Read in the locale's encoding (cp1252 on Windows, ASCII under LC_ALL=C here), a
+    byte the encoding does not define raised UnicodeDecodeError out of doctor."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    claude = bin_dir / "claude"
+    claude.write_bytes(b"#!/bin/sh\nprintf '2.1.300 (Claude Code) \\342\\234\\223\\n'\n")
+    claude.chmod(0o755)
+    code = (
+        "import json; from guardtrellis.cli import doctor; "
+        "print(json.dumps(doctor.run_version(['claude', '--version'])))"
+    )
+    env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+    env["PATH"] = os.pathsep.join([str(bin_dir), "/usr/bin", "/bin"])
+    proc = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, env=env, cwd=tmp_path, timeout=60
+    )
+    assert proc.returncode == 0, proc.stderr.decode(errors="replace")
+    assert json.loads(proc.stdout) == "2.1.300 (Claude Code) \u2713"
+
+
 def test_on_windows_only_exe_and_cmd_in_absolute_entries_count(tmp_path, monkeypatch):
     seen: list[str] = []
     monkeypatch.setattr(doctor.sys, "platform", "win32")
