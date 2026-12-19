@@ -125,7 +125,14 @@ def test_a_host_that_kills_the_hook_after_reading_the_answer_keeps_every_record(
     assert len(audit.last_records(100, path=_log(env))) == runs
 
 
-def test_the_store_bounds_the_wait_and_needs_the_lock(isolate, tmp_path, monkeypatch, capsys):
+# Python before 3.13 reads Windows' 15.6 ms tick for time.monotonic(), so no time passes
+# between taking the deadline and reading the clock again; (t + 0.05) - t then rounds a
+# hair above 0.05 (0.05000000000001137 on the Windows 3.11 runner). "coarse" holds the clock
+# at such a t.
+@pytest.mark.parametrize("clock", ["real", "coarse"])
+def test_the_store_bounds_the_wait_and_needs_the_lock(
+    isolate, tmp_path, monkeypatch, capsys, clock
+):
     log = tmp_path / "logs" / "audit.jsonl"
     log.parent.mkdir()
     assert audit.record(None, host="claude-code", event="PreToolUse", policy="audit",
@@ -138,9 +145,13 @@ def test_the_store_bounds_the_wait_and_needs_the_lock(isolate, tmp_path, monkeyp
         return False
 
     monkeypatch.setattr(_store, "_acquire", never)
-    assert not audit.record(None, host="claude-code", event="PreToolUse", policy="audit",
-                            duration_ms=2, action="allow", path=log, lock_wait=0.05)  # fmt: skip
-    assert waits and all(w is not None and w <= 0.05 for w in waits)
+    with monkeypatch.context() as frozen:
+        if clock == "coarse":
+            frozen.setattr(time, "monotonic", lambda: 3600.7)
+        written = audit.record(None, host="claude-code", event="PreToolUse", policy="audit",
+                               duration_ms=2, action="allow", path=log, lock_wait=0.05)  # fmt: skip
+    assert not written
+    assert waits and all(w is not None and w <= 0.05 + 1e-9 for w in waits)
     assert "lock_timeout" in capsys.readouterr().err
     assert len(audit.last_records(10, path=log)) == 1
     # Without a bound (doctor, the SDK): a POSIX append still goes ahead unlocked.
