@@ -32,6 +32,13 @@ def _digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _through(link: Path) -> Path:
+    """The file the POSIX layout's stable link leads to. Windows cannot open a file through
+    a relative link written with "/" (EINVAL); it never gets that layout (its own is the
+    ``current`` junction), so there the tests of it read the link by hand."""
+    return link.parent / os.readlink(link) if sys.platform == "win32" else link
+
+
 def seal(root: Path, version: str = __version__) -> str:
     """Write the build manifest as the build does; its SHA-256."""
     manifest = root / delivery.MANIFEST_NAME
@@ -134,7 +141,7 @@ def test_a_first_install_copies_writes_a_receipt_and_links_the_stable_path(tmp_p
     copy = layout.prefix / "versions" / target.split("/")[2]
     assert len(copy.name) == len(__version__) + 7  # "<version>." and six random characters
     assert (copy / "_internal" / "base_library.zip").read_bytes() == b"fictional library"
-    assert _digest(stable) == _digest(exe)
+    assert _digest(_through(stable)) == _digest(exe)
     receipt, problem = delivery.read_receipt(copy)
     assert problem is None and receipt is not None
     assert receipt.tool == "guardtrellis self-install"
@@ -255,7 +262,7 @@ def test_an_older_installed_version_is_replaced_and_kept_on_disk(tmp_path, layou
     outcome = place(exe, layout)
     assert outcome.status == "installed"
     assert outcome.previous_version == "0.1.0"
-    assert _digest(first.stable) == _digest(exe)
+    assert _digest(_through(first.stable)) == _digest(exe)
     assert len(list((layout.prefix / "versions").iterdir())) == 2
 
 
@@ -268,7 +275,7 @@ def test_a_newer_installed_version_is_kept(tmp_path, layout):
     assert outcome.previous_version == "99.0.0"
     # Review 2, N5: the version at the stable path is the one kept, not the bundled one.
     assert outcome.version == "99.0.0" and outcome.bundled_version == __version__
-    assert _digest(outcome.stable) == _digest(newer)
+    assert _digest(_through(outcome.stable)) == _digest(newer)
 
 
 @pytest.mark.parametrize("damage", ["executable", "decision table"])
@@ -285,7 +292,7 @@ def test_a_damaged_copy_of_the_same_version_is_replaced(tmp_path, layout, damage
     damaged.write_bytes(b"truncated")
     outcome = place(exe, layout)
     assert outcome.status == "installed"
-    assert _digest(outcome.stable) == _digest(exe)
+    assert _digest(_through(outcome.stable)) == _digest(exe)
     assert not copy.exists(), "the damaged copy of the same version is removed"
 
 
