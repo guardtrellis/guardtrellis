@@ -8,6 +8,7 @@ Every test writes under tmp_path only.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
@@ -194,6 +195,9 @@ def _checks(loc: Locations, state: Path) -> dict[str, doctor.Check]:
 
 
 def test_doctor_accepts_portable_entries_and_checks_this_users_stable_path(loc, state):
+    # The stable path of this machine's shell: on Windows the PowerShell command's, under
+    # LOCALAPPDATA (a Windows XDG_DATA_HOME is no absolute path for the bash command).
+    loc = dataclasses.replace(loc, platform=sys.platform)
     put(loc, state, portable=True)
     found = _checks(loc, state)
     assert "copilot entries" not in found, "portable entries are not 'edited'"

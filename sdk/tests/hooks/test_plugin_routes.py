@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,21 @@ def loc(tmp_path: Path, isolate: dict[str, str]) -> Locations:
         managed_root=tmp_path / "root",
         admin_uid=getattr(os, "getuid", lambda: 0)(),
     )
+
+
+@pytest.fixture(autouse=True)
+def posix_data_home(
+    isolate: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plugins' hooks run delivery's POSIX stable path, under an XDG_DATA_HOME that must
+    start with "/" (hc.portable_problem). On Windows the isolated folder is given without
+    its drive ("/Users/..."), which resolves on the current drive, here tmp_path's, so
+    these Linux routes are checked there too."""
+    if sys.platform == "win32":
+        monkeypatch.chdir(tmp_path)
+        rooted = Path(isolate["XDG_DATA_HOME"]).as_posix()[len(tmp_path.drive) :]
+        isolate["XDG_DATA_HOME"] = rooted
+        monkeypatch.setenv("XDG_DATA_HOME", rooted)
 
 
 @pytest.fixture
