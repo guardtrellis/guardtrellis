@@ -863,7 +863,10 @@ def test_the_path_judged_is_the_one_git_takes(tmp_path, disk, length, git_path):
     sha = _blob(tmp_path, root, ORIGINAL)
     (root / ".git" / "index").write_bytes(_index(2, [_v2(sha, disk, length)]))
     listed = git(tmp_path, root, "ls-files", "-z").split("\0")[0]
-    assert listed == git_path
+    # With no NUL after the copied byte git reads on into whatever memory follows: zeros on
+    # Linux and macOS, other bytes with Git for Windows (CI listed "a/.gite"). The entry is
+    # refused either way.
+    assert listed == git_path or (sys.platform == "win32" and listed.startswith(git_path))
     assert _gitindex.refused(str(root))
 
 
