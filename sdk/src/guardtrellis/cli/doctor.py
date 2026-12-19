@@ -26,7 +26,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 from collections.abc import Callable, Collection, Sequence
@@ -135,16 +134,19 @@ def _ours(data: Any, host: str) -> dict[str, list[Any]]:
     return our_entries(data, host)
 
 
-def _binary_of(entry: Any) -> list[str] | None:
-    """The argv before ``hook`` in an entry's command: the binary it runs."""
+def _binary_of(entry: Any, windows: bool = False) -> list[str] | None:
+    """The argv before ``hook`` in an entry's command: the binary it runs. ``windows``: the
+    entries were written for Windows, whose ``command`` follows its own quoting rules
+    (Copilot's ``bash`` is a shell command everywhere)."""
     handlers = entry.get("hooks") if isinstance(entry, dict) and "hooks" in entry else [entry]
     for handler in handlers if isinstance(handlers, list) else []:
         if not isinstance(handler, dict):
             continue
+        shell = "bash" in handler
         text = handler.get("bash", handler.get("command"))
         if isinstance(text, str):
             try:
-                words = shlex.split(text)
+                words = hc.split_command(text, windows and not shell)
             except ValueError:
                 continue
             if "hook" in words:
@@ -236,7 +238,7 @@ def _host_checks(
             if any(len(items) > 1 for items in ours.values()):
                 duplicated.append(str(target.path))
             first = next(iter(ours.values()))[0]
-            binary = _binary_of(first) or []
+            binary = _binary_of(first, loc.platform.startswith(("win", "cygwin"))) or []
             inner = first.get("hooks") if isinstance(first, dict) else None
             handlers: list[Any] = inner if isinstance(inner, list) else [first]
             # Entries whose digest matches the receipt are as installed: a disagreement

@@ -272,6 +272,44 @@ def _quote(argv: Sequence[str], windows: bool) -> str:
     return subprocess.list2cmdline(list(argv)) if windows else shlex.join(argv)
 
 
+def split_command(text: str, windows: bool) -> list[str]:
+    """The argv of a command ``_quote`` wrote: shell words, or on Windows the words the
+    Microsoft C runtime reads (``list2cmdline``'s inverse), where a backslash is literal
+    unless it comes before a double quote. ValueError for unbalanced shell quotes."""
+    if not windows:
+        return shlex.split(text)
+    words: list[str] = []
+    word: list[str] = []
+    started = quoted = False
+    backslashes = 0
+    for char in text:
+        if char == "\\":
+            backslashes += 1
+            started = True
+            continue
+        if char == '"':
+            word.append("\\" * (backslashes // 2))
+            if backslashes % 2:
+                word.append('"')
+            else:
+                quoted = not quoted
+            backslashes, started = 0, True
+            continue
+        word.append("\\" * backslashes)
+        backslashes = 0
+        if char in " \t" and not quoted:
+            if started:
+                words.append("".join(word))
+            word, started = [], False
+            continue
+        word.append(char)
+        started = True
+    word.append("\\" * backslashes)
+    if started:
+        words.append("".join(word))
+    return words
+
+
 def _powershell(argv: Sequence[str]) -> str:
     quoted = ["'" + item.replace("'", "''") + "'" for item in argv]
     return "& " + " ".join(quoted)

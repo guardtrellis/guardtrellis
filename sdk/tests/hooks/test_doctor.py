@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 from hookutil import host_free_path
+from hypothesis import given
+from hypothesis import strategies as st
 from pluginutil import claude_plugin, cursor_plugin, settings, stable_binary
 
 from guardtrellis.cli import _hostconfig as hc
@@ -378,3 +380,56 @@ def test_on_windows_only_exe_and_cmd_in_absolute_entries_count(tmp_path, monkeyp
     monkeypatch.setenv("PATH", ";".join(["C:\\\\Tools", "relative", ".", "", "D:y"]))
     assert doctor.find_executable("claude") is None
     assert [os.path.basename(p.replace("\\\\", "/")) for p in seen] == ["claude.exe", "claude.cmd"]
+
+
+# --- Windows commands are read as Windows writes them ---------------------------------------
+
+# Characters list2cmdline treats specially, and some that it does not.
+_ARG = st.text(alphabet=st.sampled_from(" \t\\\"ab:/'C."), max_size=8) | st.text(max_size=8)
+
+
+@given(st.lists(_ARG, max_size=6))
+def test_windows_commands_split_back_into_the_argv_they_were_written_from(argv):
+    command = subprocess.list2cmdline(argv)
+    assert hc.split_command(command, windows=True) == argv
+
+
+def test_windows_commands_split_as_the_c_runtime_reads_them():
+    split = hc.split_command
+    assert split(r"C:\gt\guardtrellis.exe hook codex", True) == [
+        r"C:\gt\guardtrellis.exe",
+        "hook",
+        "codex",
+    ]
+    assert split(r'"C:\Program Files\GT\gt.exe" a\\"b c" "d\\" \\\"e', True) == [
+        r"C:\Program Files\GT\gt.exe",
+        "a\\b c",
+        "d\\",
+        '\\"e',
+    ]
+    assert split('  a\t "" b  ', True) == ["a", "", "b"]
+    assert split(r"C:\gt\guardtrellis.exe hook", False) == ["C:gtguardtrellis.exe", "hook"]
+
+
+def test_doctor_reads_the_binary_of_windows_entries_with_its_backslashes(
+    tmp_path, isolate, monkeypatch
+):
+    """Entries written for Windows quote for its C runtime (list2cmdline), where a backslash
+    is literal. Read as shell words, the binary's path lost its backslashes, and doctor
+    warned of a missing binary, another binary and entries of an older form (CI, Windows)."""
+    binary = tmp_path / "gt\\bin" / "guardtrellis.exe"  # a backslash, as a Windows path has
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b"fictional")
+    binary.chmod(0o755)
+    monkeypatch.setattr(hc, "binary_argv", lambda: [str(binary)])
+    project = tmp_path / "project"
+    (project / ".git").mkdir(parents=True)
+    windows = Locations(Path(isolate["HOME"]), project, "win32", tmp_path / "root")
+    put(windows, "codex", "project", binary=[str(binary)])
+    [target] = hc.targets("codex", "project", windows)
+    entry = json.loads(target.path.read_text())["hooks"]["PreToolUse"][0]
+    assert doctor._binary_of(entry, windows=True) == [str(binary)]
+    found = checks(windows, ["codex"])
+    assert found["codex hooks"].ok
+    for name in ("codex binary", "codex binary path", "codex entries"):
+        assert name not in found, found[name]

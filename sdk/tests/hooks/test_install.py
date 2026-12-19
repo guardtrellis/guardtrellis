@@ -431,7 +431,7 @@ def test_cli_install_and_uninstall_in_a_child_process(env, tmp_path):
     assert gt("install", "cursor", "--scope", "project").returncode == 0
     hooks = json.loads((project / ".cursor" / "hooks.json").read_text())
     command = hooks["hooks"]["beforeSubmitPrompt"][0]["command"]
-    argv = shlex.split(command)
+    argv = hc.split_command(command, windows=sys.platform == "win32")
     # Review 1 (S1): isolated, so user site-packages and PYTHON* variables cannot load code.
     assert argv[0] == os.path.abspath(sys.executable) and argv[1:4] == ["-I", "-m", "guardtrellis"]
     assert gt("install", "claude-code", "--scope", "bogus").returncode == 1
@@ -439,8 +439,8 @@ def test_cli_install_and_uninstall_in_a_child_process(env, tmp_path):
     assert gt("upgrade", "--dry-run").returncode == 0
     assert gt("uninstall", "cursor", "--scope=project").returncode == 0
     assert not (project / ".cursor").exists() and not (project / ".cursorignore").exists()
-    state = Path(env["XDG_STATE_HOME"]) / "guardtrellis" / "installs"
-    assert not list(state.glob("*.json"))
+    state = ins.state_dir(env, Path(env["HOME"]))  # XDG_STATE_HOME, or LOCALAPPDATA on Windows
+    assert state.is_dir() and not list(state.glob("*.json"))
 
 
 def test_the_installed_command_really_runs_the_hook(env, tmp_path):
