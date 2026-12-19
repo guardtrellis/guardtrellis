@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -40,8 +41,13 @@ class FakeRun:
         return subprocess.CompletedProcess(command, self.returncode, "", self.stderr)
 
 
+# An absolute folder on this platform: on Windows a lookup result needs a drive (or a UNC
+# share), so "/opt/tools" there is relative to the current drive and never run.
+TOOLS = Path(os.path.abspath(os.sep)) / "opt" / "tools"
+
+
 def which_of(*present: str) -> Any:
-    return lambda name: f"/opt/tools/{name}" if name in present else None
+    return lambda name: str(TOOLS / name) if name in present else None
 
 
 @pytest.fixture
@@ -218,7 +224,7 @@ def test_gh_verifies_with_the_release_identity(binary: Path) -> None:
     assert info.attestation == delivery.Attestation("verified", "verified with gh", "gh", True)
     (command,) = run.calls
     assert command == [
-        "/opt/tools/gh", "attestation", "verify", str(binary.resolve()),
+        str(TOOLS / "gh"), "attestation", "verify", str(binary.resolve()),
         "--repo", delivery.REPO, "--signer-workflow", delivery.SIGNER_WORKFLOW,
         "--source-ref", f"refs/tags/v{guardtrellis.__version__}", "--deny-self-hosted-runners",
     ]  # fmt: skip
@@ -271,7 +277,7 @@ def test_cosign_needs_its_bundle(binary: Path) -> None:
     att = delivery.verify_attestation(binary, version="9.8.7", which=which_of("cosign"), run=run)
     assert att == delivery.Attestation("verified", "verified with cosign", "cosign", True)
     (command,) = run.calls
-    assert command[:3] == ["/opt/tools/cosign", "verify-blob", str(binary)]
+    assert command[:3] == [str(TOOLS / "cosign"), "verify-blob", str(binary)]
     flags = dict(zip(command[3::2], command[4::2], strict=True))
     assert flags == {
         "--bundle": str(bundle),
@@ -430,6 +436,23 @@ def test_a_relative_lookup_result_is_never_run(binary: Path, found: str) -> None
     att = delivery.verify_attestation(binary, version="0.3.0", which=lambda name: found, run=run)
     assert att.state == "unknown"
     assert run.calls == []
+
+
+@pytest.mark.parametrize(
+    ("found", "trusted"),
+    [
+        ("/opt/tools/gh", False),  # relative to the current drive
+        ("\\opt\\tools\\gh.exe", False),
+        ("C:gh.exe", False),  # relative to drive C's current directory
+        ("C:/Program Files/GitHub CLI/gh.exe", True),
+        ("c:/tools/gh.exe", True),
+    ],
+)
+def test_on_windows_only_a_drive_or_share_path_is_run(
+    monkeypatch: pytest.MonkeyPatch, found: str, trusted: bool
+) -> None:
+    monkeypatch.setattr(delivery, "sys", SimpleNamespace(platform="win32"))
+    assert (delivery._trusted_tool(found) == found) is trusted
 
 
 def test_a_lookup_result_in_the_current_directory_is_never_run(
