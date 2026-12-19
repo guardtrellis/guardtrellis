@@ -1,0 +1,155 @@
+# Equivalent mutants: mutants of the [mutation] targets that no test can kill because they
+# do not change what the code does. Read by scripts/mutation/run.py (the protocol is in
+# scripts/evidence/gt_mutation.py).
+#
+# One [[equivalent]] per mutant, never a pattern:
+#   mutant  mutmut's exact name for it
+#   change  the - and + lines of its diff (`mutmut show <name>`); when the code moves and
+#           the name makes a different change, the run stops until the entry is reviewed
+#   reason  why the change cannot alter behaviour, specific to this mutant
+# A listed mutant that a test kills stops the run too: the entry was wrong.
+
+[[equivalent]]
+mutant = "guardtrellis.engine.x_find__mutmut_12"
+change = '''
+-scan_chars=MAX_SCAN_CHARS,
+-)
++)
+'''
+reason = "_find's scan_chars parameter defaults to MAX_SCAN_CHARS, so dropping the explicit argument passes the same value"
+
+[[equivalent]]
+mutant = "guardtrellis.hooks._shapes.x_placeholder__mutmut_7"
+change = '''
+-return blocked(template, tool_name, text)
++return blocked(template, None, text)
+'''
+reason = "blocked() never reads its tool_name argument, so passing None instead of the tool name changes nothing"
+
+[[equivalent]]
+mutant = "guardtrellis.hooks._gitindex.xǁ_Answersǁ_spellings__mutmut_29"
+change = '''
+-first = bytes(path[:stop]).decode("utf-8", "surrogateescape")
++first = bytes(path[:stop]).decode("UTF-8", "surrogateescape")
+'''
+reason = "Python codec names are case-insensitive, so \"UTF-8\" and \"utf-8\" name the same codec"
+
+[[equivalent]]
+mutant = "guardtrellis.hooks._shell.x__copy__mutmut_188"
+change = '''
+-return _Copy([], None, False, [*operands, *written])
++return _Copy([], None, None, [*operands, *written])
+'''
+reason = "install -d returns a copy with no destination, and _copy_destinations returns before reading into, so None and False never differ"
+
+[[equivalent]]
+mutant = "guardtrellis.hooks._selfprotect.x__cursor_plugin_dirs__mutmut_21"
+change = '''
+-depth = 0 if directory == root else directory[len(root) :].count(os.sep)
++depth = 0 if (directory == root) and False else directory[len(root) :].count(os.sep)
+'''
+reason = "when the directory is the root, the slice after the root is empty and counts zero separators, so the depth is 0 either way"
+
+[[equivalent]]
+mutant = "guardtrellis.hooks._shell.x__git__mutmut_133"
+change = '''
+-elif word == name and index + 1 < len(rest) and sub != "commit":
++elif word == name and index + 1 < len(rest) and sub != "COMMIT":
+'''
+reason = "a target found for commit is never used, since the next check skips every target of commit, tag, checkout and switch"
+
+[[equivalent]]
+mutant = "guardtrellis.hooks._base.x__walk__mutmut_39"
+change = '''
+-leaves.append(_Leaf(path, key, text, number=True))
++leaves.append(_Leaf(None, key, text, number=True))
+'''
+reason = "a number leaf's path is never read: a finding in a number withholds the whole output before any leaf is put back"
+
+[[equivalent]]
+mutant = "guardtrellis.hooks._shell.x__basename__mutmut_17"
+change = '''
+-name = word.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].casefold()
++name = word.replace("\\", "/").rstrip("/").rsplit("/", 2)[-1].casefold()
+'''
+reason = "the last element of rsplit is the text after the last separator whatever the split limit (1 or 2), so the base name is the same"
+
+[[equivalent]]
+mutant = "guardtrellis.hooks._shell.x_analyze__mutmut_208"
+change = '''
+-code = None
++code = ""
+'''
+reason = "code is only tested for truth before it is returned, and None and the empty string are both false there"
+
+[[equivalent]]
+mutant = "guardtrellis.hooks._paths.x_fold__mutmut_31"
+change = '''
+-part = _STREAM.sub("", part).rstrip(". ")
++part = _STREAM.sub("", part).rstrip("XX. XX")
+'''
+reason = "the text is case-folded before the names are trimmed, so it holds no capital X for the mutant's extra characters to strip"
+
+[[equivalent]]
+mutant = "guardtrellis.hooks._gitindex.x_object_format__mutmut_26"
+change = '''
+-if not line or line[:1] in (b"#", b";") or section != b"extensions":
++if not line or line[:1] in (b"#", b"XX;XX") or section != b"extensions":
+'''
+reason = "a comment line's key starts with its \";\", so it never equals objectformat whether or not the line is skipped first"
+
+[[equivalent]]
+mutant = "guardtrellis.hooks._gitindex.x__open_index__mutmut_20"
+change = '''
+-flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
++flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "o_binary", 0)
+'''
+reason = "only Windows has os.O_BINARY; on the platforms mutation runs on (Linux, macOS) both lookups give the default 0"
+
+[[equivalent]]
+mutant = "guardtrellis.hooks._gitindex.x__open_index__mutmut_6"
+change = '''
+-flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
++flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", None) | getattr(os, "O_BINARY", 0)
+'''
+reason = "O_NONBLOCK exists on the platforms mutation runs on (Linux, macOS), so the default is never used"
+
+[[equivalent]]
+mutant = "guardtrellis.hooks._gitindex.x_report__mutmut_70"
+change = '''
+-return Report(answers.result(False), ids, hash_size=hash_size)  # not split
++return Report(answers.result(None), ids, hash_size=hash_size)  # not split
+'''
+reason = "result() only tests its unknown argument for truth, and None and False are both false"
+
+[[equivalent]]
+mutant = "guardtrellis.hooks._gitindex.xǁ_Answersǁ__init____mutmut_15"
+change = '''
+-name = relative.replace(os.sep, "/").strip("/").encode("utf-8", "surrogateescape")
++name = relative.replace(os.sep, "/").strip("/").encode("UTF-8", "surrogateescape")
+'''
+reason = "Python codec names are case-insensitive, so \"UTF-8\" and \"utf-8\" name the same codec"
+
+[[equivalent]]
+mutant = "guardtrellis.hooks._gitindex.xǁ_Answersǁ__init____mutmut_43"
+change = '''
+-head = parts[0].encode("utf-8", "surrogateescape")
++head = parts[0].encode("UTF-8", "surrogateescape")
+'''
+reason = "Python codec names are case-insensitive, so \"UTF-8\" and \"utf-8\" name the same codec"
+
+[[equivalent]]
+mutant = "guardtrellis.hooks._gitindex.x__read__mutmut_51"
+change = '''
+-chunk = os.read(descriptor, min(1 << 20, limit + 1 - size))
++chunk = os.read(descriptor, min(1 << 20, limit + 2 - size))
+'''
+reason = "either size reads at least one byte past the limit, which is all the size check after the loop needs, so the answer is the same"
+
+[[equivalent]]
+mutant = "guardtrellis.engine.x__mask_window__mutmut_57"
+change = '''
+-if item.start is None or item.end is None or item.start == item.end:
++if item.start is None and item.end is None or item.start == item.end:
+'''
+reason = "_check has already refused a finding with only one of start and end, so a finding here has both or neither, and \"or\" and \"and\" agree"

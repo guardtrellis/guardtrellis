@@ -1,0 +1,318 @@
+"""A loopback model recorder: a tiny local HTTP server that speaks enough of the Anthropic
+Messages API and the OpenAI Chat Completions and Responses APIs for an agent host to run
+against it (``ANTHROPIC_BASE_URL``, ``OPENAI_BASE_URL``), and records every request, so a
+test can check what a real host sent to "the model".
+
+Replies are scripted: a queue of turns, each either text or one tool call; when the queue
+is empty the model answers "OK" and ends its turn. Streaming (server-sent events) and
+plain JSON replies are both supported. It listens on 127.0.0.1 only.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import uuid
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+
+@dataclass
+class Turn:
+    text: str | None = None
+    tool: str | None = None  # tool name for a tool call
+    tool_input: dict[str, Any] | None = None
+
+
+@dataclass
+class Recorded:
+    method: str
+    path: str
+    headers: dict[str, str]
+    body: bytes = field(repr=False)
+
+    def json(self) -> Any:
+        try:
+            return json.loads(self.body or b"null")
+        except ValueError:
+            return None
+
+
+class Recorder:
+    def __init__(self) -> None:
+        self.requests: list[Recorded] = []
+        self.turns: list[Turn] = []
+        self._lock = threading.Lock()
+        self._server: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+
+    # --- lifecycle -----------------------------------------------------------------------
+
+    def __enter__(self) -> Recorder:
+        handler = _make_handler(self)
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self._server.daemon_threads = True
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        if self._server:
+            self._server.shutdown()
+            self._server.server_close()
+
+    @property
+    def url(self) -> str:
+        assert self._server is not None
+        host, port = self._server.server_address[:2]
+        return f"http://{host}:{port}"
+
+    # --- script and record ---------------------------------------------------------------
+
+    def script(self, *turns: Turn) -> None:
+        with self._lock:
+            self.turns.extend(turns)
+
+    def next_turn(self) -> Turn:
+        with self._lock:
+            return self.turns.pop(0) if self.turns else Turn(text="OK")
+
+    def reset(self) -> None:
+        """Forget recorded requests and any unused script."""
+        with self._lock:
+            self.requests.clear()
+            self.turns.clear()
+
+    def record(self, item: Recorded) -> None:
+        with self._lock:
+            self.requests.append(item)
+
+    def model_requests(self) -> list[Recorded]:
+        paths = ("/v1/messages", "/v1/chat/completions", "/v1/responses", "/chat/completions", "/responses")
+        return [r for r in self.requests if r.method == "POST" and r.path.split("?")[0].endswith(paths)]
+
+    def texts(self) -> list[str]:
+        """Every request body, decoded: what the host sent toward the model."""
+        return [r.body.decode("utf-8", errors="replace") for r in self.requests]
+
+
+def _sse(events: Iterator[tuple[str | None, dict[str, Any]]]) -> bytes:
+    out = []
+    for name, data in events:
+        if name:
+            out.append(f"event: {name}\n")
+        out.append(f"data: {json.dumps(data)}\n\n")
+    return "".join(out).encode()
+
+
+def _anthropic(turn: Turn, model: str, stream: bool) -> tuple[bytes, str]:
+    message_id = "msg_" + uuid.uuid4().hex[:20]
+    if turn.tool:
+        block: dict[str, Any] = {
+            "type": "tool_use",
+            "id": "toolu_" + uuid.uuid4().hex[:20],
+            "name": turn.tool,
+            "input": turn.tool_input or {},
+        }
+        stop = "tool_use"
+    else:
+        block = {"type": "text", "text": turn.text or ""}
+        stop = "end_turn"
+    usage = {"input_tokens": 10, "output_tokens": 5}
+    message = {
+        "id": message_id,
+        "type": "message",
+        "role": "assistant",
+        "model": model,
+        "content": [block],
+        "stop_reason": stop,
+        "stop_sequence": None,
+        "usage": usage,
+    }
+    if not stream:
+        return json.dumps(message).encode(), "application/json"
+
+    def events() -> Iterator[tuple[str | None, dict[str, Any]]]:
+        yield "message_start", {"type": "message_start", "message": {**message, "content": [], "stop_reason": None}}
+        if block["type"] == "text":
+            yield (
+                "content_block_start",
+                {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+            )
+            yield (
+                "content_block_delta",
+                {
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": {"type": "text_delta", "text": block["text"]},
+                },
+            )
+        else:
+            start = {**block, "input": {}}
+            yield "content_block_start", {"type": "content_block_start", "index": 0, "content_block": start}
+            yield (
+                "content_block_delta",
+                {
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": {"type": "input_json_delta", "partial_json": json.dumps(block["input"])},
+                },
+            )
+        yield "content_block_stop", {"type": "content_block_stop", "index": 0}
+        yield (
+            "message_delta",
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": stop, "stop_sequence": None},
+                "usage": {"output_tokens": 5},
+            },
+        )
+        yield "message_stop", {"type": "message_stop"}
+
+    return _sse(events()), "text/event-stream"
+
+
+def _openai_chat(turn: Turn, model: str, stream: bool) -> tuple[bytes, str]:
+    message: dict[str, Any] = {"role": "assistant", "content": turn.text or ""}
+    finish = "stop"
+    if turn.tool:
+        message = {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_" + uuid.uuid4().hex[:12],
+                    "type": "function",
+                    "function": {"name": turn.tool, "arguments": json.dumps(turn.tool_input or {})},
+                }
+            ],
+        }
+        finish = "tool_calls"
+    body = {
+        "id": "chatcmpl-" + uuid.uuid4().hex[:12],
+        "object": "chat.completion",
+        "model": model,
+        "choices": [{"index": 0, "message": message, "finish_reason": finish}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+    }
+    if not stream:
+        return json.dumps(body).encode(), "application/json"
+    chunk = {
+        **body,
+        "object": "chat.completion.chunk",
+        "choices": [{"index": 0, "delta": message, "finish_reason": finish}],
+    }
+    return _sse(iter([(None, chunk)])) + b"data: [DONE]\n\n", "text/event-stream"
+
+
+def _openai_responses(turn: Turn, model: str, stream: bool) -> tuple[bytes, str]:
+    response_id = "resp_" + uuid.uuid4().hex[:12]
+    if turn.tool:
+        item: dict[str, Any] = {
+            "type": "function_call",
+            "id": "fc_" + uuid.uuid4().hex[:12],
+            "call_id": "call_" + uuid.uuid4().hex[:12],
+            "name": turn.tool,
+            "arguments": json.dumps(turn.tool_input or {}),
+            "status": "completed",
+        }
+    else:
+        item = {
+            "type": "message",
+            "id": "msg_" + uuid.uuid4().hex[:12],
+            "role": "assistant",
+            "status": "completed",
+            "content": [{"type": "output_text", "text": turn.text or "", "annotations": []}],
+        }
+    response = {
+        "id": response_id,
+        "object": "response",
+        "model": model,
+        "status": "completed",
+        "output": [item],
+        "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+    }
+    if not stream:
+        return json.dumps(response).encode(), "application/json"
+
+    def events() -> Iterator[tuple[str | None, dict[str, Any]]]:
+        yield (
+            "response.created",
+            {"type": "response.created", "response": {**response, "status": "in_progress", "output": []}},
+        )
+        yield "response.output_item.added", {"type": "response.output_item.added", "output_index": 0, "item": item}
+        if item["type"] == "message":
+            yield (
+                "response.output_text.delta",
+                {
+                    "type": "response.output_text.delta",
+                    "item_id": item["id"],
+                    "output_index": 0,
+                    "content_index": 0,
+                    "delta": turn.text or "",
+                },
+            )
+        yield "response.output_item.done", {"type": "response.output_item.done", "output_index": 0, "item": item}
+        yield "response.completed", {"type": "response.completed", "response": response}
+
+    return _sse(events()), "text/event-stream"
+
+
+def _make_handler(recorder: Recorder) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args: object) -> None:  # quiet
+            return
+
+        def _reply(self, status: int, body: bytes, content_type: str = "application/json") -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _capture(self) -> Recorded:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else b""
+            hidden = {"authorization", "x-api-key", "cookie"}
+            headers = {k: ("<hidden>" if k.lower() in hidden else v) for k, v in self.headers.items()}
+            item = Recorded(self.command, self.path, headers, body)
+            recorder.record(item)
+            return item
+
+        def do_GET(self) -> None:  # noqa: N802
+            self._capture()
+            if self.path.split("?")[0].rstrip("/").endswith("/models"):
+                self._reply(
+                    200, json.dumps({"object": "list", "data": [{"id": "e2e-model", "object": "model"}]}).encode()
+                )
+            else:
+                self._reply(200, b"{}")
+
+        def do_HEAD(self) -> None:  # noqa: N802
+            self._capture()
+            self._reply(200, b"")
+
+        def do_POST(self) -> None:  # noqa: N802
+            item = self._capture()
+            request = item.json() if isinstance(item.json(), dict) else {}
+            model = str(request.get("model", "e2e-model"))
+            stream = bool(request.get("stream"))
+            path = self.path.split("?")[0]
+            if path.endswith("/messages/count_tokens"):
+                self._reply(200, b'{"input_tokens": 10}')
+                return
+            if path.endswith("/messages"):
+                body, kind = _anthropic(recorder.next_turn(), model, stream)
+            elif path.endswith("/chat/completions"):
+                body, kind = _openai_chat(recorder.next_turn(), model, stream)
+            elif path.endswith("/responses"):
+                body, kind = _openai_responses(recorder.next_turn(), model, stream)
+            else:
+                body, kind = b"{}", "application/json"
+            self._reply(200, body, kind)
+
+    return Handler

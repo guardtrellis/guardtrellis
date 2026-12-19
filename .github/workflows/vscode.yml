@@ -1,0 +1,207 @@
+name: vscode
+
+# WS2.5: the VS Code arm (arms/vscode/), on Linux, macOS and Windows, one job per platform
+# VSIX target (all five in packaging/targets.toml). Each job
+#   - builds the one-folder `guardtrellis` binary for its runner (packaging/binary/build.py,
+#     which also runs the conformance suite against it). Linux builds on the runner itself:
+#     the release binary comes from binaries.yml's manylinux2014 build, this one only tests;
+#   - runs the extension's unit tests (mocked VS Code API) with that binary, and the
+#     conformance suite's protocol cases through the extension's own protocol client;
+#   - generates third-party notices for everything the binary bundles from its SBOM
+#     (packaging/sbom/gt_sbom.py) and the build environment's licence files, stages the
+#     extension without development files and with the binary's SHA-256, builds the platform
+#     VSIX with WS1.5's builder (packaging/vsix/build_platform_vsix.py, pinned vsce) and
+#     checks what it ships;
+#   - installs that VSIX into VS Code and runs the desktop tests against it
+#     (@vscode/test-electron; xvfb on Linux), plus the development-host tests and, on Linux,
+#     Restricted Mode and the minimum VS Code version in engines.vscode.
+# No job-level `if:`: a skipped job reports success under the same check name.
+
+on:
+  pull_request:
+    paths:
+      - "arms/vscode/**"
+      - "docs/spec/protocol-v1.schema.json"
+      - "packaging/**"
+      - "tests/conformance/**"
+      - "sdk/src/**"
+      - "sdk/uv.lock"
+      - "sdk/pyproject.toml"
+      - "scripts/ci-requirements.txt"
+      - "VERSION"
+      - ".github/workflows/vscode.yml"
+  push:
+    branches: [feat/platform, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vscode-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  extension:
+    name: extension (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every target in packaging/targets.toml, on the runners binaries.yml builds them on.
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+            executable: guardtrellis
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            executable: guardtrellis
+          - target: darwin-arm64
+            runner: macos-26
+            executable: guardtrellis
+          - target: darwin-x64
+            runner: macos-15-intel
+            executable: guardtrellis
+          - target: windows-x64
+            runner: windows-2025
+            executable: guardtrellis.exe
+    defaults:
+      run:
+        shell: bash
+    env:
+      VSCODE_VERSION: "1.148.0"
+      MINIMUM_VSCODE_VERSION: "1.100.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Install uv (pinned, with hashes)
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
+      - name: Make sure xvfb is there for the desktop tests (Linux)
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          if ! command -v xvfb-run >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends xvfb
+          fi
+      - name: Install the extension's locked dependencies
+        working-directory: arms/vscode
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Type-check
+        working-directory: arms/vscode
+        run: npm run lint
+      # The Python the release binaries are built with (binaries.yml): setup-python's 3.12 is a
+      # framework build on macOS, whose links a VSIX cannot carry, and links libuuid on Linux.
+      - name: Build the one-folder binary (conformance-tested by build.py)
+        working-directory: sdk
+        env:
+          TARGET: ${{ matrix.target }}
+          UV_PYTHON_PREFERENCE: only-managed
+        run: |
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          uv sync --frozen --no-default-groups --group binary --python 3.12.11
+          uv run --frozen --no-default-groups --group binary --python 3.12.11 \
+            python ../packaging/binary/build.py --target "$TARGET"
+      - name: Unit tests, with the binary for the tests that need one
+        working-directory: arms/vscode
+        env:
+          EXECUTABLE: ${{ matrix.executable }}
+        run: |
+          GUARDTRELLIS_TEST_BINARY="$GITHUB_WORKSPACE/dist/guardtrellis/$EXECUTABLE"
+          export GUARDTRELLIS_TEST_BINARY
+          npm test
+      - name: Conformance protocol cases through the extension's client
+        working-directory: arms/vscode
+        env:
+          EXECUTABLE: ${{ matrix.executable }}
+        run: |
+          GUARDTRELLIS_TEST_BINARY="$GITHUB_WORKSPACE/dist/guardtrellis/$EXECUTABLE"
+          if [ "$RUNNER_OS" = Windows ]; then
+            GT_CONFORMANCE_PYTHON="$GITHUB_WORKSPACE/sdk/.venv/Scripts/python.exe"
+          else
+            GT_CONFORMANCE_PYTHON="$GITHUB_WORKSPACE/sdk/.venv/bin/python"
+          fi
+          export GUARDTRELLIS_TEST_BINARY GT_CONFORMANCE_PYTHON
+          npm run test:conformance
+      - name: What the development folder would ship
+        working-directory: arms/vscode
+        run: npm run check:inventory
+      - name: Third-party notices from the binary build's SBOM
+        working-directory: sdk
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          version="$(cat ../VERSION)"
+          case "$TARGET" in windows-*) ext=zip ;; *) ext=tar.gz ;; esac
+          archive="../dist/guardtrellis-$version-$TARGET.$ext"
+          py() { uv run --frozen --no-default-groups --group binary python "$@"; }
+          python_version="$(py -c 'import platform; print(platform.python_version())')"
+          py ../packaging/sbom/gt_sbom.py binary --lock uv.lock --target "$TARGET" \
+            --python "$python_version" --version "$version" --artifact "$archive" \
+            --build ../dist/guardtrellis
+          site="$(py -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+          license="$(py -c 'import os, sys; v = "python%d.%d" % sys.version_info[:2]; c = [os.path.join(sys.base_prefix, "lib", v, "LICENSE.txt"), os.path.join(sys.base_prefix, "LICENSE.txt")]; print(next(p for p in c if os.path.isfile(p)))')"
+          node ../arms/vscode/scripts/third-party-notices.cjs --sbom "$archive.cdx.json" \
+            --site-packages "$site" --python-license "$license" \
+            --native-licenses ../packaging/sbom/licenses --out ../dist/ThirdPartyNotices.txt
+      - name: Stage the extension (no development files; the build manifest's SHA-256; notices)
+        working-directory: arms/vscode
+        run: |
+          manifest="$GITHUB_WORKSPACE/dist/guardtrellis/guardtrellis-manifest.json"
+          digest="$(node -e 'const c = require("crypto"), f = require("fs"); process.stdout.write(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex"))' "$manifest")"
+          npm run stage -- --out "$RUNNER_TEMP/extension" --manifest-sha256 "$digest" \
+            --binary-version "$(cat "$GITHUB_WORKSPACE/VERSION")" --notices "$GITHUB_WORKSPACE/dist/ThirdPartyNotices.txt"
+          npm run check:inventory -- --staged "$RUNNER_TEMP/extension"
+      - name: Build the platform VSIX (WS1.5 builder, pinned vsce) and check what it ships
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          python packaging/vsix/build_platform_vsix.py --extension "$RUNNER_TEMP/extension" \
+            --out "$GITHUB_WORKSPACE/dist/vsix" --version "$(cat VERSION)" --no-dependencies \
+            --pre-release --sbom --binary "$TARGET=dist/guardtrellis" | tee dist/vsix.jsonl
+          vsix="$(python -c 'import json, sys; print(json.loads(open(sys.argv[1]).readline())["vsix"])' dist/vsix.jsonl)"
+          (cd arms/vscode && npm run check:inventory -- --vsix "$vsix")
+      - name: Desktop tests against the installed VSIX
+        working-directory: arms/vscode
+        run: |
+          vsix="$(python -c 'import json, sys; print(json.loads(open(sys.argv[1]).readline())["vsix"])' \
+            "$GITHUB_WORKSPACE/dist/vsix.jsonl")"
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a npm run test:package -- "$vsix"
+          else
+            npm run test:package -- "$vsix"
+          fi
+      - name: Desktop tests in the development host
+        working-directory: arms/vscode
+        env:
+          EXECUTABLE: ${{ matrix.executable }}
+        run: |
+          GUARDTRELLIS_TEST_BINARY="$GITHUB_WORKSPACE/dist/guardtrellis/$EXECUTABLE"
+          export GUARDTRELLIS_TEST_BINARY
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a npm run test:host
+            xvfb-run -a npm run test:restricted
+            VSCODE_VERSION="$MINIMUM_VSCODE_VERSION" xvfb-run -a npm run test:host
+          else
+            npm run test:host
+          fi
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        if: ${{ !cancelled() }}
+        with:
+          # For inspection only: never ship these. Release VSIXs are built from attested
+          # manylinux/macOS/Windows release archives (--release-dir), not from this job.
+          name: vsix-${{ matrix.target }}
+          path: |
+            dist/vsix/*
+            dist/conformance-*.json
+            dist/ThirdPartyNotices.txt
+          if-no-files-found: error

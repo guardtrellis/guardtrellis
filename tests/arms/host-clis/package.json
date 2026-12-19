@@ -1,0 +1,9 @@
+{
+  "name": "guardtrellis-arms-host-clis",
+  "private": true,
+  "description": "Host CLIs the arms' tests run in CI (.github/workflows/arms.yml): Claude Code's plugin validator. Pinned; installed with npm ci --ignore-scripts.",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@anthropic-ai/claude-code-linux-x64": "2.1.335"
+  }
+}
