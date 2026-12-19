@@ -114,6 +114,26 @@ def test_file_tools_writing_the_plugin_are_denied(tmp_path, isolate):
         assert inspect("Read", {"file_path": target}, tmp_path) is None
 
 
+def test_on_windows_plugins_are_found_in_the_profile_folder_too(tmp_path, isolate, monkeypatch):
+    """Claude Code and Cursor on Windows keep their plugins under %USERPROFILE%, which
+    $HOME (``~`` in Git Bash, read first there) need not name."""
+    import ntpath
+    import os
+
+    from guardtrellis.hooks import _paths
+
+    profile = tmp_path / "profile"
+    monkeypatch.setattr(os.path, "expanduser", ntpath.expanduser)
+    monkeypatch.setattr(_paths, "_WINDOWS", True)
+    monkeypatch.setenv("USERPROFILE", str(profile))
+    claude = claude_plugin(profile)
+    cursor = cursor_plugin(profile, "local/renamed-folder")
+    for folder in (claude, cursor):
+        assert inspect("Write", {"file_path": str(folder / "x.txt"), "content": ""}, tmp_path)
+    for folder in (claude_plugin(Path(isolate["HOME"])), cursor_plugin(Path(isolate["HOME"]))):
+        assert inspect("Write", {"file_path": str(folder / "x.txt"), "content": ""}, tmp_path)
+
+
 def test_a_plugin_run_in_place_from_a_folder_is_protected(tmp_path, isolate):
     """A marketplace added from a local folder runs the plugin there (a clone of the
     repository): that plugin folder is protected, the rest of the clone is not."""

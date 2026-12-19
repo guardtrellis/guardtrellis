@@ -246,8 +246,10 @@ def parse_global(words: Sequence[str], directory: str, environ: dict[str, str]) 
     ``--config-env`` value comes from ``environ`` when the command set it, else unknown."""
     import os
 
+    from . import _paths
+
     def absolute(path: str, base: str) -> str:
-        return os.path.normpath(os.path.join(base, os.path.expanduser(path)))
+        return os.path.normpath(os.path.join(base, _paths.expanduser(path)))
 
     out = Global(directory=directory)
     index = 0

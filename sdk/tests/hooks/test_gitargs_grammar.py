@@ -5,10 +5,12 @@ global options before the subcommand."""
 
 from __future__ import annotations
 
+import ntpath
 import os
 
 import pytest
 
+from guardtrellis.hooks import _paths
 from guardtrellis.hooks._gitargs import parse, parse_global
 
 
@@ -122,6 +124,16 @@ def test_global_options_set_the_directory_repository_and_work_tree(tmp_path):
 
 
 def test_global_paths_expand_the_home_directory(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    found = parse_global(["-C", "~/repo", "status"], "/", {})
+    assert found.directory == str(tmp_path / "home" / "repo")
+
+
+def test_on_windows_the_home_directory_is_homes_when_set(tmp_path, monkeypatch):
+    """Python on Windows reads %USERPROFILE% for ``~``; the shell and git read $HOME."""
+    monkeypatch.setattr(os.path, "expanduser", ntpath.expanduser)
+    monkeypatch.setattr(_paths, "_WINDOWS", True)
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "profile"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     found = parse_global(["-C", "~/repo", "status"], "/", {})
     assert found.directory == str(tmp_path / "home" / "repo")

@@ -20,7 +20,7 @@ import os
 import re
 from dataclasses import dataclass
 
-from . import _gitindex
+from . import _gitindex, _paths
 
 __all__ = ["ignored"]
 
@@ -117,7 +117,7 @@ def _matches(rule: _Rule, path: str, directory: bool) -> bool:
 
 
 def _config_files(gitdir: str) -> list[str]:
-    home = os.path.expanduser("~")
+    home = _paths.expanduser("~")  # $HOME, as git reads it on Windows too
     xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
     common = gitdir
     pointer = _gitindex._read(os.path.join(gitdir, "commondir"), 4096)
@@ -156,8 +156,8 @@ def _excludes_file(gitdir: str) -> tuple[str, bool]:
             if separator and key.strip().lower() == b"excludesfile":
                 found = _gitindex._config_value(value).decode("utf-8", "surrogateescape")
     if found:
-        return os.path.expanduser(found), includes
-    xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+        return _paths.expanduser(found), includes
+    xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(_paths.expanduser("~"), ".config")
     return os.path.join(xdg, "git", "ignore"), includes
 
 

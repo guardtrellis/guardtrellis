@@ -581,7 +581,7 @@ def _candidates(start: str, ctx: Context) -> list[str]:
     root = repo_root(start)
     if root:
         roots.add(root)
-    roots.add(ctx.home)
+    roots.update([ctx.home, *_paths.homes()])
     found: list[str] = []
     for base in roots:
         for relative in _KNOWN_FILES:

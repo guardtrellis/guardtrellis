@@ -5,6 +5,9 @@ drive letters, ``..`` and symlinks) match the same rule."""
 
 from __future__ import annotations
 
+import ntpath
+import os
+
 import pytest
 
 from guardtrellis.hooks import _paths
@@ -104,6 +107,27 @@ def test_a_symlink_is_matched_as_written_and_as_resolved(tmp_path):
         _paths.fold(str(tmp_path / "notes.txt")),
         _paths.fold(str(tmp_path / ".env")),
     )
+
+
+@pytest.fixture
+def windows_home(monkeypatch, tmp_path):
+    """Python on Windows: os.path.expanduser reads %USERPROFILE% and ignores $HOME."""
+    monkeypatch.setattr(os.path, "expanduser", ntpath.expanduser)
+    monkeypatch.setattr(_paths, "_WINDOWS", True)
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "profile"))
+    return tmp_path
+
+
+def test_on_windows_home_is_what_git_bash_and_git_read(windows_home, monkeypatch):
+    """Git Bash expands ``~`` to $HOME and git reads $HOME; os.path.expanduser does not."""
+    monkeypatch.setenv("HOME", "/home/someone")
+    for path in ("~/.env", "$HOME/.env", "${HOME}/.env", "~\\.env"):
+        assert _paths.expand(path).replace("\\", "/") == "/home/someone/.env", path
+    assert _paths.expanduser("~/x") == "/home/someone/x"
+    assert _paths.homes() == ["/home/someone", str(windows_home / "profile")]
+    monkeypatch.delenv("HOME")  # unset: the profile folder, as git and Git Bash take it
+    assert _paths.expand("~/.env") == str(windows_home / "profile") + "/.env"
+    assert _paths.homes() == [str(windows_home / "profile")]
 
 
 def test_the_home_directory_is_expanded(monkeypatch):

@@ -4,12 +4,13 @@ and in which order, and the answer None where it cannot be told."""
 
 from __future__ import annotations
 
+import ntpath
 import os
 from pathlib import Path
 
 import pytest
 
-from guardtrellis.hooks import _gitignore
+from guardtrellis.hooks import _gitignore, _paths
 
 
 @pytest.fixture
@@ -131,6 +132,17 @@ def test_the_global_config_in_xdg_is_read(repo, tmp_path):
     write(
         Path(os.environ["XDG_CONFIG_HOME"]) / "git" / "config", f"[core]\nexcludesFile = {rules}\n"
     )
+    assert _gitignore.ignored(str(repo), "x.json") is True
+
+
+def test_on_windows_the_global_config_is_read_from_home(repo, tmp_path, monkeypatch):
+    """git on Windows reads ~/.gitconfig and ``~`` in core.excludesFile from $HOME, where
+    Python's ``~`` is %USERPROFILE%."""
+    monkeypatch.setattr(os.path, "expanduser", ntpath.expanduser)
+    monkeypatch.setattr(_paths, "_WINDOWS", True)
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "profile"))
+    write(tmp_path / "home-rules", "x.json\n")
+    write(Path(os.environ["HOME"]) / ".gitconfig", "[core]\nexcludesFile = ~/../home-rules\n")
     assert _gitignore.ignored(str(repo), "x.json") is True
 
 

@@ -79,11 +79,36 @@ def fold(path: str) -> str:
     return drive + "/" + "/".join(parts)
 
 
+_WINDOWS = os.name == "nt"
+
+
+def expanduser(path: str) -> str:
+    """``path`` with a leading ``~`` expanded as a shell and git expand it. On Windows that
+    is ``$HOME`` when it is set (Git Bash sets it; git reads it), where os.path.expanduser
+    reads ``%USERPROFILE%``; elsewhere os.path.expanduser reads ``$HOME`` itself."""
+    home = os.environ.get("HOME") if _WINDOWS else None
+    if home and (path == "~" or path[:2] in ("~/", "~\\")):
+        return home + path[1:]
+    return os.path.expanduser(path)
+
+
 def _home() -> str:
     try:
-        return os.path.expanduser("~")
+        return expanduser("~")
     except Exception:
         return ""
+
+
+def homes() -> list[str]:
+    """The home directory ``~`` names and, where it differs (``$HOME`` set on Windows), the
+    user's profile folder: Claude Code, Codex and Cursor keep their files there whatever
+    ``$HOME`` says."""
+    found = [_home()]
+    try:
+        found.append(os.path.expanduser("~"))
+    except Exception:
+        pass
+    return [home for home in dict.fromkeys(found) if home]
 
 
 def expand(path: str) -> str:

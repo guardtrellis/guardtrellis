@@ -312,11 +312,11 @@ def _plugin_dirs() -> list[str]:
     if _PLUGIN_DIRS is None:
         folded: list[str] = []
         try:
-            home = _paths.expand("~")
-            for path in [*_claude_plugin_dirs(home), *_cursor_plugin_dirs(home)]:
-                for form in _paths.forms(path, None):
-                    if form.count("/") >= 3 and form not in folded:
-                        folded.append(form)
+            for home in _paths.homes():
+                for path in [*_claude_plugin_dirs(home), *_cursor_plugin_dirs(home)]:
+                    for form in _paths.forms(path, None):
+                        if form.count("/") >= 3 and form not in folded:
+                            folded.append(form)
         except Exception:
             pass
         _PLUGIN_DIRS = folded

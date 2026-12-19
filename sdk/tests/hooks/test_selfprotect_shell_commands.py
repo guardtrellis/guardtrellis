@@ -401,6 +401,23 @@ def test_xargs_removes_what_the_pipe_names(home, command, denied):
     assert decide(home, command) == (CODE if denied else None)
 
 
+def test_on_windows_a_remover_above_the_profile_folder_is_denied(home, monkeypatch):
+    """Host configs on Windows live under %USERPROFILE%, which $HOME (``~`` in Git Bash)
+    need not name: removing a folder above it takes them away."""
+    import ntpath
+
+    from guardtrellis.hooks import _paths
+
+    users = home.parent / "Users"
+    profile = users / "someone"
+    (profile / ".claude").mkdir(parents=True)
+    (profile / ".claude" / "settings.json").write_text("{}")
+    monkeypatch.setattr(os.path, "expanduser", ntpath.expanduser)
+    monkeypatch.setattr(_paths, "_WINDOWS", True)
+    monkeypatch.setenv("USERPROFILE", str(profile))
+    assert decide(home, f"rm -rf {users.as_posix()}") == CODE
+
+
 @pytest.mark.parametrize(
     ("command", "denied"),
     [
