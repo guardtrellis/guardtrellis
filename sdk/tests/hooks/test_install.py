@@ -633,7 +633,9 @@ def test_reinstall_restores_any_edit_to_an_entry(loc, state, host, scope, flag):
             ("cursor", "timeout"),
         }
         return
-    path.write_text(edited)
+    # As bytes: Windows text mode would turn the final "\n" into "\r\n", and install keeps a
+    # file's own line endings, so the bytes below could never match.
+    path.write_bytes(edited.encode())
     assert not _entries_check(host, loc, state).ok
     run("install", host, scope, loc, state)
     assert path.read_bytes() == pristine
