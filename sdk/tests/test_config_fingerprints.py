@@ -290,11 +290,22 @@ def test_a_symlinked_parent_of_the_salt_directory_is_refused(tmp_path, victim):
 
 def test_a_junction_is_a_link_where_names_are_checked(tmp_path, victim, monkeypatch):
     """Windows: os.path.islink does not report a directory junction, which any user can
-    make; its reparse tag shows it stands for another name. A link here plays one."""
+    make; its reparse tag shows it stands for another name. On Windows a real junction is
+    made; elsewhere a link plays one (os.path.islink on Windows does not go through
+    os.lstat, so the stand-in works only off Windows)."""
     monkeypatch.setattr(fp.os, "supports_dir_fd", set())
     before = listing(victim)
     junction = tmp_path / "home" / ".config"
     junction.parent.mkdir()
+    if sys.platform == "win32":
+        import _winapi  # type: ignore[import-not-found,unused-ignore]
+
+        _winapi.CreateJunction(str(victim), str(junction))  # type: ignore[attr-defined,unused-ignore]
+        assert not os.path.islink(junction)
+        with pytest.raises(FingerprintError, match="link"):
+            fingerprint(token(), user_dir=junction / "guardtrellis")
+        assert listing(victim) == before
+        return
     junction.symlink_to(victim, target_is_directory=True)
     real_lstat = os.lstat
 

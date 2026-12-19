@@ -871,7 +871,10 @@ def test_a_home_whose_name_is_not_utf8_still_has_receipts_and_a_doctor(tmp_path,
     """Receipts are named by a digest of the config's path, encoded as strict UTF-8: a path
     that is not valid UTF-8 raised UnicodeEncodeError out of install and doctor."""
     home = Path(os.fsdecode(os.fsencode(tmp_path) + b"/home-\xff"))
-    home.mkdir()
+    try:
+        home.mkdir()
+    except OSError as error:  # APFS takes only UTF-8 names (EILSEQ): no such home there
+        pytest.skip(f"this file system refuses a name that is not UTF-8 (errno {error.errno})")
     project = tmp_path / "project"
     (project / ".git").mkdir(parents=True)
     odd = Locations(home, project, "linux", tmp_path / "root")
