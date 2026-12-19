@@ -152,6 +152,7 @@ def test_a_managed_path_that_is_not_a_readable_file_fails_closed(layers):
     assert "is not a regular file" in config.issues[0] or "cannot be read" in config.issues[0]
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="Windows has no FIFOs (os.mkfifo)")
 def test_a_fifo_config_fails_closed_without_hanging(layers):
     layers.managed.parent.mkdir(parents=True)
     os.mkfifo(layers.managed)
@@ -241,7 +242,10 @@ def test_os_locations():
         "/Library/Application Support/GuardTrellis/config.toml"
     )
     assert managed_config_file("linux") == Path("/etc/guardtrellis/config.toml")
-    assert str(user_config_dir("linux")).endswith(os.path.join(".config", "guardtrellis"))
+    if os.name == "posix":
+        assert str(user_config_dir("linux")).endswith(os.path.join(".config", "guardtrellis"))
+    else:  # no account database to ask, and the environment is never followed instead
+        assert user_config_dir("linux") is None
 
 
 def test_windows_locations_come_from_known_folders(monkeypatch):
@@ -659,6 +663,8 @@ def test_project_roots_need_the_current_users_marker(tmp_path, monkeypatch):
     (repo / "a").mkdir(parents=True)
     (repo / ".guardtrellis.toml").write_text("schema_version = 1\n")
     assert find_project_root(repo / "a") == repo.resolve()
+    if os.name != "posix":
+        return  # Markers are not checked for an owner on Windows (no uids).
     # Someone else's marker ends the search with no project.
     real_lstat = os.lstat
 
@@ -674,6 +680,7 @@ def test_project_roots_need_the_current_users_marker(tmp_path, monkeypatch):
     assert find_project_root(repo / "a") is None
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits (world-writable directories)")
 def test_project_roots_never_come_from_a_shared_directory(tmp_path):
     shared = tmp_path / "shared"
     (shared / "work" / "notes").mkdir(parents=True)
@@ -761,6 +768,7 @@ def _as_root(entry):
     return _Info(0, os.lstat(entry).st_mode)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="the POSIX check reads POSIX paths (abspath)")
 def test_posix_managed_trust_checks_where_a_link_leads(monkeypatch):
     # The path as written is root's all the way, but it is a link into a directory others
     # can write: the resolved chain decides.
@@ -842,7 +850,11 @@ def test_a_verified_managed_file_that_will_not_parse_still_fails_closed(layers):
 def test_doctor_text_escapes_control_characters_from_paths(tmp_path):
     from guardtrellis.config import load_effective
 
-    project = tmp_path / "repo\x1b[31m\u202e\x07"
+    # NTFS refuses C0 controls (\x00-\x1f) in names; the C1 CSI (\x9b) recolours a terminal too.
+    odd, shown_as = ("\x1b[31m\u202e\x07", "\\x1b[31m\\u202e\\x07")
+    if sys.platform == "win32":
+        odd, shown_as = ("\x9b31m\u202e\u2028", "\\x9b31m\\u202e\\u2028")
+    project = tmp_path / ("repo" + odd)
     project.mkdir()
     (project / ".guardtrellis.toml").write_text("schema_version = 1\n[nonsense]\n")
     config = load_effective(
@@ -852,8 +864,8 @@ def test_doctor_text_escapes_control_characters_from_paths(tmp_path):
         managed_check=lambda p: None,
     )
     shown = " ".join(config.issues) + json.dumps(config.explain(), ensure_ascii=False)
-    assert not any(ch in shown for ch in ("\x1b", "\u202e", "\x07"))
-    assert "\\x1b[31m\\u202e\\x07" in config.issues[0]
+    assert not any(ch in shown for ch in odd if not ch.isprintable())
+    assert shown_as in config.issues[0]
 
 
 def test_doctor_text_truncates_long_key_names(layers):
