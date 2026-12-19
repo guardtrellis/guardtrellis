@@ -96,7 +96,8 @@ def test_folding(path, folded):
 
 def test_a_relative_path_is_read_against_the_working_directory():
     assert _paths.sensitive(".env", "/work/project") == ["sensitive_path_env_file"]
-    assert _paths.forms("a/../b", "/work") == ("/work/b",)
+    work = os.path.abspath("/work")  # on Windows, on the current drive
+    assert _paths.forms("a/../b", work) == (_paths.fold(os.path.join(work, "b")),)
 
 
 def test_a_symlink_is_matched_as_written_and_as_resolved(tmp_path):

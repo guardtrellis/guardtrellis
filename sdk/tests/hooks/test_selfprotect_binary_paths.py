@@ -4,9 +4,11 @@ running binary as invoked, and for a frozen binary its install prefix (``version
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
-from guardtrellis.hooks import _selfprotect
+from guardtrellis.hooks import _paths, _selfprotect
 
 
 @pytest.mark.parametrize(
@@ -25,19 +27,26 @@ def test_the_install_prefix_is_above_versions_or_current(path, prefix):
     assert _selfprotect._install_prefix(path) == prefix
 
 
+def folded(path: str) -> str:
+    """``path`` as binary_paths gives it: absolute (on Windows, on the current drive), folded."""
+    return _paths.fold(os.path.abspath(path))
+
+
 def test_a_frozen_binary_guards_its_install_prefix():
     found = _selfprotect.binary_paths(None, True, "/opt/gt/versions/1.0/guardtrellis", "/nope/pkg")
-    assert "/opt/gt/versions/1.0/guardtrellis" in found and "/opt/gt" in found
+    assert folded("/opt/gt/versions/1.0/guardtrellis") in found and folded("/opt/gt") in found
 
 
 def test_a_prefix_as_short_as_one_folder_is_not_guarded():
     found = _selfprotect.binary_paths(None, True, "/gt/versions/1.0/guardtrellis", "/nope/pkg")
-    assert "/gt/versions/1.0/guardtrellis" in found and "/gt" not in found and "/" not in found
+    assert folded("/gt/versions/1.0/guardtrellis") in found
+    assert folded("/gt") not in found and folded("/") not in found
 
 
 def test_a_binary_that_is_not_frozen_guards_no_prefix():
     found = _selfprotect.binary_paths(None, False, "/opt/gt/versions/1.0/guardtrellis", "/nope/pkg")
-    assert "/opt/gt" not in found and "/opt/gt/versions/1.0/guardtrellis" not in found
+    assert folded("/opt/gt") not in found
+    assert folded("/opt/gt/versions/1.0/guardtrellis") not in found
 
 
 @pytest.mark.parametrize(
@@ -45,8 +54,8 @@ def test_a_binary_that_is_not_frozen_guards_no_prefix():
 )
 def test_the_binary_as_invoked_is_guarded_only_under_its_own_name(argv0, kept):
     found = _selfprotect.binary_paths(argv0, False, "/usr/bin/python3", "/nope/pkg")
-    assert (argv0 in found) is kept
-    assert "/nope/pkg" in found
+    assert (folded(argv0) in found) is kept
+    assert folded("/nope/pkg") in found
 
 
 # --- Claude Code's CLI removing GuardTrellis's plugin -------------------------------------------

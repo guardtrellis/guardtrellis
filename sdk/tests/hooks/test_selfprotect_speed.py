@@ -66,6 +66,8 @@ SAMPLES = [
     "~/venv/lib/python3/dist-packages",
     "~/x/evil.pth",
 ]
+# Locations under the POSIX root alone: Windows has none of them (Git Bash's /etc is its own).
+POSIX_ONLY = ("/etc/claude-code/x", "/etc/codex/x", "/etc/guardtrellis/x")
 # Ways to write a name that folding reads as the same one.
 VARIANTS = [str.upper, lambda path: path + ".", lambda path: path + "::$DATA"]
 OTHERS = ["a.txt", "src/main.py", "../x", "/tmp/y", "notes", "~/.claude", "~/proj/.github"]
@@ -94,7 +96,7 @@ def test_the_checker_agrees_with_the_full_check(home):
     cwd = str(home / "proj")
     for sample in [*SAMPLES, "~/opt/gtbin/bin/x"]:
         path = _paths.expand(sample)
-        assert _agree(check, path, cwd, extra), sample
+        assert _agree(check, path, cwd, extra) or (os.name == "nt" and sample in POSIX_ONLY), sample
         for variant in VARIANTS:
             _agree(check, variant(path), cwd, extra)
         _agree(check, path + "/junk", cwd, extra)
