@@ -215,7 +215,8 @@ def test_a_repository_host_config_is_ours_only_when_its_first_mib_names_guardtre
     (root / ".github" / "hooks" / "b.json").write_text("guardtrellis")
     (root / ".github" / "hooks" / "a.json").write_text("guardtrellis")
     (root / ".github" / "hooks" / "c.txt").write_text("guardtrellis")
-    os.mkfifo(root / ".cursorignore")  # never waited on
+    if hasattr(os, "mkfifo"):  # POSIX: a FIFO is never waited on (Windows has none)
+        os.mkfifo(root / ".cursorignore")
     assert _shell.guardtrellis_files(str(root)) == [
         ".claude/settings.json",
         ".github/hooks/a.json",
