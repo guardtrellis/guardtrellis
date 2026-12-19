@@ -534,6 +534,10 @@ def _entry_path() -> Path | None:
     if not argv0:
         return None
     candidate = Path(argv0)
+    if not candidate.is_file() and sys.platform == "win32":
+        # A console-script launcher (guardtrellis.exe) drops ".exe" from argv[0], and
+        # Python 3.11's shutil.which adds no suffix to a path with a folder in it.
+        candidate = Path(argv0 + ".exe")
     if not candidate.is_file():
         found = shutil.which(argv0)
         if found is None:

@@ -106,6 +106,28 @@ def test_defaults_to_sys_executable_when_frozen(
     assert info.path == binary.resolve()
 
 
+def test_a_windows_console_script_is_found_without_its_exe_suffix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The console-script launcher drops ".exe" from argv[0] (…\\Scripts\\guardtrellis),
+    and Python 3.11's shutil.which adds no suffix to a path with a folder in it (3.12+
+    tries PATHEXT), so on 3.11 doctor could not tell which file was running."""
+    launcher = tmp_path / "Scripts" / "guardtrellis.exe"
+    launcher.parent.mkdir()
+    launcher.write_bytes(b"MZ pretend launcher")
+    argv0 = str(launcher.with_suffix(""))
+    monkeypatch.setattr(delivery, "sys", SimpleNamespace(platform="win32", argv=[argv0]))
+
+    def which_311(cmd: str, mode: int = os.F_OK | os.X_OK, path: str | None = None) -> str | None:
+        assert os.path.dirname(cmd)  # with a folder: the name itself, no PATHEXT
+        return cmd if os.path.isfile(cmd) else None
+
+    monkeypatch.setattr(delivery, "shutil", SimpleNamespace(which=which_311))
+    info = delivery.binary_info(frozen=False, which=which_of(), run=FakeRun())
+    assert info.path == launcher.resolve()
+    assert info.problem is None
+
+
 def test_follows_the_stable_symlink_to_the_real_binary(binary: Path, tmp_path: Path) -> None:
     if os.name == "nt":
         pytest.skip("symlinks need extra rights on Windows")
