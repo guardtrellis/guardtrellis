@@ -501,6 +501,37 @@ def test_one_pass_answers_every_path(tmp_path, monkeypatch):
         assert answer[path] is _git_says(repo, path, home), path
 
 
+def _offset_table_repo(tmp_path: Path) -> Path:
+    repo, home = _repo(tmp_path)
+    for n in range(150):
+        (repo / "src" / f"f{n}.py").write_text(f"{n}\n")
+    for key in ("index.threads", "index.recordOffsetTable", "index.recordEndOfIndexEntries"):
+        _git(repo, "config", key, "4" if key == "index.threads" else "true", home=home)
+    _git(repo, "add", "-A", home=home)
+    assert b"EOIE" in (repo / ".git" / "index").read_bytes()
+    return repo
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda tmp_path: _repo(tmp_path)[0],
+        lambda tmp_path: _repo(tmp_path, "--object-format=sha256")[0],
+        _offset_table_repo,
+        lambda tmp_path: _split(tmp_path, version="4")[0],
+    ],
+    ids=["plain", "sha256", "offset table", "split"],
+)
+def test_the_index_reads_the_same_without_pread(tmp_path, monkeypatch, build):
+    """Windows has no os.pread (the offset table and the trailing id are read with it);
+    without it, every index must read as it does with it, never as unreadable."""
+    repo = build(tmp_path)
+    with_pread = _gitindex.report(str(repo), PATHS)
+    assert with_pread.problem is None
+    monkeypatch.delattr(os, "pread", raising=False)
+    assert _gitindex.report(str(repo), PATHS) == with_pread
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFOs")
 @pytest.mark.parametrize("where", ["index", "config", "dotgit"])
 def test_a_fifo_is_refused_without_waiting(tmp_path, where):

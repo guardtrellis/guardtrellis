@@ -838,6 +838,22 @@ def _scan(
     return out
 
 
+def _pread(descriptor: int, count: int, offset: int) -> bytes:
+    """Up to ``count`` bytes at ``offset``. Windows has no os.pread: there the descriptor
+    is moved and read, which is the same for the reader (every read seeks first)."""
+    if hasattr(os, "pread"):
+        return os.pread(descriptor, count, offset)
+    os.lseek(descriptor, offset, os.SEEK_SET)
+    chunks: list[bytes] = []
+    while count > 0:
+        chunk = os.read(descriptor, count)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        count -= len(chunk)
+    return b"".join(chunks)
+
+
 def _offset_table(descriptor: int, size: int, hash_size: int) -> list[tuple[int, int]] | None:
     """The blocks (offset, entries) of an index entry offset table, where git finds and
     validates one (read_eoie_extension, read_ieot_extension). With ``index.threads`` set,
@@ -847,7 +863,7 @@ def _offset_table(descriptor: int, size: int, hash_size: int) -> list[tuple[int,
     at = size - with_header - hash_size
     if at < _HEADER.size:
         return None
-    tail = os.pread(descriptor, with_header + hash_size, at)
+    tail = _pread(descriptor, with_header + hash_size, at)
     if len(tail) < with_header + hash_size or tail[:4] != b"EOIE":
         return None
     extension_size, offset = struct.unpack_from(">II", tail, 4)
@@ -953,7 +969,7 @@ def _scan_file(
         if blocks is not None and (scanned.diverged or first != scanned.count):
             scanned.problem = scanned.problem or "malformed"
             _scan_blocks(descriptor, size, hash_size, scanned.version, blocks)
-        scanned.trailer = os.pread(descriptor, hash_size, max(size - hash_size, 0))
+        scanned.trailer = _pread(descriptor, hash_size, max(size - hash_size, 0))
         return scanned
     except struct.error:
         raise _Malformed from None
