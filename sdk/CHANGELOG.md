@@ -90,6 +90,23 @@ source of detection and policy; agent hosts and editors reach it through one com
   publishing, is back in the root `.github/workflows/` and builds `sdk/`; binaries, the VSIX
   and agent plugins will be signed by `release-platform.yml`, which install scripts and
   `doctor` now name.
+- **Windows.**
+  - **Git index reading.** Self-protection reads the git index on Windows. Before this, every
+    index read as unknown there.
+  - **Commands that were let through.** These git commands over a host config are now denied:
+    pathspec commands (`checkout --`, `restore --staged`, `reset --`, `checkout-index`,
+    `update-index`) and `diff | apply`. So is `find -path … -delete`.
+  - **`~`** expands from `HOME`, as Git Bash and git expand it.
+  - **Finding the binary on Python 3.11.** Hooks and attestation find a console script whose
+    `argv[0]` lacks `.exe`.
+  - **No crash on unexpected text.**
+    - Output from `gh`, `cosign` and the host's version command is read as UTF-8.
+    - The CLI escapes what the console cannot print.
+    - An install receipt can be named for a home folder whose name is not valid UTF-8.
+  - **Paths.** The audit log and the delivery prefix treat an `XDG_*` value that starts
+    with `/` as absolute.
+  - **The fingerprint salt** is never created through a linked or junctioned parent.
+  - **`doctor`** reads hook commands with Windows quoting rules.
 
 Upgrade note: every 0.2.1 name imports and resolves as before, and `guardtrellis check`
 without `--protocol` keeps 0.2.1's detectors and decisions; `--profile default` opts in to
