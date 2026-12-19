@@ -102,8 +102,9 @@ def _default_path(platform: str, environ: Mapping[str, str], home: Callable[[], 
     if platform == "darwin":
         return home() / "Library" / "Logs" / "GuardTrellis" / LOG_NAME
     state = environ.get("XDG_STATE_HOME", "")
-    # The XDG spec says a relative value is invalid and must be ignored.
-    base = Path(state) if os.path.isabs(state) else home() / ".local" / "state"
+    # The XDG spec says a relative value is invalid and must be ignored. Absolute by the
+    # POSIX rule, whatever the host: Windows' own (3.13+) calls "/x/state" relative.
+    base = Path(state) if state.startswith("/") else home() / ".local" / "state"
     return base / "guardtrellis" / LOG_NAME
 
 

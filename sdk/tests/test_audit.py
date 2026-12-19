@@ -440,6 +440,17 @@ def test_default_locations() -> None:
     assert path("win32", {}) == home / "AppData" / "Local" / "GuardTrellis" / "logs" / "audit.jsonl"
 
 
+def test_xdg_state_home_is_judged_by_the_posix_rule_on_any_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # What os.path.isabs answers on Windows from Python 3.13: no drive, so not absolute.
+    monkeypatch.setattr(os.path, "isabs", lambda path: False)
+    home = Path("/home/u")
+    found = _store._default_path("linux", {"XDG_STATE_HOME": "/x/state"}, lambda: home)
+    monkeypatch.undo()
+    assert found == Path("/x/state/guardtrellis/audit.jsonl")
+
+
 def test_default_path_follows_this_platform(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
