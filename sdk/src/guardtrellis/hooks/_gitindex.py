@@ -842,7 +842,8 @@ def _pread(descriptor: int, count: int, offset: int) -> bytes:
     """Up to ``count`` bytes at ``offset``. Windows has no os.pread: there the descriptor
     is moved and read, which is the same for the reader (every read seeks first)."""
     if hasattr(os, "pread"):
-        return os.pread(descriptor, count, offset)
+        data: bytes = os.pread(descriptor, count, offset)
+        return data
     os.lseek(descriptor, offset, os.SEEK_SET)
     chunks: list[bytes] = []
     while count > 0:

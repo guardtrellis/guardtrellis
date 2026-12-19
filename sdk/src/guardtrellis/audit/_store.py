@@ -136,10 +136,10 @@ def _own(fd: int, info: os.stat_result, mode: int) -> None:
     """Refuse a file another user owns; take group and other access away from it."""
     if not _POSIX_OWNER:
         return
-    if info.st_uid != os.geteuid():
+    if info.st_uid != os.geteuid():  # type: ignore[attr-defined,unused-ignore]
         raise _Failure("not_owner")
     if stat.S_IMODE(info.st_mode) & 0o077:
-        os.fchmod(fd, mode)
+        os.fchmod(fd, mode)  # type: ignore[attr-defined,unused-ignore]
 
 
 def _check_directory(fd: int, info: os.stat_result, *, mine: bool, write: bool) -> None:
@@ -149,12 +149,12 @@ def _check_directory(fd: int, info: os.stat_result, *, mine: bool, write: bool) 
     write to it, sticky bit or not: in /tmp another user could create our names first."""
     if not _POSIX_OWNER:
         return
-    if info.st_uid != os.geteuid():
+    if info.st_uid != os.geteuid():  # type: ignore[attr-defined,unused-ignore]
         raise _Failure("not_owner")
     mode = stat.S_IMODE(info.st_mode)
     if mine:
         if write and mode != 0o700:
-            os.fchmod(fd, 0o700)
+            os.fchmod(fd, 0o700)  # type: ignore[attr-defined,unused-ignore]
     elif mode & 0o022:
         raise _Failure("loose_directory")
 
@@ -185,7 +185,7 @@ class _Directory:
             self._check()
 
     def _open(self) -> int:
-        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)  # type: ignore[attr-defined,unused-ignore]
         created = False
         try:
             try:
@@ -273,7 +273,7 @@ def _open_file(directory: _Directory, name: str, *, write: bool) -> int:
             if _POSIX_OWNER and info.st_nlink != 1:
                 raise _Failure("linked")
             _own(fd, info, 0o600)
-        elif _POSIX_OWNER and info.st_uid != os.geteuid():
+        elif _POSIX_OWNER and info.st_uid != os.geteuid():  # type: ignore[attr-defined,unused-ignore]
             raise _Failure("not_owner")
     except BaseException:
         os.close(fd)

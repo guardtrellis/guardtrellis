@@ -65,7 +65,7 @@ def _home(system: str | None = None) -> Path | None:
     try:
         import pwd
 
-        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)  # type: ignore[attr-defined,unused-ignore]
     except Exception:
         return None
 
@@ -122,7 +122,7 @@ def find_project_root(start: str | os.PathLike[str]) -> Path | None:
                     found = os.lstat(directory / marker)
                 except FileNotFoundError:
                     continue
-                if posix and found.st_uid != os.getuid():
+                if posix and found.st_uid != os.getuid():  # type: ignore[attr-defined,unused-ignore]
                     return None
                 return directory
         except OSError:

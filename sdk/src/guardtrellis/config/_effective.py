@@ -454,7 +454,7 @@ def _read(layer: str, path: Path) -> tuple[Layer | None, ConfigSource]:
             if not stat.S_ISREG(info.st_mode):
                 problem = f"{where}: is not a regular file"
                 return None, ConfigSource(layer, where, "invalid", problem)
-            if layer == "project" and os.name == "posix" and info.st_uid not in (0, os.getuid()):
+            if layer == "project" and os.name == "posix" and info.st_uid not in (0, os.getuid()):  # type: ignore[attr-defined,unused-ignore]
                 problem = f"{where}: is ignored: another user owns it"
                 return None, ConfigSource(layer, where, "ignored", problem)
             raw = handle.read(MAX_FILE_BYTES + 1)

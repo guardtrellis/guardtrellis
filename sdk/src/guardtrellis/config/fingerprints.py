@@ -79,7 +79,7 @@ def _check_owner_only(path: Path) -> None:
     if os.name == "posix":
         if info.st_mode & 0o077:
             raise FingerprintError(f"{path}: the salt must be readable by its owner only (0600)")
-        if info.st_uid != os.getuid():
+        if info.st_uid != os.getuid():  # type: ignore[attr-defined,unused-ignore]
             raise FingerprintError(f"{path}: the salt must belong to the current user")
 
 
@@ -172,7 +172,7 @@ def _open_directory(name: str | Path, at: int | None, shown: Path) -> int:
         descriptor = os.open(name, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0), **where)
     except OSError:
         raise FingerprintError(refusal) from None
-    if not _link_acceptable(info, os.fstat(descriptor), os.getuid()):
+    if not _link_acceptable(info, os.fstat(descriptor), os.getuid()):  # type: ignore[attr-defined,unused-ignore]
         os.close(descriptor)
         raise FingerprintError(refusal)
     return descriptor
@@ -211,7 +211,7 @@ def _open_salt_directory(user_dir: Path) -> int:
         os.close(parent)
     info = os.fstat(descriptor)
     problem = None
-    if info.st_uid != os.getuid():
+    if info.st_uid != os.getuid():  # type: ignore[attr-defined,unused-ignore]
         problem = f"{user_dir}: the salt directory must belong to the current user"
     elif info.st_mode & 0o022:
         problem = f"{user_dir}: other users can write to the salt directory; make it 0700"
@@ -304,7 +304,7 @@ def _is_ours(name: Path, identity: tuple[int, int], at: dict[str, int]) -> bool:
         info = os.fstat(descriptor)
     finally:
         os.close(descriptor)
-    owner_ok = os.name != "posix" or info.st_uid == os.getuid()
+    owner_ok = os.name != "posix" or info.st_uid == os.getuid()  # type: ignore[attr-defined,unused-ignore]
     return _identity(info) == identity and stat.S_ISREG(info.st_mode) and owner_ok
 
 
