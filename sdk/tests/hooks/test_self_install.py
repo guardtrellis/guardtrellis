@@ -515,6 +515,18 @@ def test_default_prefixes_follow_delivery(tmp_path):
     assert windows == Path("C:/Users/u/AppData/Local") / "Programs" / "GuardTrellis"
 
 
+def test_the_posix_prefix_reads_xdg_data_home_as_posix_does(monkeypatch):
+    """On Windows, Python 3.13 and later call "/data" relative (it has no drive), so the
+    POSIX layout's prefix fell back to the home folder there: absolute means "/" here."""
+    import ntpath
+
+    monkeypatch.setattr(os.path, "isabs", ntpath.isabs)
+    posix = si.default_prefix({"XDG_DATA_HOME": "/data"}, Path("/home/u"), windows=False)
+    assert posix == Path("/data/guardtrellis")
+    relative = si.default_prefix({"XDG_DATA_HOME": "C:data"}, Path("/home/u"), windows=False)
+    assert relative == Path("/home/u/.local/share/guardtrellis")
+
+
 def test_a_python_installation_cannot_self_install(isolate, capsys):
     assert si.main(["--manifest-sha256", "0" * 64]) == 1
     assert "standalone" in capsys.readouterr().err

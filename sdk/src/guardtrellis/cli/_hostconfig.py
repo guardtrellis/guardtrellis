@@ -340,7 +340,8 @@ def delivery_prefix(environ: Any, home: Path, windows: bool) -> Path:
         local = environ.get("LOCALAPPDATA") or str(home / "AppData" / "Local")
         return Path(local) / "Programs" / "GuardTrellis"
     data = environ.get("XDG_DATA_HOME", "")
-    base = Path(data) if os.path.isabs(data) else home / ".local" / "share"
+    # Absolute as POSIX reads it (as portable_problem does), whatever this host's rules.
+    base = Path(data) if data.startswith("/") else home / ".local" / "share"
     return base / "guardtrellis"
 
 
