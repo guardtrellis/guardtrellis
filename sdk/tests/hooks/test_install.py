@@ -866,6 +866,24 @@ def test_cli_install_takes_a_policy_and_refuses_an_unknown_one(env, tmp_path):
     assert gt("upgrade", "--policy", "audit").returncode == 2
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a name of bytes that are not UTF-8 is POSIX's")
+def test_a_home_whose_name_is_not_utf8_still_has_receipts_and_a_doctor(tmp_path, state, isolate):
+    """Receipts are named by a digest of the config's path, encoded as strict UTF-8: a path
+    that is not valid UTF-8 raised UnicodeEncodeError out of install and doctor."""
+    home = Path(os.fsdecode(os.fsencode(tmp_path) + b"/home-\xff"))
+    home.mkdir()
+    project = tmp_path / "project"
+    (project / ".git").mkdir(parents=True)
+    odd = Locations(home, project, "linux", tmp_path / "root")
+    run("install", "codex", "user", odd, state)
+    assert ins.read_receipt(state, hc.targets("codex", "user", odd)[0]) is not None
+    found = _doctor("codex", odd, state)
+    assert found["codex hooks"].ok
+    assert "codex receipt" not in found and "codex entries" not in found
+    run("uninstall", "codex", "user", odd, state)
+    assert not list(state.glob("*.json"))
+
+
 def test_review_n4_a_file_changed_during_install_is_not_overwritten(loc, state):
     path = loc.home / ".claude" / "settings.json"
     path.parent.mkdir(parents=True)

@@ -184,7 +184,10 @@ def _remove_dirs(directories: Sequence[str]) -> None:
 
 
 def _receipt_path(state: Path, target: Target) -> Path:
-    key = hashlib.sha256(str(target.path.absolute()).encode("utf-8")).hexdigest()[:32]
+    # surrogatepass: a path that is not valid UTF-8 (POSIX bytes Python keeps as lone
+    # surrogates, or unpaired UTF-16 on Windows) still has a key; any other path keeps its own.
+    name = str(target.path.absolute()).encode("utf-8", "surrogatepass")
+    key = hashlib.sha256(name).hexdigest()[:32]
     return state / f"{key}.json"
 
 
