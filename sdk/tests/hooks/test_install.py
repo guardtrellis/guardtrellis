@@ -16,6 +16,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -441,6 +442,20 @@ def test_cli_install_and_uninstall_in_a_child_process(env, tmp_path):
     assert not (project / ".cursor").exists() and not (project / ".cursorignore").exists()
     state = ins.state_dir(env, Path(env["HOME"]))  # XDG_STATE_HOME, or LOCALAPPDATA on Windows
     assert state.is_dir() and not list(state.glob("*.json"))
+
+
+def test_a_windows_console_script_is_named_with_its_exe_suffix(tmp_path, monkeypatch):
+    """The console-script launcher drops ".exe" from argv[0] (...\\Scripts\\guardtrellis),
+    and nothing put it back, so on Windows hooks ran python -I -m guardtrellis instead."""
+    launcher = tmp_path / "Scripts" / "guardtrellis.exe"
+    launcher.parent.mkdir()
+    launcher.write_bytes(b"MZ pretend launcher")
+    argv0 = str(launcher.with_suffix(""))
+    fake = SimpleNamespace(platform="win32", argv=[argv0], executable=sys.executable)
+    monkeypatch.setattr(hc, "sys", fake)
+    assert hc.binary_argv() == [str(launcher)]
+    fake.argv = [str(tmp_path / "Scripts" / "other")]  # not GuardTrellis's launcher
+    assert hc.binary_argv()[1:] == [*hc._isolation(), "-m", "guardtrellis"]
 
 
 def test_the_installed_command_really_runs_the_hook(env, tmp_path):

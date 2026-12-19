@@ -229,6 +229,9 @@ def binary_argv() -> list[str]:
         executable = os.path.abspath(sys.executable)
         return [_recorded_stable_path(executable) or executable]
     argv0 = sys.argv[0] if sys.argv else ""
+    if sys.platform == "win32" and argv0 and not os.path.isfile(argv0):
+        # The console-script launcher (guardtrellis.exe) drops ".exe" from argv[0].
+        argv0 += ".exe"
     name = os.path.basename(argv0).casefold()
     if name in ("guardtrellis", "guardtrellis.exe") and os.path.isfile(argv0):
         return [os.path.abspath(argv0)]
