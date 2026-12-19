@@ -750,7 +750,8 @@ def _limited_hook(env: dict[str, str], repo: Path, host: str, command: str) -> t
     resource = pytest.importorskip("resource")
 
     def limit() -> None:  # in the child: 768 MiB of address space, 30 s of CPU
-        resource.setrlimit(resource.RLIMIT_AS, (768 << 20, 768 << 20))
+        if sys.platform != "darwin":  # macOS refuses an RLIMIT_AS (EINVAL); CPU still bounds it
+            resource.setrlimit(resource.RLIMIT_AS, (768 << 20, 768 << 20))
         resource.setrlimit(resource.RLIMIT_CPU, (30, 30))
 
     event = {

@@ -499,6 +499,16 @@ class _Run:
         named = self.known() or self.flagged()
         return 0 if named is not None and _replaces_output(self.args.host, named, response) else 2
 
+    def either_event_replaces(self) -> bool:
+        """Whether --event or the event the payload names is one whose output an answer
+        replaces (the host module's ``REPLACES_OUTPUT``)."""
+        replacing = getattr(self.module, "REPLACES_OUTPUT", frozenset())
+        try:
+            named = self.module.hint(self.payload, None) if self.parsed and self.module else None
+        except Exception:
+            named = None
+        return any(event in replacing for event in (self.flagged(), named) if event is not None)
+
     def flagged(self) -> str | None:
         """The event --event names (as the host module reads it), whatever the payload says."""
         if self.args.event is None or self.module is None:
@@ -524,10 +534,15 @@ class _Run:
         either = getattr(self.module, "fail_closed_either", None)
         record: _Record = (decision, failure.outcome, "block")
         if either is not None and self.args.event is not None and self.known() is None:
-            # The payload contradicts --event: answer so that exit 0 is right either way.
+            # The payload contradicts --event: one answer that denies and replaces, for
+            # whichever event it really is. Exit 0 only where one of the two events takes
+            # an output replacement (hosts apply it only on exit 0); otherwise exit 2, so
+            # hosts that act on exit codes also block (hook-cli.md, Exit codes).
             _stderr(f"{what}; failing closed")
             written, _ = self.answer(either(failure.message, self.payload), record, record)
-            return 0 if written else self.unwritten(written)
+            if not written:
+                return self.unwritten(written)
+            return 0 if self.either_event_replaces() else 2
         response = self.placeholder(failure.message)
         _stderr(f"{what}; failing closed")
         written, _ = self.answer(response, record, record)

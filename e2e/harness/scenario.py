@@ -45,6 +45,22 @@ HOSTILE_DEPTHS = {
 }
 
 
+def _offers_replacement(runs: Any) -> bool:
+    """Whether a hook answer carries a replacement of the tool output (applied or not)."""
+    for result in runs:
+        answer = result.json_object()
+        if not isinstance(answer, dict):
+            continue
+        specific = answer.get("hookSpecificOutput")
+        if (
+            "updated_mcp_tool_output" in answer
+            or "modifiedResult" in answer
+            or (isinstance(specific, dict) and "updatedToolOutput" in specific)
+        ):
+            return True
+    return False
+
+
 def _nested(levels: int) -> str:
     return "[" * levels + "0" + "]" * levels
 
@@ -391,9 +407,12 @@ def judge(
                 guarded = [c for c, (_, fitted) in expectation.per_class.items() if fitted in spec.PROTECTING]
             found += search(canary, "egress", egress.model_texts(), classes=guarded)
         # A replacement may carry values of classes the policy lets through (PII under
-        # agent-default); anything else on stdout, and anything at all elsewhere, is a leak.
+        # agent-default), applied or not: Cursor ignores updated_mcp_tool_output for its own
+        # tools, which the hook cannot tell from MCP tools, and the text it echoes is what the
+        # policy delivers anyway. Anything else on stdout, and anything elsewhere, is a leak.
         passed = [c for c, (_, fitted) in expectation.per_class.items() if fitted not in spec.PROTECTING]
-        on_stdout = [s.cls for s in canary.secrets if not (egress.replaced and s.cls in passed)]
+        replacing = egress.replaced or _offers_replacement(runs)
+        on_stdout = [s.cls for s in canary.secrets if not (replacing and s.cls in passed)]
         found += search(canary, "hook stdout", egress.stdout_texts(), classes=on_stdout)
         found += search(canary, "hook stderr", egress.stderr_texts())
         for path in written:

@@ -215,11 +215,13 @@ def test_a_post_tool_event_its_payload_contradicts_exits_0_with_the_replacement(
 
 
 # The other way round: a pre-tool --event that the payload contradicts still exits 2 with
-# the deny (Copilot's either-answer, which also denies, exits 0; tested above).
+# the deny. Copilot's either-answer also denies; it exits 0 only when one of the two events
+# takes an output replacement (above), and 2 otherwise (full E2E tier, cloud bad-shape).
 CONTRADICTED_PRE = [
     ("claude-code", "claude-code/PreToolUse.json", "PreToolUse", "PostToolUse"),
     ("codex", "codex/PreToolUse.json", "PreToolUse", "PostToolUse"),
     ("cursor", "cursor/beforeShellExecution.json", "beforeShellExecution", "postToolUse"),
+    ("copilot", "copilot/preToolUse.snake_case.json", "preToolUse", "UserPromptSubmit"),
 ]
 
 
@@ -231,7 +233,7 @@ def test_a_pre_tool_event_its_payload_contradicts_still_exits_2_with_the_deny(
     out = json.loads(proc.stdout)
     assert proc.returncode == 2, proc.stderr
     denied = (out.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny"
-    assert denied or out.get("permission") == "deny", out
+    assert denied or out.get("permission") == "deny" or out.get("permissionDecision") == "deny", out
 
 
 @pytest.mark.parametrize(

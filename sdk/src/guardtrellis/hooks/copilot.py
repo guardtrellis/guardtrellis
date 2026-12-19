@@ -45,6 +45,8 @@ from ._base import (
 
 NAME = "copilot"
 EVENTS = ("userPromptSubmitted", "preToolUse", "postToolUse")
+# Events whose answer can replace the tool output (``modifiedResult``), applied on exit 0.
+REPLACES_OUTPUT = frozenset({"postToolUse"})
 # snake_case payloads name their events as Claude Code does.
 SNAKE_EVENTS = {
     "UserPromptSubmit": "userPromptSubmitted",

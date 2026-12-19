@@ -324,6 +324,9 @@ def assert_regression_report(report: Path) -> None:
 def _run_pytest(report: str) -> None:
     """Deny network in pytest and its two existing command-test child interpreters."""
     _deny_network()
+    import platform
+
+    platform.uname()  # Windows runs `ver` for this once; pytest's JUnit report asks at exit.
     original_run = subprocess.run
 
     def guarded_run(command, *args, **kwargs):
