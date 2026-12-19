@@ -1012,7 +1012,8 @@ def _pathspec_hits(spec: str, file: str, root: str, cwd: str) -> bool:
     """Whether a git pathspec (relative to ``cwd``) covers ``file`` (relative to ``root``)."""
     if spec.startswith(":"):
         return True  # :/ and magic signatures reach the whole repository.
-    full = os.path.join(root, file)
+    # ``file`` is /-separated: normalised, it compares with ``named`` on Windows too.
+    full = os.path.normpath(os.path.join(root, file))
     relative = os.path.relpath(full, cwd).replace(os.sep, "/")
     if _GLOB.search(spec):
         return fnmatch.fnmatchcase(relative, spec) or fnmatch.fnmatchcase(file, spec)

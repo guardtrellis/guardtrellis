@@ -596,6 +596,43 @@ def test_a_patch_that_names_a_host_config_is_denied(tmp_path, repo, command, pat
         assert not deny(command, repo), command
 
 
+def _windows_paths(monkeypatch: pytest.MonkeyPatch, module: object) -> None:
+    """``module`` sees Windows' os.path (ntpath) and separator, as on Windows."""
+    import ntpath
+    import types
+
+    shim = types.ModuleType("os")
+    shim.__dict__.update(os.__dict__)
+    shim.path = ntpath
+    shim.sep = "\\"
+    monkeypatch.setattr(module, "os", shim)
+
+
+@pytest.mark.parametrize(
+    ("spec", "hit"),
+    [
+        (".claude", True),
+        (".claude/settings.json", True),
+        ("./.claude/", True),
+        (".claude\\settings.json", True),
+        (".", True),
+        ("*.json", True),
+        (":/", True),
+        ("src", False),
+        (".claude/settings.local.json", False),
+    ],
+)
+def test_a_pathspec_covers_a_host_config_with_windows_separators(monkeypatch, spec, hit):
+    """On Windows the /-separated name of a host config was joined to the root unnormalised
+    (``C:\\r\\.claude/settings.json``) and compared with the normalised pathspec: no
+    pathspec but ``.`` covered it, so ``git checkout -- .claude`` was allowed."""
+    from guardtrellis.hooks import _shell
+
+    _windows_paths(monkeypatch, _shell)
+    assert _shell._pathspec_hits(spec, HOST_CONFIG, "C:\\r", "C:\\r") is hit
+    assert _shell._pathspec_hits("settings.json", HOST_CONFIG, "C:\\r", "C:\\r\\.claude") is True
+
+
 @pytest.mark.parametrize(
     "command",
     [
