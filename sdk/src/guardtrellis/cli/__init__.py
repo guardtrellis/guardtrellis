@@ -14,6 +14,7 @@ Implemented by WS1.3 Hooks and CLI.
 
 from __future__ import annotations
 
+import io
 import os
 import sys
 from collections.abc import Sequence
@@ -75,6 +76,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     return _cli.check_main(args)
 
 
+def _escape_what_stdout_cannot_encode() -> None:
+    """Text a command prints that stdout's encoding cannot hold (a path in a script the
+    Windows code page lacks, a POSIX file name that is not valid UTF-8) comes out escaped,
+    as Python already does on stderr, instead of raising and losing the whole output.
+    Protocol answers are bytes and never pass through here."""
+    stream = sys.stdout
+    if isinstance(stream, io.TextIOWrapper) and stream.errors == "strict":
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except Exception:
+            pass  # stdout as it was: no worse than before
+
+
 def run() -> NoReturn:
     """The process entry: ``python -m guardtrellis`` and the frozen binary.
 
@@ -86,6 +100,7 @@ def run() -> NoReturn:
     """
     args = sys.argv[1:]
     hook = args[:1] == ["hook"]
+    _escape_what_stdout_cannot_encode()
     try:
         status = main(args)
     except BaseException:

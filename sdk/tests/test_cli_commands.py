@@ -67,6 +67,28 @@ def test_version_plain_and_bad_arguments(monkeypatch):
     assert stdout.getvalue() == b"" and b"usage" in stderr.getvalue()
 
 
+def test_text_stdout_cannot_encode_is_escaped_not_a_crash():
+    """A path in a script the Windows code page lacks, or a POSIX file name that is not
+    valid UTF-8, printed by doctor or install: escaped, as Python already does on stderr,
+    never a UnicodeEncodeError that loses the whole report."""
+    script = (
+        "import sys\n"
+        "from guardtrellis import cli\n"
+        "def main(args):\n"
+        "    sys.stdout.write('path \\u674e \\udcff\\n')\n"
+        "    return 0\n"
+        "cli.main = main\n"
+        "sys.argv = ['guardtrellis', 'version']\n"
+        "cli.run()\n"
+    )
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252"}  # strict, as a Windows pipe is
+    proc = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, env=env, timeout=60, check=False
+    )
+    assert proc.returncode == 0, proc.stderr.decode(errors="replace")
+    assert proc.stdout == b"path \\u674e \\udcff" + os.linesep.encode()
+
+
 def test_check_protocol_1_serves_exactly_what_the_protocol_module_answers():
     raw = json.dumps(REQUEST).encode()
     proc = run("check", "--protocol", "1", data=raw)
