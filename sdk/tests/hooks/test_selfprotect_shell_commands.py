@@ -401,6 +401,36 @@ def test_xargs_removes_what_the_pipe_names(home, command, denied):
     assert decide(home, command) == (CODE if denied else None)
 
 
+@pytest.mark.parametrize(
+    ("command", "denied"),
+    [
+        ("find C:/r/.claude -path '*/settings.json' -delete", True),
+        ("find . -path '*/.claude/*' -delete", True),
+        ("find C:/r -regex '.*/\\(settings\\|x\\)\\.json' -delete", True),
+        ("find . -path './.claude/settings.json' -delete", True),
+        ("find . -path '*/src/*' -delete", False),
+    ],
+)
+def test_find_tests_see_paths_as_find_prints_them_on_windows(monkeypatch, command, denied):
+    """find prints a start point, "/" and the names under it, on Windows too (Git Bash's
+    find). The rule built them with os.path.join, which there puts in "\\": ``-path
+    '*/settings.json'`` never matched, and the delete was allowed."""
+    import ntpath
+    import shlex
+    import types
+
+    from guardtrellis.hooks import _shell
+
+    shim = types.ModuleType("os")
+    shim.__dict__.update(os.__dict__)
+    shim.path = ntpath
+    shim.sep = "\\"
+    monkeypatch.setattr(_shell, "os", shim)
+    monkeypatch.setattr(_shell, "_candidates", lambda base, ctx: ["C:\\r\\.claude\\settings.json"])
+    ctx = _shell.Context(cwd="C:\\r", check=lambda path, cwd: None, extra=(), home="C:\\h")
+    assert _shell._find(shlex.split(command), "C:\\r", ctx) == (CODE if denied else None)
+
+
 def test_a_script_fed_by_xargs_is_read_once(home):
     """A batch over 3,000 names took 5 s when the script was read once per name (review
     2); now once, with a marker for the name."""

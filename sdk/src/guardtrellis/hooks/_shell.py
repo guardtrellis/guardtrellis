@@ -48,6 +48,7 @@ import glob as globbing
 import itertools
 import math
 import os
+import posixpath
 import re
 import shlex
 import stat
@@ -923,7 +924,9 @@ def _find(words: list[str], cwd: str, ctx: Context) -> str | None:
             parts = folded[len(prefix) :].split("/") if folded.startswith(prefix) else []
             if not parts or parts == [""]:
                 parts = [os.path.basename(folded)]
-            shown = [os.path.join(start, *parts[: n + 1]) for n in range(len(parts))]
+            # find prints each path as its start point, "/" and the names below it, on
+            # Windows too (Git Bash's find): its -path and -regex tests see that.
+            shown = [posixpath.join(start, *parts[: n + 1]) for n in range(len(parts))]
             if not tests or any(_find_test(test, value, parts, shown) for test, value in tests):
                 return "self_protection_host_config"
     return None
