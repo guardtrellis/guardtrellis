@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -59,7 +60,8 @@ def test_version_hosts_are_the_decision_table_hosts():
 def test_version_plain_and_bad_arguments(monkeypatch):
     _, stdout, _ = streams(monkeypatch)
     assert cli.main(["version"]) == 0
-    assert stdout.getvalue() == f"guardtrellis {__version__}\n".encode()
+    # Text output: Windows ends the line with \r\n, as Python's own stdout does there.
+    assert stdout.getvalue() == f"guardtrellis {__version__}{os.linesep}".encode()
     _, stdout, stderr = streams(monkeypatch)
     assert cli.main(["version", "--yaml"]) == 2
     assert stdout.getvalue() == b"" and b"usage" in stderr.getvalue()

@@ -23,7 +23,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from hookutil import Streams, load_fixture
+from hookutil import Streams, hook_args, load_fixture
 
 from guardtrellis import cli, engine
 from guardtrellis.cli import hook
@@ -290,7 +290,33 @@ def test_an_exception_inside_the_engine_fails_closed(monkeypatch, inprocess, hos
     if check is not None:
         assert check(out), out
     assert SECRET not in (streams.stdout.getvalue() + streams.stderr.getvalue()).decode()
-    assert streams.stderr.getvalue() == b"guardtrellis: error internal_error; failing closed\n"
+    # stderr is text: Windows ends its line with \r\n, as Python's own stderr does there.
+    # The answer on stdout goes out as bytes and is exact everywhere.
+    line = f"guardtrellis: error internal_error; failing closed{os.linesep}"
+    assert streams.stderr.getvalue() == line.encode()
+
+
+@pytest.mark.parametrize("host,event", rows())
+def test_the_answer_stays_exact_where_text_streams_end_lines_with_crlf(
+    monkeypatch, isolate, host, event
+):
+    """Windows' sys.stdout and sys.stderr turn \\n into \\r\\n. The hook's answer is a
+    protocol message a host parses, so it goes out as the same bytes everywhere; only the
+    human-readable stderr line takes the platform's line ending."""
+    monkeypatch.setattr(engine, "decide", _raise)
+    monkeypatch.setattr(engine, "resolve_action", _raise)
+    monkeypatch.setattr(_paths, "sensitive", _raise)
+    payload, flag = _event(host, event)
+    streams = Streams(json.dumps(payload).encode())
+    for name in ("stdin", "stdout", "stderr"):
+        wrapper = io.TextIOWrapper(
+            getattr(streams, name), encoding="utf-8", newline="\r\n", write_through=True
+        )
+        monkeypatch.setattr(sys, name, wrapper)
+    assert cli.main(hook_args(host, flag)) == expected_status(host, event, True)
+    answer = streams.stdout.getvalue()
+    assert b"\r" not in answer and answer.count(b"\n") <= 1
+    assert streams.stderr.getvalue() == b"guardtrellis: error internal_error; failing closed\r\n"
 
 
 def _scan_error(text: str, **kwargs: Any) -> Decision:
