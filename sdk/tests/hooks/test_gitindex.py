@@ -285,11 +285,15 @@ def test_a_name_that_matches_only_by_case_is_unknown(tmp_path):
 
 
 def _plant_fsmonitor(repo: Path, marker: Path) -> None:
+    # Paths as sh and git config read them (Windows: a backslash escapes in both), and
+    # lines as sh reads them (no CR).
     hook = repo.parent / "fsmonitor.sh"
-    hook.write_text(f"#!/bin/sh\ntouch {marker}\nexit 1\n")
+    hook.write_text(f"#!/bin/sh\ntouch {marker.as_posix()}\nexit 1\n", newline="\n")
     hook.chmod(0o755)
     with (repo / ".git" / "config").open("a") as config:
-        config.write(f"[core]\n\tfsmonitor = {hook}\n\thooksPath = {repo.parent}\n")
+        config.write(
+            f"[core]\n\tfsmonitor = {hook.as_posix()}\n\thooksPath = {repo.parent.as_posix()}\n"
+        )
 
 
 @pytest.mark.parametrize(
