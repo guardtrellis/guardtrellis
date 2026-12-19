@@ -105,7 +105,7 @@ def test_a_project_can_never_add_excludes(layers):
     # B1: a cloned repository's config cannot switch scanning off for any file.
     fixture = layers.project / "tests" / "fixture.txt"
     fixture.parent.mkdir()
-    fixture.write_text("x")
+    fixture.write_text("x", encoding="utf-8")
     path = layers.spec("project", {"excludes": ["**", "tests/**"]})
     config = layers.load()
     assert not config.excludes and not config.is_excluded(fixture)
@@ -121,9 +121,9 @@ def test_a_project_can_never_add_excludes(layers):
 
 def test_managed_exclude_rules_bind_the_user(layers):
     (layers.project / "src").mkdir()
-    (layers.project / "src" / "app.py").write_text("x")
+    (layers.project / "src" / "app.py").write_text("x", encoding="utf-8")
     (layers.project / "tests").mkdir()
-    (layers.project / "tests" / "fixture.txt").write_text("x")
+    (layers.project / "tests" / "fixture.txt").write_text("x", encoding="utf-8")
     layers.spec("user", {"excludes": ["src/**", "tests/**"]})
     layers.spec("managed", {"never_exclude": ["src/**"]})
     config = layers.load()
@@ -452,7 +452,7 @@ def test_adding_a_project_never_removes_a_finding(
     text = "".join(parts)
     target = layers.project / "src" / "file.txt"
     target.parent.mkdir(exist_ok=True)
-    target.write_text(text)
+    target.write_text(text, encoding="utf-8")
     layers.spec("user", {"inline": user_inline, "excludes": ["docs/**"]})
     layers.spec("managed", {"suppressions_on_hooks": True})
     layers.path("project").unlink(missing_ok=True)
