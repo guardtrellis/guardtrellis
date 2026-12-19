@@ -385,6 +385,23 @@ def test_windows_launcher_preserves_venv_without_inheriting_host_environment(mon
     assert "HOME" not in state["env"] and "PYTEST_CURRENT_TEST" not in state["env"]
 
 
+def test_the_windows_child_sees_what_python_3_11_reads_for_its_machine(monkeypatch):
+    """On Windows, Python 3.11's platform.machine() is PROCESSOR_ARCHITEW6432 or else
+    PROCESSOR_ARCHITECTURE (3.12+ asks WMI). Without them the child's runtime identity said
+    "" where the parent's said AMD64: every observation was a protocol error, and the
+    cleanup control a wall timeout."""
+    monkeypatch.setattr(run.sys, "platform", "win32")
+    monkeypatch.setenv("PROCESSOR_ARCHITECTURE", "x86")
+    monkeypatch.setenv("PROCESSOR_ARCHITEW6432", "AMD64")
+    command, environment = run.child_command("main", 0)
+    assert command[0] == sys._base_executable
+    assert environment["__PYVENV_LAUNCHER__"] == sys.executable
+    assert environment["PROCESSOR_ARCHITECTURE"] == "x86"
+    assert environment["PROCESSOR_ARCHITEW6432"] == "AMD64"
+    monkeypatch.delenv("PROCESSOR_ARCHITEW6432")
+    assert "PROCESSOR_ARCHITEW6432" not in run.child_command("main", 0)[1]
+
+
 @pytest.mark.parametrize("cell", range(12))
 def test_native_child_keeps_all_observations_and_reaps(cell):
     sdk_version, _, sdk_sha = run.sdk_fingerprint()

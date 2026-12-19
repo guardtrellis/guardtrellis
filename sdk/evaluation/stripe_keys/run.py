@@ -1065,6 +1065,11 @@ def child_command(kind, cell, *, compare=False, detector_mode="default"):
     if sys.platform == "win32":
         executable = sys._base_executable
         environment["__PYVENV_LAUNCHER__"] = sys.executable
+        # Python 3.11's platform.machine() reads these on Windows (3.12+ asks WMI). The
+        # child's runtime identity includes it, and must match the parent's.
+        for name in ("PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432"):
+            if name in os.environ:
+                environment[name] = os.environ[name]
     command = [executable, str(HERE), "--worker", kind, "--cell", str(cell)]
     if compare:
         command.extend(["--compare", "--detector-mode", detector_mode])
