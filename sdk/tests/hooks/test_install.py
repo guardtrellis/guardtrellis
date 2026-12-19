@@ -40,7 +40,7 @@ def loc(tmp_path: Path, isolate: dict[str, str]) -> Locations:
         project=project,
         platform="linux",
         managed_root=tmp_path / "root",
-        admin_uid=os.getuid(),
+        admin_uid=getattr(os, "getuid", lambda: 0)(),
     )
 
 
@@ -350,6 +350,7 @@ def test_a_link_inside_the_location_owned_by_the_user_is_followed(loc, state):
     assert list(real.iterdir()) == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="link owners are POSIX uids")
 def test_a_link_owned_by_another_user_is_refused(loc, state, monkeypatch):
     real = loc.home / "shared"
     real.mkdir()
@@ -383,7 +384,9 @@ def test_writes_replace_the_file_by_rename_and_keep_its_mode(loc, state):
     os.chmod(path, 0o600)
     inode = path.stat().st_ino
     run("install", "claude-code", "user", loc, state)
-    assert path.stat().st_ino != inode and (path.stat().st_mode & 0o777) == 0o600
+    assert path.stat().st_ino != inode
+    if os.name == "posix":  # Windows keeps no permission bits, only a read-only flag
+        assert (path.stat().st_mode & 0o777) == 0o600
     assert not [p for p in path.parent.iterdir() if p.name.endswith(".guardtrellis")]
 
 
@@ -395,7 +398,8 @@ def test_receipts_hold_no_config_content(loc, state):
     (receipt,) = state.glob("*.json")
     text = receipt.read_text()
     assert "not-a-real-value" not in text and "lint.sh" not in text
-    assert (receipt.stat().st_mode & 0o777) == 0o600
+    if os.name == "posix":  # Windows keeps no permission bits, only a read-only flag
+        assert (receipt.stat().st_mode & 0o777) == 0o600
 
 
 def test_the_session_guard_notices_a_change(tmp_path):
@@ -512,6 +516,11 @@ def test_review_s6_dry_run_shows_only_guardtrellis_entries(loc, state):
         assert '"model": "…"' in text or '"model": "\u2026"' in text
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="managed locations are checked by POSIX owner and mode; install does not check them "
+    "on Windows (install.managed_problems)",
+)
 def test_review_s7_managed_install_needs_admin_owned_unwritable_locations(loc, state, tmp_path):
     target = hc.targets("claude-code", "managed", loc)[0]
     target.root.mkdir(parents=True)

@@ -35,7 +35,7 @@ def loc(tmp_path: Path, isolate: dict[str, str]) -> Locations:
         project=project,
         platform="linux",
         managed_root=tmp_path / "root",
-        admin_uid=os.getuid(),
+        admin_uid=getattr(os, "getuid", lambda: 0)(),
     )
 
 
