@@ -131,6 +131,19 @@ def _missing_parents(directory: Path) -> None:
 
 _NO_FOLLOW_DIRECTORY = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 _NO_FOLLOW_READ = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+# The bit of a Windows reparse tag that marks a name standing for another (symbolic links
+# and directory junctions, which anyone may create).
+_NAME_SURROGATE = 0x20000000
+
+
+def _is_link(path: Path) -> bool:
+    """A symbolic link, or a Windows junction or other name surrogate, which
+    ``os.path.islink`` does not report."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0) & _NAME_SURROGATE)
 
 
 def _link_acceptable(link: os.stat_result, target: os.stat_result, uid: int) -> bool:
@@ -172,18 +185,18 @@ def _open_salt_directory(user_dir: Path) -> int:
     current user and be writable by no one else. FingerprintError otherwise."""
     refusal = f"{user_dir}: refusing to write the salt through a link or into something else"
     if not (os.mkdir in os.supports_dir_fd and os.open in os.supports_dir_fd):
-        # Windows: no directory descriptors, so check each name before using it.
-        _missing_parents(user_dir)
+        # Windows: no directory descriptors, so check each name before using it, and make
+        # the salt directory only once its parent is known not to be a link (making it with
+        # the parents created it through a linked parent before anything was checked).
+        _missing_parents(user_dir.parent)
         for directory in (user_dir.parent, user_dir):
-            if os.path.lexists(directory) and (
-                os.path.islink(directory) or not os.path.isdir(directory)
-            ):
+            if os.path.lexists(directory) and (_is_link(directory) or not os.path.isdir(directory)):
                 raise FingerprintError(refusal)
         try:
             os.mkdir(user_dir, 0o700)
         except FileExistsError:
             pass
-        if os.path.islink(user_dir):
+        if _is_link(user_dir) or not os.path.isdir(user_dir):
             raise FingerprintError(refusal)
         return -1
     _missing_parents(user_dir.parent)

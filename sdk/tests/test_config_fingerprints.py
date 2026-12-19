@@ -11,6 +11,8 @@ import random
 import re
 import stat
 import string
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -243,6 +245,17 @@ def listing(path):
     )
 
 
+@pytest.fixture(params=["descriptors", "names"])
+def salt_branch(request, monkeypatch):
+    """Both ways the salt directory is opened: through directory descriptors (macOS,
+    Linux), and by checking each name before using it, as on Windows, which has none."""
+    if request.param == "names":
+        monkeypatch.setattr(fp.os, "supports_dir_fd", set())
+    elif os.mkdir not in os.supports_dir_fd:
+        pytest.skip("no directory descriptors on this platform")
+    return request.param
+
+
 @pytest.fixture
 def victim(tmp_path):
     """A directory standing for one GuardTrellis must never write into: others can write it.
@@ -254,6 +267,7 @@ def victim(tmp_path):
     return directory
 
 
+@pytest.mark.usefixtures("salt_branch")
 def test_a_symlinked_salt_directory_is_refused(tmp_path, victim):
     before = listing(victim)
     linked = tmp_path / "cfg"
@@ -263,6 +277,7 @@ def test_a_symlinked_salt_directory_is_refused(tmp_path, victim):
     assert listing(victim) == before
 
 
+@pytest.mark.usefixtures("salt_branch")
 def test_a_symlinked_parent_of_the_salt_directory_is_refused(tmp_path, victim):
     before = listing(victim)
     dotconfig = tmp_path / "home" / ".config"
@@ -273,6 +288,43 @@ def test_a_symlinked_parent_of_the_salt_directory_is_refused(tmp_path, victim):
     assert listing(victim) == before
 
 
+def test_a_junction_is_a_link_where_names_are_checked(tmp_path, victim, monkeypatch):
+    """Windows: os.path.islink does not report a directory junction, which any user can
+    make; its reparse tag shows it stands for another name. A link here plays one."""
+    monkeypatch.setattr(fp.os, "supports_dir_fd", set())
+    before = listing(victim)
+    junction = tmp_path / "home" / ".config"
+    junction.parent.mkdir()
+    junction.symlink_to(victim, target_is_directory=True)
+    real_lstat = os.lstat
+
+    class Junction:
+        """What os.lstat says of a junction on Windows: a directory, with a reparse tag."""
+
+        st_reparse_tag = 0xA0000003  # IO_REPARSE_TAG_MOUNT_POINT
+
+        def __init__(self, info: os.stat_result):
+            self.info = info
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self.info, name)
+
+        @property
+        def st_mode(self) -> int:
+            return stat.S_IFDIR | 0o777
+
+    def lstat(path, *args, **kwargs):
+        info = real_lstat(path, *args, **kwargs)
+        return Junction(info) if Path(path) == junction else info
+
+    monkeypatch.setattr(fp.os, "lstat", lstat)
+    assert not os.path.islink(junction)
+    with pytest.raises(FingerprintError, match="link"):
+        fingerprint(token(), user_dir=junction / "guardtrellis")
+    assert listing(victim) == before
+
+
+@pytest.mark.usefixtures("salt_branch")
 @pytest.mark.parametrize("dangling", [False, True])
 def test_a_planted_salt_link_is_never_written_through(tmp_path, dangling):
     user_dir = tmp_path / "u"
@@ -301,6 +353,7 @@ def test_a_salt_directory_another_user_owns_is_refused(tmp_path, monkeypatch):
     assert list(user_dir.iterdir()) == []
 
 
+@pytest.mark.usefixtures("salt_branch")
 def test_missing_salt_directories_are_created_owner_only(tmp_path):
     user_dir = tmp_path / "home" / ".config" / "guardtrellis"
     fingerprint(token(), user_dir=user_dir)
@@ -310,6 +363,7 @@ def test_missing_salt_directories_are_created_owner_only(tmp_path):
         assert stat.S_IMODE(user_dir.parent.stat().st_mode) == 0o700
 
 
+@pytest.mark.usefixtures("salt_branch")
 def test_creating_the_salt_never_writes_through_a_planted_link(tmp_path):
     # Planted between our check and our write: the new salt is not written through it.
     user_dir = tmp_path / "u"
@@ -336,25 +390,47 @@ def test_a_salt_directory_others_can_write_is_refused(tmp_path, mode):
     assert list(user_dir.iterdir()) == []
 
 
-def test_a_temporary_salt_swapped_for_a_link_is_never_used(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "when",
+    [
+        pytest.param(
+            "while open",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32", reason="Windows cannot delete a file that is open"
+            ),
+        ),
+        "once closed",
+    ],
+)
+def test_a_temporary_salt_swapped_for_a_link_is_never_used(tmp_path, monkeypatch, when):
     # Between writing the new salt and linking it into place, someone swaps the temporary
     # file for a link to a file whose content they know.
     user_dir = tmp_path / "u"
     known = tmp_path / "known-salt"
     known.write_text("0" * 64 + "\n")
     known.chmod(0o600)
-    real_fsync = os.fsync
+    real_fsync, real_link = os.fsync, fp._link
     swapped = []
 
-    def swap(descriptor):
-        real_fsync(descriptor)
+    def swap():
         for entry in user_dir.iterdir():
             if entry.name.startswith(".fingerprint-salt.") and not swapped:
                 entry.unlink()
                 entry.symlink_to(known)
                 swapped.append(entry)
 
-    monkeypatch.setattr(fp.os, "fsync", swap)
+    def swap_after_fsync(descriptor):
+        real_fsync(descriptor)
+        swap()
+
+    def swap_before_link(*args):
+        swap()
+        real_link(*args)
+
+    if when == "while open":
+        monkeypatch.setattr(fp.os, "fsync", swap_after_fsync)
+    else:
+        monkeypatch.setattr(fp, "_link", swap_before_link)
     with pytest.raises(FingerprintError, match="could not be created safely"):
         fingerprint(token(), user_dir=user_dir)
     monkeypatch.undo()
@@ -389,6 +465,12 @@ def test_a_symlinked_config_directory_the_user_owns_is_followed(tmp_path, monkey
     home.mkdir()
     (home / ".config").symlink_to(dotfiles, target_is_directory=True)
     user_dir = home / ".config" / "guardtrellis"
+    if not hasattr(os, "getuid"):
+        # Windows has no directory descriptors to follow a link safely: never followed.
+        with pytest.raises(FingerprintError, match="link"):
+            fingerprint(token(), user_dir=user_dir)
+        assert list(dotfiles.iterdir()) == []
+        return
     if os.getuid() == 0:
         with pytest.raises(FingerprintError, match="link"):
             fingerprint(token(), user_dir=user_dir)
