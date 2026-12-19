@@ -781,6 +781,11 @@ def test_a_torn_tail_does_not_swallow_the_next_record(log: Path) -> None:
     assert [record.duration_ms for record in audit.last_records(5, path=log)] == [12.3, 77.0]
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows never appends without the lock (its O_APPEND is a seek then a write): "
+    "test_where_appends_need_the_lock_a_timeout_skips_the_record",
+)
 def test_without_the_lock_a_record_glued_to_a_torn_line_is_still_read(
     log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1011,7 +1016,9 @@ def test_writers_are_not_blocked_while_a_reader_parses(
     monkeypatch.setattr(audit, "_parse", slow_parse)
     counts = audit.counts_by_action(path=log)
     assert timings and timings[0] < 0.1
-    if not appends_need_lock:  # (Windows cannot rename a file a reader has open)
+    # Windows cannot rename a file a reader has open: there the record goes to the full
+    # file, and a later one rotates it.
+    if not appends_need_lock and sys.platform != "win32":
         assert len(list(log.parent.glob("audit.jsonl.*"))) == rotated + 1
     assert sum(counts.values()) >= 100
 
