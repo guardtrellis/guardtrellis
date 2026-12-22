@@ -871,10 +871,11 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
         const detail = action.kind === 'remove'
           ? 'GitHub Copilot will then run without GuardTrellis\'s checks.'
           : action.scope === 'project'
-            ? 'This file is shared: everyone who uses this repository, and the Copilot cloud agent, needs '
-              + `${SHARED_HOOKS_INSTALLS}, or Copilot denies their tool calls. It names no user or machine path. `
+            ? 'This file is shared by Copilot CLI users and the Copilot cloud agent. Each environment needs '
+              + `${SHARED_HOOKS_INSTALLS}, or Copilot denies tool calls. It names no user or machine path. `
               + COPILOT_GAPS
-            : `The hooks run ${placed?.stablePath ?? 'the GuardTrellis binary'}, which stays in place when the `
+            : 'This sets up your local Copilot CLI. The cloud agent needs separate repository setup. '
+              + `The hooks run ${placed?.stablePath ?? 'the GuardTrellis binary'}, which stays in place when the `
               + `extension updates or is uninstalled. ${COPILOT_GAPS}`;
         const confirm = action.kind === 'install' ? 'Apply' : 'Remove';
         const choice = await vscode.window.showWarningMessage(

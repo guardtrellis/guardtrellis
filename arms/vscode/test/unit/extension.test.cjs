@@ -400,7 +400,9 @@ test('Set Up GitHub Copilot Hooks: user scope, the stable binary, an explicit po
   // A weaker policy planted in the current file is shown in the diff but never used.
   fs.writeFileSync(hooksFile, '{"version": 1, "hooks": {"preToolUse": [{"bash": "x hook copilot --policy audit"}]}}\n');
   const preview = userPreview(hooksFile);
-  const { spawn } = binary(t, places, { hooks: [[0, preview], [0, preview], [0, 'updated\n']] });
+  const { spawn } = binary(t, places, {
+    hooks: [[0, preview], [0, preview], [0, 'updated\n'], [0, hooksFile + ': no change\n']],
+  });
   const mock = activate(t, places);
   await mock.ready;
   mock.state.replies.push('Apply');
@@ -420,8 +422,19 @@ test('Set Up GitHub Copilot Hooks: user scope, the stable binary, an explicit po
   const confirm = mock.state.messages.find(message => message.kind === 'warning');
   assert.equal(confirm.rest[0].modal, true);
   assert.match(confirm.rest[0].detail, /do not check prompts/);
+  assert.match(confirm.rest[0].detail, /Copilot CLI/);
+  assert.match(confirm.rest[0].detail, /cloud agent/);
+  assert.match(confirm.rest[0].detail, /VS Code agent mode/);
   assert.ok(confirm.rest[0].detail.includes(places.stable));
   assert.match(mock.state.messages.at(-1).text, /set up GitHub Copilot hooks/);
+
+  // A second setup should check state and stop before prompting or writing again.
+  await mock.api.commands.executeCommand('guardtrellis.setupCopilot');
+  const repeated = spawn.mock.calls.filter(call => call.arguments[1][0] === 'install').slice(runs.length);
+  assert.deepEqual(repeated.map(call => call.arguments[1]), [runs[0].arguments[1]]);
+  assert.equal(mock.state.executed.filter(([id]) => id === 'vscode.diff').length, 1);
+  assert.equal(mock.state.messages.filter(message => message.kind === 'warning').length, 1);
+  assert.match(mock.state.messages.at(-1).text, /already set up/);
 });
 
 test('the hooks policy comes from the user setting, always passed explicitly', async t => {
@@ -474,6 +487,9 @@ test('shared project hooks: an explicit opt-in, the repository root only, portab
   const [warning, confirm] = mock.state.messages.filter(message => message.kind === 'warning');
   assert.match(warning.rest[0].detail, /needs GuardTrellis installed at its default location/);
   assert.match(confirm.rest[0].detail, /names no user or machine path/);
+  assert.match(confirm.rest[0].detail, /Copilot CLI/);
+  assert.match(confirm.rest[0].detail, /cloud agent/);
+  assert.match(confirm.rest[0].detail, /VS Code agent mode/);
   const runs = spawn.mock.calls.filter(call => call.arguments[1][0] === 'install');
   assert.deepEqual(runs.at(-1).arguments[1], ['install', 'copilot', '--scope', 'project', '--policy', 'agent-default', '--portable']);
   assert.equal(runs.at(-1).arguments[2].cwd, places.project);

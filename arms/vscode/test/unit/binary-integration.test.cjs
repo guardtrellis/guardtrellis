@@ -149,6 +149,8 @@ test('user-scope Copilot hooks: dry run, install with the explicit policy, remov
   const written = fs.readFileSync(file, 'utf8');
   assert.equal(written.includes('--policy audit'), false);
   assert.ok(written.includes('--policy agent-default'));
+  assert.equal((await hooks.plan(run, action, project, signal())).kind, 'unchanged');
+  assert.equal(fs.readFileSync(file, 'utf8'), written);
   const removal = { kind: 'remove', scope: 'user' };
   const removing = await hooks.plan(run, removal, project, signal());
   assert.equal(removing.kind, 'change');
