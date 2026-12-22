@@ -55,8 +55,10 @@ for the separate question of what a client actually delivered.
 
 **Keep current projects pinned while evaluating.** Python callers can keep
 `guardtrellis==0.2.1`. Existing imports stay the same. The source package moves
-to `sdk/`. Before recommending an upgrade, confirm the support window and
-backport policy for 0.2.x with the maintainer. Avoid promising an end date.
+to `sdk/`. Under the [proposed support policy](https://github.com/guardtrellis/guardtrellis/pull/166),
+0.2.x receives security fixes until 0.3.0 is published on PyPI. Support ends
+at that point. Check the [security policy](../../SECURITY.md) on the released
+revision and verify the PyPI version before announcing the change.
 
 **Reviewers only.** With Git and Python 3.11–3.14, use a fresh disposable
 environment to compare the [reviewed source](https://github.com/guardtrellis/guardtrellis/tree/864ac38f1d9c05119594b3e6d141535c56693757/sdk)
