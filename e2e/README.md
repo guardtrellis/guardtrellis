@@ -209,6 +209,7 @@ scenario. Scored scenarios write `e2e/evidence/<host>-<route>-<date>-<os>.json` 
 | --- | --- |
 | `test_real_hosts.py` | Claude Code through `guardtrellis install` (and Codex managed hooks, with `GT_E2E_SYSTEM_SCOPE=1`) |
 | `test_real_host_lifecycle.py` | Claude Code and Codex prompt controls before and after reinstall, upgrade, restart and removal |
+| `test_real_host_mcp.py` | Count local MCP tool calls and compare the audit to the model request for arguments, successful results and errors in Claude Code and Codex CLI |
 | `test_real_host_policies.py` | Check the audit decision against actual model requests for four Claude Code policies, original and normalised input lengths, and partial scans on Claude Code and Copilot CLI |
 | `test_real_hosts_claude_code_plugin.py` | Claude Code through the arm's plugin (`claude plugin marketplace add arms/claude-code`) |
 | `test_real_hosts_codex_user_scope.py` | Codex 0.173+ through `guardtrellis install codex`, hooks trusted for each run (`--dangerously-bypass-hook-trust`) |
@@ -216,11 +217,18 @@ scenario. Scored scenarios write `e2e/evidence/<host>-<route>-<date>-<os>.json` 
 
 The failure checks replace one command in a temporary profile, validate the harmless
 trigger against the event schema, restore the original command and retry. Claude Code
-should stop prompts and tool calls on an error exit or timeout. Copilot CLI stops the
-call on an error exit but lets it run on timeout. Allow about two minutes for the four
-timeouts. Another check follows a nonzero shell exit through Copilot's ordinary
+and Codex should stop prompts and tool calls on an error exit, an unhandled exception
+or a timeout. Codex can withhold a result only after the action runs. Copilot CLI stops
+the call on an error exit but lets it run on timeout. Allow about four minutes for
+the seven timeouts. Another check follows a nonzero shell exit through Copilot's ordinary
 `postToolUse` event. It does not exercise a separate failure event. The policy,
 lifecycle and failure checks do not add enforcement credit.
+
+For the MCP checks the CLI launches an inert stdio tool. It asks the recorder for a
+fixed result and reports only whether the argument matched the clean control. It
+cannot execute a command or open a path supplied by the model. Error text arriving
+unchanged is a documented gap, even when a warning is present. These checks do not
+increase the score or verify a separate MCP checker integration.
 
 The three route drivers came from the arms' `tests/arms/e2e_drivers`. Pinned CLIs (CI, `npm ci` from `e2e/host-clis/package-lock.json`):
 Claude Code 2.1.335, Codex 0.173.0 (no `--full-auto`: the driver turns Codex's own sandbox

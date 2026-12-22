@@ -162,7 +162,7 @@ def test_copilot_redacts_tool_output(copilot, sandbox, canaries, evidence, recor
     assert found == []
 
 
-@pytest.mark.parametrize("failure", ["nonzero", "timeout"])
+@pytest.mark.parametrize("failure", ["nonzero", "exception", "timeout"])
 def test_copilot_pre_tool_failure(copilot, sandbox, failure):
     """The timeout is a documented gap. Neither outcome counts as enforcement evidence."""
     route, driver, recorder = copilot

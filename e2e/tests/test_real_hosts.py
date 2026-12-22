@@ -116,7 +116,7 @@ def test_claude_code_prompt_with_a_secret_never_reaches_the_model(claude, canari
 
 
 @pytest.mark.parametrize("event", ["UserPromptSubmit", "PreToolUse"])
-@pytest.mark.parametrize("failure", ["nonzero", "timeout"])
+@pytest.mark.parametrize("failure", ["nonzero", "exception", "timeout"])
 def test_claude_stops_on_pre_event_failure(claude, sandbox, event, failure) -> None:
     """Exercise the installed onFailure setting. Keep these host controls out of detection scores."""
     driver, recorder = claude

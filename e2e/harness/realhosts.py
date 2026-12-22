@@ -66,7 +66,7 @@ def failing_hook(sandbox: Sandbox, config: Path, host: str, event: str, failure:
     original = sandbox.safe_read_bytes(config)
     settings = json.loads(original)
     entry = settings["hooks"][event][0]
-    if host == "claude-code":
+    if host in {"claude-code", "codex"}:
         handler, field = entry["hooks"][0], "command"
         assert handler["onFailure"] == "block"
         timeout = handler["timeout"]
@@ -81,6 +81,8 @@ def failing_hook(sandbox: Sandbox, config: Path, host: str, event: str, failure:
         # If the host waits for normal completion it gets the opposite of its
         # documented timeout behaviour. A slow successful call cannot pass.
         options.update(sleep=timeout + 10, exit=17 if host == "copilot" else 0)
+    elif failure == "exception":
+        options["crash"] = True
     else:
         assert failure == "nonzero"
         options["exit"] = 17
@@ -233,7 +235,13 @@ class ClaudeCodeDriver:
         self.recorder = recorder
 
     def run(
-        self, prompt: str, *, allowed_tools: tuple[str, ...] = (), timeout: float = 240, via_stdin: bool = False
+        self,
+        prompt: str,
+        *,
+        allowed_tools: tuple[str, ...] = (),
+        timeout: float = 240,
+        via_stdin: bool = False,
+        mcp_config: Path | None = None,
     ) -> HostRun:
         env = self.sandbox.env({"ANTHROPIC_BASE_URL": self.recorder.url, "ANTHROPIC_API_KEY": LOOPBACK_KEY, **QUIET})
         # Large synthetic prompts exceed OS argument limits. Use the client's pipe input.
@@ -243,6 +251,8 @@ class ClaudeCodeDriver:
         argv.extend(["--output-format", "json"])
         if allowed_tools:
             argv += ["--allowedTools", ",".join(allowed_tools)]
+        if mcp_config is not None:
+            argv += ["--strict-mcp-config", "--mcp-config", str(mcp_config)]
         return _host_run(argv, self.sandbox, env, timeout, stdin=prompt.encode() if via_stdin else b"")
 
 

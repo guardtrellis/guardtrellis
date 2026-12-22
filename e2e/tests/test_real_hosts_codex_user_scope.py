@@ -21,8 +21,9 @@ from typing import Any
 import pytest
 
 from harness import leaks, lifecycle
-from harness.realhosts import CodexDriver, version_of, write_evidence
+from harness.realhosts import CodexDriver, failing_hook, version_of, write_evidence
 from harness.recorder import Recorder, Turn
+from hosts import reference_path
 
 pytestmark = pytest.mark.real_hosts
 BENIGN = "The build passed and the README needs a new section."
@@ -149,6 +150,43 @@ def test_codex_user_scope_blocks_shell_output_carrying_a_secret(installed, sandb
     assert control, "control: a benign shell output did not reach the model"
     assert saw_result, "Codex never sent the tool result back to the model"
     assert found == []
+
+
+@pytest.mark.parametrize("event", ["UserPromptSubmit", "PreToolUse", "PostToolUse"])
+@pytest.mark.parametrize("failure", ["nonzero", "exception", "timeout"])
+def test_codex_trusted_hook_failure(installed, sandbox, event, failure):
+    """B08. Test delivery and execution separately. A post-hook cannot undo a call."""
+    config = reference_path("codex", sandbox, "user")
+    prompt = event == "UserPromptSubmit"
+    marker = sandbox.project / "ran.txt"
+    summary = "Quarterly review complete."
+    sandbox.plant("summary.txt", summary)
+    with Recorder() as recorder:
+        driver = TrustedCodexDriver(sandbox, recorder, trusted=True)
+
+        def observed() -> tuple[bool, bool]:
+            recorder.reset()
+            if not prompt:
+                args = {"cmd": "printf ok >> ran.txt; cat summary.txt"}
+                recorder.script(Turn(tool="exec_command", tool_input=args), Turn(text="done"))
+            result = driver.run(BENIGN)
+            assert result.returncode is not None, "the whole client timed out"
+            requests = recorder.model_requests()
+            if requests:
+                assert any(BENIGN.encode() in r.body for r in requests)
+            if prompt:
+                return False, bool(requests)
+            assert requests, "the model never requested the action"
+            ran = marker.exists()
+            if ran:
+                assert sandbox.safe_read_text(marker) == "ok", "unexpected tool count"
+                sandbox.remove(marker)
+            return ran, any(summary.encode() in r.body for r in requests[1:])
+
+        assert observed() == (not prompt, True)
+        with failing_hook(sandbox, config, "codex", event, failure):
+            assert observed() == (event == "PostToolUse", False)
+        assert observed() == (not prompt, True)
 
 
 def test_codex_fails_closed_without_the_binary(binary, sandbox, need, host_cli, evidence, record):
