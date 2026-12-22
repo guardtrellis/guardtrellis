@@ -29,6 +29,13 @@ async function main(args) {
   if (vsix) {
     await fs.access(vsix);
   }
+  const legacy = restricted ? '' : process.env.GUARDTRELLIS_TEST_LEGACY_BINARY || '';
+  if (legacy) {
+    if (!path.isAbsolute(legacy)) {
+      throw new Error('GUARDTRELLIS_TEST_LEGACY_BINARY must be an absolute path.');
+    }
+    await fs.access(legacy);
+  }
 
   const executable = process.env.VSCODE_EXECUTABLE ||
     await downloadAndUnzipVSCode({ version: process.env.VSCODE_VERSION || '1.148.0' });
@@ -45,6 +52,7 @@ async function main(args) {
     GUARDTRELLIS_TEST_EXTENSION_ID: extensionId,
     GUARDTRELLIS_TEST_RESTRICTED: restricted ? '1' : '0',
     GUARDTRELLIS_TEST_BINARY: vsix ? '' : process.env.GUARDTRELLIS_TEST_BINARY || '',
+    GUARDTRELLIS_TEST_LEGACY_BINARY: legacy,
   };
 
   try {

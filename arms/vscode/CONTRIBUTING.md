@@ -49,6 +49,14 @@ npm run test:restricted    # Restricted Mode leaves the extension inactive
 npm run test:package -- /absolute/path/to/guardtrellis-vscode-linux-x64-<version>.vsix
 ```
 
+To rehearse an editor upgrade while the Python package is still on 0.2.1, also set
+`GUARDTRELLIS_TEST_LEGACY_BINARY` to the absolute executable path from a separate,
+trusted 0.2.1 environment. Run both `test:host` and `test:package` above. Keep
+`GUARDTRELLIS_TEST_BINARY` on the matching platform version for `test:host`.
+The development extension should report the protocol mismatch, withhold the draft
+and recover when the matching binary returns. The installed VSIX should continue
+using its own binary. The tests restore the temporary profile's original setting.
+
 `test:package` installs a VSIX into a clean profile through VS Code's own `out/cli.js`, run as
 Node by the VS Code executable, which also works on Windows (`scripts/vscode-cli.cjs`).
 

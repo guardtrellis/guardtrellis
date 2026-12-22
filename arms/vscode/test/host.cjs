@@ -89,6 +89,49 @@ function guardTrellisDiagnostics(uri) {
   return vscode.languages.getDiagnostics(uri).filter(diagnostic => diagnostic.source === 'GuardTrellis');
 }
 
+// Exercise the case where an older SDK is still installed while the editor has updated.
+async function checkLegacyBinary(configuration, binary, clipboardSentinel) {
+  const legacy = process.env.GUARDTRELLIS_TEST_LEGACY_BINARY;
+  if (!legacy) return;
+  const token = githubToken();
+  const source = await openSource(token);
+  const diagnostics = () => guardTrellisDiagnostics(source.document.uri);
+  const detected = () => diagnostics().some(d => d.severity === vscode.DiagnosticSeverity.Warning);
+  await waitFor(detected, 'a positive control before changing binaries');
+  const previous = configuration.inspect('binaryPath')?.globalValue;
+  try {
+    await configuration.update('binaryPath', legacy, vscode.ConfigurationTarget.Global);
+    await vscode.commands.executeCommand(checkSetup);
+    select(source);
+    await vscode.commands.executeCommand(prepare);
+    if (binary) {
+      await waitFor(() => diagnostics().some(d => d.code === 'not-checked' && /protocol 1/.test(d.message)),
+        'an explicit protocol mismatch on the unchecked file');
+      assert.equal(detected(), false, 'a stale finding must not stand in for a current check');
+      assertNoPreviewTabs();
+      await vscode.commands.executeCommand(copy);
+    } else {
+      // The platform VSIX carries its own verified binary and ignores configured paths.
+      assert.equal(preview().document.getText(), '[SECRET]');
+      await vscode.commands.executeCommand(discard);
+    }
+    assert.equal(source.document.getText(), token);
+    assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
+  } finally {
+    await configuration.update('binaryPath', previous, vscode.ConfigurationTarget.Global);
+  }
+  await vscode.commands.executeCommand(checkSetup);
+  await waitFor(() => detected() && !diagnostics().some(d => d.code === 'not-checked'),
+    'automatic checks after restoring the matching binary');
+  select(await vscode.window.showTextDocument(source.document));
+  await vscode.commands.executeCommand(prepare);
+  assert.equal(preview().document.getText(), '[SECRET]');
+  await vscode.commands.executeCommand(discard);
+  process.stdout.write(binary
+    ? 'PASS an incompatible CLI pauses checks, withholds output and recovers after restoring the matching CLI\n'
+    : 'PASS the installed VSIX keeps checking with its bundled binary despite an older configured CLI\n');
+}
+
 async function checkSavedEdits(configuration, workspace, large) {
   const uri = vscode.Uri.joinPath(workspace.uri, 'guardtrellis-checks.txt');
   const email = 'mira@example.org';
@@ -324,10 +367,12 @@ async function run() {
       await vscode.commands.executeCommand(copy);
       assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
       await configuration.update('binaryPath', binary, vscode.ConfigurationTarget.Global);
+      process.stdout.write('PASS invalid binary path withholds output\n');
     }
     await vscode.commands.executeCommand(checkSetup);
     assertNoPreviewTabs();
-    process.stdout.write('PASS invalid binary path withholds output and setup check opens no preview\n');
+    process.stdout.write('PASS setup check opens no preview\n');
+    await checkLegacyBinary(configuration, binary, clipboardSentinel);
 
     // Automatic checks: a credential in an open editor shows up in the Problems panel by
     // finding code, never by value, and goes away when the text is fixed.
