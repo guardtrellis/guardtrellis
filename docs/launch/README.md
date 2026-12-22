@@ -4,6 +4,8 @@
 
 Keep the [Python SDK 0.2.1](https://pypi.org/project/guardtrellis/0.2.1/) as the public install. Hold the merge, invitations and publication for separate decisions. The candidate provides local checks through four agent integrations and an editor. Coverage depends on the individual action, host, policy and trust settings.
 
+[Run a first-use trial](beta.md) · [Local timing worksheet](https://github.com/guardtrellis/guardtrellis-platform/tree/d26401f69362cf836a0f548c12ea09114ec5209b/tools/first-use) · [Report a problem](../../SUPPORT.md)
+
 ## Review queue
 
 | Review | What changed | What the reviewer should check |
@@ -11,6 +13,8 @@ Keep the [Python SDK 0.2.1](https://pypi.org/project/guardtrellis/0.2.1/) as the
 | [Installer diagnostics #158](https://github.com/guardtrellis/guardtrellis/pull/158) | Rejected input stays out of diagnostic text. Seven regressions exercise invalid labels, edited configuration and recovery. | Check the refusal paths and protected test counts. Re-run the affected code scanning checks on the integration head. |
 | [Installed client tests #159](https://github.com/guardtrellis/guardtrellis/pull/159) | Portable package, audit and lifecycle checks. Fresh client processes observe what reached a local recorder. | Compare the trusted and untrusted controls. A missing model call alone cannot distinguish a block from a broken client. |
 | [Editor and demo #160](https://github.com/guardtrellis/guardtrellis/pull/160) | Clarify Copilot setup scope, check saved edits in the desktop app and verify what the offline model receives. | Review the actual setup text. The confirmation dialog test uses a simulation. |
+| [Copilot setup #162](https://github.com/guardtrellis/guardtrellis/pull/162) | Run the final template check on stock macOS Bash and test arm64 paths. | Confirm absolute paths, home directories with spaces, version and protocol checks. The target runner is Linux. Cloud delivery remains open. |
+| [Plugin descriptions #163](https://github.com/guardtrellis/guardtrellis/pull/163) | Narrow Claude Code and Cursor listings, setup and troubleshooting to the observed behavior. | Compare failed tools and file reads with the known limits before considering either listing. |
 | [Independent acceptance #21](https://github.com/guardtrellis/guardtrellis-platform/pull/21) | Separate the candidate commit from the catalogue overlay. Check ten workflow packages and preserve dated observations. | Reproduce the [package comparison](https://github.com/guardtrellis/guardtrellis-platform/blob/70258222e03e72b9d060b5fbfd34c22bd6dd80d8/docs/review-pr148-builds.md) and inspect the [Mac trials](https://github.com/guardtrellis/guardtrellis-platform/blob/70258222e03e72b9d060b5fbfd34c22bd6dd80d8/tests/acceptance/runs/2026-12-22-pr148-macos.md). |
 | [Website preview #22](https://github.com/guardtrellis/guardtrellis-platform/pull/22) | Five guides, compatibility table, fixed examples, SDK setup, privacy and beta interest. | Review the claims and public issue handoff. Merging this separate change publishes the website. |
 
