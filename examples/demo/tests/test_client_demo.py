@@ -32,6 +32,40 @@ def test_real_decisions_and_delivery():
             assert "\u200b" in sent[0]
 
 
+@pytest.mark.parametrize("example", ["clean", "redact", "block"])
+def test_offline_comparison_matches_model_delivery(monkeypatch, example):
+    """The comparison displayed to a reviewer must match what the model actually received."""
+    sent = []
+
+    def record(text):
+        sent.append(text)
+        return mock_model(text)
+
+    monkeypatch.setattr("client_demo.app.mock_model", record)
+    config = client.get("/api/config").json()
+    assert config["live_configured"] is False
+    original = config["examples"][example]
+    result = client.post(
+        "/api/run",
+        headers=HEADERS,
+        json={"text": original, "mode": "mock", "policy": "redact", "retrieval": "none"},
+    )
+    assert result.status_code == 200
+    comparison = result.json()
+    expected = {
+        "clean": original,
+        "redact": "Summarize this synthetic contact: [PII], [PII].",
+        "block": None,
+    }[example]
+    protected = comparison["protected"]
+    baseline = comparison["unprotected"]
+    assert protected["calls"] == (0 if expected is None else 1)
+    assert baseline["calls"] == 1
+    assert protected["steps"][0]["outgoing"] == expected
+    assert baseline["steps"][0]["outgoing"] == original
+    assert sent == ([original] if expected is None else [expected, original])
+
+
 def test_retrieval_handoff_and_final_prompt():
     for retrieval, calls in (("redact", 2), ("block", 1)):
         result = workflow(EXAMPLES["clean"], "redact", retrieval, mock_model, True)
