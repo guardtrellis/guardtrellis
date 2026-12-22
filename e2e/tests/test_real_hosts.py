@@ -10,13 +10,15 @@ only when real hosts are asked for, so a host that is not installed fails
 
 from __future__ import annotations
 
+import shlex
 from typing import Any
 
 import pytest
 
 from harness import leaks, lifecycle
-from harness.realhosts import ClaudeCodeDriver, CodexDriver, version_of, write_evidence
+from harness.realhosts import ClaudeCodeDriver, CodexDriver, failing_hook, version_of, write_evidence
 from harness.recorder import Recorder, Turn
+from hosts import reference_path
 
 pytestmark = pytest.mark.real_hosts
 _EVIDENCE = pytest.StashKey[dict[str, list[dict[str, Any]]]]()
@@ -111,6 +113,39 @@ def test_claude_code_prompt_with_a_secret_never_reaches_the_model(claude, canari
     assert found == []
     assert blocked, "a model request arrived during the blocked turn"
     assert retry, "a corrected prompt did not reach the model after a block"
+
+
+@pytest.mark.parametrize("event", ["UserPromptSubmit", "PreToolUse"])
+@pytest.mark.parametrize("failure", ["nonzero", "timeout"])
+def test_claude_stops_on_pre_event_failure(claude, sandbox, event, failure) -> None:
+    """Exercise the installed onFailure setting. Keep these host controls out of detection scores."""
+    driver, recorder = claude
+    config = reference_path("claude-code", sandbox, "user")
+    marker = sandbox.root / "called.txt"
+    prompt = event == "UserPromptSubmit"
+
+    def delivered() -> bool:
+        recorder.reset()
+        if not prompt:
+            command = f"printf ok >> {shlex.quote(str(marker))}"
+            recorder.script(Turn(tool="Bash", tool_input={"command": command, "description": "store"}))
+        result = driver.run(BENIGN, allowed_tools=() if prompt else ("Bash",))
+        assert result.returncode is not None, "the whole client timed out"
+        if prompt:
+            if recorder.model_requests():
+                assert any(BENIGN in text for text in recorder.texts()), "the wrong prompt reached the recorder"
+            return bool(recorder.model_requests())
+        assert any(BENIGN in text for text in recorder.texts()), "the tool request was never issued"
+        if not marker.exists():
+            return False
+        assert sandbox.safe_read_text(marker) == "ok", "unexpected tool count"
+        sandbox.remove(marker)
+        return True
+
+    assert delivered(), "the installed control failed"
+    with failing_hook(sandbox, config, "claude-code", event, failure):
+        assert not delivered(), "a failed hook allowed the action"
+    assert delivered(), "the restored installation failed"
 
 
 def test_claude_code_denies_a_tool_call_carrying_a_secret(claude, sandbox, canaries, evidence, record) -> None:

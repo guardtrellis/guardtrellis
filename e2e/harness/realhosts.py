@@ -33,12 +33,17 @@ import datetime as dt
 import json
 import os
 import platform
+import shlex
 import shutil
+import sys
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import E2E_ROOT
+from . import E2E_ROOT, jsonschema_lite, spec
 from .recorder import Recorder
 from .sandbox import Sandbox
 
@@ -53,6 +58,47 @@ QUIET = {
 }
 # Not credential-shaped on purpose: the recorder accepts anything.
 LOOPBACK_KEY = "e2e-loopback-key"
+
+
+@contextmanager
+def failing_hook(sandbox: Sandbox, config: Path, host: str, event: str, failure: str) -> Iterator[None]:
+    """Replace one sandbox command. Confirm the client invoked it, then restore the original bytes."""
+    original = sandbox.safe_read_bytes(config)
+    settings = json.loads(original)
+    entry = settings["hooks"][event][0]
+    if host == "claude-code":
+        handler, field = entry["hooks"][0], "command"
+        assert handler["onFailure"] == "block"
+        timeout = handler["timeout"]
+    else:
+        assert host == "copilot"
+        handler, field, timeout = entry, "bash", entry["timeoutSec"]
+    assert handler[field] and timeout > 0
+    fake = E2E_ROOT / "selftest" / "fake_hook.py"
+    capture = sandbox.root / "trigger.json"
+    options: dict[str, Any] = {"record": str(capture)}
+    if failure == "timeout":
+        # If the host waits for normal completion it gets the opposite of its
+        # documented timeout behaviour. A slow successful call cannot pass.
+        options.update(sleep=timeout + 10, exit=17 if host == "copilot" else 0)
+    else:
+        assert failure == "nonzero"
+        options["exit"] = 17
+    args = sandbox.write(sandbox.root / "failure.json", json.dumps(options))
+    handler[field] = shlex.join([sys.executable, str(fake), str(args)])
+    sandbox.write(config, json.dumps(settings))
+    try:
+        start = time.monotonic()
+        yield
+        elapsed = time.monotonic() - start
+        payload = json.loads(json.loads(sandbox.safe_read_text(capture))["stdin"])
+        jsonschema_lite.validate(payload, spec.payload_schema(host, event))
+        if failure == "timeout":
+            assert elapsed >= timeout - 1, "the hook did not reach its configured timeout"
+    finally:
+        sandbox.write(config, original)
+        if capture.exists():
+            sandbox.remove(capture)
 
 
 def _scratch_env(scratch: str) -> dict[str, str]:
@@ -140,7 +186,7 @@ def remove_copilot_cache() -> None:
     _COPILOT_CACHE = None
 
 
-def _host_run(argv: list[str], sandbox: Sandbox, env: dict[str, str], timeout: float) -> HostRun:
+def _host_run(argv: list[str], sandbox: Sandbox, env: dict[str, str], timeout: float, *, stdin: bytes = b"") -> HostRun:
     """Run a host CLI the way a person would, but confined where confined runs are
     available (``harness.confine``): it and every hook it starts run as the confined uid,
     whose home is the sandbox's, and nothing either writes outside the sandbox reaches the
@@ -151,7 +197,9 @@ def _host_run(argv: list[str], sandbox: Sandbox, env: dict[str, str], timeout: f
     from .binary import spawn
 
     confine.trust(*(shutil.which(p) or "" for p in (argv[0], "node")))
-    result = spawn(argv, env=env, cwd=sandbox.project, timeout=timeout, confine_to=sandbox.root, network=True)
+    result = spawn(
+        argv, env=env, cwd=sandbox.project, stdin=stdin, timeout=timeout, confine_to=sandbox.root, network=True
+    )
     outside: list[str] = []
     if result.capture is not None:
         result.capture.consumed = True
@@ -184,12 +232,18 @@ class ClaudeCodeDriver:
         self.sandbox = sandbox
         self.recorder = recorder
 
-    def run(self, prompt: str, *, allowed_tools: tuple[str, ...] = (), timeout: float = 240) -> HostRun:
+    def run(
+        self, prompt: str, *, allowed_tools: tuple[str, ...] = (), timeout: float = 240, via_stdin: bool = False
+    ) -> HostRun:
         env = self.sandbox.env({"ANTHROPIC_BASE_URL": self.recorder.url, "ANTHROPIC_API_KEY": LOOPBACK_KEY, **QUIET})
-        argv = [shutil.which(self.executable) or self.executable, "-p", prompt, "--output-format", "json"]
+        # Large synthetic prompts exceed OS argument limits. Use the client's pipe input.
+        argv = [shutil.which(self.executable) or self.executable, "-p"]
+        if not via_stdin:
+            argv.append(prompt)
+        argv.extend(["--output-format", "json"])
         if allowed_tools:
             argv += ["--allowedTools", ",".join(allowed_tools)]
-        return _host_run(argv, self.sandbox, env, timeout)
+        return _host_run(argv, self.sandbox, env, timeout, stdin=prompt.encode() if via_stdin else b"")
 
 
 class CodexDriver:

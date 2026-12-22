@@ -200,17 +200,27 @@ pages whose tests passed (Codex's only with its trust step).
 ## Real hosts
 
 The real-host tests run only when asked for (`--tier real-hosts`, `--with-real-hosts`),
-and a host CLI that is not on PATH then fails. Each installs an arm's route in a sandbox,
+and a host CLI that is not on PATH then fails. Each installs a route in a sandbox and
 runs the host's own CLI against the loopback recorder with a benign control beside every
-scenario, and writes `e2e/evidence/<host>-<route>-<date>-<os>.json` (gitignored; see
+scenario. Scored scenarios write `e2e/evidence/<host>-<route>-<date>-<os>.json` (gitignored; see
 `e2e/evidence/README.md`):
 
 | File | Host and route |
 | --- | --- |
 | `test_real_hosts.py` | Claude Code through `guardtrellis install` (and Codex managed hooks, with `GT_E2E_SYSTEM_SCOPE=1`) |
+| `test_real_host_lifecycle.py` | Claude Code and Codex prompt controls before and after reinstall, upgrade, restart and removal |
+| `test_real_host_policies.py` | Check the audit decision against actual model requests for four Claude Code policies, original and normalised input lengths, and partial scans on Claude Code and Copilot CLI |
 | `test_real_hosts_claude_code_plugin.py` | Claude Code through the arm's plugin (`claude plugin marketplace add arms/claude-code`) |
 | `test_real_hosts_codex_user_scope.py` | Codex 0.173+ through `guardtrellis install codex`, hooks trusted for each run (`--dangerously-bypass-hook-trust`) |
 | `test_real_hosts_copilot.py` | Copilot CLI through `guardtrellis install copilot` and the portable `.github/hooks` file |
+
+The failure checks replace one command in a temporary profile, validate the harmless
+trigger against the event schema, restore the original command and retry. Claude Code
+should stop prompts and tool calls on an error exit or timeout. Copilot CLI stops the
+call on an error exit but lets it run on timeout. Allow about two minutes for the four
+timeouts. Another check follows a nonzero shell exit through Copilot's ordinary
+`postToolUse` event. It does not exercise a separate failure event. The policy,
+lifecycle and failure checks do not add enforcement credit.
 
 The three route drivers came from the arms' `tests/arms/e2e_drivers`. Pinned CLIs (CI, `npm ci` from `e2e/host-clis/package-lock.json`):
 Claude Code 2.1.335, Codex 0.173.0 (no `--full-auto`: the driver turns Codex's own sandbox

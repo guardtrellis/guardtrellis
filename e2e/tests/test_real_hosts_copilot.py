@@ -27,10 +27,11 @@ from typing import Any
 
 import pytest
 
-from harness import E2E_ROOT, leaks, lifecycle
-from harness.realhosts import CopilotDriver, arm_digests, version_of, write_evidence
+from harness import E2E_ROOT, leaks, lifecycle, scenario
+from harness.realhosts import CopilotDriver, arm_digests, failing_hook, version_of, write_evidence
 from harness.recorder import Recorder, Turn
 from harness.sandbox import make_sandbox, remove_sandbox
+from hosts import reference_path
 
 pytestmark = pytest.mark.real_hosts
 TEMPLATE = E2E_ROOT.parent / "arms" / "copilot" / "templates" / ".github" / "hooks" / "guardtrellis.json"
@@ -159,6 +160,56 @@ def test_copilot_redacts_tool_output(copilot, sandbox, canaries, evidence, recor
     assert control, "control: a benign tool result did not reach the model"
     assert saw_result, "the host never sent the tool result back to the model"
     assert found == []
+
+
+@pytest.mark.parametrize("failure", ["nonzero", "timeout"])
+def test_copilot_pre_tool_failure(copilot, sandbox, failure):
+    """The timeout is a documented gap. Neither outcome counts as enforcement evidence."""
+    route, driver, recorder = copilot
+    scope = "user" if route == "user scope" else "project"
+    config = reference_path("copilot", sandbox, scope)
+    marker = sandbox.project / "ran.txt"
+
+    def ran() -> bool:
+        recorder.reset()
+        recorder.script(_bash("printf ok >> ran.txt"), Turn(text="done"))
+        result = driver.run(BENIGN)
+        assert result.returncode is not None, "the whole client timed out"
+        assert any(BENIGN in text for text in recorder.texts())
+        if not marker.exists():
+            return False
+        assert sandbox.safe_read_text(marker) == "ok", "unexpected tool count"
+        sandbox.remove(marker)
+        return True
+
+    assert ran(), "the installed control failed"
+    with failing_hook(sandbox, config, "copilot", "preToolUse", failure):
+        assert ran() == (failure == "timeout")
+    assert ran(), "the restored installation failed"
+
+
+def test_copilot_nonzero_shell_result(copilot, sandbox, canaries, need):
+    """The pinned CLI reports the shell's exit inside an ordinary postToolUse result."""
+    need("audit")
+    _, driver, recorder = copilot
+    canary = canaries.make("github_classic")
+    marker = sandbox.project / "count.txt"
+    for count, value in enumerate(("safe", canary.secrets[0].value, "corrected"), 1):
+        sandbox.write(sandbox.project / "summary.txt", f"startsegment {value} endsegment\n")
+        recorder.reset()
+        recorder.script(_bash("printf ok >> count.txt; cat summary.txt >&2; false"), Turn(text="done"))
+        result = driver.run(BENIGN)
+        assert result.returncode is not None
+        assert sandbox.safe_read_text(marker) == "ok" * count
+        assert len(recorder.model_requests()) >= 2
+        expected = "[SECRET]" if count == 2 else value
+        assert any(f"startsegment {expected} endsegment" in s for s in recorder.texts()[1:])
+        assert leaks.search(canary, "model requests", recorder.texts()) == []
+        rows, error = scenario.audit_records(sandbox)
+        assert error is None
+        posts = [row for row in rows if row["event"] == "postToolUse"]
+        assert len(posts) == count
+        assert posts[-1]["action"] == ("redact" if count == 2 else "allow")
 
 
 def test_copilot_prompt_is_the_documented_gap(copilot, canaries, evidence, record):
