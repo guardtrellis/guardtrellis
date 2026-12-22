@@ -33,10 +33,8 @@ only on systems you own or may test.
 | Version | Supported |
 | --- | --- |
 | 0.3.x | Yes: fixes ship in the next 0.3 patch release |
-| 0.2.x | Until 0.3.0 is published on PyPI (fixes in a 0.2 patch release); then upgrade |
+| 0.2.x | Security fixes ship in 0.2.x patch releases until 0.3.0 is published on PyPI. Support for 0.2.x ends at that point. |
 | 0.1.x and earlier | No: upgrade to the latest release |
-
-> **Draft for the owner to confirm:** how long 0.2.x stays supported once 0.3.0 is out.
 
 The binary, the Python package, the VS Code extension and the agent-host plugins share one
 version, so a fix ships in all of them together. This policy replaces the supported versions
@@ -45,8 +43,7 @@ library's trust boundaries.
 
 ## What we aim for
 
-> **Draft for the owner to confirm.** These are targets, not promises, until the owner
-> replaces this note.
+These are our response targets. We cannot guarantee these timelines.
 
 | Step | Target |
 | --- | --- |
