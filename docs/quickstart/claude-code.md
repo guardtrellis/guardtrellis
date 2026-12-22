@@ -52,8 +52,10 @@ Remember this token for later: ghp_QuickstartExampleTokenNotReal1234567
 First check that an ordinary prompt works. In the marked example expect a
 refusal with finding code `secret_github_classic`. Correct the prompt and
 try again. On the tested client, marked Bash arguments were denied and
-selected successful Read and Bash results were masked. A failed command's
-error text can reach the model. Masking cannot undo a command that already ran.
+selected successful Read and Bash results were masked. With one local MCP tool,
+GuardTrellis blocked the marked argument and masked a successful tool result.
+Error text from failed Bash and MCP calls reached the model despite a warning.
+Masking cannot undo a command that already ran.
 
 ## What it does not stop
 

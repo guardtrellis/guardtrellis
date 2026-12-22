@@ -8,6 +8,11 @@ Test a fictional prompt in Codex CLI on macOS or Linux. You need Codex
 the binary with `install.ps1` ([install/README.md](../../install/README.md)) and start at
 step 2.
 
+Keep private data out of tool errors. With trusted hooks in the Codex CLI trial,
+GuardTrellis stopped a marked argument to a local MCP tool and masked a successful
+result. The tool's error text reached the model unchanged. Native file reads and
+hosted tools are outside this check.
+
 ## 1. Install the binary
 
 Download the install script, check it was built by GuardTrellis's release workflow, run it,

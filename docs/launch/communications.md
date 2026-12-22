@@ -26,7 +26,7 @@ policy, recovery steps and exclusions beside the install action.
 | Listing | Draft description |
 | --- | --- |
 | Claude Code | Check prompts and selected tool calls locally. Mask selected successful results. Failed commands can still expose text. |
-| Codex CLI | Check selected prompts and shell actions with trusted local hooks. Review trust after setup and upgrades. |
+| Codex CLI | Check selected prompts and shell actions with trusted local hooks. Review trust after setup and upgrades. Tool errors can still reach the model. |
 | VS Code | Check selected text locally, review a masked draft and choose what to copy. Diagnostics leave your files unchanged. |
 | Copilot CLI | Check selected tool calls and results. Prompt checks can report a finding while the prompt still reaches the model. |
 | Cursor | Experimental setup for testing hooks with fictional input. Installed desktop coverage is still being evaluated. |
