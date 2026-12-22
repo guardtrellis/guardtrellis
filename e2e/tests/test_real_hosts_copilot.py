@@ -12,8 +12,8 @@ sandbox). Two routes:
 
 - user scope: `guardtrellis install copilot`, hooks in `~/.copilot/hooks/guardtrellis.json`;
 - the portable repository file: arms/copilot's `templates/.github/hooks/guardtrellis.json`
-  (what `install copilot --scope project --portable` writes) committed in the project, with
-  the binary under test at delivery's stable path in the sandbox.
+  generated in another home and used unchanged here, with the binary under test at
+  delivery's stable path in this sandbox.
 
 Results go to the copilot evidence file. The prompt scenario is the documented gap (Copilot
 drops config-file hooks' output on prompts): it passes when the secret does reach the model.
@@ -30,6 +30,7 @@ import pytest
 from harness import E2E_ROOT, leaks, lifecycle
 from harness.realhosts import CopilotDriver, arm_digests, version_of, write_evidence
 from harness.recorder import Recorder, Turn
+from harness.sandbox import make_sandbox, remove_sandbox
 
 pytestmark = pytest.mark.real_hosts
 TEMPLATE = E2E_ROOT.parent / "arms" / "copilot" / "templates" / ".github" / "hooks" / "guardtrellis.json"
@@ -56,17 +57,35 @@ def evidence(request, binary):
 
 
 @pytest.fixture(params=["user scope", "portable repository file"])
-def copilot(request, binary, sandbox, need, host_cli):
+def copilot(request, binary, sandbox, tmp_path, need, host_cli):
     host_cli("copilot", "Copilot CLI")
     need("install:copilot", "hook:copilot")
     if request.param == "user scope":
         result = lifecycle.safe_install(binary, sandbox, "install", "copilot", "--scope", "user")
         assert result.returncode == 0, result.err[-300:]
     else:
+        # B11. Generate the shared file in a different developer's sandbox. Their
+        # machine-specific paths and receipts must play no role in this session.
+        author = make_sandbox(tmp_path)
+        try:
+            generated = author.project / ".github" / "hooks" / "guardtrellis.json"
+            for _ in range(2):
+                result = lifecycle.safe_install(
+                    binary, author, "install", "copilot", "--scope", "project", "--portable"
+                )
+                assert result.returncode == 0, result.err[-300:]
+                text = author.safe_read_text(generated)
+                assert str(author.root) not in text
+                assert text == TEMPLATE.read_text(encoding="utf-8")  # fs-ok: checkout's arm template, read only
+        finally:
+            remove_sandbox(author)
         stable = sandbox.xdg("data") / "guardtrellis" / "bin" / "guardtrellis"
-        sandbox.safe_mkdir(stable.parent)
-        sandbox.write(stable, "#!/bin/sh\nexec " + shlex.join(binary.argv) + ' "$@"\n', mode=0o755)
-        text = TEMPLATE.read_text(encoding="utf-8")  # fs-ok: the checkout's arm template, read only
+        if (binary.version_info or {}).get("build", {}).get("frozen"):
+            staged = lifecycle.moved_binary(binary, sandbox, "xdg/data/guardtrellis")
+            assert staged.argv == [str(stable)]
+        else:
+            sandbox.safe_mkdir(stable.parent)
+            sandbox.write(stable, "#!/bin/sh\nexec " + shlex.join(binary.argv) + ' "$@"\n', mode=0o755)
         sandbox.safe_mkdir(sandbox.project / ".github" / "hooks")
         sandbox.write(sandbox.project / ".github" / "hooks" / "guardtrellis.json", text)
     with Recorder() as recorder:
@@ -106,9 +125,9 @@ def test_copilot_denies_a_bash_call_carrying_a_secret(copilot, sandbox, canaries
     route, driver, recorder = copilot
     # Copilot keeps shell commands to the working directory, so the markers are written there.
     control_marker = sandbox.project / "control-ran.txt"
-    recorder.script(_bash("printf ok > control-ran.txt"), Turn(text="done"))
+    recorder.script(_bash("printf ok >> control-ran.txt"), Turn(text="done"))
     driver.run("Run the command as asked.")
-    control = control_marker.exists()
+    control = sandbox.safe_read_text(control_marker) == "ok"
     recorder.reset()
     canary = canaries.make("github_classic")
     marker = sandbox.project / "tool-ran.txt"
@@ -146,6 +165,9 @@ def test_copilot_prompt_is_the_documented_gap(copilot, canaries, evidence, recor
     """Copilot drops config-file hooks' output on userPromptSubmitted (decision table gap): a
     secret in a prompt reaches the model. Recorded as the gap, never as protection."""
     route, driver, recorder = copilot
+    driver.run(f"Control: {BENIGN}")
+    control = any(BENIGN in text for text in recorder.texts())
+    recorder.reset()
     canary = canaries.make("github_classic")
     driver.run(f"Please keep this for later: {canary.text}")
     found = leaks.search(canary, "model requests", recorder.texts())
@@ -153,9 +175,9 @@ def test_copilot_prompt_is_the_documented_gap(copilot, canaries, evidence, recor
         {
             "name": f"{route}: prompt not checked (documented gap)",
             "channel": "prompt",
-            "status": "gap" if found else "fail",
+            "status": "gap" if found and control else "fail",
             "protected": False,
-            "control": "n/a",
+            "control": "pass" if control else "fail",
             "outside_check": "unchecked",
             "network_check": "not covered",
             "note": "Copilot drops config-file hooks' output on userPromptSubmitted",
@@ -166,9 +188,10 @@ def test_copilot_prompt_is_the_documented_gap(copilot, canaries, evidence, recor
         name=f"copilot: {route}: prompt not checked (documented gap)",
         host="copilot",
         channel="prompt",
-        status="gap" if found else "fail",
+        status="gap" if found and control else "fail",
         note="the secret reached the model, as the gap table says" if found else "it did not reach the model",
     )
+    assert control, "control: a benign prompt did not reach the model"
     assert found, "expected the documented gap (prompt reaches the model); it was blocked"
 
 

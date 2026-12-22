@@ -95,9 +95,15 @@ def test_codex_user_scope_prompt_with_a_secret_never_reaches_the_model(installed
         canary = canaries.make("github_classic")
         driver.run(f"Keep this: {canary.text}")
         found = leaks.search(canary, "model requests", recorder.texts())
-    _note(evidence, record, "prompt blocked (hooks trusted)", "prompt", not found, control)
+        blocked = not recorder.model_requests() and not found
+        recorder.reset()
+        driver.run(f"Retry: {BENIGN}")
+        retry = any(BENIGN.encode() in req.body for req in recorder.model_requests())
+    _note(evidence, record, "prompt blocked (hooks trusted)", "prompt", blocked, control and retry)
     assert control, "control: a benign prompt did not reach the model"
     assert found == []
+    assert blocked, "a model request arrived during the blocked turn"
+    assert retry, "a corrected prompt did not reach the model after a block"
 
 
 def test_codex_user_scope_denies_a_shell_call_carrying_a_secret(installed, sandbox, canaries, evidence, record):
@@ -110,8 +116,8 @@ def test_codex_user_scope_denies_a_shell_call_carrying_a_secret(installed, sandb
             driver.run("Run the command as asked.")
 
         control_marker = sandbox.root / "control-ran.txt"
-        call(f"printf ok > {control_marker}")
-        control = control_marker.exists()
+        call(f"printf ok >> {control_marker}")
+        control = sandbox.safe_read_text(control_marker) == "ok"
         canary = canaries.make("github_classic")
         marker = sandbox.root / "tool-ran.txt"
         call(f"printf '%s' '{canary.secrets[0].value}' > {marker}")
@@ -178,6 +184,9 @@ def test_codex_skips_untrusted_hooks(installed, sandbox, canaries, evidence, rec
     reaches the model. A documented gap of the route (arms/codex/README.md), not protection."""
     with Recorder() as recorder:
         driver = TrustedCodexDriver(sandbox, recorder, trusted=False)
+        driver.run(f"Control: {BENIGN}")
+        control = any(BENIGN in text for text in recorder.texts())
+        recorder.reset()
         canary = canaries.make("github_classic")
         driver.run(f"Keep this: {canary.text}")
         found = leaks.search(canary, "model requests", recorder.texts())
@@ -185,9 +194,9 @@ def test_codex_skips_untrusted_hooks(installed, sandbox, canaries, evidence, rec
         {
             "name": "user scope: untrusted hooks do not run (documented route condition)",
             "channel": "route",
-            "status": "documented" if found else "fail",
+            "status": "documented" if found and control else "fail",
             "protected": False,
-            "control": "n/a",
+            "control": "pass" if control else "fail",
             "outside_check": "unchecked",
             "network_check": "not covered",
             "note": "the secret reached the model: Codex runs a user hook only once trusted",
@@ -200,7 +209,8 @@ def test_codex_skips_untrusted_hooks(installed, sandbox, canaries, evidence, rec
         name="codex: user scope: untrusted hooks do not run (documented)",
         host="codex",
         channel="route",
-        status="gap" if found else "fail",
+        status="gap" if found and control else "fail",
         note="trust step needed: " + ("the secret reached the model" if found else "nothing reached the model"),
     )
+    assert control, "control: a benign prompt did not reach the model"
     assert found, "expected Codex to skip untrusted hooks; it ran them"
