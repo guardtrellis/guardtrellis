@@ -56,6 +56,36 @@ def test_started_through_the_stable_path_it_stays_the_stable_path(tmp_path, froz
     assert hc.binary_argv() == [str(stable)]
 
 
+def test_homebrew_hooks_keep_the_link_across_upgrades(tmp_path, frozen):
+    prefix = tmp_path.resolve() / "brew prefix"
+    stable = prefix / "bin" / "guardtrellis"
+    stable.parent.mkdir(parents=True)
+    for version in ("0.3.0", "0.3.1"):
+        keg = prefix / "Cellar" / "guardtrellis" / version
+        exe = keg / "libexec" / "guardtrellis"
+        exe.parent.mkdir(parents=True)
+        exe.write_text(version)
+        (keg / "bin").mkdir()
+        (keg / "bin" / "guardtrellis").symlink_to("../libexec/guardtrellis")
+        frozen(exe)  # PyInstaller reports the resolved executable.
+        assert hc.binary_argv() == [str(exe)]  # Unlinked, or another keg is current.
+        stable.unlink(missing_ok=True)
+        stable.symlink_to(os.path.relpath(keg / "bin" / "guardtrellis", stable.parent))
+        assert hc.binary_argv() == [str(stable)]
+
+
+def test_a_matching_link_outside_the_homebrew_layout_is_ignored(tmp_path, frozen):
+    prefix = tmp_path.resolve()
+    exe = prefix / "releases" / "guardtrellis" / "0.3.0" / "libexec" / "guardtrellis"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("fictional binary")
+    stable = prefix / "bin" / "guardtrellis"
+    stable.parent.mkdir()
+    stable.symlink_to(exe)
+    frozen(exe)
+    assert hc.binary_argv() == [str(exe)]
+
+
 def test_a_stable_path_that_leads_elsewhere_is_not_used(tmp_path, frozen):
     other = tmp_path / "other"
     other.write_bytes(b"x")
