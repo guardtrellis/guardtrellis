@@ -432,6 +432,10 @@ test('Set Up GitHub Copilot Hooks: user scope, the stable binary, an explicit po
   await mock.api.commands.executeCommand('guardtrellis.setupCopilot');
   const repeated = spawn.mock.calls.filter(call => call.arguments[1][0] === 'install').slice(runs.length);
   assert.deepEqual(repeated.map(call => call.arguments[1]), [runs[0].arguments[1]]);
+  const calls = spawn.mock.calls;
+  const between = calls.slice(calls.indexOf(runs.at(-1)) + 1, calls.indexOf(repeated[0]));
+  assert.ok(between.some(call => call.arguments[1][0] === 'doctor'),
+    'refresh the stable binary and setup status before planning the next change');
   assert.equal(mock.state.executed.filter(([id]) => id === 'vscode.diff').length, 1);
   assert.equal(mock.state.messages.filter(message => message.kind === 'warning').length, 1);
   assert.match(mock.state.messages.at(-1).text, /already set up/);

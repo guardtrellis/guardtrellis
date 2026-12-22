@@ -821,6 +821,8 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
     return folder;
   }
 
+  let hookRefresh: Promise<void> = Promise.resolve();
+
   async function changeHooks(action: HookAction, folder?: vscode.WorkspaceFolder): Promise<void> {
     const controller = new AbortController();
     checks.add(controller);
@@ -831,6 +833,12 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
     const what = action.scope === 'user' ? 'GitHub Copilot hooks' : 'shared GitHub Copilot hooks for this repository';
     const verb = action.kind === 'install' ? 'set up' : 'remove';
     try {
+      // After a write, prepare() briefly clears the stable path while checking it.
+      // Let the diff close immediately, but wait for that refresh before the next plan.
+      await hookRefresh;
+      if (controller.signal.aborted) {
+        return;
+      }
       if (!placed && (await locate().then(found => found.source === 'bundled', () => false))) {
         await prepare(true);
         if (!placed) {
@@ -889,7 +897,7 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
           void vscode.window.showInformationMessage(action.kind === 'install'
             ? `GuardTrellis set up ${what}.`
             : `GuardTrellis removed ${what}.`);
-          void prepare();
+          hookRefresh = prepare().catch(notifyError);
         } else if (applied.changed) {
           void vscode.window.showWarningMessage('The hook file changed after the dry run. Run the command again to review the new changes.');
         } else {
