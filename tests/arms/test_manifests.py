@@ -174,6 +174,14 @@ def test_marketplace_entries_resolve_to_the_plugin_with_the_same_name(marketplac
         assert "guardtrellis" in entry["name"]  # how install and doctor recognise the plugin
 
 
+def test_claude_directory_icon_bundles_the_sdk_logo():
+    manifest = _load_json(f"{CC}/plugin/.claude-plugin/plugin.json")
+    assert manifest["icon"] == "./assets/icon.png"
+    icon = ROOT / CC / "plugin" / manifest["icon"]
+    assert not icon.is_symlink()
+    assert icon.read_bytes() == (ROOT / "sdk/docs/assets/guardtrellis-logo.png").read_bytes()
+
+
 def test_every_path_a_plugin_manifest_names_exists_inside_the_plugin():
     for manifest in (
         ARMS / "claude-code/plugin/.claude-plugin/plugin.json",
