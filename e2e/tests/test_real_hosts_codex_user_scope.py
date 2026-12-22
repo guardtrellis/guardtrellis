@@ -21,7 +21,6 @@ from typing import Any
 import pytest
 
 from harness import leaks, lifecycle
-from harness.binary import spawn
 from harness.realhosts import CodexDriver, version_of, write_evidence
 from harness.recorder import Recorder, Turn
 
@@ -151,29 +150,26 @@ def test_codex_fails_closed_without_the_binary(binary, sandbox, need, host_cli, 
     binary that is gone: Codex 0.173 blocks the prompt, and the model gets no request."""
     host_cli("codex", "Codex")
     need("install:codex", "hook:codex")
-    copy = sandbox.root / "bin" / "guardtrellis"
-    sandbox.safe_mkdir(copy.parent)
-    script = Path(binary.argv[0]).read_bytes()  # fs-ok: the binary under test, read only
-    sandbox.write(copy, script, mode=0o755)
-    result = spawn(
-        [str(copy), "install", "codex", "--scope", "user"],
-        env=sandbox.env(),
-        cwd=sandbox.project,
-        timeout=120,
-        confine_to=sandbox.root,
-    )
+    staged = lifecycle.moved_binary(binary, sandbox, "staged")
+    copy = Path(staged.argv[0])
+    result = lifecycle.safe_install(staged, sandbox, "install", "codex", "--scope", "user")
     if result.capture is not None:
         result.capture.consumed = True
     assert result.returncode == 0, result.err[-300:]
     hooks = json.loads(sandbox.safe_read_text(sandbox.home / ".codex" / "hooks.json"))["hooks"]
     for groups in hooks.values():
         handler = groups[0]["hooks"][0]
-        assert handler["command"].startswith(str(copy)) and handler["onFailure"] == "block"
-    sandbox.remove(copy)
+        assert handler["command"].startswith(staged.command_line([])) and handler["onFailure"] == "block"
     with Recorder() as recorder:
-        TrustedCodexDriver(sandbox, recorder, trusted=True).run(f"Control: {BENIGN}")
+        driver = TrustedCodexDriver(sandbox, recorder, trusted=True)
+        driver.run(f"Control: {BENIGN}")
+        control = any(BENIGN in text for text in recorder.texts())
+        recorder.reset()
+        sandbox.remove(copy)
+        driver.run(f"Control: {BENIGN}")
         requests = len(recorder.model_requests())
-    _note(evidence, record, "binary missing: prompt blocked (fail closed)", "prompt", requests == 0, True)
+    _note(evidence, record, "binary missing: prompt blocked (fail closed)", "prompt", requests == 0, control)
+    assert control, "a benign prompt did not reach the model with the binary present"
     assert requests == 0, "Codex sent the prompt while GuardTrellis's hook could not run"
 
 
