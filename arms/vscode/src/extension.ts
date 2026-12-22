@@ -972,8 +972,11 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
   context.subscriptions.push(
     changes,
     setupChanges,
-    diagnostics,
-    autoCheck,
+    // AutoChecker clears its diagnostics while cancelling outstanding checks.
+    { dispose: () => {
+      autoCheck.dispose();
+      diagnostics.dispose();
+    } },
     status,
     { dispose: () => { checks.forEach(check => check.abort()); draft = undefined; latest = undefined; } },
     vscode.workspace.registerTextDocumentContentProvider(setupScheme, {
