@@ -1,16 +1,16 @@
 # GuardTrellis for Claude Code
 
-This plugin runs GuardTrellis on every prompt you submit, every tool call before it runs and
-every tool result before the model sees it. A prompt or tool call carrying a secret is
-blocked, a secret in tool output is masked, and a read of a secret store such as `.env` is
-denied. The checks run on your machine, in the GuardTrellis binary; nothing is sent anywhere.
+The local GuardTrellis binary checks the events Claude Code sends to this plugin.
+It can block selected prompts and tool arguments, deny reads of sensitive paths
+and mask supported successful tool results. A warning allows delivery. Failed-tool
+errors can reach the model, and Claude Code may ignore a result replacement whose
+format does not match the tool. A result check cannot undo a tool's actions.
 
-The plugin holds hook configuration and three commands, nothing else: no detection code.
-Its hooks call the binary at delivery's stable path,
+The plugin provides hook settings and three commands. Its hooks call the binary at
 `${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis/bin/guardtrellis`, so install the
 binary first (macOS and Linux), then add the GuardTrellis marketplace and install the plugin
 from it (`guardtrellis@guardtrellis`); the steps are in the arm's README linked below.
-Until the binary is installed, the hooks fail closed: every prompt and tool call is blocked.
+When active hooks cannot start the binary, prompts and tool calls can be blocked.
 
 | Command | What it does |
 | --- | --- |

@@ -25,7 +25,7 @@ show it and let the user decide.
   plugin, or run the `guardtrellis uninstall` command the fix names.
 
 If the command is not found, the binary is not installed at its stable path. While it is
-missing, this plugin's hooks fail closed and block every action. Run `/guardtrellis-setup`.
+missing, hooked actions may be interrupted. Run `/guardtrellis-setup`.
 
-Never paste file contents, prompts or tool output into a support request: doctor's output
-holds finding codes and counts only, never matched text.
+Share only versions, finding codes, counts and the failed step in support requests. Omit
+local paths, full doctor output, file contents, prompts and tool output.

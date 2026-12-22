@@ -4,7 +4,7 @@
     "name": "GuardTrellis",
     "url": "https://github.com/guardtrellis"
   },
-  "description": "GuardTrellis keeps secrets and personal data out of what AI coding agents read and send",
+  "description": "Local checks for selected Claude Code prompts, tool calls and results. Requires the GuardTrellis binary.",
   "metadata": {
     "version": "0.3.0"
   },
@@ -12,7 +12,7 @@
     {
       "name": "guardtrellis",
       "source": "./plugin",
-      "description": "Checks prompts, tool calls and tool output for secrets on this machine, with the GuardTrellis binary, before they reach the model",
+      "description": "Check prompts and tool arguments locally and mask supported successful results. Failed-tool errors can reach the model.",
       "category": "security",
       "tags": ["security", "secrets", "hooks"]
     }

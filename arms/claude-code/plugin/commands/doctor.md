@@ -26,14 +26,13 @@ What the common lines mean:
   file enables it (`claude plugin enable guardtrellis@guardtrellis`), `disableAllHooks` is on, managed settings set
   `allowManagedHooksOnly`, or its hooks are not the ones GuardTrellis ships (reinstall it).
 - `claude-code plugin: its hooks call ..., which is missing`: the binary is not installed
-  at its stable path, so every action is blocked. Run `/guardtrellis:setup`.
+  at its stable path, so hooked actions may be interrupted. Run `/guardtrellis:setup`.
 - `claude-code version`: GuardTrellis needs Claude Code 2.1.295 or later, where a hook that
   fails blocks the action instead of letting it through.
 - `claude-code settings: disableAllHooks is on`: no hook runs, GuardTrellis's included.
 
 If the command is not found, the GuardTrellis binary is not installed at its stable path.
-While it is missing, every prompt and tool call is blocked, because the plugin's hooks fail
-closed. Run `/guardtrellis:setup` for the install steps.
+A missing binary can interrupt prompts and tool calls. Run `/guardtrellis:setup` for the install steps.
 
-Never paste file contents, prompts or tool output into a support request: doctor's output
-holds finding codes and counts only, never matched text.
+Share only versions, finding codes, counts and the failed step in support requests. Omit
+local paths, full doctor output, file contents, prompts and tool output.

@@ -1,7 +1,7 @@
 {
   "name": "guardtrellis-cursor",
   "version": "0.3.0",
-  "description": "Checks prompts, file reads, shell and MCP calls and MCP output for secrets on this machine, with the GuardTrellis binary, before they reach the model",
+  "description": "Preview checks for prompts, shell and MCP calls through the local GuardTrellis binary. File reads can still go through.",
   "author": {
     "name": "Sahil Mathur"
   },
