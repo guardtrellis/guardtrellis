@@ -43,7 +43,14 @@ from harness.sandbox import IsolationGuard, Sandbox, make_sandbox, real_homes, r
 TIERS = ("fast", "full", "real-hosts")
 REAL_STATE = pytest.StashKey[dict[str, tuple[int, int]]]()
 # GuardTrellis's own directories in a real home: none may appear or change during a run.
-STATE_DIRS = (".local/state/guardtrellis", ".config/guardtrellis", ".local/share/guardtrellis", ".cache/guardtrellis")
+STATE_DIRS = (
+    ".local/state/guardtrellis",
+    ".config/guardtrellis",
+    ".local/share/guardtrellis",
+    ".cache/guardtrellis",
+    "Library/Logs/GuardTrellis",
+    "AppData/Local/GuardTrellis",
+)
 RESULTS = pytest.StashKey[list[dict[str, Any]]]()
 BINARY = pytest.StashKey[Binary]()
 GUARD = pytest.StashKey[IsolationGuard]()

@@ -272,6 +272,11 @@ class Sandbox:
 
     @property
     def audit_dir(self) -> Path:
+        """Expected audit location for the sandbox environment, independent of install state."""
+        if sys.platform == "darwin":
+            return self.home / "Library" / "Logs" / "GuardTrellis"
+        if sys.platform == "win32":
+            return self.home / "AppData" / "Local" / "GuardTrellis" / "logs"
         return self.xdg("state") / "guardtrellis"
 
     def env(self, extra: Mapping[str, str] | None = None) -> dict[str, str]:

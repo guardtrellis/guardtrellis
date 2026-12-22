@@ -83,6 +83,19 @@ def calls(sandbox: Sandbox, factory: CanaryFactory, count: int, policies: tuple[
     return made
 
 
+def kill_calls(sandbox: Sandbox, factory: CanaryFactory) -> list[Call]:
+    made = calls(sandbox, factory, KILLED, ("secrets", "audit"))
+    if sys.platform == "darwin":
+        # No /proc/PID/syscall here. A short response can fit in the pipe and
+        # exit before poll wakes up. Add a distinct successful tool result with
+        # enough benign context that the masked response cannot fit in the pipe.
+        variant = next(v for v in payloads.VARIANTS if v.id == "claude-code/PostToolUse/Bash")
+        canary = factory.make("github_classic")
+        event = payloads.build(variant, sandbox, canary.text + " normal output" * 6000)
+        made.append(Call(variant, "agent-default", canary, event.encode()))
+    return made
+
+
 def _argv(binary_argv: list[str], call: Call) -> list[str]:
     v = call.variant
     return [*binary_argv, "hook", v.host, "--protocol", "1", "--event", v.host_event, "--policy", call.policy]

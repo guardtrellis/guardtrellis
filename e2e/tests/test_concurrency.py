@@ -33,7 +33,7 @@ def test_parallel_hook_calls_each_leave_exactly_one_audit_record(binary, sandbox
 
 def test_a_hook_killed_once_it_answers_keeps_its_audit_record(binary, sandbox, need, canaries, record) -> None:
     need(*(f"hook:{h}" for h in ("claude-code", "codex", "copilot", "cursor")))
-    made = concurrency.calls(sandbox, canaries, concurrency.KILLED, ("secrets", "audit"))
+    made = concurrency.kill_calls(sandbox, canaries)
     ran = concurrency.run(binary.argv, sandbox, made, "kill")
     outcome = concurrency.judge(made, ran, sandbox, "kill")
     _record(record, f"hooks killed as they answer ({outcome.killed} of {len(made)} killed): records kept", outcome)
