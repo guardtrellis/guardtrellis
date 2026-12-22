@@ -15,9 +15,9 @@
       "reason": "PR #148 Windows: the SDK suite's first Windows runs. Index reads without os.pread, pathspecs and find paths judged with POSIX separators, ~ from HOME, attestation and hook paths find a console script's .exe, UTF-8 tool output, escaped console output, the audit store's POSIX state-home rule, and portable test fixtures (+72 over round 3's 8,645)."
     },
     "platform": {
-      "count": 505,
+      "count": 509,
       "skipped": 0,
-      "reason": "PR #148 round 2: expired verified evidence keeps contract credit only with its own recorded contract test (C07, +9)."
+      "reason": "PR #148: VSIX notices use each target's CPython licence and refuse missing, blank or unverified inputs (+4)."
     },
     "structure": {
       "count": 222,
