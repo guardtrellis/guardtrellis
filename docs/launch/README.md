@@ -6,6 +6,8 @@ Keep the [Python SDK 0.2.1](https://pypi.org/project/guardtrellis/0.2.1/) as the
 
 [Run a first-use trial](beta.md) · [Local timing worksheet](https://github.com/guardtrellis/guardtrellis-platform/tree/d26401f69362cf836a0f548c12ea09114ec5209b/tools/first-use) · [Report a problem](../../SUPPORT.md)
 
+[Verify a release channel](distribution.md) · [Preview copy, demo and SDK upgrade](communications.md)
+
 ## Review queue
 
 | Review | What changed | What the reviewer should check |
