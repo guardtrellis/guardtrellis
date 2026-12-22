@@ -89,6 +89,49 @@ function guardTrellisDiagnostics(uri) {
   return vscode.languages.getDiagnostics(uri).filter(diagnostic => diagnostic.source === 'GuardTrellis');
 }
 
+async function checkSavedEdits(configuration, workspace, large) {
+  const uri = vscode.Uri.joinPath(workspace.uri, 'guardtrellis-checks.txt');
+  const email = 'mira@example.org';
+  const token = githubToken();
+  const policy = 'autoCheck.policy';
+  const original = configuration.inspect(policy)?.globalValue;
+  const diagnostics = () => guardTrellisDiagnostics(uri);
+  const hasFindingAt = offset => diagnostics().some(d =>
+    d.code !== 'not-checked' && d.range.start.line === 0 && d.range.start.character === offset,
+  );
+  await vscode.workspace.fs.writeFile(uri, Buffer.from(email + ' ' + token));
+  const document = await vscode.workspace.openTextDocument(uri);
+  const replace = async (editor, text) => {
+    const range = new vscode.Range(document.positionAt(0), document.positionAt(document.getText().length));
+    assert.equal(await editor.edit(edit => edit.replace(range, text)), true);
+  };
+  try {
+    // A positive control in the same file distinguishes a quiet policy from a missing scan.
+    const editor = await vscode.window.showTextDocument(document, { preview: false });
+    assert.equal(configuration.get(policy), 'secrets');
+    await waitFor(() => hasFindingAt(email.length + 1), 'a credential under the default policy');
+    assert.equal(hasFindingAt(0), false, 'personal data is opt-in');
+    await configuration.update(policy, 'privacy', vscode.ConfigurationTarget.Global);
+    await waitFor(() => hasFindingAt(0) && hasFindingAt(email.length + 1), 'both privacy findings');
+    await replace(editor, 'old ' + token);
+    const prefix = 'New owner: ';
+    await replace(editor, prefix + email);
+    assert.equal(await document.save(), true);
+    await vscode.window.showTextDocument(large);
+    await waitFor(() => guardTrellisDiagnostics(large.uri).some(d =>
+      d.code === 'not-checked' && d.message.includes('characters'),
+    ), 'an explanation for skipping an oversized file');
+    await waitFor(() => diagnostics().length === 1 && hasFindingAt(prefix.length), 'the saved edit in the background');
+    assert.equal(diagnostics()[0].message.includes(email), false);
+    await replace(await vscode.window.showTextDocument(document), 'New owner: removed');
+    assert.equal(await document.save(), true);
+    await waitFor(() => diagnostics().length === 0, 'saved correction to clear the finding');
+    process.stdout.write('PASS automatic policy, rapid edits, save, background findings and file size notice\n');
+  } finally {
+    await configuration.update(policy, original, vscode.ConfigurationTarget.Global);
+  }
+}
+
 async function run() {
   const extension = vscode.extensions.getExtension(extensionId);
   if (process.env.GUARDTRELLIS_TEST_RESTRICTED === '1') {
@@ -328,6 +371,7 @@ async function run() {
 
     const workspace = vscode.workspace.workspaceFolders?.[0];
     assert.ok(workspace, 'The Extension Host workspace fixture must be available');
+    await checkSavedEdits(configuration, workspace, tooLong.document);
     const activeFileUri = vscode.Uri.joinPath(workspace.uri, 'guardtrellis-active.txt');
     const savedText = 'Saved line.';
     await vscode.workspace.fs.writeFile(activeFileUri, Buffer.from(savedText));
