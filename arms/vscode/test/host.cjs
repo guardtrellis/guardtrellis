@@ -56,6 +56,9 @@ async function chooseInCommand(command, choices) {
       for (let index = 0; index < choice; index++) {
         await vscode.commands.executeCommand('workbench.action.quickOpenSelectNext');
       }
+    } else if (choice === 'paste') {
+      // Paste into the focused input box, not the underlying text editor.
+      await vscode.commands.executeCommand('editor.action.clipboardPasteAction');
     }
     await vscode.commands.executeCommand(choice === 'cancel'
       ? 'workbench.action.closeQuickOpen'
@@ -132,6 +135,29 @@ async function checkLegacyBinary(configuration, binary, clipboardSentinel) {
     : 'PASS the installed VSIX keeps checking with its bundled binary despite an older configured CLI\n');
 }
 
+async function checkDraftLimits(clipboardSentinel) {
+  // The same review path must count Unicode code points, not UTF-16 units.
+  for (const [length, unit] of [[99_999, 'x'], [100_000, '🧪']]) {
+    const text = unit.repeat(length);
+    const source = await openSource(text);
+    select(source);
+    await vscode.commands.executeCommand(prepare);
+    assert.ok(preview().document.getText() === text, 'the entire in-limit draft must survive');
+    await vscode.commands.executeCommand(discard);
+    assert.ok(source.document.getText() === text);
+    assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
+  }
+  const over = '🧪'.repeat(100_000) + 'x';
+  assert.equal(Buffer.byteLength(over, 'utf8'), 400_001);
+  const source = await openSource(over);
+  select(source);
+  await vscode.commands.executeCommand(prepare);
+  assertNoPreviewTabs();
+  assert.ok(source.document.getText() === over);
+  assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
+  process.stdout.write('PASS draft sizes through 100,000 characters and 400,000 UTF-8 bytes, and one past both limits\n');
+}
+
 async function checkSavedEdits(configuration, workspace, large) {
   const uri = vscode.Uri.joinPath(workspace.uri, 'guardtrellis-checks.txt');
   const email = 'mira@example.org';
@@ -157,7 +183,7 @@ async function checkSavedEdits(configuration, workspace, large) {
     await configuration.update(policy, 'privacy', vscode.ConfigurationTarget.Global);
     await waitFor(() => hasFindingAt(0) && hasFindingAt(email.length + 1), 'both privacy findings');
     await replace(editor, 'old ' + token);
-    const prefix = 'New owner: ';
+    const prefix = '🧪 New owner: ';
     await replace(editor, prefix + email);
     assert.equal(await document.save(), true);
     await vscode.window.showTextDocument(large);
@@ -300,6 +326,7 @@ async function run() {
     await vscode.commands.executeCommand(discard);
     process.stdout.write('PASS invalid selections are ignored and a new check discards the previous draft\n');
 
+    await checkDraftLimits(clipboardSentinel);
     // An incomplete check (here text past the protocol's limits) prepares no draft and clears
     // the one shown before; the source and the clipboard stay as they were.
     select(await vscode.window.showTextDocument(clean.document));
@@ -378,7 +405,7 @@ async function run() {
     // Automatic checks: a credential in an open editor shows up in the Problems panel by
     // finding code, never by value, and goes away when the text is fixed.
     const token = githubToken();
-    const watched = await openSource(`const token = "${token}";\n`);
+    const watched = await openSource(`🧪 const token = "${token}";\n`);
     await waitFor(() => guardTrellisDiagnostics(watched.document.uri).length > 0, 'an automatic-check diagnostic');
     const reported = guardTrellisDiagnostics(watched.document.uri);
     for (const diagnostic of reported) {
@@ -441,6 +468,14 @@ async function run() {
     const schema = {
       type: 'object', properties: { status: { type: 'string' } }, required: ['status'], additionalProperties: false,
     };
+    // Check an actual profile selection, independently of the automatic policy.
+    const policyText = `${email} ${token}`;
+    select(await openSource(policyText));
+    await chooseInCommand(checkWithPolicy, ['accept', 1, 'accept']);
+    assert.equal(preview().document.getText(), `${email} [SECRET]`);
+    await vscode.commands.executeCommand(discard);
+    process.stdout.write('PASS Secrets masks a credential while retaining personal data in the draft\n');
+
     await configuration.update('jsonSchema', schema, vscode.ConfigurationTarget.Global);
     const compliantJson = '{"status":"ready"}';
     select(await openSource(compliantJson));
@@ -448,11 +483,13 @@ async function run() {
     await chooseInCommand(checkWithPolicy, [1, 3, 'accept']);
     assert.equal(preview().document.getText(), compliantJson);
     await vscode.commands.executeCommand(discard);
-    select(await openSource('{"status":7}'));
-    await chooseInCommand(checkWithPolicy, [1, 3, 'accept']);
-    assertNoPreviewTabs();
-    assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
-    process.stdout.write('PASS JSON validation accepts matching schema and withholds mismatches\n');
+    for (const rejected of ['{"status":7}', '{"status":']) {
+      select(await openSource(rejected));
+      await chooseInCommand(checkWithPolicy, [1, 3, 'accept']);
+      assertNoPreviewTabs();
+      assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
+    }
+    process.stdout.write('PASS JSON validation accepts matching schema and withholds invalid JSON and mismatches\n');
 
     await configuration.update('toolName', 'status_check', vscode.ConfigurationTarget.Global);
     await configuration.update('toolSchema', schema, vscode.ConfigurationTarget.Global);
@@ -461,7 +498,16 @@ async function run() {
     await chooseInCommand(checkWithPolicy, [3, 4, 'accept', 'accept']);
     assert.equal(preview().document.getText(), compliantJson);
     await vscode.commands.executeCommand(discard);
-    process.stdout.write('PASS Tool Validation accepts a matching configured name and argument schema\n');
+    // The clipboard sentinel supplies a different proposed name while the arguments stay valid.
+    for (const [args, name] of [['{"status":7}', 'accept'], [compliantJson, 'paste']]) {
+      const input = await openSource(args);
+      select(input);
+      await chooseInCommand(checkWithPolicy, [3, 4, name, 'accept']);
+      assert.equal(input.document.getText(), args);
+      assert.equal(hasPreviewTab(), false, name === 'paste' ? 'unexpected tool name' : 'invalid arguments');
+      assert.equal(await vscode.env.clipboard.readText(), clipboardSentinel);
+    }
+    process.stdout.write('PASS Tool Validation requires both the configured tool name and valid arguments\n');
 
     const auditText = 'Review\u200b this draft.';
     select(await openSource(auditText));

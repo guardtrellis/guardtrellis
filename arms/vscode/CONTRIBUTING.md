@@ -43,6 +43,13 @@ The desktop tests use `@vscode/test-electron` with isolated profiles. They downl
 from `update.code.visualstudio.com`, or use `VSCODE_EXECUTABLE` when downloads are unavailable.
 Run them under `xvfb-run -a` on headless Linux.
 
+Use a disposable desktop session. The trusted-workspace tests temporarily
+use the clipboard and restore its previous **text** at the end. Do not copy
+anything while the tests run. They exercise all five editor profiles, including
+malformed JSON and a tool name that differs from the allowed name. The same
+suite checks draft limits at 99,999, 100,000 and 100,001 characters, including
+400,000 UTF-8 bytes, and diagnostic offsets after an emoji.
+
 ```sh
 npm run test:host          # this folder as the development extension; needs GUARDTRELLIS_TEST_BINARY
 npm run test:restricted    # Restricted Mode leaves the extension inactive
