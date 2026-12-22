@@ -145,8 +145,8 @@ STORE_ONLY = {
     "claude-code-marketplace": "Installs read the marketplace from the repository at the tag "
     "v<version>; the Claude plugin directory's safety scan and policy review.",
     "cursor-marketplace": "Cursor's review of the listing and the publisher.",
-    "homebrew-tap": "The tap repository's own CI (brew audit, brew test).",
-    "scoop-bucket": "The bucket repository's own checks.",
+    "homebrew-tap": "Check the product repository formula with brew audit and brew test.",
+    "scoop-bucket": "Register the product repository and test the bucket on Windows.",
     "winget-pkgs": "winget-pkgs' validation pipeline and moderator review.",
 }
 LATER = [
