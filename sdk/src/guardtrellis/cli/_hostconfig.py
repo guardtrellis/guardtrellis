@@ -184,9 +184,9 @@ def _managed(host: str, loc: Locations) -> Path | None:
 def targets(host: str, scope: str, loc: Locations) -> list[Target]:
     """The files ``install host --scope scope`` writes. Refused for an unknown pair."""
     if host not in HOSTS:
-        raise Refused(f"unknown host {host!r}; hosts: {', '.join(HOSTS)}")
+        raise Refused(f"unknown host; hosts: {', '.join(HOSTS)}")
     if scope not in SCOPES:
-        raise Refused(f"unknown scope {scope!r}; scopes: {', '.join(SCOPES)}")
+        raise Refused(f"unknown scope; scopes: {', '.join(SCOPES)}")
     home, project = loc.home, loc.project
     if scope == "managed":
         path = _managed(host, loc)
