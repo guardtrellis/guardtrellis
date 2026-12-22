@@ -103,8 +103,9 @@ CI's VSIX files are for testing only. Release VSIXs come from the attested relea
 
 ## Release
 
-See the release checklist in `README.md`: the publisher ID (the single placeholder in
-`package.json`), the Marketplace and Open VSX tokens, a project support address, signing of
-the bundled binary, and a review of the notices wait for the owner. Upload the exact VSIX
-files CI built from release archives and tested, one per platform, and record their SHA-256
-digests. Use fictional examples in tests, listing screenshots, and support material.
+Keep the extension ID `SahilMathur.guardtrellis-vscode` stable. The listing links to
+GitHub Issues for support. Use the private reporting route in `SUPPORT.md` for security
+concerns. Follow the release checklist in `README.md` for store access, signing and
+notices. Upload the exact VSIX files CI built from release archives and tested, one per
+platform, and record their SHA-256 digests. Use fictional examples in tests, listing
+screenshots and support material.

@@ -10,7 +10,6 @@ const { ARM } = require('./helpers/load.cjs');
 const manifest = JSON.parse(fs.readFileSync(path.join(ARM, 'package.json'), 'utf8'));
 const lock = JSON.parse(fs.readFileSync(path.join(ARM, 'package-lock.json'), 'utf8'));
 const REPO = path.resolve(ARM, '..', '..');
-const PLACEHOLDER = 'guardtrellis-publisher-placeholder';
 
 function walk(directory, found = []) {
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
@@ -34,11 +33,18 @@ test('the extension version is the repository VERSION', () => {
   assert.equal(lock.packages[''].version, version);
 });
 
-test('the publisher is one clearly marked placeholder, for the owner to decide', () => {
-  assert.equal(manifest.publisher, PLACEHOLDER);
-  const mentions = walk(ARM).filter(file => fs.readFileSync(file).includes(PLACEHOLDER));
-  assert.deepEqual(mentions.map(file => path.relative(ARM, file).replaceAll('\\', '/')).sort(),
-    ['README.md', 'package.json', 'test/unit/manifest.test.cjs'], 'used in package.json, named in the release checklist');
+test('the extension ID and support routes agree with the release instructions', () => {
+  const project = 'https://github.com/guardtrellis/guardtrellis';
+  const extensionId = 'SahilMathur.guardtrellis-vscode';
+  assert.equal(manifest.publisher + '.' + manifest.name, extensionId);
+  assert.equal(manifest.homepage, project);
+  assert.equal(manifest.bugs.url, project + '/issues');
+  for (const name of ['README.md', 'SUPPORT.md']) {
+    const doc = fs.readFileSync(path.join(ARM, name), 'utf8');
+    assert.ok(doc.includes('](' + manifest.bugs.url + ')'), name);
+    assert.ok(doc.includes('](' + project + '/security/advisories/new)'), name);
+    if (name === 'README.md') assert.ok(doc.includes(extensionId));
+  }
 });
 
 test('no Python anywhere in the arm', () => {

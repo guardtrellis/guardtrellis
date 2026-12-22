@@ -109,15 +109,15 @@ The SDK accepts local fragment references, such as `#/$defs/summary`, and constr
 
 The checked text, transient literals, and findings stay on your computer: the extension passes them to the local `guardtrellis` binary on standard input and makes no network connection. Other extensions may be able to read a draft while its preview is open. After copying, the draft is subject to your system clipboard history and sync. The extension includes `PRIVACY.md`, `SUPPORT.md` and `ThirdPartyNotices.txt` (the licences of everything the bundled binary carries) in its installation folder.
 
-Report problems using a fictional selection and the message from **GuardTrellis: Check Setup** or the failed command, on [the GuardTrellis issue tracker](https://github.com/guardtrellis/guardtrellis/issues). Report security issues privately, as the repository's security policy describes.
+Report problems on [the GuardTrellis issue tracker](https://github.com/guardtrellis/guardtrellis/issues). Use a fictional selection and the message from **GuardTrellis: Check Setup** or the failed command, with private details removed. [Report vulnerabilities privately](https://github.com/guardtrellis/guardtrellis/security/advisories/new).
 
 ## Release checklist
 
-Publishing waits for these owner decisions and accounts; nothing here blocks development:
+The extension ID is `SahilMathur.guardtrellis-vscode`. If you installed a development VSIX with a different publisher, disable or uninstall that copy in the same profile before testing this one. VS Code treats different IDs as separate extensions.
 
-- [ ] **Publisher ID.** Replace the one placeholder, `publisher` in `package.json` (`guardtrellis-publisher-placeholder`), with the Marketplace publisher ID. Sahil holds the publisher accounts.
-- [ ] **Publishing credentials.** A Visual Studio Marketplace token and an Open VSX token, as secrets of a release workflow that does not exist yet.
-- [ ] **Support address.** A project support address for the listing, replacing the personal address the source repository listed.
+- [x] **Publisher and support.** The manifest uses `SahilMathur` and links to the repository and GitHub Issues. Security reports go through the private form above.
+- [ ] **Store access.** Confirm publishing rights for `SahilMathur` separately in Visual Studio Marketplace and Open VSX, including the Open VSX publisher agreement.
+- [ ] **Publishing credentials.** Configure each store's credentials in a protected release workflow before publishing.
 - [ ] **Signing.** macOS signing and notarization, and Windows signing, of the bundled binary, so that it runs when started from the extension folder. Signing changes the executables, so the release writes the build manifest again after signing (`build.py --skip-build --no-smoke`) and publishes, attests and bundles that one.
 - [ ] **Windows VSIX fix provenance.** Confirm that the kept Windows behaviours (`docs/provenance.md`) are the whole of `fix/windows-vsix-cli-path`.
 - [ ] **Third-party notices.** Review `NOTICE` and the generated `ThirdPartyNotices.txt`, including the native libraries (`packaging/sbom/licenses/`; the MSVC runtime's terms are given by reference).
