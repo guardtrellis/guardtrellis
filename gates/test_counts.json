@@ -25,9 +25,9 @@
       "reason": "PR #148 round 3: no workflow below the top-level .github/workflows, and release.yml keeps its PyPI identity (+7)."
     },
     "arms": {
-      "count": 135,
+      "count": 139,
       "skipped": 0,
-      "reason": "WS2.1-2.4: the agent-host arms' tests (manifests against vendored host schemas, byte-for-byte hook entries from install, uninstall, gap rows). Measured with all extras and groups.",
+      "reason": "The repository-root Claude Code marketplace adds four cases to the 135 agent-host tests (schema, invalid schema example, plugin path and strict host validation).",
       "varies": {}
     }
   }

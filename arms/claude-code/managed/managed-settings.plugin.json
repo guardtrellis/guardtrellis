@@ -5,7 +5,7 @@
         "source": "github",
         "repo": "guardtrellis/guardtrellis",
         "ref": "v@VERSION@",
-        "path": "arms/claude-code/.claude-plugin/marketplace.json"
+        "path": ".claude-plugin/marketplace.json"
       }
     }
   },
