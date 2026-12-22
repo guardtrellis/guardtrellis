@@ -17,10 +17,11 @@ function run(executable, args, env) {
 }
 
 async function main(args) {
-  const restricted = args.length === 1 && args[0] === '--restricted';
-  const vsix = args.length === 2 && args[0] === '--vsix' ? path.resolve(args[1]) : undefined;
-  if (args.length && !restricted && !vsix) {
-    throw new Error('Usage: test:host, test:restricted, or test:package -- <path.vsix>');
+  const restricted = args.at(-1) === '--restricted';
+  const source = restricted ? args.slice(0, -1) : args;
+  const vsix = source.length === 2 && source[0] === '--vsix' ? path.resolve(source[1]) : undefined;
+  if (source.length && !vsix) {
+    throw new Error('Usage: test:host, test:restricted, or test:package -- <path.vsix> [--restricted]');
   }
   // A VSIX built for this platform carries its own binary; other runs need one named here.
   if (!restricted && !vsix && !path.isAbsolute(process.env.GUARDTRELLIS_TEST_BINARY || '')) {
@@ -82,14 +83,19 @@ async function main(args) {
     if (vsix) {
       const cli = vscodeCli(path.resolve(executable), [...profileArgs, '--install-extension', vsix]);
       run(cli.command, cli.args, cli.options.env);
-      await fs.access(path.join(extensions, 'extensions.json'));
+      // Restricted Mode can hide a disabled extension from the test API. Confirm
+      // installation separately so a missing package cannot look like a pass.
+      const installed = JSON.parse(await fs.readFile(path.join(extensions, 'extensions.json'), 'utf8'));
+      if (!installed.some(item => item.identifier?.id?.toLowerCase() === extensionId.toLowerCase())) {
+        throw new Error('The test profile does not contain the expected VSIX.');
+      }
     }
 
     if (restricted) {
       run(executable, [
         ...launchArgs, '--no-sandbox', '--disable-updates', '--no-cached-data',
         `--extensionDevelopmentPath=${harness}`,
-        `--extensionDevelopmentPath=${root}`,
+        ...(vsix ? [] : [`--extensionDevelopmentPath=${root}`]),
         `--extensionTestsPath=${hostTests}`,
       ], { ...process.env, ...testEnv });
     } else {

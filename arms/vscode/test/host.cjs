@@ -178,6 +178,7 @@ async function checkSavedEdits(configuration, workspace, large) {
 async function run() {
   const extension = vscode.extensions.getExtension(extensionId);
   if (process.env.GUARDTRELLIS_TEST_RESTRICTED === '1') {
+    assert.equal(vscode.workspace.workspaceFolders?.length, 1, 'Expected the disposable test folder');
     assert.equal(vscode.workspace.isTrusted, false, 'Restricted Mode test requires an untrusted workspace');
     assert.equal(extension?.isActive ?? false, false);
     assert.equal((await vscode.commands.getCommands(true)).includes(prepare), false);

@@ -47,7 +47,12 @@ Run them under `xvfb-run -a` on headless Linux.
 npm run test:host          # this folder as the development extension; needs GUARDTRELLIS_TEST_BINARY
 npm run test:restricted    # Restricted Mode leaves the extension inactive
 npm run test:package -- /absolute/path/to/guardtrellis-vscode-linux-x64-<version>.vsix
+npm run test:package -- /absolute/path/to/guardtrellis-vscode-linux-x64-<version>.vsix --restricted
 ```
+
+The last command checks the installed package in Restricted Mode. It verifies
+installation in the temporary profile before checking that the extension
+stays inactive and the draft command is unavailable in the untrusted folder.
 
 To rehearse an editor upgrade while the Python package is still on 0.2.1, also set
 `GUARDTRELLIS_TEST_LEGACY_BINARY` to the absolute executable path from a separate,
