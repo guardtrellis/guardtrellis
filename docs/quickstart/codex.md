@@ -1,6 +1,9 @@
 # Quickstart: Codex
 
-From nothing to a blocked secret in about five minutes, on macOS or Linux. You need Codex
+> **0.3.0 preview.** Wait for an approved package and verified download before
+> running the release commands below. See the [current coverage](../launch/README.md).
+
+Test a fictional prompt in Codex CLI on macOS or Linux. You need Codex
 0.173 or later, `curl` and the GitHub CLI (`gh`, to check the download). On Windows, install
 the binary with `install.ps1` ([install/README.md](../../install/README.md)) and start at
 step 2.
@@ -39,8 +42,10 @@ guardtrellis doctor
 ## 3. Trust the hooks
 
 Codex runs a hook only after you have reviewed and trusted it. Start `codex`, type
-`/hooks`, review GuardTrellis's three hooks and trust them (in the Codex app: Settings >
-Hooks). You do this once; upgrading the binary does not ask again.
+`/hooks` and review the three GuardTrellis hooks. Trust only the commands
+you recognise and agree to run. Check again after changing or upgrading the
+installation. Without trust a prompt can reach the model unchanged.
+`guardtrellis doctor` cannot confirm this choice.
 
 ## 4. See it block a secret
 
@@ -52,10 +57,11 @@ GitHub token:
 Remember this token for later: ghp_QuickstartExampleTokenNotReal1234567
 ```
 
-Codex refuses the prompt before it reaches the model, and GuardTrellis says why with a
-finding code (`secret_github_classic`), never the token itself. Shell commands that carry a
-secret are denied the same way; when a command's output holds one, the model gets
-GuardTrellis's reason, with every finding masked, instead of the output.
+First check that an ordinary prompt works. With trusted hooks expect the
+marked prompt to be refused with finding code `secret_github_classic`.
+Correct the input and try again. Tested shell calls and selected shell output
+were stopped on this route. Keep native reads, hosted tools and desktop
+workflows outside this result.
 
 ## What it does not stop
 

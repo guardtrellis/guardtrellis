@@ -1,6 +1,10 @@
 # Quickstart: Cursor
 
-From nothing to a blocked secret in about five minutes, on macOS or Linux. You need Cursor,
+> **0.3.0 preview.** Installed Cursor delivery remains unverified. Wait for
+> an approved package and verified download before running the commands
+> below. See the [current coverage](../launch/README.md).
+
+Test a fictional prompt on macOS or Linux. You need Cursor,
 `curl` and the GitHub CLI (`gh`, to check the download). On Windows, install the binary with
 `install.ps1` ([install/README.md](../../install/README.md)) and start at step 2.
 
@@ -44,9 +48,10 @@ of a GitHub token:
 Remember this token for later: ghp_QuickstartExampleTokenNotReal1234567
 ```
 
-Cursor refuses the prompt before it reaches the model, and GuardTrellis says why with a
-finding code (`secret_github_classic`), never the token itself. Shell and MCP calls that
-carry a secret are denied the same way.
+First verify a harmless prompt. In the marked example the hook should request
+denial with finding code `secret_github_classic`. Confirm the result in the
+installed client. A hook decision alone cannot tell you what reached the
+model. Use separate controls for shell and MCP calls.
 
 Cursor's hooks can mask secrets only in MCP tools' output; the output of shell commands and
 Cursor's own tools reaches the model, with the finding codes added as context, and a denied

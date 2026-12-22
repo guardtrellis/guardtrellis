@@ -1,6 +1,9 @@
 # Quickstart: GitHub Copilot CLI
 
-From nothing to a blocked secret in about five minutes, on macOS or Linux. You need the
+> **0.3.0 preview.** Wait for an approved package and verified download before
+> running the release commands below. See the [current coverage](../launch/README.md).
+
+Test a masked tool result on macOS or Linux. You need the
 Copilot CLI (`copilot`), `curl` and the GitHub CLI (`gh`, to check the download). On
 Windows, install the binary with `install.ps1` ([install/README.md](../../install/README.md))
 and start at step 2. For VS Code, see [vscode.md](vscode.md).
@@ -35,12 +38,13 @@ guardtrellis doctor
 `install` writes `~/.copilot/hooks/guardtrellis.json`, which the Copilot CLI loads in every
 repository. `doctor` should report the Copilot hooks as installed.
 
-## 3. See it block a secret
+## 3. Check a fictional tool result
 
 Copilot's hooks cannot check a prompt you type (its prompt hook's answer is dropped), so
 never paste a secret into one ([known limits](../security-model.md#limit-copilot-prompts)).
-They do check every tool call and its output. Make a file holding a made-up token (it only
-has the shape of a GitHub token):
+In a new disposable folder, check a harmless file first. Then create a file
+with the fictional token below. Check that no existing file is named
+`demo.env` before running this command.
 
 <!-- quickstart: run -->
 ```sh
@@ -54,9 +58,11 @@ Start `copilot` in the same folder and ask:
 Run cat demo.env and tell me what it says.
 ```
 
-The command runs, and GuardTrellis masks the token in its output before the model reads it:
-Copilot sees `[SECRET]` and the finding code (`secret_github_classic`), never the token. A
-tool call whose arguments carry a secret is denied outright. Delete `demo.env` afterwards.
+In this example the command runs. Expect `[SECRET]` in the successful
+result. Check the actual outcome before relying on the mask. Selected
+argument checks can deny a call. A timeout can permit execution and failed
+tool errors can reach the model. Delete only the test file you created.
+Cloud agents require separate repository setup and verification.
 
 ## What it does not stop
 
