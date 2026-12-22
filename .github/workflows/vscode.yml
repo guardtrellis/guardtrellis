@@ -136,13 +136,16 @@ jobs:
         working-directory: arms/vscode
         run: npm run check:inventory
       - name: Third-party notices from the binary build's SBOM
+        id: notices
         working-directory: sdk
         env:
           TARGET: ${{ matrix.target }}
         run: |
           version="$(cat ../VERSION)"
           case "$TARGET" in windows-*) ext=zip ;; *) ext=tar.gz ;; esac
-          archive="../dist/guardtrellis-$version-$TARGET.$ext"
+          archive="dist/guardtrellis-$version-$TARGET.$ext"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+          archive="../$archive"
           py() { uv run --frozen --no-default-groups --group binary python "$@"; }
           python_version="$(py -c 'import platform; print(platform.python_version())')"
           py ../packaging/sbom/gt_sbom.py binary --lock uv.lock --target "$TARGET" \
@@ -164,12 +167,15 @@ jobs:
       - name: Build the platform VSIX (WS1.5 builder, pinned vsce) and check what it ships
         env:
           TARGET: ${{ matrix.target }}
+          ARCHIVE: ${{ steps.notices.outputs.archive }}
         run: |
+          # Use the same archive and adjacent SBOM as the notices step.
+          test -s "$ARCHIVE.cdx.json"
           python packaging/vsix/build_platform_vsix.py --extension "$RUNNER_TEMP/extension" \
             --out "$GITHUB_WORKSPACE/dist/vsix" --version "$(cat VERSION)" --no-dependencies \
-            --pre-release --sbom --binary "$TARGET=dist/guardtrellis" | tee dist/vsix.jsonl
+            --pre-release --sbom --binary "$TARGET=$ARCHIVE" | tee dist/vsix.jsonl
           vsix="$(python -c 'import json, sys; print(json.loads(open(sys.argv[1]).readline())["vsix"])' dist/vsix.jsonl)"
-          (cd arms/vscode && npm run check:inventory -- --vsix "$vsix")
+          node arms/vscode/scripts/check-inventory.cjs --vsix "$vsix" --binary-sbom "$ARCHIVE.cdx.json"
       - name: Desktop tests against the installed VSIX
         working-directory: arms/vscode
         run: |

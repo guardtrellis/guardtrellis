@@ -83,8 +83,9 @@ target; by hand, on the target's OS:
 ```sh
 # 1. The binary (packaging/binary/build.py, which writes the manifest and prints its SHA-256)
 #    and its SBOM (packaging/sbom/gt_sbom.py binary ... --build dist/guardtrellis).
-# 2. Third-party notices from the SBOM and the build environment's licence files:
-node scripts/third-party-notices.cjs --sbom dist/guardtrellis-<v>-<target>.tar.gz.cdx.json \
+# 2. Third-party notices from the archive's SBOM and the build environment's licence files:
+archive="../../dist/guardtrellis-$(cat ../../VERSION)-linux-x64.tar.gz"
+node scripts/third-party-notices.cjs --sbom "$archive.cdx.json" \
   --site-packages <build env site-packages> --python-license <CPython LICENSE.txt> \
   --native-licenses ../../packaging/sbom/licenses --out notices.txt
 # 3. Stage exactly what ships, without development fields:
@@ -94,9 +95,14 @@ npm run stage -- --out /tmp/extension --manifest-sha256 <sha256 of dist/guardtre
 npm run check:inventory -- --staged /tmp/extension
 # 4. Package with the repository's builder, which pins vsce, and check the result:
 python3 ../../packaging/vsix/build_platform_vsix.py --extension /tmp/extension --out dist/vsix \
-  --version "$(cat ../../VERSION)" --no-dependencies --pre-release --binary linux-x64=../../dist/guardtrellis
-npm run check:inventory -- --vsix dist/vsix/guardtrellis-vscode-linux-x64-<v>.vsix
+  --version "$(cat ../../VERSION)" --no-dependencies --pre-release --sbom --binary "linux-x64=$archive"
+npm run check:inventory -- --vsix "dist/vsix/guardtrellis-vscode-linux-x64-$(cat ../../VERSION).vsix" \
+  --binary-sbom "$archive.cdx.json"
 ```
+
+The extension ships no runtime npm modules. Keep the development lockfile for `npm ci` in
+the source checkout. Staging it would make npm report build tools as shipped components.
+The VSIX inventory should list only the CLI, with the archive's components nested under it.
 
 CI's VSIX files are for testing only. Release VSIXs come from the attested release archives
 (`build_platform_vsix.py --release-dir`).

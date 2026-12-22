@@ -90,6 +90,7 @@ def test_sboms_describe_each_vsix_and_its_binary(built, schema_dir: Path) -> Non
     for target, t in CONFIG.targets.items():
         vsix = out / f"guardtrellis-fixture-{t.vscode_target}-{VERSION}.vsix"
         doc = json.loads(vsix.with_name(CONFIG.sbom_name(vsix.name)).read_text())
+        assert doc["metadata"]["component"]["name"] == "guardtrellis-fixture"
         assert doc["metadata"]["component"]["hashes"][0]["content"] == gt_targets.sha256_file(vsix)
         binary = next(
             c for c in doc["components"] if c["bom-ref"] == f"guardtrellis-binary@{VERSION}"

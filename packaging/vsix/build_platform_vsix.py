@@ -315,8 +315,14 @@ def build_one(
             if npm is None:
                 raise ReleaseError("npm is needed for --sbom")
             embedded = json.loads(binary_sbom.read_text(encoding="utf-8")) if binary_sbom else None
+            npm_document = npm_sbom(npm, stage)
+            # npm uses the temporary directory name ("extension") for the root component.
+            subject = npm_document.get("metadata", {}).get("component")
+            if not isinstance(subject, dict):
+                raise ReleaseError("npm sbom returned no extension component")
+            subject["name"] = ext_name
             document = gt_sbom.vsix_sbom(
-                npm_sbom(npm, stage), staged_vsix, ext_version, target.name, binary_sha, embedded
+                npm_document, staged_vsix, ext_version, target.name, binary_sha, embedded
             )
             sbom_path = gt_sbom.write(document, out_dir / config.sbom_name(name))
         final = gt_targets.write_file(out_dir / name, staged_vsix.read_bytes())
