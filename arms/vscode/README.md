@@ -113,11 +113,11 @@ Report problems on [the GuardTrellis issue tracker](https://github.com/guardtrel
 
 ## Release checklist
 
-The extension will be published under an organisation publisher, not a personal one. The ID cannot change after the first release. If you installed a development VSIX with a different publisher, disable or uninstall that copy in the same profile before testing this one. VS Code treats different IDs as separate extensions.
+The extension ID is `guardtrellis.guardtrellis-vscode`. VS Code treats different IDs as separate extensions. If you installed a development VSIX with a different publisher, disable or uninstall that copy in the same profile before testing this one.
 
-- [ ] **Publisher ID.** Create the organisation publisher in Visual Studio Marketplace and the matching Open VSX namespace, then replace the one placeholder, `publisher` in `package.json` (`guardtrellis-publisher-placeholder`).
+- [x] **Publisher ID.** The Visual Studio Marketplace publisher, Open VSX namespace and `publisher` in `package.json` all use `guardtrellis`.
 - [x] **Support.** The manifest links to the repository and GitHub Issues. Security reports go through the private form above.
-- [ ] **Store access.** Confirm publishing rights for that publisher separately in Visual Studio Marketplace and Open VSX, including the Open VSX publisher agreement.
+- [ ] **Store access.** Verify Open VSX namespace ownership and the publisher agreement. Confirm publishing rights separately in each store before submission.
 - [ ] **Publishing credentials.** Configure each store's credentials in a protected release workflow before publishing.
 - [ ] **Signing.** macOS signing and notarization, and Windows signing, of the bundled binary, so that it runs when started from the extension folder. Signing changes the executables, so the release writes the build manifest again after signing (`build.py --skip-build --no-smoke`) and publishes, attests and bundles that one.
 - [ ] **Windows VSIX fix provenance.** Confirm that the kept Windows behaviours (`docs/provenance.md`) are the whole of `fix/windows-vsix-cli-path`.

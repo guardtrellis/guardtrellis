@@ -109,8 +109,8 @@ CI's VSIX files are for testing only. Release VSIXs come from the attested relea
 
 ## Release
 
-The publisher is a placeholder until the organisation publisher exists. Once published,
-keep the extension ID stable. The listing links to
+Keep the extension ID `guardtrellis.guardtrellis-vscode` stable. Confirm the publisher
+and access in each store before submitting anything. The listing links to
 GitHub Issues for support. Use the private reporting route in `SUPPORT.md` for security
 concerns. Follow the release checklist in `README.md` for store access, signing and
 notices. Upload the exact VSIX files CI built from release archives and tested, one per

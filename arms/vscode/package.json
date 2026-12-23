@@ -3,7 +3,7 @@
   "displayName": "GuardTrellis for VS Code",
   "description": "Check drafts, files and open editors locally with GuardTrellis secret, privacy and validation policies.",
   "version": "0.3.0",
-  "publisher": "guardtrellis-publisher-placeholder",
+  "publisher": "guardtrellis",
   "homepage": "https://github.com/guardtrellis/guardtrellis",
   "bugs": {
     "url": "https://github.com/guardtrellis/guardtrellis/issues"
