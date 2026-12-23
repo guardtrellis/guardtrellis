@@ -19,6 +19,9 @@ ROOT = gt_arms.ROOT
 WORKFLOW = ROOT / "arms/copilot/templates/.github/workflows/copilot-setup-steps.yml"
 JOB_KEYS = {"steps", "permissions", "runs-on", "services", "snapshot", "timeout-minutes", "env"}
 PINS = ("GT_VERSION", "GT_INSTALL_SH_SHA256", "GT_SHA256SUMS_SHA256")
+# macOS ships Bash 3.2 as /bin/bash. A newer Bash from Homebrew comes first on PATH and would
+# hide a construct that 3.2 cannot parse.
+BASH = "/bin/bash" if Path("/bin/bash").exists() else "bash"
 
 
 def load(text: str | None = None) -> Any:
@@ -161,7 +164,7 @@ def test_installing_before_checking_is_caught():
 def _bash(script: str, env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess[str]:
     # GitHub runs `run:` with `bash --noprofile --norc -eo pipefail`.
     return subprocess.run(
-        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        [BASH, "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
         env=env,
         cwd=cwd,
         capture_output=True,
