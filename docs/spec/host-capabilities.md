@@ -8,8 +8,13 @@ match is checked by review, and by Wave 3's real-host trials.
 
 **Evidence tiers.** `docs` means the row is taken from the host's documentation only.
 `captured` means a real payload from that host version is in `tests/fixtures/hosts/`.
-`verified` means a Wave 3 trial showed the decision being enforced. Nothing is above
-`docs` yet; `tools/capture/` is how rows move up.
+`verified` means a Wave 3 trial showed the decision being enforced. A capture records
+the input shape only. Actions, failure behavior and any other tool variants stay at
+`docs` unless separately verified.
+
+[Capture procedure and limits](../../tools/capture/README.md) · [Host fixtures](../../tests/fixtures/hosts/).
+The 23 December 2026 examples came from macOS on Apple silicon with synthetic inputs
+and a local model recorder.
 
 ## Claude Code
 
@@ -17,11 +22,11 @@ Source: [Claude Code hooks reference](https://code.claude.com/docs/en/hooks).
 
 | Event | What the hook gets | What it can do | If the hook fails | Tier |
 | --- | --- | --- | --- | --- |
-| `UserPromptSubmit` | `prompt` | Block (`decision: "block"`, exit 2); add context; `suppressOriginalPrompt` hides the text from the block message, but the transcript can still hold it | Proceeds, unless the handler sets `onFailure: "block"` (2.1.295+) | docs |
-| `PreToolUse` on `Read` | `file_path`, `offset`, `limit` only, never the content | Deny (`permissionDecision: "deny"`) by path | As above | docs |
-| `PreToolUse` on `Bash`, `WebFetch`, MCP | `tool_input` (for Bash: `command`, `description`, `timeout`, `run_in_background`) | Deny; rewrite arguments with `updatedInput` | As above; a timed-out `PreToolUse` hook does not block unless `onFailure: "block"` | docs |
-| `PostToolUse` | `tool_input`, `tool_response`, `tool_use_id` | Replace what the model sees with `updatedToolOutput`, which must match the tool's output shape; for built-in tools a mismatched value is ignored and the original is used. MCP output is not schema-checked. `decision: "block"` only adds a reason; the model still sees the output | Exit 2 only shows stderr to the model, since the tool already ran | docs |
-| `PostToolUseFailure` | `tool_input`, `error` (string), `is_interrupt` | Add context only; cannot change the error text | Same | docs |
+| `UserPromptSubmit` | `prompt` | Block (`decision: "block"`, exit 2); add context; `suppressOriginalPrompt` hides the text from the block message, but the transcript can still hold it | Proceeds, unless the handler sets `onFailure: "block"` (2.1.295+) | captured · 2.1.335 |
+| `PreToolUse` on `Read` | `file_path`, `offset`, `limit` only, never the content | Deny (`permissionDecision: "deny"`) by path | As above | captured · 2.1.335 (path only) |
+| `PreToolUse` on `Bash`, `WebFetch`, MCP | `tool_input` (for Bash: `command`, `description`, `timeout`, `run_in_background`) | Deny; rewrite arguments with `updatedInput` | As above; a timed-out `PreToolUse` hook does not block unless `onFailure: "block"` | captured · 2.1.335 (Bash only) |
+| `PostToolUse` | `tool_input`, `tool_response`, `tool_use_id` | Replace what the model sees with `updatedToolOutput`, which must match the tool's output shape; for built-in tools a mismatched value is ignored and the original is used. MCP output is not schema-checked. `decision: "block"` only adds a reason; the model still sees the output | Exit 2 only shows stderr to the model, since the tool already ran | captured · 2.1.335 (Bash only) |
+| `PostToolUseFailure` | `tool_input`, `error` (string), `is_interrupt` | Add context only; cannot change the error text | Same | captured · 2.1.335 (Bash only) |
 
 Defaults: command hooks time out after 600 s, 30 s on `UserPromptSubmit`. Exit 0 applies the
 JSON on stdout; exit 2 blocks on pre-events and prompts; any other code proceeds. Hook config
@@ -33,9 +38,9 @@ Source: [Codex hooks](https://learn.chatgpt.com/docs/hooks).
 
 | Event | What the hook gets | What it can do | If the hook fails | Tier |
 | --- | --- | --- | --- | --- |
-| `UserPromptSubmit` | `prompt`, plus `model`, `turn_id`, `permission_mode` | Block (`decision: "block"` or exit 2); add context | Proceeds, unless the handler sets `onFailure: "block"` (0.173+) | docs |
-| `PreToolUse` | `tool_name` (`Bash`, `apply_patch`, `mcp__<server>__<tool>`), `tool_input` (`command` for Bash and `apply_patch`; arguments for MCP and local tools) | Deny (`permissionDecision: "deny"`); rewrite with `updatedInput`; `ask` is not supported | Proceeds, unless the handler sets `onFailure: "block"` (0.173+) | docs |
-| `PostToolUse` | Same, plus `tool_response` | Cannot edit the result. `decision: "block"` with a `reason` replaces the result the model sees with that reason | Proceeds, unless the handler sets `onFailure: "block"` (0.173+) | docs |
+| `UserPromptSubmit` | `prompt`, plus `model`, `turn_id`, `permission_mode` | Block (`decision: "block"` or exit 2); add context | Proceeds, unless the handler sets `onFailure: "block"` (0.173+) | captured · 0.173.0 |
+| `PreToolUse` | `tool_name` (`Bash`, `apply_patch`, `mcp__<server>__<tool>`), `tool_input` (`command` for Bash and `apply_patch`; arguments for MCP and local tools) | Deny (`permissionDecision: "deny"`); rewrite with `updatedInput`; `ask` is not supported | Proceeds, unless the handler sets `onFailure: "block"` (0.173+) | captured · 0.173.0 (Bash only) |
+| `PostToolUse` | Same, plus `tool_response` | Cannot edit the result. `decision: "block"` with a `reason` replaces the result the model sees with that reason | Proceeds, unless the handler sets `onFailure: "block"` (0.173+) | captured · 0.173.0 (Bash only) |
 
 There is no Read or WebFetch hook, and hosted tools such as web search bypass hooks. Reads
 done through shell commands are covered, as Bash calls and their output. Hooks are
@@ -50,9 +55,14 @@ Source: [Copilot hooks reference](https://docs.github.com/en/copilot/reference/h
 
 | Event | What the hook gets | What it can do | If the hook fails | Tier |
 | --- | --- | --- | --- | --- |
-| `userPromptSubmitted` | `prompt` | Nothing: config-file command hooks have their output dropped | Proceeds | docs |
-| `preToolUse` | `toolName`, `toolArgs` (camelCase) or `tool_name`, `tool_input` (snake_case variant) | Deny (`permissionDecision: "deny"` with a reason, or exit 2); rewrite with `modifiedArgs`; on the cloud agent `ask` counts as deny | A crash or non-zero exit denies the call; a timeout lets it through | docs |
-| `postToolUse` | `toolResult` with `resultType` and `textResultForLlm` (snake_case: `tool_result`, `result_type`, `text_result_for_llm`) | Replace the result with `modifiedResult` (`resultType: "success"`, `textResultForLlm`); a `modifiedResult` with any other `resultType` replaces nothing (`"failure"` routes it to `postToolUseFailure`). Add `additionalContext`, which the model sees after the tool output | Proceeds | docs |
+| `userPromptSubmitted` | `prompt` | Nothing: config-file command hooks have their output dropped | Proceeds | captured · CLI 1.0.119 |
+| `preToolUse` | `toolName`, `toolArgs` (camelCase) or `tool_name`, `tool_input` (snake_case variant) | Deny (`permissionDecision: "deny"` with a reason, or exit 2); rewrite with `modifiedArgs`; on the cloud agent `ask` counts as deny | A crash or non-zero exit denies the call; a timeout lets it through | captured · CLI 1.0.119 (shell only) |
+| `postToolUse` | `toolResult` with `resultType` and `textResultForLlm` (snake_case: `tool_result`, `result_type`, `text_result_for_llm`) | Replace the result with `modifiedResult` (`resultType: "success"`, `textResultForLlm`); a `modifiedResult` with any other `resultType` replaces nothing (`"failure"` routes it to `postToolUseFailure`). Add `additionalContext`, which the model sees after the tool output | Proceeds | captured · CLI 1.0.119 (shell only) |
+
+Copilot CLI 1.0.119 produced both input formats. The example with camelCase
+configuration keys sent `toolArgs` as an object. The JSON string examples from the
+documentation remain for compatibility. PascalCase keys produced snake_case input.
+The cloud agent and VS Code agent mode still need their own captures.
 
 Config lives in `.github/hooks/*.json` in the repo (`version: 1`, `bash`/`powershell`
 commands, `timeoutSec` default 30), which every collaborator and the cloud agent load; the
