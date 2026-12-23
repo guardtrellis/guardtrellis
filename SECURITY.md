@@ -1,10 +1,13 @@
 # Security policy
 
-GuardTrellis keeps secrets and personal data out of what AI coding agents read and send.
-What it protects, what it does not, and how it fails are in the
-[security model](docs/security-model.md). A way around anything that page says holds is a
-vulnerability. A gap it lists is known, but a worse consequence of one is still worth
-reporting privately.
+GuardTrellis checks text locally for secrets and personal data. Agent hooks see only
+what the host sends them. The policy and host determine whether a finding blocks an
+action, masks text or warns while allowing delivery. A tool may already have run
+when its output is checked.
+
+The [security model](docs/security-model.md) describes coverage, gaps and failure modes.
+Please report any bypass of a documented protection privately. Also report a known
+gap if its consequences are more severe than documented.
 
 ## Report a vulnerability privately
 

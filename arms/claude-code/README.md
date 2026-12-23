@@ -52,11 +52,14 @@ add a declared marketplace by itself (Claude Code 2.1.335), so on a single machi
 `claude plugin marketplace add`.
 
 The plugin's hooks call the binary at the stable path above, as the shell expands it for
-you; the plugin names no user or machine path. Where `XDG_DATA_HOME` or `HOME` is not an
-absolute path, they refuse to run rather than look for the binary somewhere relative. Until
-the binary is there, they fail closed: every prompt and tool call is blocked. On Windows they cannot find the binary (Claude Code
-runs them through Git Bash or PowerShell, and the Windows install lives under
-`%LOCALAPPDATA%`), so on Windows use installed hooks instead.
+you. The plugin names no user or machine path. The hooks require an absolute path for
+`XDG_DATA_HOME` or `HOME`. Install the binary before enabling the plugin. In the
+[Claude Code 2.1.335 Linux trial](../../tests/arms/evidence/claude-code-plugin-route.json),
+a missing binary blocked the test prompt and Bash call. Other tool types were
+untested in that failure case.
+
+On Windows, use installed hooks. The plugin looks for a Unix path, while the Windows
+install lives under `%LOCALAPPDATA%`.
 
 **Installed hooks.** `guardtrellis install claude-code` writes GuardTrellis's entries into
 `~/.claude/settings.json` (`--scope project`: the repository's `.claude/settings.json`;
@@ -166,16 +169,16 @@ policy they run (a warning for `audit`), and settings that switch hooks off. Wit
 - **Installed hooks:** `guardtrellis uninstall claude-code [--scope user|project|managed]`
   removes exactly what install wrote and leaves the file byte-identical to before.
 - **Binary:** last, as [install/README.md](../../install/README.md) describes. While hooks
-  still call a missing binary, every prompt and tool call is blocked.
+  still call a missing binary, prompts and Bash calls can be blocked.
 
 ## Troubleshooting
 
 | Symptom | Cause and fix |
 | --- | --- |
-| Every prompt and tool call is blocked | The hooks cannot run the binary (not installed at the stable path, or Windows with the plugin). Run `guardtrellis doctor --host claude-code`; install the binary, or switch to installed hooks |
+| Prompts or Bash calls stop after enabling the plugin | The hooks cannot run the binary (not installed at the stable path, or Windows with the plugin). Run `guardtrellis doctor --host claude-code`; install the binary, or switch to installed hooks |
 | `install` says a GuardTrellis plugin is already active | One route per host: disable the plugin first, or keep the plugin and skip `install` |
 | doctor: "claude-code plugin: the GuardTrellis plugin in ... is not a working route" | It names why: disabled, or not enabled in any settings file (`claude plugin enable guardtrellis@guardtrellis`), `disableAllHooks` (remove it), `allowManagedHooksOnly` (use managed hooks), or hooks that are not this arm's (reinstall the plugin) |
-| doctor: "claude-code plugin: its hooks call ..., which is missing" | The plugin runs but the binary is not at its stable path, so every prompt and tool call is blocked. To recover, install the binary with the install script's default location |
+| doctor: "claude-code plugin: its hooks call ..., which is missing" | The plugin runs but the binary is not at its stable path, so prompts and Bash calls can be blocked. To recover, install the binary with the install script's default location |
 | doctor: "two routes run GuardTrellis's hooks" | Keep one: disable the plugin, or `guardtrellis uninstall claude-code --scope <scope>` |
 | doctor: "hooks call another binary" | The binary moved: `guardtrellis upgrade claude-code` |
 | doctor: "no install receipt" for managed settings | Managed settings deployed by device management have no receipt; doctor and `upgrade` cannot tell which policy was meant. Re-deploy the snippet for upgrades instead of running `upgrade` |
