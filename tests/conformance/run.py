@@ -333,10 +333,29 @@ def _plants(s: str) -> dict[tuple[str, str], Callable[[dict[str, Any]], dict[str
     def put_input(**values: Any) -> Callable[[dict[str, Any]], dict[str, Any]]:
         return lambda payload: {**payload, "tool_input": {**payload["tool_input"], **values}}
 
+    def copilot_pre(payload: dict[str, Any]) -> dict[str, Any]:
+        command = f"echo {s}"
+        if "tool_input" in payload:
+            return put_input(command=command)(payload)
+        # The CLI sends an object. Also exercise the documented JSON string form.
+        original = payload["toolArgs"]
+        args = json.loads(original) if isinstance(original, str) else original
+        planted = {**args, "command": command}
+        return {
+            **payload,
+            "toolArgs": json.dumps(planted) if isinstance(original, str) else planted,
+        }
+
+    def copilot_post(payload: dict[str, Any]) -> dict[str, Any]:
+        key, text = ("toolResult", "textResultForLlm")
+        if "tool_result" in payload:
+            key, text = "tool_result", "text_result_for_llm"
+        return {**payload, key: {**payload[key], text: f"TOKEN={s}"}}
+
     return {
         ("claude-code", "UserPromptSubmit"): put(prompt=f"deploy with {s}"),
         ("claude-code", "PreToolUse"): put_input(command=f"curl -H 'token: {s}' x"),
-        ("claude-code", "PreToolUse__Read"): put_input(file_path="/home/user/project/.env"),
+        ("claude-code", "PreToolUse:Read"): put_input(file_path="/home/user/project/.env"),
         ("claude-code", "PostToolUse"): put(
             tool_name="Bash",
             tool_response={"stdout": f"TOKEN={s}", "stderr": "", "interrupted": False},
@@ -346,20 +365,14 @@ def _plants(s: str) -> dict[tuple[str, str], Callable[[dict[str, Any]], dict[str
         ("codex", "PreToolUse"): put_input(command=f"echo {s}"),
         ("codex", "PostToolUse"): put(tool_response=f"TOKEN={s}\nok"),
         ("copilot", "userPromptSubmitted"): put(prompt=f"deploy with {s}"),
-        ("copilot", "preToolUse"): put(toolArgs=json.dumps({"command": f"echo {s}"})),
-        ("copilot", "preToolUse.snake_case"): put_input(command=f"echo {s}"),
-        ("copilot", "postToolUse"): put(
-            toolResult={"resultType": "success", "textResultForLlm": f"TOKEN={s}"}
-        ),
-        ("copilot", "postToolUse.snake_case"): put(
-            tool_result={"result_type": "success", "text_result_for_llm": f"TOKEN={s}"}
-        ),
+        ("copilot", "preToolUse"): copilot_pre,
+        ("copilot", "postToolUse"): copilot_post,
         ("cursor", "beforeSubmitPrompt"): put(prompt=f"deploy with {s}"),
         ("cursor", "beforeReadFile"): put(content=f"TOKEN={s}\n"),
         ("cursor", "beforeTabFileRead"): put(content=f"export const t = '{s}';\n"),
         ("cursor", "beforeShellExecution"): put(command=f"echo {s}"),
         ("cursor", "beforeMCPExecution"): put(tool_input=json.dumps({"query": s})),
-        ("cursor", "postToolUse__mcp"): put(tool_output=json.dumps({"content": f"TOKEN={s}"})),
+        ("cursor", "postToolUse:mcp"): put(tool_output=json.dumps({"content": f"TOKEN={s}"})),
         ("cursor", "postToolUse"): put(tool_output=json.dumps({"stdout": f"TOKEN={s}"})),
         ("cursor", "afterShellExecution"): put(output=f"TOKEN={s}\n"),
     }
@@ -513,10 +526,8 @@ def define(suite: Suite) -> None:  # noqa: C901 - one flat list of cases reads b
                 raise Failure("stdout is not a JSON object")
 
         suite.cases.append((f"hook.{host}.{stem}.answers", "hook", answers))
-        plant = plants.get((host, stem))
-        if plant is None:
-            continue
-        planted = plant(payload)
+        # Filenames distinguish versions and variants. Every event needs a decision test.
+        planted = plants[host, event](payload)
         cls = "sensitive_path" if event.endswith(":Read") else "secret"
 
         def enforced(

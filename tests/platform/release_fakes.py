@@ -121,6 +121,7 @@ def fake_prebuilt(
     tamper: str | None = None,
     sums: bool = True,
     glibc: dict[str, list[str]] | None = None,
+    python_licenses: dict[str, bytes | None] | None = None,
 ) -> Path:
     """Release archives, build manifests, SBOMs and macOS packages for ``targets`` (default:
     all) in the layout packaging/targets.toml names, with the SHA256SUMS release-platform.yml hands
@@ -138,6 +139,15 @@ def fake_prebuilt(
         exe.write_bytes(b"fake binary " + name.encode())
         exe.chmod(0o755)
         (folder / "_internal" / "base_library.zip").write_bytes(b"library")
+        license_text = (
+            f"CPython licence for {name}".encode()
+            if python_licenses is None
+            else python_licenses.get(name)
+        )
+        if license_text is not None:
+            license_dir = folder / "_internal" / "licenses" / "cpython"
+            license_dir.mkdir(parents=True)
+            (license_dir / "LICENSE.txt").write_bytes(license_text)
         if glibc and name in glibc:
             make_elf(folder / "_internal" / "libfake.so", glibc[name])
         raw = delivery.build_manifest(folder, version=VERSION, target=name)

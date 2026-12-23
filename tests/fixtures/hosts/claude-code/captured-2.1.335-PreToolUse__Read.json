@@ -1,0 +1,27 @@
+{
+  "captured_from": {
+    "method": "capture",
+    "host_version": "2.1.335",
+    "os": "darwin-arm64",
+    "captured_on": "2026-12-23",
+    "truncated": false
+  },
+  "host": "claude-code",
+  "event": "PreToolUse:Read",
+  "payload": {
+    "cwd": "/home/user/my-project",
+    "effort": {
+      "level": "medium"
+    },
+    "hook_event_name": "PreToolUse",
+    "permission_mode": "default",
+    "prompt_id": "prompt_id-read",
+    "session_id": "session_id-read",
+    "tool_input": {
+      "file_path": "/home/user/my-project/control.txt"
+    },
+    "tool_name": "Read",
+    "tool_use_id": "tool_use_id-read",
+    "transcript_path": "/home/user/transcript.jsonl"
+  }
+}
