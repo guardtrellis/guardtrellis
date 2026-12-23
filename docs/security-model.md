@@ -351,13 +351,12 @@ Locations, and how to turn the log off or delete it, are in [privacy](privacy.md
   root (`trusted_root.jsonl`), which the install scripts pin by hash instead, and the
   attestation and signature bundles. A changed file or list is refused before anything
   runs.
-- **Attestation and signing (Wave 4).** The release workflow attests every archive,
-  executable, build manifest and SHA256SUMS (GitHub build provenance), bound to its own run
-  for the tag `v<version>` on a GitHub-hosted runner, and adds Sigstore signature bundles
-  and macOS and Windows code signing. The install scripts already refuse an archive whose
+- **Attestation and signing (Wave 4).** The [proposed release workflow](platform-release.md)
+  blocks signing and publication. CI builds are for testing. The release design binds
+  GitHub provenance and Sigstore signatures to the version tag and workflow. It requires
+  native signing on macOS and Windows. The install scripts already refuse an archive whose
   attestation `gh` or `cosign` cannot verify, and `guardtrellis doctor
-  --verify-attestation` re-checks an installed binary. That workflow is not written yet,
-  so there is no published release: CI's builds are for testing.
+  --verify-attestation` re-checks an installed binary.
 - **A stable path.** Hooks call the binary by one absolute path that survives upgrades:
   `$XDG_DATA_HOME/guardtrellis/bin/guardtrellis` (`~/.local/share/guardtrellis/bin/guardtrellis`
   without `XDG_DATA_HOME`), or `%LOCALAPPDATA%\Programs\GuardTrellis\current\guardtrellis.exe`.

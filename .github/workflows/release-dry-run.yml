@@ -12,22 +12,21 @@ name: release dry run
 # job installs could not run (--require).
 #
 # It never publishes: read-only permissions, no secrets, and the script gives the tools it
-# starts only an allowlisted environment. release-platform.yml (Wave 4, not written yet)
-# will call this workflow (workflow_call) with `release: true` and `prebuilt-artifacts`
+# starts only an allowlisted environment. release-platform.yml (on hold)
+# calls this workflow (workflow_call) with `release: true` and `prebuilt-artifacts`
 # naming its artifacts that hold every target's archive, build manifest and SBOM from
 # binaries.yml (the host's included: --release builds no binary), the macOS packages, a
 # SHA256SUMS over them, and the release's trusted_root.jsonl (`gh attestation
 # trusted-root`, fetched in release-platform.yml's own job); every target's VSIX is then
-# built here from its archive. release-platform.yml then attests, signs and publishes what
-# the manifest's `destinations` name: assets/ to the GitHub release, and each store's files
-# except PyPI's. The SDK reaches PyPI only through release.yml, the workflow PyPI trusts, so
-# its publication never waits on the binaries or the marketplaces.
+# built here from its archive. The proposed release job covers GitHub assets only. Each
+# store needs a separate decision. The SDK reaches PyPI only through release.yml.
 
 on:
   pull_request:
     paths:
       - "VERSION"
       - "scripts/release/**"
+      - "scripts/platform_release.py"
       - "scripts/check_version.py"
       - "scripts/check_workflows.py"
       - "scripts/ci-requirements.txt"
@@ -47,6 +46,7 @@ on:
       - "tests/arms/host-clis/**"
       - ".github/workflows/binaries.yml"
       - ".github/workflows/release-dry-run.yml"
+      - ".github/workflows/release-platform.yml"
   workflow_dispatch:
   workflow_call:
     inputs:

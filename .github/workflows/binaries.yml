@@ -36,6 +36,7 @@ on:
   schedule:
     - cron: "41 22 * * *" # 04:11 IST
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read

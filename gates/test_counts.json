@@ -15,7 +15,7 @@
       "reason": "PR #148 adds seven installer diagnostics cases and two Homebrew link tests (#158, +9), and 14 captured CLI fixtures with a schema check and a hook replay each, plus nine host-specific allow checks (#170, +37): +46 over 8,717."
     },
     "platform": {
-      "count": 509,
+      "count": 521,
       "skipped": 0,
       "reason": "PR #148: VSIX notices use each target's CPython licence and refuse missing, blank or unverified inputs (+4)."
     },
