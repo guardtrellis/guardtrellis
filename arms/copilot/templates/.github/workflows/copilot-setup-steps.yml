@@ -124,7 +124,8 @@ jobs:
           }
           # Where the hooks find it, by their own guarded form: it refuses (exit 2) where
           # XDG_DATA_HOME or HOME is not an absolute path, and so does this step.
-          d=$(case "${XDG_DATA_HOME-}" in /*) d=$XDG_DATA_HOME ;; "") case "${HOME-}" in /*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac; printf '%s' "$d")
+          # Bash 3.2 cannot parse the nested case patterns inside command substitution.
+          case "${XDG_DATA_HOME-}" in /*) d=$XDG_DATA_HOME ;; "") case "${HOME-}" in /*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac
           check "$d/guardtrellis/bin/guardtrellis"
           if [ "$(id -u)" -ne 0 ]; then
             check sudo env HOME=/root /root/.local/share/guardtrellis/bin/guardtrellis
