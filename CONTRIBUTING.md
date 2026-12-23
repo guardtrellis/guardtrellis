@@ -15,7 +15,7 @@ Older SDK-only revisions have `pyproject.toml` at the root.
 - **Agent or editor** · Start with the relevant [integration](arms/) and its
   [host contract](docs/spec/). Test a harmless control, a synthetic finding and
   a failure. Distinguish a hook response from what the user or model received.
-- **Website or packaging** · Check the [launch review](docs/launch/README.md)
+- **Website or packaging** · Check the [preview coverage](docs/launch/README.md)
   before describing availability. Follow the [installer guide](install/README.md)
   for install, upgrade and removal.
 - **Demo** · See the [demo guide](examples/demo/README.md). Use the local

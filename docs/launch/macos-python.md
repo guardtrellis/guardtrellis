@@ -1,14 +1,15 @@
 # Try GuardTrellis on a Mac with Python
 
-[Launch review](README.md) · [Release requirements](distribution.md) · [Report a problem](../../SUPPORT.md)
+[Coverage](README.md) · [Release requirements](distribution.md) · [Report a problem](../../SUPPORT.md)
 
 **For reviewers with an existing Python installation.** Run the 0.3.0 CLI
 and user hooks from a private virtual environment. This route needs no
 GuardTrellis installer or Apple Developer Program membership. The public
 SDK remains [0.2.1](https://pypi.org/project/guardtrellis/0.2.1/).
 
-Use a disposable macOS account with no other GuardTrellis installation. Review
-the pinned source before running it. Start in a trusted empty directory in a
+Use a disposable macOS account with no other GuardTrellis installation. Get the full
+40-character commit to try from the person who invited you, and review that source
+before running it. Start in a trusted empty directory in a
 fresh terminal with no active environment or custom client home paths.
 Use invented inputs. Leave macOS security settings in place. Stop if a
 download, signature or trust check fails.
@@ -17,8 +18,7 @@ download, signature or trust check fails.
 
 Use Git, [uv](https://docs.astral.sh/uv/) and a trusted
 [Python 3.12](https://docs.python.org/3.12/using/mac.html) on your path.
-This fetches the [SDK in #158](https://github.com/guardtrellis/guardtrellis/tree/3e69fccd7bd72e1bf0ea41a6080bb45ed2e2cc2e/sdk)
-and builds it locally. The [locked sync](https://docs.astral.sh/uv/concepts/projects/sync/)
+This fetches that commit and builds the SDK locally. Replace `FULL_COMMIT` first. The [locked sync](https://docs.astral.sh/uv/concepts/projects/sync/)
 checks the runtime dependency versions. Dependencies include native code.
 Setup stops if the dedicated review directory already exists.
 
@@ -26,7 +26,7 @@ Setup stops if the dedicated review directory already exists.
 (
   set -eu
   umask 077
-  rev=3e69fccd7bd72e1bf0ea41a6080bb45ed2e2cc2e
+  rev=FULL_COMMIT
   root="$HOME/.guardtrellis-mac-review"
   mkdir "$root"
   git init -q "$root/source"
@@ -87,7 +87,7 @@ setup and portable hooks in this trial.
 
 ## Optional VS Code development build
 
-Use Node.js 22, npm and desktop VS Code. Build [the editor in #160](https://github.com/guardtrellis/guardtrellis/tree/e30c3152f3d7c02f69f955ce4b94d23b4d431159/arms/vscode)
+Use Node.js 22, npm and desktop VS Code. Build the editor from the same commit,
 beside the CLI in a second working tree.
 
 ```sh
@@ -95,9 +95,8 @@ beside the CLI in a second working tree.
   set -eu
   umask 077
   root="$HOME/.guardtrellis-mac-review"
-  rev=e30c3152f3d7c02f69f955ce4b94d23b4d431159
+  rev="$(git -C "$root/source" rev-parse HEAD)"
   test -x "$root/venv/bin/guardtrellis"
-  git -C "$root/source" fetch -q --no-tags --depth=1 https://github.com/guardtrellis/guardtrellis.git "$rev"
   git -C "$root/source" worktree add -q --detach "$root/editor" "$rev"
   cd "$root/editor/arms/vscode"
   test "$(git rev-parse HEAD)" = "$rev"
@@ -154,13 +153,9 @@ and move only the dedicated review directory to the Trash. Review any
 
 ## What this establishes
 
-On 23 December 2026, the pinned source passed 98 CLI checks and 69 tests
-with installed clients on Apple silicon. The [client suite](https://github.com/guardtrellis/guardtrellis/pull/159)
-used synthetic data and local model recorders. It also stages test launchers
-for other delivery routes. Only user hooks are in scope here. The clients
-were Claude Code 2.1.335, Codex CLI 0.173.0 and Copilot CLI 1.0.119. VS Code
-1.148.0 exercised the development extension in a trusted empty window and
-Restricted Mode.
+A successful trial covers user hooks, on that commit, with the client versions you used. The
+[real-client tests](../../e2e/README.md) use synthetic data and a local model recorder, and
+also stage test launchers for other delivery routes. Only user hooks are in scope here.
 
 The [release requirements](distribution.md) still apply. Test Intel Macs,
 installation without Python, signing, notarisation, store delivery and managed

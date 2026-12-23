@@ -1,6 +1,6 @@
 # Run a limited first-use trial
 
-[Review and scope](README.md) · [Local timing worksheet](https://github.com/guardtrellis/guardtrellis-platform/tree/d26401f69362cf836a0f548c12ea09114ec5209b/tools/first-use) · [Public feedback form source](../../.github/ISSUE_TEMPLATE/preview_feedback.yml)
+[Coverage](README.md) · [Local timing worksheet](https://github.com/guardtrellis/guardtrellis-platform/tree/d26401f69362cf836a0f548c12ea09114ec5209b/tools/first-use) · [Public feedback form source](../../.github/ISSUE_TEMPLATE/preview_feedback.yml)
 
 **Draft for review.** Invitations are on hold. Start with one workflow per
 participant. Use a disposable project, a fresh profile, invented data and an
@@ -14,7 +14,7 @@ client and OS, policy, setup steps, limits and recovery contact. Omkar confirms
 the candidate and the permitted scope. Both record the decision separately
 from public release approval. A PR build alone cannot start this trial.
 
-Pick one row from the [tested Mac versions](README.md#which-users-to-invite-first).
+Pick one row from the [coverage table](README.md#which-users-to-invite-first).
 Recruit people who already use that workflow, then include a first-time user
 to check setup. Ask for no workspace access. Use the same instructions for
 everyone on a route. Keep a list of outstanding invitations separate from

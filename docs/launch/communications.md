@@ -1,6 +1,6 @@
 # Explain the preview and the SDK upgrade
 
-[Launch review](README.md) · [Invitation draft](beta.md#invitation-draft) · [Channel verification](distribution.md) · [Support](../../SUPPORT.md)
+[Coverage](README.md) · [Invitation draft](beta.md#invitation-draft) · [Channel verification](distribution.md) · [Support](../../SUPPORT.md)
 
 **Draft copy for review.** Recheck the release, store links and client versions
 on the day of use. Replace bracketed fields only after the corresponding
@@ -55,21 +55,22 @@ for the separate question of what a client actually delivered.
 
 **Keep current projects pinned while evaluating.** Python callers can keep
 `guardtrellis==0.2.1`. Existing imports stay the same. The source package moves
-to `sdk/`. Under the [proposed support policy](https://github.com/guardtrellis/guardtrellis/pull/166),
-0.2.x receives security fixes until 0.3.0 is published on PyPI. Support ends
-at that point. Check the [security policy](../../SECURITY.md) on the released
-revision and verify the PyPI version before announcing the change.
+to `sdk/`. After 0.3.0 is on PyPI, 0.2.x keeps getting critical and high-severity
+security fixes for 90 days, or until 0.3.1 is published, whichever is later. Check the
+[security policy](../../SECURITY.md) on the released revision before announcing the change.
+
+`guardtrellis[langgraph]` is planned for a later release and is not part of 0.3.0.
 
 For Mac user hooks and the development editor, follow the
 [locked Python trial](macos-python.md) in its own environment.
 
 **Reviewers only.** With Git and Python 3.11–3.14, use a fresh disposable
-environment to compare the [reviewed source](https://github.com/guardtrellis/guardtrellis/tree/864ac38f1d9c05119594b3e6d141535c56693757/sdk)
-with 0.2.1. Do this outside your normal project. The commit identifies an
+environment to compare the reviewed source with 0.2.1. Replace `FULL_COMMIT` with the
+40-character commit under review. Do this outside your normal project. The commit identifies an
 unreleased build. It does not install or activate agent hooks.
 
 ```sh
-python -m pip install "guardtrellis @ git+https://github.com/guardtrellis/guardtrellis.git@864ac38f1d9c05119594b3e6d141535c56693757#subdirectory=sdk"
+python -m pip install "guardtrellis @ git+https://github.com/guardtrellis/guardtrellis.git@FULL_COMMIT#subdirectory=sdk"
 python -m pip check
 python -c "from importlib.metadata import version; print(version('guardtrellis'))"
 ```
@@ -86,11 +87,6 @@ tag use its own [versioned instructions](https://github.com/guardtrellis/guardtr
 | Old project links | Try the former repository URL, an existing issue, a release, PyPI project links and the old documentation anchors. The [compatibility pages](https://github.com/guardtrellis/guardtrellis/pull/164) and [contributor guide](../../CONTRIBUTING.md) need a second check on the default branch after promotion. |
 | Earlier Cursor helper | The [0.1.0-preview.4 helper](https://github.com/guardtrellis/guardtrellis-cursor/releases/tag/v0.1.0-preview.4) expects SDK 0.1.9. Keep its environment separate. Neither 0.2.1 nor this 0.3.0 candidate is a drop-in replacement. Confirm the new listing and removal instructions before redirecting users or retiring anything. |
 
-On 22 December, a clean Git install on Python 3.12 resolved the pinned commit.
-Against the published wheel and the candidate, both the SDK and plain CLI
-allowed ordinary text and masked a fictional email under the tested settings.
-A synthetic Stripe fixture passed through 0.2.1 and the candidate's legacy
-profile. The new SDK defaults and CLI with `--profile default` blocked it.
 See the [migration guide](../../sdk/docs/migrating-0.2-to-0.3.md) for the full
 set of changes. Re-run representative examples before changing a production pin.
 
