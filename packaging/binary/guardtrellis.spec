@@ -10,10 +10,21 @@
 # ruff: noqa
 
 import os
+import sys
+from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 sdk_src = os.path.abspath(os.path.join(SPECPATH, "..", "..", "sdk", "src"))
+
+# Keep the runtime's own notice in the manifest-checked archive. The cross-platform
+# editor build may run elsewhere (the Windows distribution has additional terms).
+prefix = Path(sys.base_prefix)
+python_license = prefix / "lib" / ("python%d.%d" % sys.version_info[:2]) / "LICENSE.txt"
+if not python_license.is_file():
+    python_license = prefix / "LICENSE.txt"
+if not python_license.is_file() or not python_license.read_bytes().strip():
+    raise SystemExit("Cannot bundle the CPython licence from the build interpreter")
 
 a = Analysis(
     [os.path.join(SPECPATH, "entry.py")],
@@ -23,7 +34,7 @@ a = Analysis(
     # cannot see them; every submodule goes in.
     hiddenimports=collect_submodules("guardtrellis"),
     # decision-table.json, read by guardtrellis.policies next to its module.
-    datas=collect_data_files("guardtrellis"),
+    datas=collect_data_files("guardtrellis") + [(str(python_license), "licenses/cpython")],
     # readline: nothing here reads a terminal line by line, and on a runner whose Python links
     # GNU readline (GPL) it would bring libreadline.so into the binary (vscode.yml's SBOM check).
     excludes=["tkinter", "unittest", "pydoc", "test", "readline"],
