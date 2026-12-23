@@ -521,6 +521,54 @@ def test_the_job_summary_lists_every_artifact(tmp_path):
 # --- other targets' builds, from --prebuilt ------------------------------------------------------
 
 
+def _vsix_run(tmp_path, licenses, *, tamper=None):
+    prebuilt = fake_prebuilt(
+        tmp_path / "prebuilt", list(licenses), python_licenses=licenses, tamper=tamper
+    )
+    dry = dr.DryRun(
+        dr.Options(
+            out=dr.prepare_out(tmp_path / "out"), prebuilt=prebuilt, skip=frozenset({"binary"})
+        )
+    )
+    dry.host = None  # the fake archives cannot run conformance
+    dry.stage_binary()
+    return dry
+
+
+def test_vsix_uses_each_targets_cpython_licence(tmp_path, monkeypatch):
+    licenses = {"windows-x64": b"Windows conditions", "linux-arm64": b"Linux conditions"}
+    dry = _vsix_run(tmp_path, licenses)
+    dry.binary_python_used = sys.executable
+    monkeypatch.setattr(dry, "prepare_extension", lambda: (tmp_path, "", False))
+    supplied = {}
+
+    def capture(log, argv, cwd, **kwargs):
+        if log == "vscode-python-paths":
+            return dr.Done(0, f"{tmp_path}\n")
+        assert log.startswith("vscode-notices-")
+        path = Path(argv[argv.index("--python-license") + 1])
+        supplied[log.removeprefix("vscode-notices-")] = path.read_bytes()
+        return dr.Done(1, "stop after inspecting the notice input")
+
+    monkeypatch.setattr(dry.tools, "run", capture)
+    dry.stage_vsix()
+    assert supplied == licenses
+
+
+@pytest.mark.parametrize(
+    ("text", "tamper"),
+    [(None, None), (b" \n", None), (b"Windows conditions", "windows-x64")],
+    ids=["missing", "blank", "unverified-archive"],
+)
+def test_vsix_refuses_an_unverified_cpython_licence(tmp_path, monkeypatch, text, tamper):
+    dry = _vsix_run(tmp_path, {"windows-x64": text}, tamper=tamper)
+    monkeypatch.setattr(dry, "prepare_extension", lambda: pytest.fail("unexpected npm build"))
+    dry.stage_vsix()
+    vsix = next(a for a in dry.artifacts.values() if a.kind == "vsix" and "win32-x64" in a.artifact)
+    assert vsix.result == "failed"
+    assert "CPython" in vsix.checks[-1].detail
+
+
 def test_prebuilt_archives_are_checked_against_their_build_manifests(tmp_path):
     prebuilt = fake_prebuilt(tmp_path / "prebuilt", ["windows-x64", "linux-arm64"])
     code, manifest = run(tmp_path / "out", *ALL_BUT_RENDER, "--prebuilt", str(prebuilt))

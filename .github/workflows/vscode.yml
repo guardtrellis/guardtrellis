@@ -152,7 +152,8 @@ jobs:
             --python "$python_version" --version "$version" --artifact "$archive" \
             --build ../dist/guardtrellis
           site="$(py -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
-          license="$(py -c 'import os, sys; v = "python%d.%d" % sys.version_info[:2]; c = [os.path.join(sys.base_prefix, "lib", v, "LICENSE.txt"), os.path.join(sys.base_prefix, "LICENSE.txt")]; print(next(p for p in c if os.path.isfile(p)))')"
+          license="../dist/guardtrellis/_internal/licenses/cpython/LICENSE.txt"
+          test -s "$license"
           node ../arms/vscode/scripts/third-party-notices.cjs --sbom "$archive.cdx.json" \
             --site-packages "$site" --python-license "$license" \
             --native-licenses ../packaging/sbom/licenses --out ../dist/ThirdPartyNotices.txt

@@ -3,8 +3,8 @@ with this run's canaries placed where each host carries the text, then checked a
 host's schema in ``docs/spec/hosts``.
 
 A *variant* is one way an event key of the decision table occurs: Claude Code's
-``PreToolUse`` for ``Bash``, ``WebFetch`` or an MCP tool; Copilot's CLI (camelCase) and
-cloud agent (snake_case) formats; and so on. Every event key in the table has at least one
+``PreToolUse`` for ``Bash``, ``WebFetch`` or an MCP tool, or Copilot's camelCase and
+snake_case inputs. The CLI can emit both. Every event key in the table has at least one
 variant (``test_payloads`` checks), so a new host event fails the suite until it is built.
 """
 
@@ -31,7 +31,7 @@ class Variant:
     name: str
     surface: str  # matrix row: prompt, file read before/after, tool args, tool output, failed tool, MCP
     channel: str | None  # readiness channel, or None (tool_error)
-    copilot_format: str | None = None  # "cli" (camelCase) or "cloud" (snake_case)
+    copilot_format: str | None = None  # legacy labels "cli" (camelCase) or "cloud" (snake_case)
 
     @property
     def id(self) -> str:
