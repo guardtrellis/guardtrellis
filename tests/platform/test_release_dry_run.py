@@ -696,10 +696,21 @@ def test_release_mode_builds_no_binary_and_takes_every_target_from_prebuilt(
     for target in ("linux-x64", "linux-arm64", "darwin-arm64", "darwin-x64"):
         archive = items[f"guardtrellis-{VERSION}-{target}.tar.gz"]
         assert archive["origin"] == "prebuilt" and archive["result"] == "passed", archive
-    expected_host, _ = host_archive
+    expected_host, host_name = host_archive
     assert manifest["host_target"] == expected_host
     assert [target for target, _ in calls] == [expected_host]
     assert manifest["mode"] == "release" and code == 1  # no PyPI build or VSIX here
+    # No latency report is supplied, even for the archive that ran conformance here.
+    intel = items[f"guardtrellis-{VERSION}-darwin-x64.tar.gz"]["note"]
+    assert "Intel Mac" in intel and "without enforcing" in intel
+    for name, item in items.items():
+        if item["kind"] == "binary-archive":
+            assert "latency gate ran" not in item["note"]
+            assert "latency" in item["note"]
+            assert ("Check conformance" in item["note"]) == (name != host_name)
+    assert any("physical Macs" in later for later in manifest["later"])
+    assert intel in dr.summary(manifest)
+    assert intel in _load("summary").markdown(manifest)
 
 
 def test_without_release_a_prebuilt_host_archive_is_taken_not_rebuilt(
