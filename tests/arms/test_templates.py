@@ -189,7 +189,7 @@ TEMPLATE_SUFFIXES = {".json", ".toml", ".yml", ".yaml"}
 
 
 def _templates_and_configs() -> list[Path]:
-    paths = [p for p in ARMS.rglob("*") if p.is_file() and p.suffix in TEMPLATE_SUFFIXES]
+    paths = [p for p in gt_arms.arm_files() if p.suffix in TEMPLATE_SUFFIXES]
     return sorted([*paths, ARMS / "cursor/templates/cursorignore"])
 
 

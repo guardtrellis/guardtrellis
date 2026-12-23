@@ -25,6 +25,7 @@ import json
 import os
 import sys
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,18 @@ SYSTEM_BINARY = "/usr/local/guardtrellis/bin/guardtrellis"
 # Every character is shell-safe, so shlex leaves it unquoted.
 SENTINEL = "/@guardtrellis-binary@"
 _NOWHERE = Path("/nonexistent-guardtrellis-arms")
+
+
+def arm_files() -> Iterator[Path]:
+    """Collect the same test cases before and after installing VS Code's dev dependencies."""
+    for directory, subdirs, files in os.walk(ARMS):
+        root = Path(directory)
+        if root == ARMS / "vscode" and "node_modules" in subdirs:
+            subdirs.remove("node_modules")
+        for name in files:
+            path = root / name
+            if path.is_file():
+                yield path
 
 
 def fresh_install(host: str, binary: str = SENTINEL, policy: str | None = None) -> Any:

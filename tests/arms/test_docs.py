@@ -113,7 +113,7 @@ def _links(path: Path) -> list[str]:
 
 @pytest.mark.parametrize(
     "path",
-    sorted(ARMS.rglob("*.md")),
+    sorted(path for path in gt_arms.arm_files() if path.suffix == ".md"),
     ids=lambda p: p.relative_to(ARMS).as_posix(),
 )
 def test_relative_links_resolve(path):
