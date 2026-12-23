@@ -10,7 +10,7 @@ import _schemas
 import gt_targets
 import pytest
 import render
-from _release import CONFIG, build_release
+from _release import CONFIG, FakeRelease, build_release
 from _sandbox import require_tools, tool_or_skip
 
 VERSION = "0.3.0"
@@ -53,6 +53,34 @@ def test_renders_every_output(rendered: Path) -> None:
             assert not render._PLACEHOLDER_RE.search(path.read_text()), (
                 f"placeholder left in {path}"
             )
+
+
+def test_repository_stages_the_same_two_manifests_at_their_discovery_paths(
+    rendered: Path, release: FakeRelease, tmp_path: Path
+) -> None:
+    out = tmp_path / "checkout preview"
+    args = ["repository", "--version", VERSION, "--sha256sums", str(release.sums), "--out", str(out)]
+    assert render.main(args) == 0
+    files = {
+        p.relative_to(out).as_posix(): p.read_bytes() for p in out.rglob("*") if p.is_file()
+    }
+    assert files == {
+        "Formula/guardtrellis.rb": (rendered / "homebrew/guardtrellis.rb").read_bytes(),
+        "bucket/guardtrellis.json": (rendered / "scoop/guardtrellis.json").read_bytes(),
+    }
+
+
+@pytest.mark.parametrize("target", ["darwin-arm64", "windows-x64"])
+def test_repository_refuses_placeholder_hashes_before_staging(
+    release: FakeRelease, tmp_path: Path, target: str
+) -> None:
+    sums = release.current_sums()
+    sums[release.archive(target).name] = "0" * 64
+    release.rewrite_sums(sums)
+    out = tmp_path / "preview"
+    args = ["repository", "--version", VERSION, "--sha256sums", str(release.sums), "--out", str(out)]
+    assert render.main(args) == 1
+    assert not out.exists()
 
 
 # --- Homebrew ------------------------------------------------------------------------------------

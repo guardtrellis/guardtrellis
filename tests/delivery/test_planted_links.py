@@ -421,17 +421,29 @@ def test_write_file_and_ensure_dir_never_follow_links(tmp_path: Path, outside: P
 
 
 @pytest.mark.parametrize(
-    "where", ["out", "out/homebrew", "out/homebrew/guardtrellis.rb", "out/winget"]
+    ("kind", "where"),
+    [
+        ("all", "out"),
+        ("all", "out/homebrew"),
+        ("all", "out/homebrew/guardtrellis.rb"),
+        ("all", "out/winget"),
+        ("repository", "out/Formula"),
+        ("repository", "out/Formula/guardtrellis.rb"),
+        ("repository", "out/bucket"),
+        ("repository", "out/bucket/guardtrellis.json"),
+    ],
 )
-def test_render_refuses_links_under_its_output(tmp_path: Path, outside: Path, where: str) -> None:
+def test_render_refuses_links_under_its_output(
+    tmp_path: Path, outside: Path, kind: str, where: str
+) -> None:
     release = build_release(tmp_path / "release", VERSION)
     link = tmp_path / where
     link.parent.mkdir(parents=True, exist_ok=True)
-    link.symlink_to(outside / "guardtrellis" if where.endswith(".rb") else outside)
+    link.symlink_to(outside / "guardtrellis" if where.endswith((".rb", ".json")) else outside)
     before = tree(outside)
     code = render.main(
         [
-            "all",
+            kind,
             "--version",
             VERSION,
             "--sha256sums",
