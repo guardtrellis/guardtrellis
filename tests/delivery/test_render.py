@@ -71,15 +71,21 @@ class Formula
     %w[desc homepage version license].each do |field|
       define_method(field) { |value| ($seen["meta"] ||= {})[field] = value }
     end
-    def url(value) = record("url", value)
-    def sha256(value) = record("sha256", value)
+    def url(value)
+      record("url", value)
+    end
+    def sha256(value)
+      record("sha256", value)
+    end
     %w[on_macos on_linux].each do |os|
       define_method(os) { |&block| @os = os; block.call; @os = nil }
     end
     %w[on_arm on_intel].each do |cpu|
       define_method(cpu) { |&block| @cpu = cpu; block.call; @cpu = nil }
     end
-    def test(&block) = ($seen["meta"] ||= {})["test"] = true
+    def test(&block)
+      ($seen["meta"] ||= {})["test"] = true
+    end
   end
 end
 load ARGV[0]

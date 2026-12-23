@@ -1,11 +1,13 @@
 # GuardTrellis for Cursor
 
-GuardTrellis checks what Cursor's agent sends to the model, reads and runs, on this machine,
-with the GuardTrellis binary. This folder holds no detection code: only a Cursor plugin (hook
-config, three commands and its logo), a marketplace manifest, a managed hooks file, the
-`.cursorignore` list and these docs. Every hook calls
-`guardtrellis hook cursor --protocol 1 --event <event>`, with `failClosed: true`, so a hook
-that cannot run blocks the action.
+This preview checks the events Cursor sends to the local GuardTrellis binary.
+Installed delivery is unverified. Treat file reads as exposed even when the hook
+returns a denial. See [the limitations](#what-is-not-protected) before setup.
+
+This folder holds a Cursor plugin with three commands and its logo, a marketplace
+manifest, managed hooks, the `.cursorignore` list and these docs. Every hook calls
+`guardtrellis hook cursor --protocol 1 --event <event>` with `failClosed: true`.
+Cursor determines whether a denial takes effect.
 
 ## Install
 
@@ -26,7 +28,7 @@ and the plugin is [`plugin/`](plugin/). Install it from Cursor's marketplace onc
 listed there, or for local development copy `plugin/` to
 `~/.cursor/plugins/local/guardtrellis-cursor/`. Its
 hooks call the binary at the stable path above as the shell expands it for you, so the
-plugin names no user or machine path; until the binary is there they block every action.
+plugin names no user or machine path. A missing binary can interrupt supported actions.
 Cursor runs hook commands through PowerShell on Windows, where that path does not expand, so
 on Windows use installed hooks. Restart Cursor after installing or removing the plugin.
 
@@ -57,12 +59,14 @@ route: doctor says so and fails, and install goes ahead with a note; remove the 
 
 ## What is protected
 
+These are the requested hook decisions. Installed enforcement requires a separate trial.
+
 | Event | What GuardTrellis does (`agent-default`) |
 | --- | --- |
-| A prompt you submit (`beforeSubmitPrompt`) | Blocks a prompt carrying a secret |
-| A file read (`beforeReadFile`, `beforeTabFileRead`), with its content | Denies a read whose content carries a secret (see the gaps: not reliably enforced) |
-| A shell command (`beforeShellExecution`) or MCP call (`beforeMCPExecution`) | Denies one whose arguments carry a secret; warns on weaker evidence |
-| MCP output (`postToolUse` for MCP tools) | Masks secrets before the model sees the output; replaces the whole output when it cannot mask |
+| A prompt you submit (`beforeSubmitPrompt`) | Requests a block when the prompt carries a secret |
+| A file read (`beforeReadFile`, `beforeTabFileRead`), with its content | Requests denial when content carries a secret. Cursor may still read the file |
+| A shell command (`beforeShellExecution`) or MCP call (`beforeMCPExecution`) | Requests denial when the arguments carry a secret; warns on weaker evidence |
+| MCP output (`postToolUse` for MCP tools) | Requests a mask over secrets; asks Cursor to replace the whole output when it cannot mask |
 | Other tools' output (`postToolUse`) | Cannot mask: tells the model the finding codes |
 | Shell output (`afterShellExecution`) | Logged only |
 
@@ -121,7 +125,7 @@ for a project install, that the `.cursorignore` list is still there. With the pl
   removes exactly what install wrote, the `.cursorignore` block included, and leaves each
   file byte-identical to before.
 - **Binary:** last, as [install/README.md](../../install/README.md) describes. While hooks
-  still call a missing binary, they block every action.
+  still call a missing binary, they can interrupt supported actions.
 
 ## Troubleshooting
 
@@ -135,8 +139,8 @@ for a project install, that the `.cursorignore` list is still there. With the pl
 | A secret in a shell command's output reached the model | Only MCP output can be replaced (gap table); the model was told the finding codes |
 | A denied file was read anyway | Cursor's `beforeReadFile` deny bug: add the `.cursorignore` list |
 
-Support requests: include doctor's output (codes and counts, never matched text), never
-prompts, file contents or tool output.
+For support, share only versions, finding codes, counts and the failed step. Omit local
+paths, full doctor output, prompts, file contents and tool output.
 
 ## Organisation rollout
 

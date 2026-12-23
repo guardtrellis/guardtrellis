@@ -4,8 +4,8 @@ description: Explain how to install the GuardTrellis binary this plugin's hooks 
 ---
 
 Explain these steps to the user. Do not run downloads or installers yourself: the user runs
-them in a terminal, because until the binary is installed this plugin's hooks block every
-prompt, file read and shell or MCP call.
+them in a terminal. A missing binary can interrupt hooked actions. File reads may
+still go through even if the hook requests denial.
 
 1. **Install the binary** at its stable path with the verified install script (macOS and
    Linux). Never pipe a download into a shell: download the script, verify it, then run it.
@@ -30,10 +30,9 @@ prompt, file read and shell or MCP call.
 
 3. **Check it** with `/guardtrellis-health`, then restart Cursor so it loads the hooks.
 
-On Windows, Cursor runs hook commands through PowerShell, which cannot expand this plugin's
-path, so its hooks block every action. On Windows, remove this plugin and use
+On Windows, PowerShell cannot expand this plugin's path. Remove the plugin and use
 `guardtrellis install cursor` instead.
 
-Cursor's deny on file reads is not reliably enforced (an open Cursor bug). For a repository,
-add GuardTrellis's sensitive-file list to `.cursorignore` so Cursor does not read those files
-at all; the list is in the GuardTrellis repository at `arms/cursor/templates/cursorignore`.
+Treat file reads as exposed even if the hook requests denial. Review the sensitive-file
+list in `arms/cursor/templates/cursorignore` for the repository's `.cursorignore`.
+This extra precaution cannot guarantee that sensitive files stay private.
