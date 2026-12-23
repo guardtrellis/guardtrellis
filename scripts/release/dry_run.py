@@ -468,6 +468,7 @@ class DryRun:
         self.epoch = options.epoch or os.environ.get("SOURCE_DATE_EPOCH") or self._commit_time()
         self.sums_used: Path | None = None
         self.vscode_ready: Path | None = None  # arm copy with node_modules, for its checks
+        self.python_licenses: dict[str, Path] = {}
         self.binary_python_used: str | None = None  # the binary build environment, if any
 
     # bookkeeping -------------------------------------------------------------------------------
@@ -891,6 +892,11 @@ class DryRun:
             archive.check("build-manifest", NOT_RUN, "guardtrellis.delivery is not importable")
         else:
             archive.problems("build-manifest", report.problems)
+            if report.root is not None and not report.problems:
+                license_file = report.root / "_internal" / "licenses" / "cpython" / "LICENSE.txt"
+                if license_file.is_file() and not license_file.is_symlink():
+                    if license_file.read_bytes().strip():
+                        self.python_licenses[target.name] = license_file
         if target.os == "linux":
             self.check_glibc(archive, report.root)
         if conformance is not None:
@@ -1010,6 +1016,14 @@ class DryRun:
         return arm, "", False
 
     def build_vsix(self, target: gt_targets.Target, vsix: Artifact, sbom: Artifact) -> None:
+        # A host Python can supply the locked packages, but its CPython notice can
+        # differ from the runtime shipped in this target's archive.
+        license_file = self.python_licenses.get(target.name)
+        if license_file is None:
+            vsix.built = True
+            vsix.check("vsce-package", FAILED, f"no verified CPython licence for {target.name}")
+            self.not_built(sbom, f"{vsix.artifact} was not built")
+            return
         arm, why, broke = self.prepare_extension()
         if arm is None:
             if broke:  # the extension's own build failed: a failure, not a gap
@@ -1038,10 +1052,10 @@ class DryRun:
         stage = self.work / f"extension-{target.name}"
         paths = self.tools.run(
             "vscode-python-paths",
-            [python, "-c", _PYTHON_PATHS],
+            [python, "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
             self.work,
         )
-        site, _, license_file = paths.output.strip().partition("\n")
+        site = paths.output.strip()
         if paths.returncode != 0:
             vsix.built = True
             vsix.check("vsce-package", FAILED, f"cannot read {python}'s paths: {paths.tail}")
@@ -1838,15 +1852,6 @@ class DryRun:
 
 
 # --- helpers ------------------------------------------------------------------------------------
-
-_PYTHON_PATHS = (
-    "import os, sys, sysconfig\n"
-    "print(sysconfig.get_paths()['purelib'])\n"
-    "v = 'python%d.%d' % sys.version_info[:2]\n"
-    "c = [os.path.join(sys.base_prefix, 'lib', v, 'LICENSE.txt'), "
-    "os.path.join(sys.base_prefix, 'LICENSE.txt')]\n"
-    "print(next(p for p in c if os.path.isfile(p)))\n"
-)
 
 
 def _host_target(config: gt_targets.Config) -> str | None:

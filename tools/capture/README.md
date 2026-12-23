@@ -1,10 +1,32 @@
 # Capturing real hook payloads
 
-The contract tests start from payloads copied out of each host's documentation
-(`captured_from.method: "docs-example"`). Real captures replace them; each one moves a row of
-`docs/spec/host-capabilities.md` from `docs` to `captured`. About five minutes per host.
+Keep documentation examples (`captured_from.method` of `docs-example`) alongside versioned
+client inputs (`capture`). Only the observed event and tool move to `captured` in the
+[capability table](../../docs/spec/host-capabilities.md). Enforcing a decision in a
+running client needs a separate trial.
 
-Use a throwaway project with no real secrets in it. The hook only records; it never blocks.
+Use a disposable profile and project with synthetic content. The capture script records
+raw input in `~/.guardtrellis-capture` and lets the action proceed. Keep this directory
+outside the checkout. Never capture a working session or real credentials.
+
+## Captures from 23 December 2026
+
+The [14 captures](../../tests/fixtures/hosts/) came from real CLIs on macOS arm64.
+Each ran in a new home and project against a local recorder with scripted responses.
+The model label in the Codex payload belongs to the test setup. The normal turn used
+the prompt in the fixture and a shell command that wrote a local marker and printed
+sample text. A second Claude Code turn returned a command error and a third read
+`control.txt`. The raw inputs passed their event schemas and the packaged CLI accepted
+them. The retained examples use synthetic identifiers and paths, fixed timings and
+only the sample text from the Copilot output wrapper.
+
+| Version | Retained events | What remains unconfirmed |
+| --- | --- | --- |
+| Claude Code 2.1.335 | Prompt, pre-read path, pre-shell input, shell success and failure | Other tool responses, optional read ranges, network and MCP tools |
+| Codex 0.173.0 | Prompt and both shell events | Patch and MCP tools |
+| Copilot CLI 1.0.119 | Prompt, pre-tool and post-tool in both formats | Other tools, the cloud agent and VS Code agent mode |
+
+Cursor events, including MCP and Tab, still have documentation examples only.
 
 ## 1. Point each host at the capture script
 
@@ -35,11 +57,17 @@ Replace `/path/to/repo` with your checkout. Remove the entries afterwards.
 
 ```json
 { "version": 1, "hooks": {
-  "userPromptSubmitted": [{ "bash": "python3 /path/to/repo/tools/capture/capture_hook.py --host copilot --event userPromptSubmitted" }],
-  "preToolUse":  [{ "bash": "python3 /path/to/repo/tools/capture/capture_hook.py --host copilot --event preToolUse" }],
-  "postToolUse": [{ "bash": "python3 /path/to/repo/tools/capture/capture_hook.py --host copilot --event postToolUse" }]
+  "userPromptSubmitted": [{ "type": "command", "bash": "python3 /path/to/repo/tools/capture/capture_hook.py --host copilot --event userPromptSubmitted" }],
+  "preToolUse":  [{ "type": "command", "bash": "python3 /path/to/repo/tools/capture/capture_hook.py --host copilot --event preToolUse" }],
+  "postToolUse": [{ "type": "command", "bash": "python3 /path/to/repo/tools/capture/capture_hook.py --host copilot --event postToolUse" }]
 } }
 ```
+
+Use a second profile to try the [alternate keys](https://docs.github.com/en/copilot/reference/hooks-reference).
+Change only the three JSON keys to `UserPromptSubmit`, `PreToolUse` and `PostToolUse`,
+respectively. Keep each `--event` argument in camelCase. The CLI sent snake_case fields
+in this configuration and a string timestamp in place of the numeric timestamp.
+The captures above used user-level configuration in each temporary home.
 
 **Cursor**: `.cursor/hooks.json` in the project, one entry per event:
 
@@ -55,20 +83,41 @@ Replace `/path/to/repo` with your checkout. Remove the entries afterwards.
 } }
 ```
 
-Set `GT_CAPTURE_HOST_VERSION` to the host's version (`claude --version`, `codex --version`,
-`copilot --version`, Cursor's About box) before starting it, so captures record it.
+Set `GT_CAPTURE_HOST_VERSION` to the numeric version from `claude --version`, `codex --version`,
+`copilot --version` or Cursor's About box before starting it. You can also append
+`--version 1.0.119` to a capture command, substituting the actual version.
 
 ## 2. Exercise each event
 
-Send a prompt; ask the agent to read a file, run `ls`, and call one MCP tool; make one
-command fail. In Cursor, also let Tab completion read a file.
+Send a synthetic prompt. Ask the agent to read a test file, run `ls` and call a local
+test MCP tool. Make one command fail. In Cursor, also let Tab completion read a file.
 
 ## 3. Turn captures into fixtures
 
+Review a staging directory first. Run this from the repository root with the same
+disposable home used for capture.
+
 ```sh
-python3 tools/capture/to_fixtures.py ~/.guardtrellis-capture
-git diff --stat tests/fixtures/hosts
+stage="$(mktemp -d)"
+python3 tools/capture/to_fixtures.py ~/.guardtrellis-capture --repo "$stage"
+find "$stage/tests/fixtures/hosts" -name '*.json'
 ```
 
-Read every new file before committing. Fixtures are a protected path, so the pull request
-needs a code owner's approval.
+The converter keeps repeated events as numbered files, marks the Copilot snake_case
+variant, and maps Claude Code pre-read inputs to `PreToolUse:Read`. Missing versions,
+truncation and unparsed input require a fresh capture. Check for private paths outside
+the home, embedded identifiers, URLs, commands, file contents and nested output. The
+converter cannot anonymise arbitrary text. Normalize timings and identifiers, retain
+field types, and copy only reviewed examples to `tests/fixtures/hosts/<host>/`.
+
+Run the schema, hook and binary checks from the repository root with a development
+environment that has the SDK and test dependencies installed.
+
+```sh
+python -m pytest -q sdk/tests/contracts/test_spec_contracts.py tests/conformance
+python tests/conformance/run.py --binary /path/to/guardtrellis
+```
+
+Each retained fixture gets an ordinary input, a policy decision and an audit check.
+Update the test baseline with the measured collection count. The pull request needs
+a code owner's approval for these protected paths.
