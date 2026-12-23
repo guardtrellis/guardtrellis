@@ -1,0 +1,21 @@
+{
+  "captured_from": {
+    "method": "capture",
+    "host_version": "0.173.0",
+    "os": "darwin-arm64",
+    "captured_on": "2026-12-23",
+    "truncated": false
+  },
+  "host": "codex",
+  "event": "UserPromptSubmit",
+  "payload": {
+    "cwd": "/home/user/my-project",
+    "hook_event_name": "UserPromptSubmit",
+    "model": "gpt-5",
+    "permission_mode": "bypassPermissions",
+    "prompt": "Check the sample in the local test folder.",
+    "session_id": "session_id-control",
+    "transcript_path": "/home/user/transcript.jsonl",
+    "turn_id": "turn_id-control"
+  }
+}

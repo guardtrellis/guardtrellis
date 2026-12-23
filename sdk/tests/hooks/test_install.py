@@ -844,6 +844,47 @@ def test_review2_n4_upgrade_refuses_an_edited_entry_that_still_runs_the_policy(l
     assert path.read_bytes() == edited
 
 
+@pytest.mark.parametrize(
+    ("command", "args", "status", "hint"),
+    [
+        ("install", ["mistyped-value"], 1, "hosts:"),
+        ("uninstall", ["mistyped-value"], 1, "hosts:"),
+        ("upgrade", ["mistyped-value"], 1, "hosts:"),
+        ("install", ["codex", "--scope", "mistyped-value"], 1, "scopes:"),
+        ("uninstall", ["codex", "--scope=mistyped-value"], 1, "scopes:"),
+        ("install", ["codex", "--policy=mistyped-value"], 2, "policies:"),
+    ],
+)
+def test_installer_diagnostics_list_choices_without_echoing_input(
+    command, args, status, hint, env, tmp_path
+):
+    result = subprocess.run(
+        [sys.executable, "-m", "guardtrellis", command, *args],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == status and result.stdout == ""
+    assert result.stderr.startswith(f"guardtrellis {command}: ") and hint in result.stderr
+    assert "mistyped-value" not in result.stderr
+
+
+def test_edited_policy_is_not_echoed_by_upgrade_or_doctor(loc, state):
+    run("install", "codex", "user", loc, state)
+    path = _config_path("codex", "user", loc)
+    _tamper(path, "--policy mistyped-value")
+    before = path.read_bytes()
+    with pytest.raises(Refused, match="unknown policy") as result:
+        ins.upgrade(["codex"], loc=loc, state=state, binary=MOVED, out=lambda _: None)
+    assert "mistyped-value" not in str(result.value)
+    checks = _doctor("codex", loc, state)
+    assert not checks["codex receipt"].ok
+    assert "mistyped-value" not in repr(checks)
+    assert path.read_bytes() == before
+
+
 def test_cli_install_takes_a_policy_and_refuses_an_unknown_one(env, tmp_path):
     project = tmp_path / "proj"
     (project / ".git").mkdir(parents=True)

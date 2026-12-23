@@ -6,8 +6,8 @@ Config: every ``*.json`` in the repository's ``.github/hooks/`` and in ``~/.copi
 "timeoutSec"}]}}``. ``bash`` runs on Linux and macOS, ``powershell`` on Windows; ``cwd`` is
 relative to the repository root; ``timeoutSec`` defaults to 30.
 
-Payloads come in two formats: the CLI's camelCase and the cloud agent's snake_case
-(``fmt``). Semantics applied:
+The emulator labels camelCase "cli" and snake_case "cloud" (``fmt``). Copilot CLI
+1.0.119 can send either shape. A format alone cannot identify the client. Semantics applied:
 
 - userPromptSubmitted: config-file hooks' output is dropped. The prompt always goes.
 - preToolUse: ``permissionDecision: "deny"`` denies, with its reason to the model;
