@@ -16,7 +16,7 @@ repo = "guardtrellis/guardtrellis"
 homepage = "https://github.com/guardtrellis/guardtrellis"
 license = "Apache-2.0"
 publisher = "GuardTrellis"
-description = "Keeps secrets and personal data out of what AI coding agents read and send"
+description = "Local checks for secrets and personal data in selected agent actions"
 download_base = "https://github.com/guardtrellis/guardtrellis/releases/download/v{version}"
 
 [archive]

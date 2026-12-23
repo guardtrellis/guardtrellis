@@ -14,7 +14,11 @@ agent disabling or uninstalling its own plugin, so the user runs these in a term
   so the two routes never run together.
 - **Remove the binary** too, if nothing else uses it: delete
   `${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis` (see the install README). Do this
-  last: while the plugin is enabled and the binary is missing, its hooks block every action.
+  last: while the plugin is enabled and the binary is missing, every prompt and tool call is blocked.
 
-GuardTrellis's audit log (`~/.local/state/guardtrellis/`) holds finding codes and counts,
-never matched text; delete it if it is no longer wanted.
+The audit log is separate from the binary. On macOS it is
+`~/Library/Logs/GuardTrellis/audit.jsonl`. On Linux it is
+`${XDG_STATE_HOME:-$HOME/.local/state}/guardtrellis/audit.jsonl`. On Windows it is
+`%LOCALAPPDATA%\GuardTrellis\logs\audit.jsonl`.
+It records finding codes and counts without the matched text. Other integrations
+can share the log. Keep installation receipts while other hooks still use them.
