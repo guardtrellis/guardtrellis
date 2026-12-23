@@ -32,8 +32,8 @@ only on systems you own or may test.
 
 | Version | Supported |
 | --- | --- |
-| 0.3.x | Yes: fixes ship in the next 0.3 patch release |
-| 0.2.x | Security fixes ship in 0.2.x patch releases until 0.3.0 is published on PyPI. Support for 0.2.x ends at that point. |
+| 0.3.x | From 0.3.0: fixes ship in the next 0.3 patch release |
+| 0.2.x | Until 0.3.0 is published on PyPI: security fixes in a 0.2 patch release. After that: critical and high-severity fixes for 90 days, or until 0.3.1 is published, whichever is later. Then upgrade |
 | 0.1.x and earlier | No: upgrade to the latest release |
 
 The binary, the Python package, the VS Code extension and the agent-host plugins share one
@@ -43,7 +43,8 @@ library's trust boundaries.
 
 ## What we aim for
 
-These are our response targets. We cannot guarantee these timelines.
+These are best-effort targets for a small maintainer team. If we are going to miss one, we
+say so in your report thread.
 
 | Step | Target |
 | --- | --- |
@@ -52,6 +53,14 @@ These are our response targets. We cannot guarantee these timelines.
 | Fix or mitigation for a critical or high-severity issue | 30 days |
 | Fix for a medium or low-severity issue | the next release, within 90 days |
 | Public advisory | after the fix ships, crediting you unless you ask us not to |
+
+How we rate severity:
+
+- **Critical:** GuardTrellis allows an action it could not check, under any policy but `audit`,
+  or runs code it should not.
+- **High:** a secret or personal detail reaches the model where the
+  [security model](docs/security-model.md) says it is blocked or masked.
+- **Medium or low:** everything else in scope.
 
 We coordinate disclosure with you through the private report. If a fix takes longer than 90
 days, we agree a date with you rather than stay silent.
