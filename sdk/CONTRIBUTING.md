@@ -38,6 +38,13 @@ Use Python 3.11–3.14. The project uses a src layout, Hatchling, and uv's depen
 The runtime depends only on jsonschema and referencing plus their dependencies. Keep
 model providers, frameworks, network clients, and model downloads out of core dependencies.
 
+**Before syncing the test environment**, review the
+[orjson advisory](https://github.com/advisories/GHSA-x24x-6cph-g679).
+The full test setup includes LangGraph and its dependency `orjson` for examples.
+The [Mac CLI trial](../docs/launch/macos-python.md) excludes all default groups.
+Use its dedicated interpreter for the trial. Running `uv run` in the SDK checkout
+can sync the default groups again.
+
 ```sh
 uv sync --locked --all-extras --group dev --group build --group observability
 uv run --frozen --group observability pytest

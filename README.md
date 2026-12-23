@@ -71,6 +71,8 @@ cannot stop, is in the [security model](docs/security-model.md).
 
 Start with [docs/runbook.md](docs/runbook.md) for how work flows, and
 [docs/provenance.md](docs/provenance.md) for where each part came from.
+Before syncing the SDK for tests, check the [development dependency note](sdk/CONTRIBUTING.md#set-up-a-contribution)
+on LangGraph and `orjson`.
 
 ```sh
 python scripts/readiness_score.py            # today's readiness score

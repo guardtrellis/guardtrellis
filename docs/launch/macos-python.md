@@ -18,8 +18,11 @@ download, signature or trust check fails.
 
 Use Git, [uv](https://docs.astral.sh/uv/) and a trusted
 [Python 3.12](https://docs.python.org/3.12/using/mac.html) on your path.
-This fetches that commit and builds the SDK locally. Replace `FULL_COMMIT` first. The [locked sync](https://docs.astral.sh/uv/concepts/projects/sync/)
-checks the runtime dependency versions. Dependencies include native code.
+This fetches that commit and builds the SDK locally. Replace `FULL_COMMIT` first.
+The [locked sync](https://docs.astral.sh/uv/concepts/projects/sync/) checks the
+runtime dependency versions. Dependencies include native code.
+Keep `--no-default-groups` to exclude all [development groups](https://docs.astral.sh/uv/concepts/projects/dependencies/#default-groups).
+Excluding only `dev` can still install LangGraph and its dependencies.
 Setup stops if the dedicated review directory already exists.
 
 ```sh
@@ -39,14 +42,17 @@ Setup stops if the dedicated review directory already exists.
   git checkout -q --detach "$rev"
   test "$(git rev-parse HEAD)" = "$rev"
   UV_PROJECT_ENVIRONMENT="$root/venv" uv sync --project sdk --locked \
-    --no-dev --no-editable --no-python-downloads --python python3.12
+    --no-default-groups --no-editable --no-python-downloads --python python3.12
   cd "$root"
   uv pip check --python "$root/venv/bin/python"
+  uv pip tree --python "$root/venv/bin/python"
   "$root/venv/bin/python" -I -m guardtrellis version --json
 )
 ```
 
-Continue only after the command succeeds and reports version `0.3.0`,
+Check the dependency tree before installing hooks. The CLI needs `jsonschema`,
+`referencing` and their dependencies. Stop if you see `langgraph`, `langsmith`
+or `orjson`. Continue only after the command succeeds and reports version `0.3.0`,
 protocol `1` and `frozen: false`. In a fresh terminal, try a local check.
 The result should include `redact` and `pii_email`.
 

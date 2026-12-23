@@ -23,6 +23,9 @@ Older SDK-only revisions have `pyproject.toml` at the root.
 
 ## Check your change
 
+Read the [SDK development dependency note](sdk/CONTRIBUTING.md#set-up-a-contribution)
+before installing the full test environment. It includes LangGraph and `orjson`.
+
 From a clean platform checkout with Python 3.12 and uv installed, run the
 following from the repository root. The first command creates `sdk/.venv`.
 
