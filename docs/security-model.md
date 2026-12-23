@@ -62,7 +62,7 @@ The decision table leaves these open, because of what each host lets a hook do:
 | Claude Code | A secret in a failed tool's error text reaches the model, with a warning | `PostToolUseFailure` can only add context |
 | Claude Code | File content is judged after it is read, not before | `PreToolUse` on Read carries only the path |
 | Claude Code | A replacement that does not match a built-in tool's output shape is ignored | Claude Code validates `updatedToolOutput` against the tool's schema |
-| Codex | Hosted tools (such as web search) are not gated; reads through Codex's own file tools are not seen | Hooks cover Bash, `apply_patch`, MCP and local tools only. Reads done with shell commands are covered as Bash |
+| Codex | Hosted tools (such as web search, on by default) are not gated; text sent to a command that is already running (`write_stdin`) is not checked, and its output may reach the model before a hook sees it; tool calls made by an MCP app's own interface are not checked; reads through Codex's own file tools are not seen | Hooks cover Bash, `apply_patch`, MCP and local tools, and run when a command starts and when it finishes. Reads done with shell commands are covered as Bash |
 | Copilot | Prompts are not checked | Config-file hooks' output on `userPromptSubmitted` is dropped |
 | Copilot | A secret in a failed tool's error text reaches the model | `postToolUseFailure` can only add guidance |
 | Copilot | A hook timeout lets the tool call through | Timeouts fail open on every event |

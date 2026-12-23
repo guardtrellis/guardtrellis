@@ -42,7 +42,11 @@ Source: [Codex hooks](https://learn.chatgpt.com/docs/hooks).
 | `PreToolUse` | `tool_name` (`Bash`, `apply_patch`, `mcp__<server>__<tool>`), `tool_input` (`command` for Bash and `apply_patch`; arguments for MCP and local tools) | Deny (`permissionDecision: "deny"`); rewrite with `updatedInput`; `ask` is not supported | Proceeds, unless the handler sets `onFailure: "block"` (0.173+) | captured · 0.173.0 (Bash only) |
 | `PostToolUse` | Same, plus `tool_response` | Cannot edit the result. `decision: "block"` with a `reason` replaces the result the model sees with that reason | Proceeds, unless the handler sets `onFailure: "block"` (0.173+) | captured · 0.173.0 (Bash only) |
 
-There is no Read or WebFetch hook, and hosted tools such as web search bypass hooks. Reads
+There is no Read or WebFetch hook, and hosted tools such as web search bypass hooks. So do
+calls an MCP app's own interface makes directly. A command that keeps running (unified exec, on
+by default) passes `PreToolUse` once: later input through `write_stdin` does not run it again,
+and `PostToolUse` can arrive only when the command finishes. These come from Codex's
+documentation; our captures are of plain Bash calls and do not cover them. Reads
 done through shell commands are covered, as Bash calls and their output. Hooks are
 skipped until trusted, and trust is tied to the hook's hash: a changed hook, or a changed
 script a plugin bundles, needs a new review. Managed hooks (system, MDM, `requirements.toml`)

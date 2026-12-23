@@ -65,7 +65,7 @@ From the decision table's "What the table leaves unprotected", for Codex and all
 
 | Gap | Because |
 | --- | --- |
-| Hosted tools (such as web search) are not gated; reads through Codex's own file tools are not seen | Hooks cover Bash, `apply_patch`, MCP and local tools only. Reads done with shell commands are covered as Bash |
+| Hosted tools (such as web search, on by default) are not gated; text sent to a command that is already running (`write_stdin`) is not checked, and its output may reach the model before a hook sees it; tool calls made by an MCP app's own interface are not checked; reads through Codex's own file tools are not seen | Hooks cover Bash, `apply_patch`, MCP and local tools, and run when a command starts and when it finishes. Reads done with shell commands are covered as Bash |
 | In a git repository, a GuardTrellis host config can be reverted by a branch or commit switch, `merge`, `pull`, `rebase`, `cherry-pick`, `revert`, `sparse-checkout`, `stash apply`/`pop`/`branch`, a discarding command after the change was staged, or by aliases, hooks, filters and programs set in a git config file, through `GIT_CONFIG_*` or with `-c` settings beyond the aliases and program settings it reads, or by an `ext::`/`fd::` transport; an untracked one can be removed by `git clean` or `git stash -u` when its ignore rules cannot be read. git run under another name, through an interpreter, or by a shell reading stdin is not followed. | Self-protection is best effort and precision first; `guardtrellis doctor` detects the change |
 | Text inside images is not scanned | Image pixel data is passed through unread (no OCR) |
 

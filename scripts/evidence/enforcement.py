@@ -118,7 +118,7 @@ SPEC_ROWS: tuple[SpecRow, ...] = (
         "reads through Codex's own file tools are not seen",
         ("file_read",),
         "no hook sees Codex's own file reads (reads through the shell are tool calls); hosted tools "
-        "such as web search are not gated",
+        "such as web search, and input to a running command (write_stdin), are not gated",
         ("tool_args", "tool_output"),
     ),
     SpecRow("copilot", "Prompts are not checked", ("prompt",), "the prompt hook's output is dropped"),
