@@ -30,7 +30,7 @@ Only local files and untitled editors are checked, and only in a trusted workspa
 
 ## GitHub Copilot hooks
 
-Choose one route. Use personal setup for the local Copilot CLI. The cloud agent needs the shared repository file and a separate [runner setup](https://github.com/guardtrellis/guardtrellis/blob/864ac38f1d9c05119594b3e6d141535c56693757/arms/copilot/README.md). Neither route establishes coverage of VS Code agent mode, chat or completions. Running the same setup again with unchanged settings should report that the hooks are already set up, without a second edit.
+Choose one route. Use personal setup for the local Copilot CLI. The cloud agent needs the shared repository file and a separate [runner setup](https://github.com/guardtrellis/guardtrellis/blob/main/arms/copilot/README.md). Neither route establishes coverage of VS Code agent mode, chat or completions. Running the same setup again with unchanged settings should report that the hooks are already set up, without a second edit.
 
 **GuardTrellis: Set Up GitHub Copilot Hooks** adds GuardTrellis's hooks to your own Copilot configuration (`~/.copilot/hooks/guardtrellis.json`). GuardTrellis first shows the change as a diff, from `guardtrellis install copilot --scope user --dry-run`, and applies it only after you confirm. If the file changes between the preview and your confirmation, nothing is written and you can review again. The hooks run the policy in `guardtrellis.hooks.policy` (`agent-default` unless you choose another), which the extension always passes explicitly; it never keeps a policy from an existing hook file.
 
@@ -113,10 +113,11 @@ Report problems on [the GuardTrellis issue tracker](https://github.com/guardtrel
 
 ## Release checklist
 
-The extension ID is `SahilMathur.guardtrellis-vscode`. If you installed a development VSIX with a different publisher, disable or uninstall that copy in the same profile before testing this one. VS Code treats different IDs as separate extensions.
+The extension will be published under an organisation publisher, not a personal one. The ID cannot change after the first release. If you installed a development VSIX with a different publisher, disable or uninstall that copy in the same profile before testing this one. VS Code treats different IDs as separate extensions.
 
-- [x] **Publisher and support.** The manifest uses `SahilMathur` and links to the repository and GitHub Issues. Security reports go through the private form above.
-- [ ] **Store access.** Confirm publishing rights for `SahilMathur` separately in Visual Studio Marketplace and Open VSX, including the Open VSX publisher agreement.
+- [ ] **Publisher ID.** Create the organisation publisher in Visual Studio Marketplace and the matching Open VSX namespace, then replace the one placeholder, `publisher` in `package.json` (`guardtrellis-publisher-placeholder`).
+- [x] **Support.** The manifest links to the repository and GitHub Issues. Security reports go through the private form above.
+- [ ] **Store access.** Confirm publishing rights for that publisher separately in Visual Studio Marketplace and Open VSX, including the Open VSX publisher agreement.
 - [ ] **Publishing credentials.** Configure each store's credentials in a protected release workflow before publishing.
 - [ ] **Signing.** macOS signing and notarization, and Windows signing, of the bundled binary, so that it runs when started from the extension folder. Signing changes the executables, so the release writes the build manifest again after signing (`build.py --skip-build --no-smoke`) and publishes, attests and bundles that one.
 - [ ] **Windows VSIX fix provenance.** Confirm that the kept Windows behaviours (`docs/provenance.md`) are the whole of `fix/windows-vsix-cli-path`.

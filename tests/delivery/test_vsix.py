@@ -100,6 +100,18 @@ def test_sboms_describe_each_vsix_and_its_binary(built, schema_dir: Path) -> Non
         assert sorted(validator.iter_errors(doc), key=str) == []
 
 
+def test_an_sbom_build_refuses_a_binary_without_its_own_sbom(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Before anything is built: a VSIX without its CLI inventory must not exit 0."""
+    release = build_release(tmp_path / "release", VERSION)
+    out = tmp_path / "out"
+    args = ["--extension", str(FIXTURE), "--release-dir", str(release.directory)]
+    assert bpv.main([*args, "--version", VERSION, "--out", str(out), "--sbom"]) == 1
+    assert "--sbom needs the" in capsys.readouterr().err
+    assert not list(out.glob("*.vsix"))
+
+
 def test_vscodeignore_variant_and_a_one_folder_directory(npm: str, tmp_path: Path) -> None:
     extension = tmp_path / "ext"
     shutil.copytree(FIXTURE, extension)

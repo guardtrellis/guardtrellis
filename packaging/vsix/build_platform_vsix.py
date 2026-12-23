@@ -402,6 +402,11 @@ def main(argv: list[str] | None = None) -> int:
             binaries[target.name] = Path(path)
         if not binaries:
             raise ReleaseError("give --release-dir or at least one --binary")
+        sidecars = {n: p.with_name(config.sbom_name(p.name)) for n, p in binaries.items()}
+        if args.sbom:
+            for target_name, sidecar in sidecars.items():
+                if not sidecar.is_file():
+                    raise ReleaseError(f"--sbom needs the {target_name} binary's SBOM: {sidecar}")
         npm, node = shutil.which("npm"), shutil.which("node")
         if npm is None or node is None:
             raise ReleaseError("Node.js (node and npm) is needed to install and run vsce")
@@ -414,13 +419,12 @@ def main(argv: list[str] | None = None) -> int:
             )
             for target_name, path in binaries.items():
                 target = config.target(target_name)
-                sidecar = path.with_name(config.sbom_name(path.name))
                 built.append(
                     build_one(
                         args.extension, target, path, args.out, config,
                         version=args.version, pre_release=args.pre_release,
                         no_dependencies=args.no_dependencies, sbom=args.sbom,
-                        binary_sbom=sidecar if sidecar.is_file() else None, vsce=vsce,
+                        binary_sbom=sidecars[target_name] if args.sbom else None, vsce=vsce,
                     )
                 )  # fmt: skip
     except (ReleaseError, OSError, subprocess.TimeoutExpired, ValueError) as error:

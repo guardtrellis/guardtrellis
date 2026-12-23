@@ -835,7 +835,11 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
     try {
       // After a write, prepare() briefly clears the stable path while checking it.
       // Let the diff close immediately, but wait for that refresh before the next plan.
-      await hookRefresh;
+      // A refresh that never settles must not hold this command once it is cancelled.
+      await Promise.race([
+        hookRefresh,
+        new Promise<void>(resolve => controller.signal.addEventListener('abort', () => resolve(), { once: true })),
+      ]);
       if (controller.signal.aborted) {
         return;
       }
