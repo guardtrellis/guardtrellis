@@ -50,12 +50,25 @@ def test_this_checkouts_guardtrellis_conforms(tmp_path, capsys):
     assert result["schema"] == 1 and result["counts"]["failed"] == 0
     groups = {case["group"] for case in result["cases"]}
     assert groups == {"version", "exit", "protocol", "hook"}
-    # Every host event fixture was answered, enforced and audited.
-    fixtures = sorted(conformance.FIXTURES.glob("*/*.json"))
-    answered = [c for c in result["cases"] if c["id"].endswith(".answers")]
-    assert len(answered) == len(fixtures)
+    # A versioned capture must exercise the same decisions as a documentation example.
+    expected = {
+        f"hook.{path.parent.name}.{path.stem}.{check}"
+        for path in conformance.FIXTURES.glob("*/*.json")
+        for check in ("answers", "planted", "audit-never-blocks")
+    }
+    assert {c["id"] for c in result["cases"] if c["group"] == "hook"} == expected
     # The report names cases and reasons only.
     assert "ghp_" not in report.read_text()
+
+
+def test_copilot_plant_keeps_the_original_argument_format():
+    plant = conformance._plants("marker")["copilot", "preToolUse"]
+    args = {"command": "ls", "mode": "sync"}
+    expected = {**args, "command": "echo marker"}
+    assert plant({"toolArgs": args}) == {"toolArgs": expected}
+    assert json.loads(plant({"toolArgs": json.dumps(args)})["toolArgs"]) == expected
+    assert plant({"tool_input": args}) == {"tool_input": expected}
+    assert args["command"] == "ls"
 
 
 def _fake(tmp_path: Path, body: str) -> list[str]:
