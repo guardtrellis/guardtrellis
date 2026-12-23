@@ -54,6 +54,12 @@ from . import _jsonedit as je
 from ._hostconfig import Locations, Refused, Target
 
 RECEIPT_SCHEMA = 1
+# Keep diagnostic prefixes independent of raw argv, even for internal callers.
+_LABELS = {
+    "install": "guardtrellis install",
+    "uninstall": "guardtrellis uninstall",
+    "upgrade": "guardtrellis upgrade",
+}
 _USAGE = (
     "usage: guardtrellis install HOST [--scope user|project|managed] [--policy NAME] "
     "[--dry-run] [--portable]\n"
@@ -562,7 +568,12 @@ def entry_policies(ours: dict[str, list[Any]]) -> set[str | None]:
 
 
 def policy_name(policy: str | None) -> str:
-    return policy if policy is not None else "the default policy"
+    """Display recognised names only. A hand-edited hook may contain arbitrary text."""
+    from .. import policies
+
+    if policy is None:
+        return "the default policy"
+    return policy if policy in policies.policy_names() else "an unknown policy"
 
 
 def receipt_problem(text: str, host: str, receipt: dict[str, Any] | None) -> str | None:
@@ -1064,6 +1075,10 @@ def _say(text: str) -> None:
 
 
 def main(command: str, args: Sequence[str]) -> int:
+    label = _LABELS.get(command)
+    if label is None:
+        sys.stderr.write(_USAGE)
+        return 2
     if list(args) in (["--help"], ["-h"]):
         sys.stdout.write(_USAGE)
         return 0
@@ -1077,9 +1092,7 @@ def main(command: str, args: Sequence[str]) -> int:
             raise ValueError("--portable")
         if parsed.policy is not None and parsed.policy not in policies.policy_names():
             sys.stderr.write(
-                f"guardtrellis {command}: unknown policy; policies: "
-                + ", ".join(policies.policy_names())
-                + "\n"
+                f"{label}: unknown policy; policies: {', '.join(policies.policy_names())}\n"
             )
             return 2
     except ValueError:
@@ -1108,12 +1121,12 @@ def main(command: str, args: Sequence[str]) -> int:
         else:
             hosts = [host] if host else list(hc.HOSTS)
             if host is not None and host not in hc.HOSTS:
-                raise Refused(f"unknown host {host!r}; hosts: {', '.join(hc.HOSTS)}")
+                raise Refused(f"unknown host; hosts: {', '.join(hc.HOSTS)}")
             upgrade(hosts, loc=loc, state=state, binary=hc.binary_argv(), dry_run=dry_run, out=_say)
     except Refused as refused:
-        sys.stderr.write(f"guardtrellis {command}: {refused}\n")
+        sys.stderr.write(f"{label}: {refused}\n")
         return 1
     except OSError as error:
-        sys.stderr.write(f"guardtrellis {command}: {error.strerror or 'I/O error'}\n")
+        sys.stderr.write(f"{label}: {error.strerror or 'I/O error'}\n")
         return 3
     return 0

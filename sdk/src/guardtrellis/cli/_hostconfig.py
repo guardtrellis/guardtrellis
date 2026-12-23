@@ -184,9 +184,9 @@ def _managed(host: str, loc: Locations) -> Path | None:
 def targets(host: str, scope: str, loc: Locations) -> list[Target]:
     """The files ``install host --scope scope`` writes. Refused for an unknown pair."""
     if host not in HOSTS:
-        raise Refused(f"unknown host {host!r}; hosts: {', '.join(HOSTS)}")
+        raise Refused(f"unknown host; hosts: {', '.join(HOSTS)}")
     if scope not in SCOPES:
-        raise Refused(f"unknown scope {scope!r}; scopes: {', '.join(SCOPES)}")
+        raise Refused(f"unknown scope; scopes: {', '.join(SCOPES)}")
     home, project = loc.home, loc.project
     if scope == "managed":
         path = _managed(host, loc)
@@ -227,7 +227,7 @@ def binary_argv() -> list[str]:
     upgrades."""
     if getattr(sys, "frozen", False):
         executable = os.path.abspath(sys.executable)
-        return [_recorded_stable_path(executable) or executable]
+        return [_stable_binary_path(executable) or executable]
     argv0 = sys.argv[0] if sys.argv else ""
     if sys.platform == "win32" and argv0 and not os.path.isfile(argv0):
         # The console-script launcher (guardtrellis.exe) drops ".exe" from argv[0].
@@ -238,21 +238,42 @@ def binary_argv() -> list[str]:
     return [os.path.abspath(sys.executable), *_isolation(), "-m", "guardtrellis"]
 
 
-def _recorded_stable_path(executable: str) -> str | None:
-    """The stable path the install receipt next to this standalone binary records
-    (install.sh, install.ps1, ``self-install``), when it still leads to this very file.
-    PyInstaller may report the resolved copy under ``versions/``; hooks must name the path
-    that survives upgrades."""
+def _stable_binary_path(executable: str) -> str | None:
+    """Recover a stable link only when it still leads to this exact frozen executable.
+
+    PyInstaller can report the versioned copy behind a link. The install scripts and
+    self-install record the link in a receipt. Homebrew manages its own links instead.
+    """
     real = os.path.normcase(os.path.realpath(executable))
     receipt = os.path.join(os.path.dirname(real), "install-receipt.json")
     try:
         with open(receipt, "rb") as handle:
             stable = json.loads(handle.read(64 * 1024)).get("stable_path")
+    except FileNotFoundError:
+        return _homebrew_link(real)
     except (OSError, ValueError, AttributeError):
         return None
     if not isinstance(stable, str) or not os.path.isabs(stable) or not os.path.isfile(stable):
         return None
     return stable if os.path.normcase(os.path.realpath(stable)) == real else None
+
+
+def _homebrew_link(real: str) -> str | None:
+    """Recognise the formula's Cellar layout without searching PATH or running brew."""
+    binary = Path(real)
+    keg = binary.parent.parent
+    cellar = keg.parent.parent
+    if (
+        sys.platform not in ("darwin", "linux")
+        or cellar.name != "Cellar"
+        or keg.parent.name != "guardtrellis"
+        or binary != keg / "libexec" / "guardtrellis"
+    ):
+        return None
+    link = cellar.parent / "bin" / "guardtrellis"
+    if os.path.islink(link) and os.path.isfile(link) and os.path.realpath(link) == real:
+        return str(link)
+    return None
 
 
 def _isolation() -> list[str]:
