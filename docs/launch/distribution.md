@@ -7,6 +7,11 @@ At the reviewed commit, the platform signing workflow named in
 [targets.toml](../../packaging/targets.toml) is still to be implemented. Inspection
 packages and local rebuilds are useful for review. Neither can be promoted.
 
+For a local Mac trial, [use a dedicated Python environment](macos-python.md).
+That route covers individual agent hooks and the development extension.
+The signed installers, bundled editor and first-use tests without Python
+remain separate requirements.
+
 ## Before building
 
 1. **Omkar** supplies the proposed version, full commit, tag plan, supported

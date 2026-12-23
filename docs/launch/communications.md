@@ -60,6 +60,9 @@ to `sdk/`. Under the [proposed support policy](https://github.com/guardtrellis/g
 at that point. Check the [security policy](../../SECURITY.md) on the released
 revision and verify the PyPI version before announcing the change.
 
+For Mac user hooks and the development editor, follow the
+[locked Python trial](macos-python.md) in its own environment.
+
 **Reviewers only.** With Git and Python 3.11–3.14, use a fresh disposable
 environment to compare the [reviewed source](https://github.com/guardtrellis/guardtrellis/tree/864ac38f1d9c05119594b3e6d141535c56693757/sdk)
 with 0.2.1. Do this outside your normal project. The commit identifies an

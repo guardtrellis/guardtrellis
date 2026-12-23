@@ -1,12 +1,12 @@
 # GuardTrellis 0.3.0 launch review
 
-**22 December 2026 · [PR #148](https://github.com/guardtrellis/guardtrellis/pull/148) · [product 864ac38](https://github.com/guardtrellis/guardtrellis/tree/864ac38f1d9c05119594b3e6d141535c56693757)**
+**23 December 2026 · [PR #148](https://github.com/guardtrellis/guardtrellis/pull/148) · [product 864ac38](https://github.com/guardtrellis/guardtrellis/tree/864ac38f1d9c05119594b3e6d141535c56693757)**
 
 Keep the [Python SDK 0.2.1](https://pypi.org/project/guardtrellis/0.2.1/) as the public install. Hold the merge, invitations and publication for separate decisions. The candidate provides local checks through four agent integrations and an editor. Coverage depends on the individual action, host, policy and trust settings.
 
 [Run a first-use trial](beta.md) · [Local timing worksheet](https://github.com/guardtrellis/guardtrellis-platform/tree/d26401f69362cf836a0f548c12ea09114ec5209b/tools/first-use) · [Report a problem](../../SUPPORT.md)
 
-[Verify a release channel](distribution.md) · [Preview copy, demo and SDK upgrade](communications.md)
+[Try Python on macOS](macos-python.md) · [Verify a release channel](distribution.md) · [Preview copy, demo and SDK upgrade](communications.md)
 
 ## Review queue
 
