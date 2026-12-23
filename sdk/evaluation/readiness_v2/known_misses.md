@@ -81,6 +81,10 @@ vendor prefixes with a word glued in front (`EXAMPLEsk-proj-...`).
 - The opt-in Stripe detector (frozen 0.2.1 contract) never accepts a shorter match, so a
   key glued to `-` or `_` and more characters (`sk_live_...-EXAMPLE`) is a malformed
   candidate and not reported. A glued letter or digit suffix is reported.
+- The default Stripe live-key detector misses a key glued to `_` and more characters
+  (`sk_live_..._EXAMPLE`, `sk_live_..._xxxxxxxx`): `_` counts as part of the word, so the key
+  has no end there. Glued to `-` (`sk_live_...-EXAMPLE`), the key is reported and only the
+  suffix stays.
 - Opt-in credential assignments skip values that read as code (`(`, `[`, `{`, `<`, `${`,
   paths, URLs) or as a whole-value placeholder (`${VAR}`, `<your-key>`, `changeme`). A real
   value written with such decoration around it (`password=<value>()`) is skipped too.

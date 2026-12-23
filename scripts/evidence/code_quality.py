@@ -91,11 +91,6 @@ TOOL_RESULT = (0, 1)
 # function: how many of its cases may skip, and why. Linux, Python 3.11 to 3.14.
 ALLOWED_SKIPS: dict[str, dict[str, tuple[int, str]]] = {
     "sdk": {
-        "tests/test_documented_examples.py::test_a_real_token_with_example_or_x_appended_is_still_redacted": (
-            3,
-            "Stripe with a '-' or '_' suffix: the frozen 0.2.1 Stripe contract "
-            "(test_stripe_rejects_a_separator_suffix)",
-        ),
         "tests/hooks/test_hooks_audit_scan_errors.py::test_audit_never_blocks_an_event_of_the_wrong_shape": (
             1,
             "Copilot's camelCase payload names no event to contradict --event",
