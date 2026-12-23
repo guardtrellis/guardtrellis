@@ -18,6 +18,7 @@ agent deleting or editing its own plugin's folder, so the user does this.
 
 The audit log is separate from the binary. On macOS it is
 `~/Library/Logs/GuardTrellis/audit.jsonl`. On Linux it is
-`${XDG_STATE_HOME:-$HOME/.local/state}/guardtrellis/audit.jsonl`.
+`${XDG_STATE_HOME:-$HOME/.local/state}/guardtrellis/audit.jsonl`. On Windows it is
+`%LOCALAPPDATA%\GuardTrellis\logs\audit.jsonl`.
 It records finding codes and counts without the matched text. Other integrations
 can share the log. Keep installation receipts while other hooks still use them.

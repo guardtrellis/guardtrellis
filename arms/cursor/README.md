@@ -63,10 +63,10 @@ These are the requested hook decisions. Installed enforcement requires a separat
 
 | Event | What GuardTrellis does (`agent-default`) |
 | --- | --- |
-| A prompt you submit (`beforeSubmitPrompt`) | Blocks a prompt carrying a secret |
+| A prompt you submit (`beforeSubmitPrompt`) | Requests a block when the prompt carries a secret |
 | A file read (`beforeReadFile`, `beforeTabFileRead`), with its content | Requests denial when content carries a secret. Cursor may still read the file |
-| A shell command (`beforeShellExecution`) or MCP call (`beforeMCPExecution`) | Denies one whose arguments carry a secret; warns on weaker evidence |
-| MCP output (`postToolUse` for MCP tools) | Masks secrets before the model sees the output; replaces the whole output when it cannot mask |
+| A shell command (`beforeShellExecution`) or MCP call (`beforeMCPExecution`) | Requests denial when the arguments carry a secret; warns on weaker evidence |
+| MCP output (`postToolUse` for MCP tools) | Requests a mask over secrets; asks Cursor to replace the whole output when it cannot mask |
 | Other tools' output (`postToolUse`) | Cannot mask: tells the model the finding codes |
 | Shell output (`afterShellExecution`) | Logged only |
 

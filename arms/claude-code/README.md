@@ -80,7 +80,8 @@ included), and install goes ahead with a note.
 | --- | --- |
 | A prompt you submit (`UserPromptSubmit`) | Blocks a prompt carrying a secret; warns on weaker evidence and personal data |
 | A file read (`PreToolUse` on `Read`) | Denies reading a secret store by its path (`.env`, private keys, cloud credential files) |
-| A tool call (`PreToolUse`: Bash, WebFetch, MCP and other tools) | Denies a call whose arguments carry a secret |
+| A Bash command or MCP call (`PreToolUse`) | Denies a call whose arguments carry a secret |
+| Other tool calls (`PreToolUse`: WebFetch and the rest) | Requests the same denial. Not yet tested on a real client |
 | A tool's output (`PostToolUse`, file reads included) | Masks secrets before the model sees the output; replaces the whole output when it cannot mask |
 | A failed tool's error text (`PostToolUseFailure`) | Warns only (see below) |
 
@@ -148,7 +149,7 @@ policy they run (a warning for `audit`), and settings that switch hooks off. Wit
 - **Installed hooks:** `guardtrellis uninstall claude-code [--scope user|project|managed]`
   removes exactly what install wrote and leaves the file byte-identical to before.
 - **Binary:** last, as [install/README.md](../../install/README.md) describes. While hooks
-  still call a missing binary, they can interrupt supported actions.
+  still call a missing binary, every prompt and tool call is blocked.
 
 ## Troubleshooting
 
@@ -157,7 +158,7 @@ policy they run (a warning for `audit`), and settings that switch hooks off. Wit
 | Every prompt and tool call is blocked | The hooks cannot run the binary (not installed at the stable path, or Windows with the plugin). Run `guardtrellis doctor --host claude-code`; install the binary, or switch to installed hooks |
 | `install` says a GuardTrellis plugin is already active | One route per host: disable the plugin first, or keep the plugin and skip `install` |
 | doctor: "claude-code plugin: the GuardTrellis plugin in ... is not a working route" | It names why: disabled, or not enabled in any settings file (`claude plugin enable guardtrellis@guardtrellis`), `disableAllHooks` (remove it), `allowManagedHooksOnly` (use managed hooks), or hooks that are not this arm's (reinstall the plugin) |
-| doctor: "claude-code plugin: its hooks call ..., which is missing" | The plugin runs but the binary is not at its stable path, which can interrupt supported actions. To recover, install the binary with the install script's default location |
+| doctor: "claude-code plugin: its hooks call ..., which is missing" | The plugin runs but the binary is not at its stable path, so every prompt and tool call is blocked. To recover, install the binary with the install script's default location |
 | doctor: "two routes run GuardTrellis's hooks" | Keep one: disable the plugin, or `guardtrellis uninstall claude-code --scope <scope>` |
 | doctor: "hooks call another binary" | The binary moved: `guardtrellis upgrade claude-code` |
 | doctor: "no install receipt" for managed settings | Managed settings deployed by device management have no receipt; doctor and `upgrade` cannot tell which policy was meant. Re-deploy the snippet for upgrades instead of running `upgrade` |

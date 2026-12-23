@@ -3,7 +3,8 @@ description: Explain how to install the GuardTrellis binary this plugin's hooks 
 ---
 
 Explain these steps to the user. Do not run downloads or installers yourself: the user runs
-them in a terminal, outside this session. A missing binary can interrupt tool calls.
+them in a terminal, outside this session. Until the binary is
+installed, every prompt and tool call is blocked.
 
 1. **Install the binary** at its stable path with the verified install script (macOS and
    Linux). Never pipe a download into a shell: download the script, verify it, then run it.
