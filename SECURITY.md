@@ -32,7 +32,7 @@ only on systems you own or may test.
 
 | Version | Supported |
 | --- | --- |
-| 0.3.x | From 0.3.0: fixes ship in the next 0.3 patch release |
+| 0.3.x | Yes, from 0.3.0: fixes ship in the next 0.3 patch release |
 | 0.2.x | Until 0.3.0 is published on PyPI: security fixes in a 0.2 patch release. After that: critical and high-severity fixes for 90 days, or until 0.3.1 is published, whichever is later. Then upgrade |
 | 0.1.x and earlier | No: upgrade to the latest release |
 
