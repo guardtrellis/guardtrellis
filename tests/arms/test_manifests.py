@@ -127,9 +127,12 @@ def test_the_managed_plugin_snippet_fetches_this_marketplace_at_the_release_tag(
     local = _load_json(f"{CC}/.claude-plugin/marketplace.json")
     assert market["name"] == local["name"] == "guardtrellis"
     assert market["owner"] == local["owner"]
+    assert market["description"] == local["description"]
     (entry,) = market["plugins"]
     (local_entry,) = local["plugins"]
     assert entry["name"] == local_entry["name"] == "guardtrellis"
+    manifest = _load_json(f"{CC}/plugin/.claude-plugin/plugin.json")
+    assert entry["description"] == local_entry["description"] == manifest["description"]
     assert entry["source"] == f"./{CC}/plugin"
     assert local_entry["source"] == "./plugin"
     assert data["enabledPlugins"] == {f"{entry['name']}@{market['name']}": True}
