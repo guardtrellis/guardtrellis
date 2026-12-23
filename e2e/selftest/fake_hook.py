@@ -32,6 +32,8 @@ def main() -> int:
                 },
                 handle,
             )
+    if spec.get("crash"):
+        raise RuntimeError("intentional hook failure")
     time.sleep(float(spec.get("sleep", 0)))
     out = spec.get("stdout", "")
     text = out if isinstance(out, str) else json.dumps(out)

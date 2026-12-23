@@ -178,7 +178,14 @@ done
 [ "$workflow" = guardtrellis/guardtrellis/.github/workflows/release-platform.yml ] \
   || { echo "gh stand-in: wrong workflow" >&2; exit 1; }
 [ "$ref" = refs/tags/v@VERSION@ ] || { echo "gh stand-in: wrong tag" >&2; exit 1; }
-digest=$(sha256sum "$file" | cut -d' ' -f1)
+if command -v sha256sum >/dev/null 2>&1; then
+  sum=$(sha256sum < "$file") || exit 1
+else
+  # Stock macOS ships shasum. Hash stdin so the filename cannot be part of the digest.
+  sum=$(shasum -a 256 < "$file") || exit 1
+fi
+digest=${sum%% *}
+[ "${#digest}" -eq 64 ] || exit 1
 case " @DIGESTS@ " in *" $digest "*) echo "Verification succeeded (stand-in)" >&2; exit 0 ;; esac
 echo "gh stand-in: $file is not one of the release's assets" >&2
 exit 1
@@ -342,14 +349,21 @@ def _broken(page: Page, change: str) -> Page:
     if change == "wrong-tag":
         run = [block.replace(f"refs/tags/v{page.version}", "refs/tags/v0.0.1") for block in page.run]
         return Page(run, page.try_kind, page.try_file, page.try_text, page.version)
+    if change == "changed-asset":
+        run = [
+            block.replace("gh attestation verify", "echo >> install.sh\ngh attestation verify") for block in page.run
+        ]
+        return Page(run, page.try_kind, page.try_file, page.try_text, page.version)
     raise AssertionError(change)
 
 
-@pytest.mark.parametrize("change", ["no-connect-step", "another-version", "wrong-tag"])
+@pytest.mark.parametrize("change", ["no-connect-step", "another-version", "wrong-tag", "changed-asset"])
 def test_a_broken_quickstart_fails(change, binary, sandbox, need) -> None:
     need("version", "install:claude-code", "hook:claude-code", "doctor")
     problems, _, _ = run_quickstart("claude-code", _broken(read_page(PAGES["claude-code"]), change), binary, sandbox)
     assert problems, f"a page with {change} passed"
+    if change == "changed-asset":
+        assert any("is not one of the release's assets" in problem for problem in problems)
 
 
 # --- Codex's trust step, on the real Codex CLI (wave 2 review 1, N5) ----------------------------
