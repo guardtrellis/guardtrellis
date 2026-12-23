@@ -9,14 +9,45 @@ guard catches it afterwards as well.)
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import os
 from pathlib import Path
+
+import pytest
 
 from . import safefs
 from .binary import Binary, Result
 from .sandbox import Sandbox, real_homes
 
 SKIP_DIRS = {".git"}
+
+
+def moved_binary(binary: Binary, sandbox: Sandbox, name: str) -> Binary:
+    """Put a second copy under a sandbox-owned path without changing the original build."""
+    source = Path(binary.argv[0])
+    prefix = sandbox.root / name
+    if (binary.version_info or {}).get("build", {}).get("frozen"):
+        # A one-folder build must move with its interpreter and libraries. Use its
+        # installer to verify and copy the complete bundle into this test's prefix.
+        manifest = source.resolve().with_name("guardtrellis-manifest.json")
+        contents = manifest.read_bytes()  # fs-ok: manifest beside the supplied test binary
+        result = binary.run(
+            ["self-install", "--manifest-sha256", hashlib.sha256(contents).hexdigest(), "--prefix", str(prefix)],
+            sandbox,
+        )
+        if result.capture is not None:
+            result.capture.consumed = True
+        assert result.returncode == 0, result.err[-400:]
+        copy = prefix / ("current/guardtrellis.exe" if os.name == "nt" else "bin/guardtrellis")
+        assert result.text.strip() == str(copy)
+    else:
+        script = source.read_bytes()  # fs-ok: the user-supplied test executable, read only
+        if len(binary.argv) != 1 or not script.startswith(b"#!"):
+            pytest.skip("moving a binary requires a console script or a packaged build")
+        copy = sandbox.safe_mkdir(prefix) / "guardtrellis"
+        sandbox.write(copy, script, mode=0o755)
+    return dataclasses.replace(binary, argv=[str(copy)], label=f"{binary.label} (copied to {name})")
 
 
 def tree(sandbox: Sandbox) -> dict[str, bytes | str]:

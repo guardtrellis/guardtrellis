@@ -479,6 +479,10 @@ def test_repo_codeowners_protects_what_grades_the_work():
         "sdk/uv.lock",
         "sdk/scripts/release_artifacts.py",
         "packaging/binary/guardtrellis.spec",
+        "Formula/guardtrellis.rb",
+        "bucket/guardtrellis.json",
+        ".claude-plugin/marketplace.json",
+        "arms/claude-code/plugin/hooks/hooks.json",
         ".github/workflows/protected-paths.yml",
     ]:
         assert pp.owning_rule(rules, path) is not None, path

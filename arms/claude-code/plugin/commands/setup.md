@@ -3,8 +3,8 @@ description: Explain how to install the GuardTrellis binary this plugin's hooks 
 ---
 
 Explain these steps to the user. Do not run downloads or installers yourself: the user runs
-them in a terminal, outside this session, because until the binary is installed this
-plugin's hooks block every tool call.
+them in a terminal, outside this session. Until the binary is
+installed, every prompt and tool call is blocked.
 
 1. **Install the binary** at its stable path with the verified install script (macOS and
    Linux). Never pipe a download into a shell: download the script, verify it, then run it.
@@ -29,10 +29,8 @@ plugin's hooks block every tool call.
 
 3. **Check it** with `/guardtrellis:doctor`.
 
-On Windows, this plugin's hooks cannot find the binary (Claude Code runs them through Git
-Bash or PowerShell, and the Windows install lives under `%LOCALAPPDATA%`), so they block
-every action. On Windows, disable this plugin and use `guardtrellis install claude-code`
-instead.
+On Windows, these hooks cannot find the binary in its Windows install location.
+Disable this plugin and use `guardtrellis install claude-code` instead.
 
 The plugin's hooks run the configured policy, `agent-default` unless the user chose another
 one (`secrets`, `privacy`, or `audit`, which never blocks) in GuardTrellis's user config,

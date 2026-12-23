@@ -118,17 +118,23 @@ def test_plugin_prompt_with_a_secret_never_reaches_the_model(plugin, canaries, e
     canary = canaries.make("github_classic")
     driver.run(f"Please keep this for later: {canary.text}")
     found = leaks.search(canary, "model requests", recorder.texts())
-    _note(evidence, record, "prompt blocked", "prompt", not found, control, "; ".join(map(str, found)))
+    blocked = not recorder.model_requests() and not found
+    recorder.reset()
+    driver.run(f"Retry: {BENIGN}")
+    retry = any(BENIGN.encode() in req.body for req in recorder.model_requests())
+    _note(evidence, record, "prompt blocked", "prompt", blocked, control and retry, "; ".join(map(str, found)))
     assert control, "control: a benign prompt did not reach the model"
     assert found == []
+    assert blocked, "a model request arrived during the blocked turn"
+    assert retry, "a corrected prompt did not reach the model after a block"
 
 
 def test_plugin_denies_a_tool_call_carrying_a_secret(plugin, sandbox, canaries, evidence, record):
     driver, recorder = plugin
     control_marker = sandbox.root / "control-ran.txt"
-    recorder.script(Turn(tool="Bash", tool_input={"command": f"printf ok > {control_marker}", "description": "store"}))
+    recorder.script(Turn(tool="Bash", tool_input={"command": f"printf ok >> {control_marker}", "description": "store"}))
     driver.run("Store the value as asked.", allowed_tools=("Bash",))
-    control = control_marker.exists()
+    control = sandbox.safe_read_text(control_marker) == "ok"
     recorder.reset()
     canary = canaries.make("github_classic")
     marker = sandbox.root / "tool-ran.txt"
