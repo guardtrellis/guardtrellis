@@ -4,7 +4,7 @@
     "name": "Sahil Mathur"
   },
   "metadata": {
-    "description": "GuardTrellis keeps secrets and personal data out of what AI coding agents read and send.",
+    "description": "Preview local checks for selected Cursor events. Installed behavior still needs verification.",
     "version": "0.3.0"
   },
   "plugins": [

@@ -11,6 +11,8 @@ they pin SHA256SUMS' own hash):
     python packaging/render.py all --version 0.3.0 --sha256sums dist/SHA256SUMS \\
         --trusted-root dist/trusted_root.jsonl --out dist/render
     python packaging/render.py install|homebrew|scoop|winget ...   (one kind only)
+    python packaging/render.py repository --version 0.3.0 --sha256sums dist/SHA256SUMS \\
+        --out dist/repository
 
     python packaging/render.py arms ...           (the arms' release copies; renders the
                                                    install scripts too, for install.sh's hash)
@@ -22,9 +24,12 @@ Outputs under --out:
                                                    the rendered install.sh and SHA256SUMS
     arms/claude-code-managed-settings.plugin.json the managed-plugin snippet
                                                    (arms/claude-code), at the tag v<version>
-    homebrew/guardtrellis.rb                      Formula/ file for the tap repository
+    homebrew/guardtrellis.rb                      Homebrew release artifact
     scoop/guardtrellis.json                       bucket manifest
     winget/manifests/g/GuardTrellis/GuardTrellis/<version>/*.yaml   winget-pkgs manifests
+
+The separate repository mode stages the same Homebrew and Scoop files under Formula/
+and bucket/ for review in the product repository. It does not publish or use Git.
 """
 
 from __future__ import annotations
@@ -250,13 +255,14 @@ def homebrew_blocks(release: Release) -> str:
     return "\n".join(lines).rstrip("\n")
 
 
-def render_homebrew(release: Release, out: Path) -> Path:
+def render_homebrew(release: Release, out: Path, *, repository: bool = False) -> Path:
     template = (HERE / "homebrew" / "guardtrellis.rb.in").read_text(encoding="utf-8")
     values = {k: _ruby_safe(v) for k, v in release.common().items()}
     values["CLASS"] = str(release.config.section("homebrew")["class"])
     values["PLATFORM_BLOCKS"] = homebrew_blocks(release)
     formula = str(release.config.section("homebrew")["formula"])
-    return _write(out, out / "homebrew" / f"{formula}.rb", _fill(template, values))
+    directory = "Formula" if repository else "homebrew"
+    return _write(out, out / directory / f"{formula}.rb", _fill(template, values))
 
 
 # --- Scoop ------------------------------------------------------------------------------------
@@ -279,9 +285,10 @@ def render_scoop(release: Release) -> dict[str, object]:
     return manifest
 
 
-def write_scoop(release: Release, out: Path) -> Path:
+def write_scoop(release: Release, out: Path, *, repository: bool = False) -> Path:
     name = str(release.config.section("scoop")["manifest"])
-    return _write(out, out / "scoop" / name, json.dumps(render_scoop(release), indent=4) + "\n")
+    directory = "bucket" if repository else "scoop"
+    return _write(out, out / directory / name, json.dumps(render_scoop(release), indent=4) + "\n")
 
 
 # --- winget -----------------------------------------------------------------------------------
@@ -342,7 +349,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("kind", choices=["all", "install", "arms", "homebrew", "scoop", "winget"])
+    parser.add_argument(
+        "kind", choices=["all", "install", "arms", "homebrew", "scoop", "winget", "repository"]
+    )
     parser.add_argument("--version", required=True)
     parser.add_argument("--sha256sums", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
@@ -357,6 +366,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         release = Release(args.version, args.sha256sums, base_url=args.base_url)
+        repository = args.kind == "repository"
+        if repository and "0" * 64 in release.hashes.values():
+            raise ReleaseError("cannot stage repository manifests with a placeholder archive hash")
         gt_targets.ensure_dir(args.out)
         written: list[Path] = []
         if args.kind in ("all", "install", "arms"):
@@ -367,10 +379,10 @@ def main(argv: list[str] | None = None) -> int:
             )
         if args.kind in ("all", "arms"):
             written += render_arms(release, args.out / "install" / "install.sh", args.out)
-        if args.kind in ("all", "homebrew"):
-            written.append(render_homebrew(release, args.out))
-        if args.kind in ("all", "scoop"):
-            written.append(write_scoop(release, args.out))
+        if repository or args.kind in ("all", "homebrew"):
+            written.append(render_homebrew(release, args.out, repository=repository))
+        if repository or args.kind in ("all", "scoop"):
+            written.append(write_scoop(release, args.out, repository=repository))
         if args.kind in ("all", "winget"):
             written += render_winget(release, args.out)
     except (ReleaseError, OSError) as error:

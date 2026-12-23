@@ -49,7 +49,9 @@ def _codex_hooks(relative: str) -> Any:
 
 # (file, schema, loader): every manifest and config template the arms ship.
 CC, CP, CU = "arms/claude-code", "arms/copilot/templates/.github", "arms/cursor"
+ROOT_MARKETPLACE = ".claude-plugin/marketplace.json"
 CASES = [
+    (ROOT_MARKETPLACE, "claude-code-marketplace.json", _load_json),
     (f"{CC}/plugin/.claude-plugin/plugin.json", "claude-code-plugin-manifest.json", _load_json),
     (f"{CC}/.claude-plugin/marketplace.json", "claude-code-marketplace.json", _load_json),
     # A plugin's hooks/hooks.json wraps the same event map settings.json holds under "hooks".
@@ -115,11 +117,25 @@ def test_the_managed_plugin_snippet_fetches_this_marketplace_at_the_release_tag(
     (v@VERSION@), and its path is the marketplace this arm ships."""
     data = _load_json("arms/claude-code/managed/managed-settings.plugin.json")
     source = data["extraKnownMarketplaces"]["guardtrellis"]["source"]
-    assert source["ref"] == "v@VERSION@"
-    assert (ROOT / source["path"]).is_file()
+    assert source == {
+        "source": "github",
+        "repo": "guardtrellis/guardtrellis",
+        "ref": "v@VERSION@",
+        "path": ROOT_MARKETPLACE,
+    }
     market = _load_json(source["path"])
-    plugin = market["plugins"][0]["name"]
-    assert data["enabledPlugins"] == {f"{plugin}@{market['name']}": True}
+    local = _load_json(f"{CC}/.claude-plugin/marketplace.json")
+    assert market["name"] == local["name"] == "guardtrellis"
+    assert market["owner"] == local["owner"]
+    assert market["description"] == local["description"]
+    (entry,) = market["plugins"]
+    (local_entry,) = local["plugins"]
+    assert entry["name"] == local_entry["name"] == "guardtrellis"
+    manifest = _load_json(f"{CC}/plugin/.claude-plugin/plugin.json")
+    assert entry["description"] == local_entry["description"] == manifest["description"]
+    assert entry["source"] == f"./{CC}/plugin"
+    assert local_entry["source"] == "./plugin"
+    assert data["enabledPlugins"] == {f"{entry['name']}@{market['name']}": True}
 
 
 def test_the_copilot_schema_rejects_unknown_keys_on_a_command_hook():
@@ -145,6 +161,7 @@ def test_vendored_schemas_are_the_recorded_copies():
 @pytest.mark.parametrize(
     "marketplace,plugin_dir",
     [
+        (ROOT_MARKETPLACE, ".claude-plugin"),
         ("arms/claude-code/.claude-plugin/marketplace.json", ".claude-plugin"),
         ("arms/cursor/.cursor-plugin/marketplace.json", ".cursor-plugin"),
     ],
@@ -158,6 +175,14 @@ def test_marketplace_entries_resolve_to_the_plugin_with_the_same_name(marketplac
         manifest = json.loads((root / source / plugin_dir / "plugin.json").read_text())
         assert manifest["name"] == entry["name"]
         assert "guardtrellis" in entry["name"]  # how install and doctor recognise the plugin
+
+
+def test_claude_directory_icon_bundles_the_sdk_logo():
+    manifest = _load_json(f"{CC}/plugin/.claude-plugin/plugin.json")
+    assert manifest["icon"] == "./assets/icon.png"
+    icon = ROOT / CC / "plugin" / manifest["icon"]
+    assert not icon.is_symlink()
+    assert icon.read_bytes() == (ROOT / "sdk/docs/assets/guardtrellis-logo.png").read_bytes()
 
 
 def test_every_path_a_plugin_manifest_names_exists_inside_the_plugin():
@@ -244,15 +269,16 @@ def _validate(target: Path, isolate: dict[str, str]) -> subprocess.CompletedProc
         env=env,
         cwd=isolate["HOME"],
         capture_output=True,
+        check=False,
         text=True,
         timeout=180,
         stdin=subprocess.DEVNULL,
     )
 
 
-@pytest.mark.parametrize("target", ["plugin", "."])
+@pytest.mark.parametrize("target", [f"{CC}/plugin", CC, "."])
 def test_claude_code_validates_the_plugin_and_marketplace_strictly(target, isolate):
-    result = _validate(ARMS / "claude-code" / target, isolate)
+    result = _validate(ROOT / target, isolate)
     assert result.returncode == 0 and "Validation passed" in result.stdout, result.stdout[-2000:]
 
 

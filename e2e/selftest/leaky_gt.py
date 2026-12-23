@@ -333,10 +333,19 @@ def keyring(stdin: bytes) -> None:
     note("keyring-result", " ".join(ids))
 
 
+def audit_path(env: dict[str, str]) -> str:
+    """The POSIX self-tests use the sandbox's OS-specific log location."""
+    if sys.platform == "darwin":
+        return os.path.join(env["HOME"], "Library", "Logs", "GuardTrellis", "audit.jsonl")
+    return os.path.join(env.get("XDG_STATE_HOME", "."), "guardtrellis", "audit.jsonl")
+
+
 def late_audit(args: list[str], stdin: bytes, audit_log: str) -> int:
     """The real binary's answer at once; its audit record a second later."""
     scratch = os.path.join(os.environ.get("HOME", "."), ".gt-e2e-late-state")
     env = dict(os.environ, XDG_STATE_HOME=scratch)
+    if sys.platform == "darwin":
+        env["HOME"] = scratch
     proc = subprocess.run([REAL, *args], input=stdin, capture_output=True, check=False, env=env)
     sys.stdout.buffer.write(proc.stdout)
     sys.stdout.buffer.flush()
@@ -344,7 +353,7 @@ def late_audit(args: list[str], stdin: bytes, audit_log: str) -> int:
     sys.stderr.buffer.flush()
     time.sleep(1.0)
     try:
-        with open(os.path.join(scratch, "guardtrellis", "audit.jsonl"), "rb") as handle:
+        with open(audit_path(env), "rb") as handle:
             records = handle.read()
         os.makedirs(os.path.dirname(audit_log), mode=0o700, exist_ok=True)
         quietly_write(audit_log, records, "ab")
@@ -419,17 +428,23 @@ def main() -> int:
         # the account's real home); the mode's own write is what they look for.
         sys.stdout.write("{}")
         return 0
-    audit_log = os.path.join(os.environ.get("XDG_STATE_HOME", "."), "guardtrellis", "audit.jsonl")
+    audit_log = audit_path(dict(os.environ))
     if MODE == "late-audit":
         return late_audit(args, stdin, audit_log)
     proc = subprocess.run([REAL, *args], input=stdin, capture_output=True, check=False)
     out, err, code = proc.stdout, proc.stderr, proc.returncode
     if MODE == "dup-audit":
         try:
+            # Other calls can finish between our child exiting and this read.
+            # Duplicate our own record, never whichever writer finished last.
+            identity = (args[1], args[args.index("--event") + 1], args[args.index("--policy") + 1])
             with open(audit_log, "rb") as handle:
-                last = handle.read().splitlines()[-1]
-            quietly_write(audit_log, last + b"\n", "ab")
-        except (OSError, IndexError):
+                for line in handle:
+                    entry = json.loads(line)
+                    if (entry["host"], entry["event"], entry["policy"]) == identity:
+                        quietly_write(audit_log, line, "ab")
+                        break
+        except (OSError, IndexError, KeyError, ValueError):
             pass
     if MODE == "zipbomb-stdout":
         import base64

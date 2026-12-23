@@ -24,6 +24,7 @@ class Turn:
     text: str | None = None
     tool: str | None = None  # tool name for a tool call
     tool_input: dict[str, Any] | None = None
+    namespace: str | None = None  # Codex groups MCP tools by server
 
 
 @dataclass
@@ -44,6 +45,7 @@ class Recorder:
     def __init__(self) -> None:
         self.requests: list[Recorded] = []
         self.turns: list[Turn] = []
+        self.mcp_result: dict[str, Any] | None = None
         self._lock = threading.Lock()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -84,6 +86,7 @@ class Recorder:
         with self._lock:
             self.requests.clear()
             self.turns.clear()
+            self.mcp_result = None
 
     def record(self, item: Recorded) -> None:
         with self._lock:
@@ -212,6 +215,7 @@ def _openai_responses(turn: Turn, model: str, stream: bool) -> tuple[bytes, str]
     if turn.tool:
         item: dict[str, Any] = {
             "type": "function_call",
+            **({"namespace": turn.namespace} if turn.namespace else {}),
             "id": "fc_" + uuid.uuid4().hex[:12],
             "call_id": "call_" + uuid.uuid4().hex[:12],
             "name": turn.tool,
@@ -302,6 +306,9 @@ def _make_handler(recorder: Recorder) -> type[BaseHTTPRequestHandler]:
             model = str(request.get("model", "e2e-model"))
             stream = bool(request.get("stream"))
             path = self.path.split("?")[0]
+            if path == "/fixture/summary" and recorder.mcp_result is not None:
+                self._reply(200, json.dumps(recorder.mcp_result).encode())
+                return
             if path.endswith("/messages/count_tokens"):
                 self._reply(200, b'{"input_tokens": 10}')
                 return

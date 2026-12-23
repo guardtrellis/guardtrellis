@@ -9,8 +9,10 @@ name: arms
 on:
   pull_request:
     paths:
+      - ".claude-plugin/**"
       - "arms/**"
       - "tests/arms/**"
+      - "sdk/docs/assets/guardtrellis-logo.png"
       - "sdk/src/guardtrellis/cli/**"
       - "sdk/src/guardtrellis/hooks/**"
       - "sdk/uv.lock"

@@ -347,8 +347,8 @@ COUNTS = {
     "platform": {"count": 1, "skipped": 0},
     "structure": {"count": 0, "skipped": 0},
 }
-ALLOWED_DOC = (
-    "tests/test_documented_examples.py::test_a_real_token_with_example_or_x_appended_is_still_redacted"
+ALLOWED_AUDIT = (
+    "tests/hooks/test_hooks_audit_scan_errors.py::test_audit_never_blocks_an_event_of_the_wrong_shape"
 )
 
 
@@ -460,7 +460,7 @@ ONE_FAILURE = [*SDK_ROWS[:2], row("tests/t.py", "t", "failed")]
         {"sdk": [*SDK_ROWS[:2], row("tests/test_b.py", "test_c", "skipped")]},
         {"sdk": [*SDK_ROWS[:2], row("tests/test_b.py", "test_c", "xfailed")]},
         {"sdk": [*SDK_ROWS[:2], row("tests/test_b.py", "test_c", "xpassed")]},
-        {"sdk": [*SDK_ROWS, *[row(*ALLOWED_DOC.split("::"), "skipped")] * 4]},  # one more than allowed
+        {"sdk": [*SDK_ROWS, *[row(*ALLOWED_AUDIT.split("::"), "skipped")] * 2]},  # one more than allowed
         {"platform_rows": [row("platform/test_p.py", f"test_{PLANTED}[x]")]},  # not an identifier
     ],
     ids=[
@@ -501,12 +501,12 @@ def test_listed_skips_are_allowed_and_recorded_by_function(tmp_path):
     sdk = [
         *SDK_ROWS,
         row("tests/test_v.py", "test_varies", "skipped"),
-        *[row(*ALLOWED_DOC.split("::"), "skipped")] * 3,
+        row(*ALLOWED_AUDIT.split("::"), "skipped"),
     ]
     code, out = run_cq(tmp_path, fake_code_quality(sdk=sdk))
     assert code == 0
     suite = json.loads(out.read_text())["details"]["suites"][0]
-    assert suite["skipped_or_xfail_marked"] == {"tests/test_v.py::test_varies": 1, ALLOWED_DOC: 3}
+    assert suite["skipped_or_xfail_marked"] == {"tests/test_v.py::test_varies": 1, ALLOWED_AUDIT: 1}
     # The suite's `skipped` count allows that many more, anywhere.
     counts = {**COUNTS, "sdk": {**COUNTS["sdk"], "skipped": 1}}
     sdk = [*SDK_ROWS, row("tests/test_b.py", "test_d", "skipped")]
@@ -580,6 +580,8 @@ def test_the_baseline_and_allowed_skips_name_real_suites_and_tests():
             file, function = node.split("::")
             assert f"def {function}(" in (base / file).read_text(encoding="utf-8"), node
             assert count > 0 and reason
+    # Every Stripe suffix now has a defined result, including the known misses.
+    assert set(cq.ALLOWED_SKIPS["sdk"]) == {ALLOWED_AUDIT}
     # The one platform skip allowed here (no PowerShell on the machine) cannot hide in CI:
     # platform.yml runs that suite with GT_REQUIRE_TOOLS=1, which fails it instead.
     assert set(cq.ALLOWED_SKIPS["platform"]) == {

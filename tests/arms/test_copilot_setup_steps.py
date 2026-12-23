@@ -19,6 +19,9 @@ ROOT = gt_arms.ROOT
 WORKFLOW = ROOT / "arms/copilot/templates/.github/workflows/copilot-setup-steps.yml"
 JOB_KEYS = {"steps", "permissions", "runs-on", "services", "snapshot", "timeout-minutes", "env"}
 PINS = ("GT_VERSION", "GT_INSTALL_SH_SHA256", "GT_SHA256SUMS_SHA256")
+# macOS ships Bash 3.2 as /bin/bash. A newer Bash from Homebrew comes first on PATH and would
+# hide a construct that 3.2 cannot parse.
+BASH = "/bin/bash" if Path("/bin/bash").exists() else "bash"
 
 
 def load(text: str | None = None) -> Any:
@@ -71,7 +74,12 @@ def test_the_pinned_sha256sums_decides_the_archive_install_accepts(isolate, tmp_
     }
     import platform
 
-    target = {"x86_64": "linux-x64", "aarch64": "linux-arm64"}.get(platform.machine())
+    target = {
+        "x86_64": "linux-x64",
+        "amd64": "linux-x64",
+        "aarch64": "linux-arm64",
+        "arm64": "linux-arm64",
+    }.get(platform.machine())
     if target is None:
         pytest.skip("the step knows x64 and arm64 runners only")
     name = f"guardtrellis-1.2.3-{target}.tar.gz"
@@ -156,7 +164,7 @@ def test_installing_before_checking_is_caught():
 def _bash(script: str, env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess[str]:
     # GitHub runs `run:` with `bash --noprofile --norc -eo pipefail`.
     return subprocess.run(
-        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        [BASH, "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
         env=env,
         cwd=cwd,
         capture_output=True,
@@ -215,7 +223,11 @@ def test_the_final_check_runs_the_binary_where_the_hooks_call_it(isolate, tmp_pa
         # Review 2, N8: the hooks' guarded form refuses here, and so does the step.
         moved = {**env, name: value, **({"XDG_DATA_HOME": ""} if name == "HOME" else {})}
         assert _bash(script, moved, tmp_path).returncode != 0
-    binary.unlink()
+    home = tmp_path / "home with spaces"
+    fallback = home / ".local/share/guardtrellis/bin/guardtrellis"
+    fallback.parent.mkdir(parents=True)
+    binary.rename(fallback)
+    assert _bash(script, {**env, "HOME": str(home), "XDG_DATA_HOME": ""}, tmp_path).returncode == 0
     assert _bash(script, env, tmp_path).returncode != 0
 
 
@@ -224,8 +236,8 @@ def test_the_final_check_finds_the_binary_with_the_hooks_own_guard():
     command (install copilot --scope project --portable), not a looser expansion."""
     script = steps()["Check the binary answers where the hooks call it"]["run"]
     guard = gt_arms.PORTABLE_BASH_PREFIX.split("; exec ", 1)[0]
-    assert f"d=$({guard}; printf '%s' \"$d\")" in script
-    assert 'check "$d/guardtrellis/bin/guardtrellis"' in script
+    # Keep the guard intact and immediately before the check, outside any subshell.
+    assert f'{guard}\ncheck "$d/guardtrellis/bin/guardtrellis"' in script
     assert ":-$HOME" not in script
 
 

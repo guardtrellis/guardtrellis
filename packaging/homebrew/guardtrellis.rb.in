@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# GuardTrellis formula for the guardtrellis/homebrew-tap repository (Formula/guardtrellis.rb).
+# GuardTrellis formula for guardtrellis/guardtrellis (Formula/guardtrellis.rb).
 # Rendered by packaging/render.py from a release's SHA256SUMS; never edit a rendered copy.
 #
 # Hook configs should call the stable path "$(brew --prefix)/bin/guardtrellis", which brew

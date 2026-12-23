@@ -118,14 +118,26 @@ def test_safe_install_refuses_a_dry_run_that_names_the_real_home(tmp_path: Path)
         lifecycle.safe_install(Binary([str(script)], "fake"), box, "install", "claude-code", "--scope", "user")
 
 
-def test_guardtrellis_state_appearing_in_a_real_home_is_caught(tmp_path, monkeypatch) -> None:
-    """The session check (conftest): ~/.local/state/guardtrellis appearing or changing in a
-    real home during a run fails it. Here the "real home" is a scratch directory."""
+@pytest.mark.parametrize(
+    ("platform", "relative"),
+    [
+        ("darwin", "Library/Logs/GuardTrellis"),
+        ("win32", "AppData/Local/GuardTrellis/logs"),
+        ("linux", ".local/state/guardtrellis"),
+    ],
+)
+def test_guardtrellis_state_appearing_in_a_real_home_is_caught(tmp_path, monkeypatch, platform, relative) -> None:
+    """The session check detects changes in each OS's log directory under a pretend home."""
     import conftest
 
+    box = make_sandbox(tmp_path)
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "platform", platform)
+        expected = box.xdg("state") / "guardtrellis" if platform == "linux" else box.home / relative
+        assert box.audit_dir == expected
     monkeypatch.setattr(conftest, "real_homes", lambda: [tmp_path])
     before = conftest._real_state()  # noqa: SLF001
-    state = tmp_path / ".local" / "state" / "guardtrellis"
+    state = tmp_path / relative
     state.mkdir(parents=True)
     assert conftest._real_state() != before  # noqa: SLF001
     (state / "audit.jsonl").write_text("{}\n")

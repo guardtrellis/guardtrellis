@@ -2,7 +2,7 @@
   "name": "guardtrellis",
   "displayName": "GuardTrellis",
   "version": "0.3.0",
-  "description": "Checks prompts, tool calls and tool output for secrets on this machine, with the GuardTrellis binary, before they reach the model",
+  "description": "Check prompts, Bash commands and MCP arguments locally and mask supported successful results. Failed-tool errors can reach the model. Requires the GuardTrellis binary.",
   "author": {
     "name": "GuardTrellis",
     "url": "https://github.com/guardtrellis"
@@ -10,6 +10,7 @@
   "homepage": "https://github.com/guardtrellis/guardtrellis/tree/main/arms/claude-code",
   "repository": "https://github.com/guardtrellis/guardtrellis",
   "license": "Apache-2.0",
+  "icon": "./assets/icon.png",
   "keywords": ["security", "secrets", "privacy", "hooks"],
   "engines": {
     "claude-code": ">=2.1.295"

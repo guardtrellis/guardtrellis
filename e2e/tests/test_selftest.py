@@ -682,12 +682,11 @@ def _concurrency(leaky_make, mode: str, kind: str, sandbox, canaries) -> list[st
     from harness import concurrency
 
     launcher, _ = leaky_make(mode, hosts=())
-    count, policies = (
-        (concurrency.PARALLEL, ("agent-default", "privacy"))
+    made = (
+        concurrency.calls(sandbox, canaries, concurrency.PARALLEL, ("agent-default", "privacy"))
         if kind == "parallel"
-        else (concurrency.KILLED, ("secrets", "audit"))
+        else concurrency.kill_calls(sandbox, canaries)
     )
-    made = concurrency.calls(sandbox, canaries, count, policies)
     ran = concurrency.run([str(launcher)], sandbox, made, kind)
     return concurrency.judge(made, ran, sandbox, kind).problems
 

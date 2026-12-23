@@ -17,7 +17,6 @@ policy), never by the text of an entry.
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import os
 import sys
@@ -329,18 +328,6 @@ def _enforces(binary, sandbox, canaries, host: str, policy: str, shape: str) -> 
     return scenario.judge(case, canary, event, egress, sandbox.written(before), sandbox)
 
 
-def _moved_binary(binary, sandbox, name: str):
-    """The binary under test copied to a new path in the sandbox, as after a new version is
-    installed elsewhere. Only a script (a console script) can be copied alone."""
-    source = binary.argv[0]
-    if len(binary.argv) != 1 or not open(source, "rb").read(2) == b"#!":  # fs-ok: the binary under test, read only
-        pytest.skip("upgrade needs a binary that can be copied on its own (a console script)")
-    copy = sandbox.root / name / "guardtrellis"
-    sandbox.safe_mkdir(copy.parent)
-    sandbox.write(copy, open(source, "rb").read(), mode=0o755)  # fs-ok: the binary under test, read only
-    return dataclasses.replace(binary, argv=[str(copy)], label=f"{binary.label} (copied to {name})")
-
-
 def _receipts(binary, sandbox, host: str) -> list:
     """What `install` writes besides the host's config: its receipt."""
     files = sandbox.files()
@@ -392,8 +379,8 @@ def test_install_policy_audit_never_blocks_and_doctor_warns(binary, sandbox, nee
 @pytest.mark.parametrize("host", HOSTS)
 def test_upgrade_after_the_binary_moved_keeps_the_policy(binary, sandbox, need, canaries, record, host: str) -> None:
     need(f"install:{host}", f"hook:{host}", "doctor", "upgrade")
-    old = _moved_binary(binary, sandbox, "old")
-    new = _moved_binary(binary, sandbox, "new")
+    old = lifecycle.moved_binary(binary, sandbox, "old")
+    new = lifecycle.moved_binary(binary, sandbox, "new")
     assert (
         lifecycle.safe_install(old, sandbox, "install", host, "--scope", "user", "--policy", "privacy").returncode == 0
     )
