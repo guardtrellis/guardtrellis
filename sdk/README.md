@@ -26,7 +26,6 @@ python -m pip install 'guardtrellis==0.3.0'
 
 An explicit version opts into a prerelease when applicable. Optional integrations:
 `'guardtrellis[fastapi]==0.3.0'`,
-`'guardtrellis[langgraph]==0.3.0'`,
 `'guardtrellis[openai]==0.3.0'`,
 `'guardtrellis[gemini]==0.3.0'`.
 <!-- guardtrellis-release:end -->
@@ -326,7 +325,9 @@ by default; the source-checkout `observability` group enables an in-memory demon
 with a complete exported-metadata allowlist. Host telemetry configuration and lifecycle
 remain application responsibilities.
 
-FastAPI and LangGraph are optional extras (`.[fastapi]`, `.[langgraph]`). LangGraph input
+FastAPI is an optional extra (`.[fastapi]`). LangGraph has no extra in 0.3.0: install
+`langgraph` yourself to use it with GuardTrellis, and see the
+[migration guide](docs/migrating-0.2-to-0.3.md#langgraph) for why. LangGraph input
 checks run **before** text enters graph state. The example also checks model output before
 returning it to graph state. Instrumentation around callbacks may still capture raw data.
 

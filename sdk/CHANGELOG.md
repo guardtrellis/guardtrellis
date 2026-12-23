@@ -82,6 +82,9 @@ source of detection and policy; agent hosts and editors reach it through one com
   not "no settings": the hook gives its fail-closed answer, the editor protocol answers
   `runtime_error`, and `doctor` reports it. The hook's deadline is armed before configuration
   loads, so startup counts against it.
+- **LangGraph extra removed.** `guardtrellis[langgraph]` is not offered in 0.3.0, because LangGraph
+  always installs `orjson`, which has open advisories and no patched release. The example stays,
+  and the [migration guide](docs/migrating-0.2-to-0.3.md#langgraph) covers installing it yourself.
 - **Known limits** are one table in `docs/security-model.md` (commands assembled at run time,
   Copilot prompts, Cursor shell output, weak findings that only warn, the encoded-text
   budget, `audit`, look-alike scripts, the config pre-check); each quickstart links to its

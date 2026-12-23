@@ -46,6 +46,22 @@ path that stays the same across upgrades: `~/.local/share/guardtrellis/bin/guard
 (under `$XDG_DATA_HOME` when it is set), or
 `%LOCALAPPDATA%\Programs\GuardTrellis\current\guardtrellis.exe` on Windows.
 
+## LangGraph
+
+`guardtrellis[langgraph]` is not available in `0.3.0`. LangGraph always installs `orjson`,
+which has open security advisories, one of them critical
+([GHSA-x24x-6cph-g679](https://github.com/advisories/GHSA-x24x-6cph-g679)), and no patched
+release. We plan to bring the extra back in a later release.
+
+GuardTrellis itself never imported LangGraph, so your code keeps working if you install it
+yourself, after weighing those advisories:
+
+```sh
+python -m pip install 'guardtrellis>=0.3,<0.4' 'langgraph>=1,<2' 'langsmith>=0.3,<1'
+```
+
+The [LangGraph example](../examples/langgraph_app.py) is still in the repository.
+
 ## Detector defaults
 
 | What | `0.2.1` | `0.3.0` default | `legacy-0.2` |

@@ -186,12 +186,11 @@ def main() -> None:
         ("", SMOKE, CORE_EXAMPLES),
         ("[openai]", OPENAI_SMOKE, ("openai_app.py", "azure_openai_app.py")),
         (
-            "[fastapi,langgraph,openai,gemini]",
+            "[fastapi,openai,gemini]",
             None,
             (
                 *CORE_EXAMPLES,
                 "fastapi_app.py",
-                "langgraph_app.py",
                 "openai_app.py",
                 "azure_openai_app.py",
                 "gemini_app.py",
