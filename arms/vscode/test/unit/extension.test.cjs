@@ -74,7 +74,8 @@ function activate(t, places, { consent = 'allowed' } = {}) {
   }
   const context = mock.context(places.extension);
   mock.ready = extension.activate(context).ready;
-  t.after(() => context.subscriptions.forEach(item => item.dispose()));
+  mock.dispose = () => context.subscriptions.splice(0).forEach(item => item.dispose());
+  t.after(mock.dispose);
   return mock;
 }
 
@@ -439,6 +440,40 @@ test('Set Up GitHub Copilot Hooks: user scope, the stable binary, an explicit po
   assert.equal(mock.state.executed.filter(([id]) => id === 'vscode.diff').length, 1);
   assert.equal(mock.state.messages.filter(message => message.kind === 'warning').length, 1);
   assert.match(mock.state.messages.at(-1).text, /already set up/);
+});
+
+test('disposing setup unblocks a second command while the post-write doctor is stuck', async t => {
+  const places = folders(t);
+  const preview = userPreview(path.join(places.root, 'home', '.copilot', 'hooks', 'guardtrellis.json'));
+  const { spawn } = binary(t, places, { hooks: [[0, preview], [0, preview], [0, 'updated\n']] });
+  const mock = activate(t, places);
+  await mock.ready;
+
+  // Stall only the refresh after Apply. It deliberately ignores cancellation so the
+  // second command has to observe its own abort signal to finish.
+  const setup = require(path.join(ARM, 'out', 'setup.js'));
+  const started = Promise.withResolvers();
+  t.mock.method(setup, 'runDoctor', () => {
+    started.resolve();
+    return new Promise(() => {});
+  });
+  mock.state.replies.push('Apply');
+  await mock.api.commands.executeCommand('guardtrellis.setupCopilot');
+  await started.promise;
+  const before = spawn.mock.callCount();
+  assert.equal(commandsOf(spawn).filter(([, args]) => args[0] === 'install').length, 3);
+
+  let finished = false;
+  const pending = mock.api.commands.executeCommand('guardtrellis.setupCopilot').then(() => { finished = true; });
+  await flush();
+  assert.equal(finished, false, 'the second setup must wait for the refresh');
+  mock.dispose();
+  await flush();
+  assert.equal(finished, true, 'disposal must release the waiter even without a doctor result');
+  await pending;
+  assert.equal(spawn.mock.callCount(), before, 'no extra dry run or write');
+  assert.equal(mock.state.messages.filter(message => message.kind === 'warning').length, 1);
+  assert.equal(mock.state.messages.some(message => message.kind === 'error'), false);
 });
 
 test('the hooks policy comes from the user setting, always passed explicitly', async t => {
