@@ -337,7 +337,7 @@ def audit_path(env: dict[str, str]) -> str:
     """The POSIX self-tests use the sandbox's OS-specific log location."""
     if sys.platform == "darwin":
         return os.path.join(env["HOME"], "Library", "Logs", "GuardTrellis", "audit.jsonl")
-    return os.path.join(env["XDG_STATE_HOME"], "guardtrellis", "audit.jsonl")
+    return os.path.join(env.get("XDG_STATE_HOME", "."), "guardtrellis", "audit.jsonl")
 
 
 def late_audit(args: list[str], stdin: bytes, audit_log: str) -> int:
