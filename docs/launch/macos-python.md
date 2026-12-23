@@ -27,6 +27,10 @@ Setup stops if the dedicated review directory already exists.
   set -eu
   umask 077
   rev=FULL_COMMIT
+  case "$rev" in
+    *[!0-9a-f]*|'') echo 'Supply the reviewed 40-character Git commit.' >&2; exit 1 ;;
+  esac
+  test "${#rev}" -eq 40 || { echo 'Expected 40 hexadecimal characters.' >&2; exit 1; }
   root="$HOME/.guardtrellis-mac-review"
   mkdir "$root"
   git init -q "$root/source"

@@ -2,6 +2,9 @@
 
 GuardTrellis checks for secrets and personal data locally. Depending on the host, action
 and policy, it can block a request, mask a result or issue a warning that allows delivery.
+Agent hooks can check only the text the host sends them. See the
+[security model](docs/security-model.md) for coverage and gaps.
+
 This repo holds the whole platform: the Python SDK that does all detection, and thin
 integrations ("arms") for VS Code, Cursor, Claude Code, Codex and GitHub Copilot that call it.
 The platform is being built in four waves; this layout is on the `feat/platform` branch until

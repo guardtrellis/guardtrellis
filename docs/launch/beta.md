@@ -1,6 +1,6 @@
 # Run a limited first-use trial
 
-[Coverage](README.md) · [Local timing worksheet](https://github.com/guardtrellis/guardtrellis-platform/tree/d26401f69362cf836a0f548c12ea09114ec5209b/tools/first-use) · [Public feedback form source](../../.github/ISSUE_TEMPLATE/preview_feedback.yml)
+[Coverage](README.md) · [Timing record](#what-to-send-back) · [Public feedback form source](../../.github/ISSUE_TEMPLATE/preview_feedback.yml)
 
 **Draft for review.** Invitations are on hold. Start with one workflow per
 participant. Use a disposable project, a fresh profile, invented data and an
@@ -9,10 +9,10 @@ the person saw and what actually reached a recipient.
 
 ## Before inviting anyone
 
-Sahil records the public commit, package digest, verified download, supported
-client and OS, policy, setup steps, limits and recovery contact. Omkar confirms
-the candidate and the permitted scope. Both record the decision separately
-from public release approval. A PR build alone cannot start this trial.
+Record the public commit, package digest, verified download, supported client and
+OS, policy, setup steps, limits and recovery contact. Confirm the candidate and
+scope with the release owner. Record trial approval separately from public release
+approval. A PR build alone cannot start this trial.
 
 Pick one row from the [coverage table](README.md#which-users-to-invite-first).
 Recruit people who already use that workflow, then include a first-time user
@@ -38,7 +38,7 @@ delivery unobserved if there is no independent way to check it.
 
 ## The session
 
-1. Record the version and expected digest in the [offline worksheet](https://github.com/guardtrellis/guardtrellis-platform/tree/d26401f69362cf836a0f548c12ea09114ec5209b/tools/first-use).
+1. Record the version and expected digest in the [timing record](#what-to-send-back).
    Save each attempt locally. Start before the first download. If verification
    fails, stop before executing anything. Record which step failed.
 2. Install **one** route. Ask the participant to explain which actions they
@@ -65,7 +65,7 @@ uses it. Compare the settings with the local baseline without submitting them.
 
 ## Review outcomes
 
-Sahil groups attempts by candidate, OS, host version, scope, policy and
+Group attempts by candidate, OS, host version, scope, policy and
 install route. For each group report attempts, completed unaided, verified
 blocks, unknown outcomes, duplicates, successful removals, time range and
 common sticking points. Count interrupted attempts in the denominator.
@@ -76,17 +76,17 @@ and prepared archives have separate results. Never pool OS timings.
 Pause a route on an unexpected delivery, unexpected tool execution, failed
 verification, unmanaged settings change or broken removal. Keep sensitive
 details off GitHub issues. Route security concerns to
-[private reporting](../../SECURITY.md). Omkar reproduces product failures
-with synthetic examples. Sahil updates the instructions, follows up with
-affected participants through the agreed channel and repeats the failed step
-and its control on the replacement build before proposing a restart.
+[private reporting](../../SECURITY.md). Reproduce product failures with synthetic
+examples. Update the instructions and follow up with affected participants through
+the agreed channel. Repeat the failed step and its control on the replacement
+build before proposing a restart.
 
 ## What to send back
 
-The worksheet runs locally and sends nothing. Review exports before sharing.
+Keep the full timing record locally. Review a copy before sharing.
 For a public [issue](https://github.com/guardtrellis/guardtrellis/issues/new/choose)
 use the preview form when available. Otherwise use the short template below.
-Posting exposes the author's GitHub identity. Do not upload the worksheet or
+Posting exposes the author's GitHub identity. Do not upload the full record or
 screenshots by default. Keep only the agreed result and delete scratch copies
 after review under the participant's agreement.
 
@@ -95,7 +95,7 @@ Client version, OS family, architecture and product revision
 Install method, policy, scope, trust state and step
 Clean control and marked result in the interface
 Independent recipient outcome and tool count, or unobserved
-Elapsed seconds, start point and any help needed
+Elapsed seconds from download to first block or failure, any help needed
 Retry, restart, upgrade and removal results
 One thing to improve
 ```

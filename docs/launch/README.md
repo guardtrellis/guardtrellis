@@ -8,27 +8,26 @@ the action, client, policy and trust settings.
 
 ## Which users to invite first
 
-Start with local Apple silicon users on one of the first three rows. Agree an approved install
-route, a synthetic first check, recovery, removal and a support contact before inviting anyone.
+Start with an approved local workflow on Apple silicon. Before inviting anyone, agree
+on the install route, a synthetic first check, recovery, removal and a support contact.
 
 | Client | What a tester can check | Limit to put next to the setup instructions |
 | --- | --- | --- |
-| [Claude Code](../quickstart/claude-code.md) | Direct user hooks or the local plugin, separately. Marked prompts, Bash arguments and MCP arguments are stopped. Successful results can be masked. | A failed command can send its error text. Masking a result does not undo the action. |
-| [Codex CLI](../quickstart/codex.md) | User hooks the person has trusted. Marked prompts, shell calls and shell output are stopped. | Without trust, prompts reach the model. Check trust after setup and after every change. Hosted tools are not covered. |
+| [Claude Code](../quickstart/claude-code.md) | Test marked prompts, Bash arguments and MCP arguments with direct hooks. Test the local plugin separately with a prompt and Bash. Check masking on each supported result type. | A failed command can send its error text. Masking a result does not undo the action. |
+| [Codex CLI](../quickstart/codex.md) | Review and trust the user hooks, then try a marked prompt, shell command and shell output. | Without trust, prompts reach the model. Check trust after setup and after every change. Check file tools separately. Hosted tools and failed-tool errors remain outside this trial. |
 | [VS Code](../quickstart/vscode.md) | In a trusted local workspace, prepare, review, copy or discard a checked draft. | Diagnostics do not prevent edits. Chat, completions, agent mode, web and remote workspaces are excluded. |
 | [Copilot CLI](../quickstart/copilot.md) | Selected tool calls and results, with user or portable project hooks. | Prompts and failed tools' errors can pass through. A hook timeout lets the tool call run. Cloud needs its own trial. |
-| [Cursor](../quickstart/cursor.md) | Setup, health and removal. | Not yet tried in the signed-in desktop app. Do not advertise protection or file-read denial. |
+| [Cursor](../quickstart/cursor.md) | Try a fictional prompt, shell argument and local MCP argument with direct project hooks and a clean retry. Test the plugin separately. | The experimental route needs independent review. Shell output may expose the original value. A read refusal cannot establish that file content stayed out of context. |
 
 A warning permits delivery. Keep the [policy table](../spec/decision-table.md),
 [security model](../security-model.md) and [privacy notes](../privacy.md) beside each claim.
-[Host capabilities](../spec/host-capabilities.md) records the client version behind each one.
-A result on one version or package does not carry over to another.
+Compare [host capabilities](../spec/host-capabilities.md) with a trial on the exact
+client version and package being offered.
 
 ## Where status lives
 
-This page has no dates, scores or pull request status. Gate results come from the
-[evidence run](../runbook.md) on the commit being reviewed. Review and release decisions are
-recorded on the pull request or issue they belong to.
+Check the [evidence run](../runbook.md) on the commit under review. Record each decision
+on the relevant pull request or issue.
 
 Never attach real prompts, hook payloads, credentials, full local paths or unsanitized logs.
 Report security concerns through

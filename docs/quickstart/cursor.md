@@ -1,8 +1,7 @@
 # Quickstart: Cursor
 
-> **0.3.0 preview.** Installed Cursor delivery remains unverified. Wait for
-> an approved package and verified download before running the commands
-> below. See the [current coverage](../launch/README.md).
+> **0.3.0 preview.** Test direct hooks and the plugin separately. Wait for
+> an approved package and a verified download before running these commands. See the [current coverage](../launch/README.md).
 
 Test a fictional prompt on macOS or Linux. You need Cursor,
 `curl` and the GitHub CLI (`gh`, to check the download). On Windows, install the binary with

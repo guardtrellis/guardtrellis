@@ -14,7 +14,7 @@ on the day of use. Replace bracketed fields only after the corresponding
 > an email address. Some actions still send the original text.
 >
 > The [Python SDK 0.2.1](https://pypi.org/project/guardtrellis/0.2.1/) is
-> available today. The agent and editor integrations are under review.
+> available for a local trial. The agent and editor integrations are under review.
 > [Compare the tested workflows and limits](README.md#which-users-to-invite-first)
 > before deciding whether to try a preview.
 
@@ -31,16 +31,15 @@ policy, recovery steps and exclusions beside the install action.
 | Copilot CLI | Check selected tool calls and results. Prompt checks can report a finding while the prompt still reaches the model. |
 | Cursor | Experimental setup for testing hooks with fictional input. Installed desktop coverage is still being evaluated. |
 
-Keep Cursor out of an availability announcement until there is installed
-evidence. Do not describe an explicit check, warning, editor diagnostic or
-MCP tool as continuous protection.
+Announce a Cursor route only after an independent review of that exact package
+and client. An explicit check, warning, editor diagnostic or MCP tool cannot
+demonstrate continuous protection.
 
 ## One-minute preview walkthrough
 
-Use the [website preview](https://github.com/guardtrellis/guardtrellis-platform/pull/22)
-offline. Its decision record is a set of fixed illustrations. Use the
-[installed observations](https://github.com/guardtrellis/guardtrellis-platform/blob/2f1a61239df7005b55e56e407e96b225fe493d13/tests/acceptance/runs/2026-12-22-pr148-macos.md)
-for the separate question of what a client actually delivered.
+Label fixed illustrations as examples. For an installed result show the tested
+client version and route, the clean control and the observed outcome. Use only
+invented data. Leave out any result that has no matching [record](distribution.md#copy-one-record-per-route-and-target).
 
 | Time | Show | Say |
 | --- | --- | --- |
@@ -48,7 +47,7 @@ for the separate question of what a client actually delivered.
 | 10–20s | VS Code | “Here I can review a masked draft. My original file stays unchanged.” |
 | 20–30s | Copilot CLI | “This same prompt can reach the model. The CLI can check selected tool actions.” |
 | 30–43s | Find your tool → Installed trials | “Read across the row for the client version, the actions we tried and the gaps.” |
-| 43–50s | Awaiting a trial | “Cursor still needs a desktop trial before we can describe installed coverage.” |
+| 43–50s | Cursor limits | “Shell output can still contain the original text. A file-read refusal alone cannot establish what reached the model.” |
 | 50–60s | Try the Python SDK | “The published SDK runs a local example with no model key. The platform is still in review.” |
 
 ## What existing users need to know
@@ -84,7 +83,7 @@ tag use its own [versioned instructions](https://github.com/guardtrellis/guardtr
 | --- | --- |
 | Python scanners | More formats are recognised by default. A warning can still deliver text. Compare the selected action and the exact text passed to a local stand-in. Use `profile="legacy-0.2"` on both scanners for the older detector set. |
 | Existing terminal scripts | The plain `guardtrellis check` command keeps the old detectors in 0.3.x. Opt in with `--profile default`. Check the exit status before consuming output. Agent and editor protocol calls use their own policies. |
-| Old project links | Try the former repository URL, an existing issue, a release, PyPI project links and the old documentation anchors. The [compatibility pages](https://github.com/guardtrellis/guardtrellis/pull/164) and [contributor guide](../../CONTRIBUTING.md) need a second check on the default branch after promotion. |
+| Old project links | Try the former repository URL, an existing issue, a release, PyPI project links and the old documentation anchors. The [compatibility guide](../compatibility.md) and [contributor guide](../../CONTRIBUTING.md) need a second check on the default branch after promotion. |
 | Earlier Cursor helper | The [0.1.0-preview.4 helper](https://github.com/guardtrellis/guardtrellis-cursor/releases/tag/v0.1.0-preview.4) expects SDK 0.1.9. Keep its environment separate. Neither 0.2.1 nor this 0.3.0 candidate is a drop-in replacement. Confirm the new listing and removal instructions before redirecting users or retiring anything. |
 
 See the [migration guide](../../sdk/docs/migrating-0.2-to-0.3.md) for the full
@@ -100,6 +99,6 @@ set of changes. Re-run representative examples before changing a production pin.
 > [private reporting](https://github.com/guardtrellis/guardtrellis/security/advisories/new)
 > for suspected exposure.
 
-Sahil verifies the links and support route. Omkar confirms the affected builds,
-cause and recovery steps. Publish a correction only after owner approval and
+Verify the links and support route. Confirm the affected builds, cause and
+recovery steps with the release owner. Publish a correction only after owner approval and
 verification of a clean installation and an upgrade from the affected version.
