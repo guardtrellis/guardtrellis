@@ -1,0 +1,31 @@
+{
+  "captured_from": {
+    "method": "capture",
+    "host_version": "2.1.335",
+    "os": "darwin-arm64",
+    "captured_on": "2026-12-23",
+    "truncated": false
+  },
+  "host": "claude-code",
+  "event": "PostToolUseFailure",
+  "payload": {
+    "cwd": "/home/user/my-project",
+    "duration_ms": 1,
+    "effort": {
+      "level": "medium"
+    },
+    "error": "Exit code 1\nincomplete",
+    "hook_event_name": "PostToolUseFailure",
+    "is_interrupt": false,
+    "permission_mode": "default",
+    "prompt_id": "prompt_id-error",
+    "session_id": "session_id-error",
+    "tool_input": {
+      "command": "printf ok >> observed.txt; printf incomplete >&2; exit 1",
+      "description": "store"
+    },
+    "tool_name": "Bash",
+    "tool_use_id": "tool_use_id-error",
+    "transcript_path": "/home/user/transcript.jsonl"
+  }
+}
