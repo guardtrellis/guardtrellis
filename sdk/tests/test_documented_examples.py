@@ -56,15 +56,46 @@ def _redact(text: str, **options: object) -> str | None:
 
 
 @pytest.mark.parametrize("decoration", DECORATIONS)
-@pytest.mark.parametrize(("name", "value", "options"), REAL, ids=[r[0] for r in REAL])
+@pytest.mark.parametrize(
+    ("name", "value", "options"),
+    [pytest.param(n, v, opts, id=n) for n, v, opts in REAL if n != "stripe"],
+)
 def test_a_real_token_with_example_or_x_appended_is_still_redacted(
     name, value, options, decoration
 ):
-    if name == "stripe" and decoration[0] in "-_":
-        pytest.skip("frozen 0.2.1 Stripe contract: see test_stripe_rejects_a_separator_suffix")
     text = f"KEY={value}{decoration} end"
     redacted = _redact(text, **options)
     assert redacted is not None and value not in redacted, name
+
+
+@pytest.mark.parametrize("decoration", DECORATIONS)
+def test_stripe_suffixes_follow_the_default_and_opt_in_boundaries(decoration):
+    value = next(v for n, v, _ in REAL if n == "stripe")
+    text = f"KEY={value}{decoration} end"
+    masked = "KEY=[SECRET] end"
+    # The default live-key detector ends at a hyphen. The frozen opt-in detector
+    # reads the whole candidate instead. Unchanged text records a known miss.
+    default, opt_in = {
+        "-EXAMPLE": ("KEY=[SECRET]-EXAMPLE end", text),
+        "_EXAMPLE": (text, text),
+        "_xxxxxxxx": (text, text),
+    }.get(decoration, (masked, masked))
+    for profile, enabled, expected in (
+        ("default", False, default),
+        ("default", True, opt_in),
+        ("legacy-0.2", True, opt_in),
+    ):
+        for action in (Action.BLOCK, Action.REDACT):
+            scanner = SecretScanner(profile=profile, stripe_keys=enabled, action=action)
+            result = Guard(input_scanners=[scanner]).scan(text)
+            if expected == text:
+                assert result.action == Action.ALLOW
+                assert not result.findings
+                assert result.text == text
+            else:
+                assert result.action == action
+                assert [f.code for f in result.findings] == ["secret_stripe_secret_live"]
+                assert result.text == (None if action == Action.BLOCK else expected)
 
 
 @pytest.mark.parametrize("decoration", ["EXAMPLE ", "xxxxxxxx ", "EXAMPLE=", "xxxxxxxx:"])
