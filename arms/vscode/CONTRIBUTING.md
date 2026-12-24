@@ -103,6 +103,9 @@ npm run check:inventory -- --vsix "dist/vsix/guardtrellis-vscode-linux-x64-$(cat
 The extension ships no runtime npm modules. Keep the development lockfile for `npm ci` in
 the source checkout. Staging it would make npm report build tools as shipped components.
 The VSIX inventory should list only the CLI, with the archive's components nested under it.
+With `--sbom`, use the archive and adjacent `.cdx.json` from the same build. The builder
+checks the archive name, target, version and SHA-256 before packaging. Stage each target
+separately so its manifest pin and third-party notices also match.
 
 CI's VSIX files are for testing only. Release VSIXs come from the attested release archives
 (`build_platform_vsix.py --release-dir`).
