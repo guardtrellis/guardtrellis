@@ -11,7 +11,7 @@
 // - CPython (pkg:generic/cpython): the interpreter's LICENSE.txt, given by --python-license;
 // - native libraries (pkg:generic/<name>: OpenSSL, libffi, libgcc_s...): <name>.txt in
 //   --native-licenses (packaging/sbom/licenses/, one per entry of gt_sbom.py's NATIVE).
-// A component without a licence text, a version that differs from the environment's, or a
+// A component without a notice, a version that differs from the environment's, or a
 // component of another kind fails the run: the VSIX never ships with a notice missing.
 'use strict';
 
@@ -91,7 +91,8 @@ function notices(options) {
     '',
     'The platform-specific GuardTrellis extension includes the standalone guardtrellis binary, a',
     'PyInstaller build of the GuardTrellis Python package (Apache-2.0, see LICENSE.txt). It contains',
-    'the software below, each under its own licence, whose texts follow.',
+    'the software listed below. Each component has its own licence. The notices include',
+    'licence texts or references to the applicable terms.',
     '',
   ];
   for (const component of components) {

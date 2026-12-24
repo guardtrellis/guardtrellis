@@ -37,7 +37,7 @@ function sbom(root, components) {
 
 const pypi = (name, version) => ({ name, version, purl: `pkg:pypi/${name}@${version}` });
 
-test('notices hold every bundled component\'s licence text, CPython\'s included', t => {
+test('notices include the licence texts for Python packages and CPython', t => {
   const root = scratch(t);
   const site = path.join(root, 'site-packages');
   distribution(site, 'jsonschema', '4.26.0', { 'licenses/COPYING': 'Fictional MIT text for jsonschema' });
@@ -57,7 +57,7 @@ test('notices hold every bundled component\'s licence text, CPython\'s included'
   assert.ok(text.indexOf('cpython') < text.indexOf('jsonschema 4.26.0'), 'sorted by name');
 });
 
-test('native libraries take their licence text from the vendored folder (review 2, N10)', t => {
+test('native libraries take their notices from the vendored folder (review 2, N10)', t => {
   const root = scratch(t);
   const site = path.join(root, 'site-packages');
   fs.mkdirSync(site);
@@ -80,6 +80,20 @@ test('native libraries take their licence text from the vendored folder (review 
   for (const name of ['openssl', 'libffi', 'zlib', 'expat', 'mpdecimal', 'bzip2', 'xz', 'libgcc', 'sqlite', 'msvc-runtime']) {
     assert.ok(fs.statSync(path.join(vendored, `${name}.txt`)).size > 100, name);
   }
+});
+
+test('the Windows runtime notice retains the references to the Microsoft terms', t => {
+  const root = scratch(t);
+  const vendored = path.resolve(ARM, '../../packaging/sbom/licenses');
+  const text = notices.notices({
+    sbom: sbom(root, [{ name: 'msvc-runtime', purl: 'pkg:generic/msvc-runtime' }]),
+    'native-licenses': vendored,
+  });
+  const notice = fs.readFileSync(path.join(vendored, 'msvc-runtime.txt'), 'utf8');
+  assert.ok(text.includes(notice.trimEnd()));
+  assert.ok(text.includes('https://visualstudio.microsoft.com/license-terms/'));
+  assert.ok(text.includes('https://learn.microsoft.com/visualstudio/releases/2022/redistribution'));
+  assert.match(text, /licence texts or references/);
 });
 
 test('a component without a licence, at another version, or of an unknown kind fails', t => {

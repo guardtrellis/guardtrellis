@@ -107,7 +107,9 @@ The SDK accepts local fragment references, such as `#/$defs/summary`, and constr
 
 ## Privacy and support
 
-The checked text, transient literals, and findings stay on your computer: the extension passes them to the local `guardtrellis` binary on standard input and makes no network connection. Other extensions may be able to read a draft while its preview is open. After copying, the draft is subject to your system clipboard history and sync. The extension includes `PRIVACY.md`, `SUPPORT.md` and `ThirdPartyNotices.txt` (the licences of everything the bundled binary carries) in its installation folder.
+The checked text, transient literals, and findings stay on your computer. The extension passes them to the local `guardtrellis` binary on standard input and makes no network connection. Other extensions may be able to read a draft while its preview is open. After copying, the draft is subject to your system clipboard history and sync.
+
+The installation folder includes `PRIVACY.md`, `SUPPORT.md` and `ThirdPartyNotices.txt`. The notices include licence texts or references for the bundled software. On Windows, the Microsoft Visual C++ runtime notice links to the applicable terms.
 
 Report problems on [the GuardTrellis issue tracker](https://github.com/guardtrellis/guardtrellis/issues). Use a fictional selection and the message from **GuardTrellis: Check Setup** or the failed command, with private details removed. [Report vulnerabilities privately](https://github.com/guardtrellis/guardtrellis/security/advisories/new).
 
