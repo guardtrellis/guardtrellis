@@ -26,6 +26,7 @@ import gt_targets as targets  # noqa: E402
 import release_checks as checks  # noqa: E402
 from binary import build  # noqa: E402
 from guardtrellis import delivery  # noqa: E402
+from sbom import gt_sbom  # noqa: E402
 
 HOLD = "Native signing providers, protected environments and release approval are outstanding"
 CONFIG = targets.load()
@@ -34,6 +35,7 @@ TRUST = CONFIG.section("attestation")
 REF = TRUST["source_ref"].format(version=VERSION)
 EXTENSION = json.loads((ROOT / "arms/vscode/package.json").read_bytes())
 PUBLISHER = "guardtrellis"
+BUILD_PYTHON = "3.12.11"
 ROOT_FILE = TRUST["trusted_root"]
 SUMS = CONFIG.checksums_name
 SUFFIXES = (TRUST["attestation_suffix"], TRUST["signature_suffix"])
@@ -279,6 +281,84 @@ def check_vsix(path: Path, root: Path, target: targets.Target) -> None:
             require(checks.sha256_file(local) == digest, f"VSIX payload differs: {name}")
 
 
+def check_sboms(directory: Path, root: Path, target: targets.Target) -> None:
+    """Reconstruct the CLI inventory from the checked files, even if both SBOMs agree."""
+    archive = directory / CONFIG.archive_name(VERSION, target.name)
+    expected = gt_sbom.python_sbom(
+        ROOT / "sdk/uv.lock",
+        archive,
+        VERSION,
+        target=target.name,
+        python=BUILD_PYTHON,
+        pyinstaller=True,
+        build=root,
+    )
+    actual = json.loads((directory / CONFIG.sbom_name(archive.name)).read_bytes())
+    # The native job and the two independent checks run at different times.
+    for document in (actual, expected):
+        require(
+            isinstance(document, dict) and isinstance(document.get("metadata"), dict),
+            f"invalid SBOM for {archive.name}",
+        )
+        document["metadata"].pop("timestamp", None)
+    require(actual == expected, f"CLI SBOM differs from the build for {archive.name}")
+
+    vsix = directory / vsix_name(target)
+    editor = json.loads((directory / CONFIG.sbom_name(vsix.name)).read_bytes())
+    require(
+        isinstance(editor, dict)
+        and editor.get("bomFormat") == "CycloneDX"
+        and editor.get("specVersion") == gt_sbom.SPEC_VERSION
+        and isinstance(editor.get("metadata"), dict)
+        and isinstance(editor.get("components"), list),
+        f"invalid SBOM for {vsix.name}",
+    )
+
+    def check_component(component: dict, name: str, file: Path, properties: dict) -> None:
+        require(
+            isinstance(component, dict)
+            and component.get("name") == name
+            and component.get("version") == VERSION
+            and component.get("hashes") == [{"alg": "SHA-256", "content": checks.sha256_file(file)}]
+            and isinstance(component.get("properties"), list),
+            f"wrong SBOM component for {file.name}",
+        )
+        for key, value in properties.items():
+            matches = [
+                p.get("value")
+                for p in component["properties"]
+                if isinstance(p, dict) and p.get("name") == f"guardtrellis:{key}"
+            ]
+            require(matches == [value], f"wrong SBOM {key} for {file.name}")
+
+    check_component(
+        editor["metadata"].get("component"),
+        EXTENSION["name"],
+        vsix,
+        {"artifact": vsix.name, "vscode-target": target.vscode_target},
+    )
+    project = CONFIG.section("project")["name"]
+    matches = [
+        c
+        for c in editor["components"]
+        if isinstance(c, dict) and c.get("bom-ref") == f"{project}-binary@{VERSION}"
+    ]
+    require(len(matches) == 1, f"expected one CLI in the SBOM for {vsix.name}")
+    check_component(
+        matches[0],
+        project,
+        root / target.executable,
+        {
+            "target": target.name,
+            "path": f"{CONFIG.section('vsix')['binary_dir']}/{target.executable}",
+        },
+    )
+    require(
+        matches[0].get("components") == expected["components"],
+        f"nested CLI SBOM differs from the build for {vsix.name}",
+    )
+
+
 def bundles(path: Path) -> tuple[Path, Path]:
     return (path.with_name(path.name + SUFFIXES[0]), path.with_name(path.name + SUFFIXES[1]))
 
@@ -347,6 +427,7 @@ def check_release(directory: Path, manifest: Path, signed: bool) -> None:
     for name, target in CONFIG.targets.items():
         with tempfile.TemporaryDirectory() as scratch:
             root = unpack(directory, name, Path(scratch) / "archive")
+            check_sboms(directory, root, target)
             verify(root / target.executable)
             verify(root / delivery.MANIFEST_NAME)
             check_vsix(directory / vsix_name(target), root, target)
@@ -436,7 +517,7 @@ def pack(directory: Path, name: str, output: Path, bundle: Path) -> None:
             "--target",
             name,
             "--python",
-            "3.12.11",
+            BUILD_PYTHON,
             "--version",
             VERSION,
             "--artifact",

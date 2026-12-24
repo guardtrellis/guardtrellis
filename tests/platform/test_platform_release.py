@@ -15,6 +15,7 @@ from release_fakes import ROOT, VERSION, fake_prebuilt, needs
 
 sys.path.insert(0, str(ROOT / "scripts"))
 import platform_release as release  # noqa: E402
+from sbom import gt_sbom  # noqa: E402
 
 SHA = "a" * 40
 REPO = "guardtrellis/guardtrellis"
@@ -217,6 +218,31 @@ def make_vsix(path: Path, root: Path, target, *, alter: bool = False) -> None:
                 z.writestr(f"extension/bin/guardtrellis/{file.relative_to(root).as_posix()}", data)
 
 
+def write_inventories(directory, root, target):
+    archive = directory / release.CONFIG.archive_name(VERSION, target.name)
+    cli = gt_sbom.python_sbom(
+        ROOT / "sdk/uv.lock",
+        archive,
+        VERSION,
+        target=target.name,
+        python="3.12.11",
+        pyinstaller=True,
+        build=root,
+    )
+    vsix = directory / release.vsix_name(target)
+    npm = {"name": release.EXTENSION["name"], "version": VERSION}
+    editor = gt_sbom.vsix_sbom(
+        {"bomFormat": "CycloneDX", "metadata": {"component": npm}},
+        vsix,
+        VERSION,
+        target.name,
+        release.checks.sha256_file(root / target.executable),
+        cli,
+    )
+    for asset, doc in ((archive, cli), (vsix, editor)):
+        gt_sbom.write(doc, directory / release.CONFIG.sbom_name(asset.name))
+
+
 @pytest.fixture
 def candidate(tmp_path, monkeypatch):
     """Exercise the real archive -> manifest -> VSIX handoff without native or OIDC credentials."""
@@ -237,6 +263,7 @@ def candidate(tmp_path, monkeypatch):
                 bundle.write_bytes(b"test only")
         release.build.archive(root, build, directory)
         make_vsix(directory / release.vsix_name(target), root, target)
+        write_inventories(directory, root, target)
     listed = release.assets() - {release.ROOT_FILE, release.SUMS, "install.ps1", "install.sh"}
     (directory / release.SUMS).write_bytes(release.sums(directory, listed).encode())
     manifest = {
@@ -292,6 +319,52 @@ def test_five_archives_and_vsix_reverified_after_download(candidate, tmp_path, m
     (directory / "install.sh.sigstore.json").unlink()
     with pytest.raises(ValueError, match="missing"):
         release.check_release(directory, report, signed=True)
+
+
+@pytest.mark.parametrize(
+    "change", ["nested", "both", "executable", "duplicate", "platform", "vsix-digest"]
+)
+def test_rechecks_inventories_even_if_the_manifest_matches(
+    candidate, tmp_path, monkeypatch, change
+):
+    directory, manifest = candidate
+    target = release.CONFIG.target("linux-x64")
+    sidecar = directory / release.CONFIG.sbom_name(release.vsix_name(target))
+    editor = json.loads(sidecar.read_bytes())
+    binary = editor["components"][-1]
+    if change in ("nested", "both"):
+
+        def inventory(name):
+            return directory / release.CONFIG.sbom_name(release.CONFIG.archive_name(VERSION, name))
+
+        other = json.loads(inventory("windows-x64").read_bytes())["components"]
+        assert other != binary["components"]
+        binary["components"] = other
+        if change == "both":
+            original = json.loads(inventory(target.name).read_bytes())
+            original["components"] = other
+            gt_sbom.write(original, inventory(target.name))
+    elif change == "executable":
+        binary["hashes"][0]["content"] = "0" * 64
+    elif change == "duplicate":
+        editor["components"].append(binary)
+    elif change == "platform":
+        editor["metadata"]["component"]["properties"][-1]["value"] = "win32-x64"
+    else:
+        editor["metadata"]["component"]["hashes"][0]["content"] = "0" * 64
+    gt_sbom.write(editor, sidecar)
+
+    # Model a packaging mistake before the checksums and manifest were produced.
+    listed = release.assets() - {release.ROOT_FILE, release.SUMS, "install.ps1", "install.sh"}
+    (directory / release.SUMS).write_bytes(release.sums(directory, listed).encode())
+    for row in manifest["artifacts"]:
+        row["sha256"] = release.checks.sha256_file(directory / row["artifact"])
+    release.check_manifest(manifest, directory, SHA)
+    report = tmp_path / "report.json"
+    report.write_text(json.dumps(manifest))
+    monkeypatch.setattr(release, "verify", lambda path: None)
+    with pytest.raises(ValueError, match="SBOM"):
+        release.check_release(directory, report, signed=False)
 
 
 def test_manifest_rejects_every_incomplete_result_and_wrong_input(candidate):

@@ -24,8 +24,11 @@ can be changed by an input or a repository variable.
    [the dry run](../.github/workflows/release-dry-run.yml) in release mode. It builds
    all five platform VSIX files from these archives and renders the install scripts.
 6. Check the release manifest and exact GitHub file list. Compare the entire CLI tree
-   inside every VSIX with its archive. Verify the inner GitHub provenance and Sigstore
-   signatures. Attest and sign the final assets, including the installers and VSIX files.
+   inside every VSIX with its archive. Rebuild each CLI inventory from the unpacked
+   files and the SDK lockfile. Compare it with the archive inventory and the CLI
+   components listed in the VSIX inventory. Check the platform, executable path
+   and digest. Verify GitHub provenance and Sigstore signatures for the executable
+   and manifest. Attest and sign the final assets, including installers and VSIX files.
 7. A read-only job downloads the signed artifact by ID and repeats verification against
    the original release manifest. Only the publication job can write release contents.
    It checks the full file set by digest before upload and again after downloading the
