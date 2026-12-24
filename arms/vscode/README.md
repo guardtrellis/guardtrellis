@@ -117,9 +117,9 @@ The extension ID is `guardtrellis.guardtrellis-vscode`. VS Code treats different
 
 - [x] **Publisher ID.** The Visual Studio Marketplace publisher, Open VSX namespace and `publisher` in `package.json` all use `guardtrellis`.
 - [x] **Support.** The manifest links to the repository and GitHub Issues. Security reports go through the private form above.
-- [ ] **Store access.** Verify Open VSX namespace ownership and the publisher agreement. Confirm publishing rights separately in each store before submission.
-- [ ] **Publishing credentials.** Configure each store's credentials in a protected release workflow before publishing.
+- [x] **Store access.** Both stores showed owner access on 24 December 2026. Open VSX showed a [verified namespace](https://open-vsx.org/namespace/guardtrellis) and a signed publisher agreement. Recheck access before submission.
+- [ ] **Publishing credentials.** Configure and verify each store's publishing access in a protected release workflow before submission.
 - [ ] **Signing.** macOS signing and notarization, and Windows signing, of the bundled binary, so that it runs when started from the extension folder. Signing changes the executables, so the release writes the build manifest again after signing (`build.py --skip-build --no-smoke`) and publishes, attests and bundles that one.
-- [ ] **Windows VSIX fix provenance.** Confirm that the kept Windows behaviours (`docs/provenance.md`) are the whole of `fix/windows-vsix-cli-path`.
+- [x] **Windows VSIX fix provenance.** The maintainer confirmed that the CLI launch and file path changes recorded in `docs/provenance.md` cover the entire fix.
 - [ ] **Third-party notices.** Review `NOTICE` and the generated `ThirdPartyNotices.txt`, including the native libraries (`packaging/sbom/licenses/`; the MSVC runtime's terms are given by reference).
 - [ ] **Release VSIXs** are built from the attested release archives (`build_platform_vsix.py --release-dir`), never from CI's test builds.
