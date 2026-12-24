@@ -350,6 +350,22 @@ test('Check Setup names the bundled binary, its version and the stable path', as
   assert.ok(info.text.includes(`Hooks use ${places.stable}.`));
 });
 
+for (const [count, expected] of [[1, '1 setup problem remains'], [2, '2 setup problems remain']]) {
+  test(`Check Setup says "${expected}" after a successful sample`, async t => {
+    const places = folders(t);
+    const checks = Array.from({ length: count }, (_, index) => ({
+      name: `hook ${index}`, ok: false, info: false, message: 'missing', fix: 'reinstall',
+    }));
+    binary(t, places, { doctor: { ok: false, checks } });
+    const mock = activate(t, places);
+    await mock.ready;
+    await mock.api.commands.executeCommand('guardtrellis.checkSetup');
+    const info = mock.state.messages.find(message => message.kind === 'information');
+    assert.match(info.text, /checked a sample draft successfully/);
+    assert.ok(info.text.endsWith(` ${expected}. Run GuardTrellis: Show Setup Report.`), info.text);
+  });
+}
+
 test('without a binary: a persistent status, "not checked" on every file, and how to install', async t => {
   const places = folders(t, { bundled: false });
   const { spawn } = binary(t, places);

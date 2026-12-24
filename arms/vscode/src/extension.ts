@@ -739,7 +739,7 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
         const where = binary.source === 'bundled' ? 'the bundled binary' : 'the binary set in guardtrellis.binaryPath';
         const stable = placed ? ` Hooks use ${placed.stablePath}.` : '';
         const problems = doctorProblems.length
-          ? ` ${doctorProblems.length} setup ${doctorProblems.length === 1 ? 'problem' : 'problems'} remain: run GuardTrellis: Show Setup Report.`
+          ? ` ${doctorProblems.length} setup ${doctorProblems.length === 1 ? 'problem remains' : 'problems remain'}. Run GuardTrellis: Show Setup Report.`
           : '';
         void vscode.window.showInformationMessage(
           `GuardTrellis ${binary.version} (${where}) checked a sample draft successfully.${stable}${problems}`,
