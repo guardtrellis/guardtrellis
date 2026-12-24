@@ -7,6 +7,7 @@ instead).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import stat
@@ -174,6 +175,82 @@ def test_refusals_write_nothing(
     assert code == 1
     assert message in capsys.readouterr().err
     assert not list(out.glob("*.vsix")) if out.exists() else True
+
+
+def test_staged_pin_must_match_the_selected_archive(
+    npm: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    release = build_release(tmp_path / "release", VERSION, ["linux-x64"])
+    extension = tmp_path / "ext"
+    shutil.copytree(FIXTURE, extension)
+    package = extension / "package.json"
+    manifest = json.loads(package.read_text())
+    manifest["files"].append("guardtrellis-binary.json")
+    package.write_text(json.dumps(manifest))
+    pin = {"version": VERSION, "manifest_sha256": "0" * 64}
+    (extension / "guardtrellis-binary.json").write_text(json.dumps(pin))
+    out = tmp_path / "out"
+    code = bpv.main(
+        ["--extension", str(extension), "--release-dir", str(release.directory),
+         "--version", VERSION, "--targets", "linux-x64", "--out", str(out)]
+    )  # fmt: skip
+    assert code == 1
+    assert "guardtrellis-binary.json" in capsys.readouterr().err
+    assert not out.exists() or not list(out.iterdir())
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "valid",
+        "missing-pin",
+        "missing-manifest",
+        "invalid-json",
+        "target",
+        "version",
+        "pin-version",
+    ],
+)
+def test_editor_pin_checks_the_packaged_manifest(tmp_path: Path, case: str) -> None:
+    package = {"name": "guardtrellis-vscode", "version": VERSION}
+    build = {
+        "target": "linux-arm64" if case == "target" else "linux-x64",
+        "version": "0.2.9" if case == "version" else VERSION,
+    }
+    raw = json.dumps(build).encode()
+    pin = {
+        "version": "0.2.9" if case == "pin-version" else VERSION,
+        "manifest_sha256": hashlib.sha256(raw).hexdigest(),
+    }
+    vsix = tmp_path / "editor.vsix"
+    with zipfile.ZipFile(vsix, "w") as zf:
+        if case != "missing-pin":
+            contents = "{" if case == "invalid-json" else json.dumps(pin)
+            zf.writestr("extension/guardtrellis-binary.json", contents)
+        if case != "missing-manifest":
+            zf.writestr(f"extension/{BINARY_DIR}/guardtrellis-manifest.json", raw)
+    target = CONFIG.target("linux-x64")
+    if case == "valid":
+        bpv.check_binary_pin(vsix, package, target, CONFIG)
+    else:
+        with pytest.raises(gt_targets.ReleaseError, match="guardtrellis-binary.json"):
+            bpv.check_binary_pin(vsix, package, target, CONFIG)
+
+
+def test_one_pin_cannot_be_reused_across_targets(
+    npm: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    extension = tmp_path / "ext"
+    shutil.copytree(FIXTURE, extension)
+    (extension / "guardtrellis-binary.json").write_text("{}")
+    out = tmp_path / "out"
+    code = bpv.main(
+        ["--extension", str(extension), "--out", str(out),
+         "--binary", "linux-x64=a", "--binary", "linux-arm64=b"]
+    )  # fmt: skip
+    assert code == 1
+    assert "one target at a time" in capsys.readouterr().err
+    assert not out.exists()
 
 
 def test_check_vsix_catches_a_lost_executable_bit(tmp_path: Path) -> None:
