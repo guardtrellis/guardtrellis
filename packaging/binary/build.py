@@ -7,7 +7,8 @@
 Run it with the interpreter of the build environment (``uv sync --frozen --no-default-groups
 --group binary`` in sdk/, so nothing but the runtime dependencies is bundled). It
 
-1. runs PyInstaller on packaging/binary/guardtrellis.spec into ``dist/guardtrellis/``;
+1. runs PyInstaller on packaging/binary/guardtrellis.spec into ``dist/guardtrellis/`` and
+   adds LICENSE.txt and ThirdPartyNotices.txt for the components in that build;
 2. writes the build manifest (the SDK's ``guardtrellis.delivery.build_manifest``: every
    file's relative path and SHA-256) as ``guardtrellis-manifest.json`` next to the
    executable, and a copy as ``dist/<manifest_asset>`` for the release, and prints its
@@ -21,7 +22,8 @@ Run it with the interpreter of the build environment (``uv sync --frozen --no-de
    SOURCE_DATE_EPOCH honoured) or .zip.
 
 A release that signs the executables (macOS, Windows) changes them, so it must write the
-manifest again after signing, with ``--skip-build --no-smoke``, before archiving.
+manifest again after signing, with ``--skip-build --no-smoke``, before archiving. Keep
+the original manifest in place so the notice files can be checked before re-packing.
 
 Output goes only under ``--dist`` (default ``dist/`` at the repository root): it refuses a
 symbolic link at or inside it, and writes each archive to a temporary file it then renames.
@@ -46,10 +48,15 @@ import tomllib
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
+from importlib import metadata
 from pathlib import Path
 from typing import BinaryIO
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "sbom"))
+
+import gt_sbom  # noqa: E402
+
 REPO = HERE.parents[1]
 SPEC = HERE / "guardtrellis.spec"
 TARGETS = REPO / "packaging" / "targets.toml"
@@ -266,6 +273,77 @@ def pyinstaller(dist: Path, work: Path) -> Path:
     return dist / "guardtrellis"
 
 
+def _notice(path: Path) -> bytes:
+    if path.is_symlink() or not path.is_file() or not (text := path.read_bytes()).strip():
+        raise BuildError(f"missing, linked or empty licence file: {path}")
+    return text
+
+
+def _distribution_notices(name: str, version: str) -> list[bytes]:
+    """Read the pinned wheel's PEP 639 files, including any nested licence texts."""
+    try:
+        dist = metadata.distribution(name)
+    except metadata.PackageNotFoundError:
+        raise BuildError(f"missing build dependency: {name} {version}") from None
+    if dist.version != version:
+        raise BuildError(f"expected {name} {version} for notices, found {dist.version}")
+    files: dict[str, Path] = {}
+    for entry in dist.files or ():
+        parts = entry.parts
+        if len(parts) >= 3 and parts[0].endswith(".dist-info") and parts[1] == "licenses":
+            key = "/".join(parts[2:])
+            if entry.is_absolute() or ".." in parts or key in files:
+                raise BuildError(f"invalid licence path for {name}: {entry}")
+            files[key] = Path(dist.locate_file(entry))
+    declared = set(dist.metadata.get_all("License-File", ()))
+    if not files or declared - files.keys():
+        raise BuildError(f"incomplete licence files for {name} {version}")
+    return [_notice(files[key]) for key in sorted(files)]
+
+
+def write_notices(folder: Path, target: Target, version: str) -> None:
+    """Use the binary SBOM's selection before hashing the final archive."""
+    # The archive does not exist yet. Only the component list from this inventory
+    # of the frozen executable is used. Release tooling hashes the archive separately.
+    inventory = gt_sbom.python_sbom(
+        REPO / "sdk" / "uv.lock",
+        folder / target.executable,
+        version,
+        target=target.name,
+        python=platform.python_version(),
+        pyinstaller=True,
+        build=folder,
+    )
+    parts = [b"Third-party software in the standalone GuardTrellis CLI"]
+    for component in sorted(inventory["components"], key=lambda item: item["purl"]):
+        name, purl = component["name"], component["purl"]
+        parts.append(f"--- {purl} ---".encode())
+        if purl.startswith("pkg:pypi/"):
+            parts.extend(_distribution_notices(name, component["version"]))
+        elif purl.startswith("pkg:generic/cpython@"):
+            parts.append(_notice(folder / "_internal" / "licenses" / "cpython" / "LICENSE.txt"))
+        elif purl == f"pkg:generic/{name}" and any(n.name == name for n in gt_sbom.NATIVE):
+            parts.append(_notice(gt_sbom.HERE / "licenses" / f"{name}.txt"))
+        else:
+            raise BuildError(f"no licence source for {purl}")
+    project = _notice(REPO / "LICENSE")
+    _replace(folder / "LICENSE.txt", lambda handle: handle.write(project))
+    _replace(folder / "ThirdPartyNotices.txt", lambda handle: handle.write(b"\n\n".join(parts)))
+
+
+def check_notices(folder: Path) -> None:
+    """Signing can change executables. Check the notice files before replacing the manifest."""
+    from guardtrellis import delivery
+
+    try:
+        original = delivery.read_manifest(folder)
+    except delivery.ManifestError as error:
+        raise BuildError(str(error)) from None
+    for name in ("LICENSE.txt", "ThirdPartyNotices.txt"):
+        if hashlib.sha256(_notice(folder / name)).hexdigest() != original.files.get(name):
+            raise BuildError(f"{name} differs from the original build manifest")
+
+
 def write_manifest(folder: Path, target: Target, version: str, out_dir: Path) -> str:
     """Write the build manifest into ``folder`` and beside the archive; its SHA-256."""
     from guardtrellis import delivery  # the SDK's one implementation, shared with doctor
@@ -323,8 +401,19 @@ def main(argv: list[str] | None = None) -> int:
         dist = safe_dir(args.dist.absolute())
         if args.skip_build:
             folder = dist / "guardtrellis"
+            if folder.is_symlink() or not folder.is_dir():
+                raise BuildError(f"expected a build directory at {folder}")
         else:
             folder = pyinstaller(dist, safe_dir(args.work.absolute()))
+        # A raw PyInstaller folder has none of these yet. Once staged, never
+        # silently replace the original notices with files from a signing host.
+        if args.skip_build and any(
+            (folder / name).exists() or (folder / name).is_symlink()
+            for name in (target.manifest, "LICENSE.txt", "ThirdPartyNotices.txt")
+        ):
+            check_notices(folder)
+        else:
+            write_notices(folder, target, version)
         binary = folder / target.executable
         digest = write_manifest(folder, target, version, dist)
         if not args.no_smoke:
