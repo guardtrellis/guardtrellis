@@ -21,4 +21,4 @@ Until the binary is installed, every prompt and tool call is blocked.
 Requires Claude Code 2.1.295 or later. On Windows, use `guardtrellis install claude-code`
 instead of this plugin. What is protected, what is not, and organisation rollout:
 [arms/claude-code/README.md](https://github.com/guardtrellis/guardtrellis/blob/main/arms/claude-code/README.md).
-Licensed under Apache-2.0.
+Licensed under [Apache-2.0](LICENSE).
