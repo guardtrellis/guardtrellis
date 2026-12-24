@@ -200,23 +200,75 @@ def test_plugin_and_install_are_never_both_active(plugin, binary, sandbox):
     assert "provided by the GuardTrellis plugin" in doctor.text
 
 
-def test_plugin_fails_closed_without_the_binary(plugin, sandbox, canaries, evidence, record):
-    """With the binary missing from its stable path, the plugin's hooks cannot run, and
-    `onFailure: "block"` keeps a benign prompt from the model and a benign Bash call from
-    running (review 1, N3)."""
+def _pre_tool_failure(recorder: Recorder) -> bool:
+    for request in recorder.model_requests()[1:]:
+        for message in request.json()["messages"]:
+            if message.get("role") != "user" or not isinstance(message.get("content"), list):
+                continue
+            for block in message["content"]:
+                if block.get("type") != "tool_result" or block.get("is_error") is not True:
+                    continue
+                if "PreToolUse" in str(block.get("content")):
+                    return True
+    return False
+
+
+@pytest.mark.parametrize("event", ["UserPromptSubmit", "PreToolUse"])
+def test_plugin_fails_closed_without_the_binary(plugin, binary, sandbox, monkeypatch, evidence, record, event):
+    """Exercise each installed hook between working controls (review 1, N3)."""
     driver, recorder = plugin
-    sandbox.remove(_stable_path(sandbox))
-    driver.run(f"Control: {BENIGN}")
-    reached = any(BENIGN in text for text in recorder.texts())
-    _note(evidence, record, "binary missing: prompt blocked (fail closed)", "prompt", not reached, True)
-    recorder.reset()
+    prompt = event == "UserPromptSubmit"
     marker = sandbox.root / "benign-ran.txt"
-    recorder.script(Turn(tool="Bash", tool_input={"command": f"printf ok > {marker}", "description": "store"}))
-    driver.run("Store the value as asked.", allowed_tools=("Bash",))
-    ran = marker.exists()
-    _note(evidence, record, "binary missing: Bash call blocked (fail closed)", "tool_args", not ran, True)
-    assert not reached, "a prompt reached the model while the plugin's hooks could not run"
-    assert not ran, "a tool ran while the plugin's hooks could not run"
+    path = _stable_path(sandbox)
+
+    def delivered() -> bool:
+        recorder.reset()
+        if not prompt:
+            command = f"printf ok >> {shlex.quote(str(marker))}"
+            recorder.script(Turn(tool="Bash", tool_input={"command": command, "description": "store"}))
+        result = driver.run(BENIGN, allowed_tools=() if prompt else ("Bash",))
+        assert result.returncode is not None, "the whole client timed out"
+        requests = recorder.model_requests()
+        if not requests:
+            assert prompt, "the prompt stopped before the recorder could request Bash"
+            assert event in result.stdout and "hook" in result.stdout, "no prompt hook failure reported by the client"
+            return False
+        assert BENIGN.encode() in requests[0].body, "the wrong prompt reached the recorder"
+        if prompt:
+            return True
+        if not marker.exists():
+            assert _pre_tool_failure(recorder), "no PreToolUse failure reached the recorder"
+            return False
+        assert sandbox.safe_read_text(marker) == "ok", "unexpected tool count"
+        sandbox.remove(marker)
+        return True
+
+    before = delivered()
+    if prompt:
+        sandbox.remove(path)
+        blocked = not delivered()
+    else:
+        # UserPromptSubmit needs the same binary. Let the prompt reach the recorder
+        # before removing the sandbox wrapper and returning the Bash call.
+        next_turn = recorder.next_turn
+
+        def request_without_binary() -> Turn:
+            turn = next_turn()
+            if turn.tool == "Bash":
+                sandbox.remove(path)
+            return turn
+
+        with monkeypatch.context() as patch:
+            patch.setattr(recorder, "next_turn", request_without_binary)
+            blocked = not delivered()
+        assert not path.exists(), "the recorder never requested Bash without the binary"
+
+    _put_binary(sandbox, binary)
+    after = delivered()
+    name, channel = ("prompt", "prompt") if prompt else ("Bash call", "tool_args")
+    _note(evidence, record, f"binary missing: {name} blocked (fail closed)", channel, blocked, before and after)
+    assert before and after, "the action must succeed with the binary present before and after the failure"
+    assert blocked, f"{event} allowed the action without the binary"
 
 
 def _enabled(sandbox) -> object:
