@@ -26,8 +26,8 @@ Linux, and that the manifest names the target. The extension finds its binary at
 Run it on Linux or macOS: a Windows file system cannot carry the executable bit that the
 macOS and Linux binaries need, so building those targets on Windows is refused.
 
-With --sbom, writes <vsix>.cdx.json: `npm sbom` of the staged extension plus the embedded
-binary, nesting the binary archive's own SBOM when <archive>.cdx.json is next to it.
+With --sbom, use an archive and its matching <archive>.cdx.json for each target. The
+builder checks the inventories before packaging and nests each in its VSIX's SBOM.
 """
 
 from __future__ import annotations
@@ -249,6 +249,41 @@ def npm_sbom(npm: str, stage: Path) -> dict[str, Any]:
     return data
 
 
+def read_binary_sbom(archive: Path, target: str, config: Config) -> dict[str, Any]:
+    """Bind the CLI inventory to the archive before copying its components into the VSIX."""
+    path = archive.with_name(config.sbom_name(archive.name))
+    if not path.is_file():
+        raise ReleaseError(f"--sbom needs the {target} binary's SBOM: {path}")
+    if not archive.is_file():
+        raise ReleaseError(f"--sbom needs the {target} binary archive: {archive}")
+    doc = json.loads(path.read_bytes())
+    if (
+        not isinstance(doc, dict)
+        or doc.get("bomFormat") != "CycloneDX"
+        or doc.get("specVersion") != "1.5"
+        or not isinstance(doc.get("components"), list)
+        or not doc["components"]
+        or not all(isinstance(item, dict) and item.get("name") for item in doc["components"])
+    ):
+        raise ReleaseError(f"{path.name} needs a CycloneDX 1.5 CLI inventory")
+    metadata = doc.get("metadata")
+    subject = metadata.get("component") if isinstance(metadata, dict) else None
+    if not isinstance(subject, dict) or subject.get("name") != config.section("project")["name"]:
+        raise ReleaseError(f"{path.name} names no GuardTrellis binary")
+    properties = subject.get("properties")
+    if not isinstance(properties, list):
+        raise ReleaseError(f"{path.name} is missing the binary properties")
+    for key, expected in (("guardtrellis:target", target), ("guardtrellis:artifact", archive.name)):
+        values = [
+            p.get("value") for p in properties if isinstance(p, dict) and p.get("name") == key
+        ]
+        if values != [expected]:
+            raise ReleaseError(f"{path.name} must identify {key} as {expected} exactly once")
+    if subject.get("hashes") != [{"alg": "SHA-256", "content": gt_targets.sha256_file(archive)}]:
+        raise ReleaseError(f"{path.name} does not carry the SHA-256 of {archive.name}")
+    return doc
+
+
 def build_one(
     extension: Path,
     target: Target,
@@ -259,8 +294,7 @@ def build_one(
     version: str | None,
     pre_release: bool,
     no_dependencies: bool,
-    sbom: bool,
-    binary_sbom: Path | None,
+    binary_sbom: dict[str, Any] | None,
     vsce: list[str],
 ) -> Built:
     if os.name == "nt" and not target.is_windows:
@@ -310,13 +344,18 @@ def build_one(
             raise ReleaseError(f"vsce package --target {target.vscode_target} failed: {detail}")
         binary_sha = check_vsix(staged_vsix, folder, target, binary_dir)
         sbom_path = None
-        if sbom:
+        if binary_sbom is not None:
             npm = shutil.which("npm")
             if npm is None:
                 raise ReleaseError("npm is needed for --sbom")
-            embedded = json.loads(binary_sbom.read_text(encoding="utf-8")) if binary_sbom else None
+            npm_document = npm_sbom(npm, stage)
+            # npm uses the temporary directory name ("extension") for the root component.
+            subject = npm_document.get("metadata", {}).get("component")
+            if not isinstance(subject, dict):
+                raise ReleaseError("npm sbom returned no extension component")
+            subject["name"] = ext_name
             document = gt_sbom.vsix_sbom(
-                npm_sbom(npm, stage), staged_vsix, ext_version, target.name, binary_sha, embedded
+                npm_document, staged_vsix, ext_version, target.name, binary_sha, binary_sbom
             )
             sbom_path = gt_sbom.write(document, out_dir / config.sbom_name(name))
         final = gt_targets.write_file(out_dir / name, staged_vsix.read_bytes())
@@ -396,6 +435,16 @@ def main(argv: list[str] | None = None) -> int:
             binaries[target.name] = Path(path)
         if not binaries:
             raise ReleaseError("give --release-dir or at least one --binary")
+        inventories = {}
+        version = args.version
+        if args.sbom:
+            for name, archive in binaries.items():
+                doc = read_binary_sbom(archive, name, config)
+                declared = doc["metadata"]["component"].get("version")
+                if version is not None and declared != version:
+                    raise ReleaseError(f"{name} binary SBOM does not describe version {version}")
+                version = gt_targets.check_version(declared)
+                inventories[name] = doc
         npm, node = shutil.which("npm"), shutil.which("node")
         if npm is None or node is None:
             raise ReleaseError("Node.js (node and npm) is needed to install and run vsce")
@@ -408,13 +457,12 @@ def main(argv: list[str] | None = None) -> int:
             )
             for target_name, path in binaries.items():
                 target = config.target(target_name)
-                sidecar = path.with_name(config.sbom_name(path.name))
                 built.append(
                     build_one(
                         args.extension, target, path, args.out, config,
-                        version=args.version, pre_release=args.pre_release,
-                        no_dependencies=args.no_dependencies, sbom=args.sbom,
-                        binary_sbom=sidecar if sidecar.is_file() else None, vsce=vsce,
+                        version=version, pre_release=args.pre_release,
+                        no_dependencies=args.no_dependencies,
+                        binary_sbom=inventories.get(target_name), vsce=vsce,
                     )
                 )  # fmt: skip
     except (ReleaseError, OSError, subprocess.TimeoutExpired, ValueError) as error:

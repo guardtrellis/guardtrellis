@@ -6,8 +6,8 @@
 //   node scripts/stage.cjs --out DIR --manifest-sha256 HEX --binary-version V --notices FILE
 //
 // - copies the compiled extension (out/*.js) and the listing documents;
-// - writes package.json without scripts, devDependencies or private (and the lockfile, which
-//   the builder's `npm sbom` reads and `files` keeps out of the VSIX);
+// - writes package.json without scripts, devDependencies or private. The extension has no npm
+//   runtime dependencies. Copying its development lockfile makes npm report unshipped tools;
 // - writes guardtrellis-binary.json: the SHA-256 of the build manifest
 //   (guardtrellis-manifest.json, every file of the one-folder build) and the version of the
 //   binary the builder will put at bin/guardtrellis/ (the extension refuses a bundled build
@@ -65,6 +65,12 @@ function shippedFiles(manifest, root = ROOT) {
 }
 
 function releaseManifest(manifest) {
+  for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'bundledDependencies', 'bundleDependencies']) {
+    const declared = manifest[field];
+    if (declared === true || (declared && Object.keys(declared).length)) {
+      throw new Error(`Cannot stage runtime dependencies (${field}) without packaging and inventorying them`);
+    }
+  }
   const copy = { ...manifest };
   for (const field of DEVELOPMENT_FIELDS) {
     delete copy[field];
@@ -90,8 +96,6 @@ function stage(options, root = ROOT) {
     write(path.join(out, relative), fs.readFileSync(source));
   }
   write(path.join(out, 'package.json'), `${JSON.stringify(releaseManifest(manifest), null, 2)}\n`);
-  // For the builder's `npm sbom` only; `files` keeps it out of the VSIX.
-  write(path.join(out, 'package-lock.json'), fs.readFileSync(path.join(root, 'package-lock.json')));
   write(path.join(out, 'guardtrellis-binary.json'),
     `${JSON.stringify({ manifest_sha256: options['manifest-sha256'], version: options['binary-version'] })}\n`);
   write(path.join(out, 'ThirdPartyNotices.txt'), fs.readFileSync(options.notices));

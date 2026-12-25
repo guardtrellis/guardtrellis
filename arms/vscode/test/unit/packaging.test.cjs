@@ -37,7 +37,7 @@ function sbom(root, components) {
 
 const pypi = (name, version) => ({ name, version, purl: `pkg:pypi/${name}@${version}` });
 
-test('notices hold every bundled component\'s licence text, CPython\'s included', t => {
+test('notices include the licence texts for Python packages and CPython', t => {
   const root = scratch(t);
   const site = path.join(root, 'site-packages');
   distribution(site, 'jsonschema', '4.26.0', { 'licenses/COPYING': 'Fictional MIT text for jsonschema' });
@@ -57,7 +57,7 @@ test('notices hold every bundled component\'s licence text, CPython\'s included'
   assert.ok(text.indexOf('cpython') < text.indexOf('jsonschema 4.26.0'), 'sorted by name');
 });
 
-test('native libraries take their licence text from the vendored folder (review 2, N10)', t => {
+test('native libraries take their notices from the vendored folder (review 2, N10)', t => {
   const root = scratch(t);
   const site = path.join(root, 'site-packages');
   fs.mkdirSync(site);
@@ -80,6 +80,20 @@ test('native libraries take their licence text from the vendored folder (review 
   for (const name of ['openssl', 'libffi', 'zlib', 'expat', 'mpdecimal', 'bzip2', 'xz', 'libgcc', 'sqlite', 'msvc-runtime']) {
     assert.ok(fs.statSync(path.join(vendored, `${name}.txt`)).size > 100, name);
   }
+});
+
+test('the Windows runtime notice retains the references to the Microsoft terms', t => {
+  const root = scratch(t);
+  const vendored = path.resolve(ARM, '../../packaging/sbom/licenses');
+  const text = notices.notices({
+    sbom: sbom(root, [{ name: 'msvc-runtime', purl: 'pkg:generic/msvc-runtime' }]),
+    'native-licenses': vendored,
+  });
+  const notice = fs.readFileSync(path.join(vendored, 'msvc-runtime.txt'), 'utf8');
+  assert.ok(text.includes(notice.trimEnd()));
+  assert.ok(text.includes('https://visualstudio.microsoft.com/license-terms/'));
+  assert.ok(text.includes('https://learn.microsoft.com/visualstudio/releases/2022/redistribution'));
+  assert.match(text, /licence texts or references/);
 });
 
 test('a component without a licence, at another version, or of an unknown kind fails', t => {
@@ -109,13 +123,39 @@ test('staging copies what ships, strips development fields and records the build
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(out, 'guardtrellis-binary.json'), 'utf8')), { manifest_sha256: digest, version: '0.2.1' });
   assert.ok(fs.existsSync(path.join(out, 'ThirdPartyNotices.txt')));
   assert.ok(fs.existsSync(path.join(out, 'out', 'extension.js')));
-  for (const absent of ['src', 'test', 'scripts', 'node_modules', 'tsconfig.json']) {
+  for (const absent of ['src', 'test', 'scripts', 'node_modules', 'package-lock.json', 'tsconfig.json']) {
     assert.equal(fs.existsSync(path.join(out, absent)), false, absent);
   }
   assert.throws(() => stage.stage({ out, 'manifest-sha256': digest, 'binary-version': '0.2.1', notices: noticesFile }), /EEXIST/);
   assert.throws(() => stage.parse(['--out', out]), /usage/);
   assert.throws(() => stage.parse(['--out', out, '--manifest-sha256', 'X', '--binary-version', '1', '--notices', noticesFile]), /64 lowercase hex/);
   assert.throws(() => stage.parse(['--out', out, '--binary-sha256', 'c'.repeat(64), '--binary-version', '1', '--notices', noticesFile]), /usage/);
+});
+
+test('a runtime dependency needs a new packaging plan before staging a lock-free extension', () => {
+  for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'bundledDependencies', 'bundleDependencies']) {
+    const value = field.startsWith('bundle') ? ['runtime'] : { runtime: '1.0.0' };
+    assert.throws(() => stage.releaseManifest({ [field]: value }), /runtime dependencies/);
+  }
+});
+
+test('the VSIX inventory contains just the bundled CLI and its complete component list', () => {
+  const source = { components: [{ name: 'attrs', version: '1' }, { name: 'jsonschema', version: '4' }] };
+  const root = { name: 'guardtrellis-vscode', 'bom-ref': 'editor' };
+  const binary = { name: 'guardtrellis', 'bom-ref': 'cli', components: structuredClone(source.components) };
+  const dependencies = [{ ref: 'editor', dependsOn: ['cli'] }, { ref: 'cli', dependsOn: [] }];
+  const doc = { metadata: { component: root }, components: [binary], dependencies };
+  assert.deepEqual(inventory.checkSbom(doc, source), []);
+  for (const change of [
+    { components: [...doc.components, { name: 'dev-tool' }] },
+    { components: [{ ...binary, components: undefined }] },
+    { components: [{ ...binary, components: [source.components[0]] }] },
+    { dependencies: [...dependencies, dependencies[1]] },
+    { dependencies: [{ ref: 'editor', dependsOn: [] }, dependencies[1]] },
+  ]) {
+    assert.ok(inventory.checkSbom({ ...doc, ...change }, source).length);
+  }
+  assert.ok(inventory.checkSbom(doc, { components: [] }).length);
 });
 
 const BUILD_MANIFEST = Buffer.from('{"schema": 1, "files": []}\n');

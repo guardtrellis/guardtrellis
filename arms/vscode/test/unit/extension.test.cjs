@@ -74,7 +74,8 @@ function activate(t, places, { consent = 'allowed' } = {}) {
   }
   const context = mock.context(places.extension);
   mock.ready = extension.activate(context).ready;
-  t.after(() => context.subscriptions.forEach(item => item.dispose()));
+  mock.dispose = () => context.subscriptions.splice(0).forEach(item => item.dispose());
+  t.after(mock.dispose);
   return mock;
 }
 
@@ -349,6 +350,22 @@ test('Check Setup names the bundled binary, its version and the stable path', as
   assert.ok(info.text.includes(`Hooks use ${places.stable}.`));
 });
 
+for (const [count, expected] of [[1, '1 setup problem remains'], [2, '2 setup problems remain']]) {
+  test(`Check Setup says "${expected}" after a successful sample`, async t => {
+    const places = folders(t);
+    const checks = Array.from({ length: count }, (_, index) => ({
+      name: `hook ${index}`, ok: false, info: false, message: 'missing', fix: 'reinstall',
+    }));
+    binary(t, places, { doctor: { ok: false, checks } });
+    const mock = activate(t, places);
+    await mock.ready;
+    await mock.api.commands.executeCommand('guardtrellis.checkSetup');
+    const info = mock.state.messages.find(message => message.kind === 'information');
+    assert.match(info.text, /checked a sample draft successfully/);
+    assert.ok(info.text.endsWith(` ${expected}. Run GuardTrellis: Show Setup Report.`), info.text);
+  });
+}
+
 test('without a binary: a persistent status, "not checked" on every file, and how to install', async t => {
   const places = folders(t, { bundled: false });
   const { spawn } = binary(t, places);
@@ -400,7 +417,9 @@ test('Set Up GitHub Copilot Hooks: user scope, the stable binary, an explicit po
   // A weaker policy planted in the current file is shown in the diff but never used.
   fs.writeFileSync(hooksFile, '{"version": 1, "hooks": {"preToolUse": [{"bash": "x hook copilot --policy audit"}]}}\n');
   const preview = userPreview(hooksFile);
-  const { spawn } = binary(t, places, { hooks: [[0, preview], [0, preview], [0, 'updated\n']] });
+  const { spawn } = binary(t, places, {
+    hooks: [[0, preview], [0, preview], [0, 'updated\n'], [0, hooksFile + ': no change\n']],
+  });
   const mock = activate(t, places);
   await mock.ready;
   mock.state.replies.push('Apply');
@@ -420,8 +439,57 @@ test('Set Up GitHub Copilot Hooks: user scope, the stable binary, an explicit po
   const confirm = mock.state.messages.find(message => message.kind === 'warning');
   assert.equal(confirm.rest[0].modal, true);
   assert.match(confirm.rest[0].detail, /do not check prompts/);
+  assert.match(confirm.rest[0].detail, /Copilot CLI/);
+  assert.match(confirm.rest[0].detail, /cloud agent/);
+  assert.match(confirm.rest[0].detail, /VS Code agent mode/);
   assert.ok(confirm.rest[0].detail.includes(places.stable));
   assert.match(mock.state.messages.at(-1).text, /set up GitHub Copilot hooks/);
+
+  // A second setup should check state and stop before prompting or writing again.
+  await mock.api.commands.executeCommand('guardtrellis.setupCopilot');
+  const repeated = spawn.mock.calls.filter(call => call.arguments[1][0] === 'install').slice(runs.length);
+  assert.deepEqual(repeated.map(call => call.arguments[1]), [runs[0].arguments[1]]);
+  const calls = spawn.mock.calls;
+  const between = calls.slice(calls.indexOf(runs.at(-1)) + 1, calls.indexOf(repeated[0]));
+  assert.ok(between.some(call => call.arguments[1][0] === 'doctor'),
+    'refresh the stable binary and setup status before planning the next change');
+  assert.equal(mock.state.executed.filter(([id]) => id === 'vscode.diff').length, 1);
+  assert.equal(mock.state.messages.filter(message => message.kind === 'warning').length, 1);
+  assert.match(mock.state.messages.at(-1).text, /already set up/);
+});
+
+test('disposing setup unblocks a second command while the post-write doctor is stuck', async t => {
+  const places = folders(t);
+  const preview = userPreview(path.join(places.root, 'home', '.copilot', 'hooks', 'guardtrellis.json'));
+  const { spawn } = binary(t, places, { hooks: [[0, preview], [0, preview], [0, 'updated\n']] });
+  const mock = activate(t, places);
+  await mock.ready;
+
+  // Stall only the refresh after Apply. It deliberately ignores cancellation so the
+  // second command has to observe its own abort signal to finish.
+  const setup = require(path.join(ARM, 'out', 'setup.js'));
+  const started = Promise.withResolvers();
+  t.mock.method(setup, 'runDoctor', () => {
+    started.resolve();
+    return new Promise(() => {});
+  });
+  mock.state.replies.push('Apply');
+  await mock.api.commands.executeCommand('guardtrellis.setupCopilot');
+  await started.promise;
+  const before = spawn.mock.callCount();
+  assert.equal(commandsOf(spawn).filter(([, args]) => args[0] === 'install').length, 3);
+
+  let finished = false;
+  const pending = mock.api.commands.executeCommand('guardtrellis.setupCopilot').then(() => { finished = true; });
+  await flush();
+  assert.equal(finished, false, 'the second setup must wait for the refresh');
+  mock.dispose();
+  await flush();
+  assert.equal(finished, true, 'disposal must release the waiter even without a doctor result');
+  await pending;
+  assert.equal(spawn.mock.callCount(), before, 'no extra dry run or write');
+  assert.equal(mock.state.messages.filter(message => message.kind === 'warning').length, 1);
+  assert.equal(mock.state.messages.some(message => message.kind === 'error'), false);
 });
 
 test('the hooks policy comes from the user setting, always passed explicitly', async t => {
@@ -474,6 +542,9 @@ test('shared project hooks: an explicit opt-in, the repository root only, portab
   const [warning, confirm] = mock.state.messages.filter(message => message.kind === 'warning');
   assert.match(warning.rest[0].detail, /needs GuardTrellis installed at its default location/);
   assert.match(confirm.rest[0].detail, /names no user or machine path/);
+  assert.match(confirm.rest[0].detail, /Copilot CLI/);
+  assert.match(confirm.rest[0].detail, /cloud agent/);
+  assert.match(confirm.rest[0].detail, /VS Code agent mode/);
   const runs = spawn.mock.calls.filter(call => call.arguments[1][0] === 'install');
   assert.deepEqual(runs.at(-1).arguments[1], ['install', 'copilot', '--scope', 'project', '--policy', 'agent-default', '--portable']);
   assert.equal(runs.at(-1).arguments[2].cwd, places.project);

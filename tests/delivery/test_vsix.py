@@ -90,6 +90,7 @@ def test_sboms_describe_each_vsix_and_its_binary(built, schema_dir: Path) -> Non
     for target, t in CONFIG.targets.items():
         vsix = out / f"guardtrellis-fixture-{t.vscode_target}-{VERSION}.vsix"
         doc = json.loads(vsix.with_name(CONFIG.sbom_name(vsix.name)).read_text())
+        assert doc["metadata"]["component"]["name"] == "guardtrellis-fixture"
         assert doc["metadata"]["component"]["hashes"][0]["content"] == gt_targets.sha256_file(vsix)
         binary = next(
             c for c in doc["components"] if c["bom-ref"] == f"guardtrellis-binary@{VERSION}"
@@ -97,6 +98,61 @@ def test_sboms_describe_each_vsix_and_its_binary(built, schema_dir: Path) -> Non
         assert {"name": "guardtrellis:target", "value": target} in binary["properties"]
         assert any(c["name"] == "jsonschema" for c in binary["components"])
         assert sorted(validator.iter_errors(doc), key=str) == []
+
+
+def test_an_sbom_build_refuses_a_binary_without_its_own_sbom(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Before anything is built: a VSIX without its CLI inventory must not exit 0."""
+    release = build_release(tmp_path / "release", VERSION)
+    out = tmp_path / "out"
+    args = ["--extension", str(FIXTURE), "--release-dir", str(release.directory)]
+    assert bpv.main([*args, "--version", VERSION, "--out", str(out), "--sbom"]) == 1
+    assert "--sbom needs the" in capsys.readouterr().err
+    assert not list(out.glob("*.vsix"))
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["digest", "version", "target", "filename", "ambiguous", "missing-subject", "empty", "format"],
+)
+def test_check_all_binary_inventories_before_packaging(
+    tmp_path: Path, case: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    targets = ["linux-x64", "linux-arm64"]
+    release = build_release(tmp_path / "release", VERSION, targets)
+    for target in targets:
+        archive = release.archive(target)
+        doc = gt_sbom.python_sbom(
+            ROOT / "sdk/uv.lock", archive, VERSION, target=target, python="3.12.8", pyinstaller=True
+        )
+        if target == targets[-1]:
+            subject = doc["metadata"]["component"]
+            if case == "digest":
+                subject["hashes"][0]["content"] = "0" * 64
+            elif case == "version":
+                subject["version"] = "0.2.9"
+            elif case in ("target", "filename"):
+                key = "guardtrellis:target" if case == "target" else "guardtrellis:artifact"
+                prop = next(p for p in subject["properties"] if p["name"] == key)
+                prop["value"] = targets[0] if case == "target" else release.archive(targets[0]).name
+            elif case == "ambiguous":
+                subject["properties"].append({"name": "guardtrellis:target", "value": targets[0]})
+            elif case == "missing-subject":
+                del doc["metadata"]
+            elif case == "empty":
+                doc["components"] = []
+            else:
+                doc["bomFormat"] = "other"
+        gt_sbom.write(doc, archive.with_name(CONFIG.sbom_name(archive.name)))
+    monkeypatch.setattr(bpv, "install_vsce", lambda *_: pytest.fail("started packaging"))
+    out = tmp_path / "out"
+    args = ["--extension", str(FIXTURE), "--version", VERSION, "--out", str(out), "--sbom"]
+    for target in targets:
+        args.extend(["--binary", f"{target}={release.archive(target)}"])
+    assert bpv.main(args) == 1
+    assert "linux-arm64" in capsys.readouterr().err
+    assert not out.exists()
 
 
 def test_vscodeignore_variant_and_a_one_folder_directory(npm: str, tmp_path: Path) -> None:

@@ -30,6 +30,8 @@ Only local files and untitled editors are checked, and only in a trusted workspa
 
 ## GitHub Copilot hooks
 
+Choose one route. Use personal setup for the local Copilot CLI. The cloud agent needs the shared repository file and a separate [runner setup](https://github.com/guardtrellis/guardtrellis/blob/main/arms/copilot/README.md). Neither route establishes coverage of VS Code agent mode, chat or completions. Running the same setup again with unchanged settings should report that the hooks are already set up, without a second edit.
+
 **GuardTrellis: Set Up GitHub Copilot Hooks** adds GuardTrellis's hooks to your own Copilot configuration (`~/.copilot/hooks/guardtrellis.json`). GuardTrellis first shows the change as a diff, from `guardtrellis install copilot --scope user --dry-run`, and applies it only after you confirm. If the file changes between the preview and your confirmation, nothing is written and you can review again. The hooks run the policy in `guardtrellis.hooks.policy` (`agent-default` unless you choose another), which the extension always passes explicitly; it never keeps a policy from an existing hook file.
 
 **GuardTrellis: Set Up Shared GitHub Copilot Hooks for This Repository** writes `.github/hooks/guardtrellis.json`, a file you commit and that every collaborator and the Copilot cloud agent then load. Use it only when they all have GuardTrellis installed at its default location by the install script (`install.sh`, `install.ps1`) or this extension: Homebrew, the macOS package, Scoop and winget install elsewhere, and Copilot denies those users' tool calls. The shared file names the stable path as each person's shell expands it (`$XDG_DATA_HOME/...`, or `$HOME/.local/share/...` without it, and `$env:LOCALAPPDATA\...`), never your user name or a path on your computer, and refuses to run when that location is not an absolute path. Run it from the repository's root folder.
@@ -105,18 +107,21 @@ The SDK accepts local fragment references, such as `#/$defs/summary`, and constr
 
 ## Privacy and support
 
-The checked text, transient literals, and findings stay on your computer: the extension passes them to the local `guardtrellis` binary on standard input and makes no network connection. Other extensions may be able to read a draft while its preview is open. After copying, the draft is subject to your system clipboard history and sync. The extension includes `PRIVACY.md`, `SUPPORT.md` and `ThirdPartyNotices.txt` (the licences of everything the bundled binary carries) in its installation folder.
+The checked text, transient literals, and findings stay on your computer. The extension passes them to the local `guardtrellis` binary on standard input and makes no network connection. Other extensions may be able to read a draft while its preview is open. After copying, the draft is subject to your system clipboard history and sync.
 
-Report problems using a fictional selection and the message from **GuardTrellis: Check Setup** or the failed command, on [the GuardTrellis issue tracker](https://github.com/guardtrellis/guardtrellis/issues). Report security issues privately, as the repository's security policy describes.
+The installation folder includes `PRIVACY.md`, `SUPPORT.md` and `ThirdPartyNotices.txt`. The notices include licence texts or references for the bundled software. On Windows, the Microsoft Visual C++ runtime notice links to the applicable terms.
+
+Report problems on [the GuardTrellis issue tracker](https://github.com/guardtrellis/guardtrellis/issues). Use a fictional selection and the message from **GuardTrellis: Check Setup** or the failed command, with private details removed. [Report vulnerabilities privately](https://github.com/guardtrellis/guardtrellis/security/advisories/new).
 
 ## Release checklist
 
-Publishing waits for these owner decisions and accounts; nothing here blocks development:
+The extension ID is `guardtrellis.guardtrellis-vscode`. VS Code treats different IDs as separate extensions. If you installed a development VSIX with a different publisher, disable or uninstall that copy in the same profile before testing this one.
 
-- [ ] **Publisher ID.** Replace the one placeholder, `publisher` in `package.json` (`guardtrellis-publisher-placeholder`), with the Marketplace publisher ID. Sahil holds the publisher accounts.
-- [ ] **Publishing credentials.** A Visual Studio Marketplace token and an Open VSX token, as secrets of a release workflow that does not exist yet.
-- [ ] **Support address.** A project support address for the listing, replacing the personal address the source repository listed.
+- [x] **Publisher ID.** The Visual Studio Marketplace publisher, Open VSX namespace and `publisher` in `package.json` all use `guardtrellis`.
+- [x] **Support.** The manifest links to the repository and GitHub Issues. Security reports go through the private form above.
+- [x] **Store access.** Both stores showed owner access on 24 December 2026. Open VSX showed a [verified namespace](https://open-vsx.org/namespace/guardtrellis) and a signed publisher agreement. Recheck access before submission.
+- [ ] **Publishing credentials.** Configure and verify each store's publishing access in a protected release workflow before submission.
 - [ ] **Signing.** macOS signing and notarization, and Windows signing, of the bundled binary, so that it runs when started from the extension folder. Signing changes the executables, so the release writes the build manifest again after signing (`build.py --skip-build --no-smoke`) and publishes, attests and bundles that one.
-- [ ] **Windows VSIX fix provenance.** Confirm that the kept Windows behaviours (`docs/provenance.md`) are the whole of `fix/windows-vsix-cli-path`.
+- [x] **Windows VSIX fix provenance.** The maintainer confirmed that the CLI launch and file path changes recorded in `docs/provenance.md` cover the entire fix.
 - [ ] **Third-party notices.** Review `NOTICE` and the generated `ThirdPartyNotices.txt`, including the native libraries (`packaging/sbom/licenses/`; the MSVC runtime's terms are given by reference).
 - [ ] **Release VSIXs** are built from the attested release archives (`build_platform_vsix.py --release-dir`), never from CI's test builds.

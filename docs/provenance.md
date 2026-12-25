@@ -35,13 +35,16 @@ source commit, so no private history becomes public; nothing is pushed back to a
   test"). **Licence:** Apache-2.0 (`arms/vscode/LICENSE.txt`).
 - **Import:** commit "Import guardtrellis-VScode at b9e0d2c (squashed)" copies that commit's tree
   unchanged; only `.git` was left out. Its history stays in the source repo.
-- **Windows VSIX fix** (`fix/windows-vsix-cli-path`): b9e0d2c carries it in code, not in its
-  changelog. `scripts/test-host.cjs` installs a VSIX by running VS Code's executable as Node on
-  `resources/app/out/cli.js` instead of `bin/code.cmd`, which Node will not spawn without a shell,
-  and `scripts/package.cjs` compared vsce's file list with `/` separators. Both are kept
-  (`scripts/vscode-cli.cjs`, `scripts/check-inventory.cjs`) and tested
-  (`test/unit/windows-vsix.test.cjs`). The clone used was shallow and had no
-  `fix/windows-vsix-cli-path` ref, so the branch's own commits could not be compared.
+- **Windows VSIX fix** (`fix/windows-vsix-cli-path`). On 24 December 2026 the maintainer
+  confirmed that the branch covered exactly two changes. Both appear in the imported
+  `b9e0d2c` tree, although its changelog omits them. The branch ref was unavailable for
+  a direct commit comparison.
+  - `scripts/test-host.cjs` ran VS Code's executable as Node on `resources/app/out/cli.js`
+    to install the VSIX without a shell. This behaviour remains in `scripts/vscode-cli.cjs`.
+  - `scripts/package.cjs` normalised Windows separators to `/` when comparing vsce's file
+    list. This check remains in `scripts/check-inventory.cjs`.
+
+  `test/unit/windows-vsix.test.cjs` covers both behaviours.
 - **Left out by the commits after the import** (WS2.5): the Python bridge `runtime/policy.py` and
   `requirements/runtime.txt`, replaced by `guardtrellis check --protocol 1`; `src/policy.ts` and
   `src/runtime.ts`, replaced by the protocol client; `test/policy_test.py` and

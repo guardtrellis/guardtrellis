@@ -291,13 +291,20 @@ function createMock() {
 
   const languages = {
     createDiagnosticCollection(name) {
+      let disposed = false;
       const collection = {
         name,
         set: (uri, list) => state.diagnostics.set(uri.toString(), list),
         delete: uri => state.diagnostics.delete(uri.toString()),
         get: uri => state.diagnostics.get(uri.toString()),
-        clear: () => state.diagnostics.clear(),
-        dispose: () => state.diagnostics.clear(),
+        clear: () => {
+          if (disposed) throw new Error('Cannot clear a disposed diagnostic collection');
+          state.diagnostics.clear();
+        },
+        dispose: () => {
+          disposed = true;
+          state.diagnostics.clear();
+        },
       };
       state.collections.push(collection);
       return collection;

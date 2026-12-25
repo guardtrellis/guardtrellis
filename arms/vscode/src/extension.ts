@@ -739,7 +739,7 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
         const where = binary.source === 'bundled' ? 'the bundled binary' : 'the binary set in guardtrellis.binaryPath';
         const stable = placed ? ` Hooks use ${placed.stablePath}.` : '';
         const problems = doctorProblems.length
-          ? ` ${doctorProblems.length} setup ${doctorProblems.length === 1 ? 'problem' : 'problems'} remain: run GuardTrellis: Show Setup Report.`
+          ? ` ${doctorProblems.length} setup ${doctorProblems.length === 1 ? 'problem remains' : 'problems remain'}. Run GuardTrellis: Show Setup Report.`
           : '';
         void vscode.window.showInformationMessage(
           `GuardTrellis ${binary.version} (${where}) checked a sample draft successfully.${stable}${problems}`,
@@ -821,6 +821,8 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
     return folder;
   }
 
+  let hookRefresh: Promise<void> = Promise.resolve();
+
   async function changeHooks(action: HookAction, folder?: vscode.WorkspaceFolder): Promise<void> {
     const controller = new AbortController();
     checks.add(controller);
@@ -831,6 +833,16 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
     const what = action.scope === 'user' ? 'GitHub Copilot hooks' : 'shared GitHub Copilot hooks for this repository';
     const verb = action.kind === 'install' ? 'set up' : 'remove';
     try {
+      // After a write, prepare() briefly clears the stable path while checking it.
+      // Let the diff close immediately, but wait for that refresh before the next plan.
+      // A refresh that never settles must not hold this command once it is cancelled.
+      await Promise.race([
+        hookRefresh,
+        new Promise<void>(resolve => controller.signal.addEventListener('abort', () => resolve(), { once: true })),
+      ]);
+      if (controller.signal.aborted) {
+        return;
+      }
       if (!placed && (await locate().then(found => found.source === 'bundled', () => false))) {
         await prepare(true);
         if (!placed) {
@@ -871,10 +883,11 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
         const detail = action.kind === 'remove'
           ? 'GitHub Copilot will then run without GuardTrellis\'s checks.'
           : action.scope === 'project'
-            ? 'This file is shared: everyone who uses this repository, and the Copilot cloud agent, needs '
-              + `${SHARED_HOOKS_INSTALLS}, or Copilot denies their tool calls. It names no user or machine path. `
+            ? 'This file is shared by Copilot CLI users and the Copilot cloud agent. Each environment needs '
+              + `${SHARED_HOOKS_INSTALLS}, or Copilot denies tool calls. It names no user or machine path. `
               + COPILOT_GAPS
-            : `The hooks run ${placed?.stablePath ?? 'the GuardTrellis binary'}, which stays in place when the `
+            : 'This sets up your local Copilot CLI. The cloud agent needs separate repository setup. '
+              + `The hooks run ${placed?.stablePath ?? 'the GuardTrellis binary'}, which stays in place when the `
               + `extension updates or is uninstalled. ${COPILOT_GAPS}`;
         const confirm = action.kind === 'install' ? 'Apply' : 'Remove';
         const choice = await vscode.window.showWarningMessage(
@@ -888,7 +901,7 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
           void vscode.window.showInformationMessage(action.kind === 'install'
             ? `GuardTrellis set up ${what}.`
             : `GuardTrellis removed ${what}.`);
-          void prepare();
+          hookRefresh = prepare().catch(notifyError);
         } else if (applied.changed) {
           void vscode.window.showWarningMessage('The hook file changed after the dry run. Run the command again to review the new changes.');
         } else {
@@ -963,8 +976,11 @@ export function activate(context: vscode.ExtensionContext): GuardTrellisApi {
   context.subscriptions.push(
     changes,
     setupChanges,
-    diagnostics,
-    autoCheck,
+    // AutoChecker clears its diagnostics while cancelling outstanding checks.
+    { dispose: () => {
+      autoCheck.dispose();
+      diagnostics.dispose();
+    } },
     status,
     { dispose: () => { checks.forEach(check => check.abort()); draft = undefined; latest = undefined; } },
     vscode.workspace.registerTextDocumentContentProvider(setupScheme, {

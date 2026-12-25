@@ -7,6 +7,7 @@
 //   node scripts/check-inventory.cjs --staged DIR    a folder made by scripts/stage.cjs
 //   node scripts/check-inventory.cjs --vsix FILE     a built platform VSIX: also the bundled
 //                                                    build manifest against guardtrellis-binary.json
+//     add --binary-sbom FILE to compare the VSIX sidecar with the CLI archive inventory
 //
 // Carried over from guardtrellis-VScode's scripts/package.cjs, including its Windows fix:
 // vsce lists files with the OS separator, so names are compared with "/" on every OS.
@@ -15,6 +16,7 @@
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
 
 const ROOT = path.resolve(__dirname, '..');
 const DOCUMENTS = ['package.json', 'README.md', 'CHANGELOG.md', 'LICENSE.txt', 'NOTICE', 'PRIVACY.md', 'SUPPORT.md', 'assets/icon.png'];
@@ -130,6 +132,27 @@ function checkVsix(entries, root = ROOT) {
   return problems;
 }
 
+// No npm modules ship in this arm. The VSIX has one direct dependency, the bundled CLI.
+function checkSbom(doc, source) {
+  const root = doc.metadata?.component;
+  const binary = doc.components?.[0];
+  if (root?.name !== 'guardtrellis-vscode' || !root['bom-ref'] || doc.components?.length !== 1 ||
+      binary?.name !== 'guardtrellis' || !binary['bom-ref'] || binary['bom-ref'] === root['bom-ref']) {
+    return ['VSIX SBOM must identify the extension and only its bundled CLI'];
+  }
+  if (!Array.isArray(source.components) || !source.components.length ||
+      !isDeepStrictEqual(binary.components, source.components)) {
+    return ['VSIX SBOM does not include the complete CLI inventory'];
+  }
+  const edges = doc.dependencies;
+  if (!Array.isArray(edges) || edges.length !== 2 ||
+      !isDeepStrictEqual(edges.find(edge => edge.ref === root['bom-ref'])?.dependsOn, [binary['bom-ref']]) ||
+      !isDeepStrictEqual(edges.find(edge => edge.ref === binary['bom-ref'])?.dependsOn, [])) {
+    return ['VSIX SBOM must link the extension to the bundled CLI exactly once'];
+  }
+  return [];
+}
+
 async function main(args) {
   let problems;
   let what;
@@ -147,12 +170,16 @@ async function main(args) {
       ...developmentFields(JSON.parse(fs.readFileSync(path.join(staged, 'package.json'), 'utf8'))),
     ];
     what = `${listed.length} staged files`;
-  } else if (args.length === 2 && args[0] === '--vsix') {
+  } else if (args[0] === '--vsix' && (args.length === 2 || (args.length === 4 && args[2] === '--binary-sbom'))) {
     const entries = await readZip(path.resolve(args[1]));
     problems = checkVsix(entries);
+    if (args.length === 4) {
+      const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+      problems.push(...checkSbom(readJson(`${args[1]}.cdx.json`), readJson(args[3])));
+    }
     what = `${entries.size} VSIX entries`;
   } else {
-    throw new Error('usage: check-inventory.cjs [--staged DIR | --vsix FILE]');
+    throw new Error('usage: check-inventory.cjs [--staged DIR | --vsix FILE [--binary-sbom FILE]]');
   }
   if (problems.length) {
     throw new Error(`Unexpected VSIX inventory: ${problems.join(', ')}`);
@@ -160,7 +187,7 @@ async function main(args) {
   console.log(`VSIX inventory: ${what}, as expected`);
 }
 
-module.exports = { checkVsix, compare, developmentFields, expectedFiles, normalize };
+module.exports = { checkSbom, checkVsix, compare, developmentFields, expectedFiles, normalize };
 
 if (require.main === module) {
   main(process.argv.slice(2)).catch(error => {
