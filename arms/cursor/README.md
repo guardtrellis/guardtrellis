@@ -34,8 +34,8 @@ on Windows use installed hooks. Restart Cursor after installing or removing the 
 
 **Installed hooks.** `guardtrellis install cursor` writes GuardTrellis's entries into
 `~/.cursor/hooks.json`; `--scope project` writes the repository's `.cursor/hooks.json` and
-adds GuardTrellis's list of sensitive files to `.cursorignore`, between marker lines, so
-Cursor does not read those files at all (its file-read deny is not reliably enforced). Each
+adds GuardTrellis's list of sensitive files to `.cursorignore`, between marker lines.
+The list asks Cursor to exclude those files. Other tools may still open them. Each
 entry calls the binary by its absolute path. Install changes nothing else in either file,
 and `--dry-run` shows the change first. `--policy NAME` picks the policy (`agent-default`,
 `secrets`, `privacy`, or `audit`, which never blocks). `--scope project` writes your binary's
