@@ -199,6 +199,26 @@ comes only from CI's three-OS matrix. A run that breaks the measurement protocol
 or skipped tests, too few examples, another build, a dirty tree) writes nothing; a product
 failure writes honest failing evidence, which `gate.py` refuses to pass a gate on.
 
+### Time the first block
+
+From a clean checkout run `python scripts/evidence/install.py --out ../install.json`
+on each native machine. Choose a fresh output path outside the checkout.
+Keep the reports in separate OS directories along with
+their commit and archive hashes. The build uses uv and Python 3.12. The timed
+install hides Python from PATH and uses an empty profile in a path with spaces.
+Windows x64 needs PowerShell 7 (`pwsh.exe`) and permission to run the local
+installer under the existing execution policy.
+
+The timer includes the PATH probes, offline installer, Claude Code hook setup,
+two harmless prompts and the marked prompt between them. The registered hook
+must allow both controls and report the expected detector on the marked prompt.
+A run at or above 300 seconds fails. An unavailable probe invalidates the run.
+
+Each file measures only its own OS. The prebuilt local archive skips attestation
+and the probe invokes the hook directly. Keep the clean-machine checks for the
+signed downloads, actual client and upgrade separate. A passing fixture test
+or one local timing cannot complete the release gate.
+
 ## Test quarantine
 
 A test that fails because of the environment, not the code, is listed by node id in
