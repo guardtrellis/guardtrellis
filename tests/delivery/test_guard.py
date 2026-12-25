@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -83,9 +84,11 @@ def test_snapshot_sees_content_mode_link_and_new_entries(tmp_path: Path) -> None
     file.write_text("a")
     os.utime(file, ns=(before[str(file)][4], before[str(file)][4]))  # type: ignore[arg-type]
     if not ON_WINDOWS:
-        file.chmod(0o600)
+        # With umask 077 the file already has mode 0600. Toggle one bit in the actual mode.
+        mode = stat.S_IMODE(file.stat().st_mode)
+        file.chmod(mode ^ stat.S_IWUSR)
         assert f"{file}: file -> file" in _guard.changes(before, _guard.snapshot(watched))
-        file.chmod(int(before[str(file)][1]))  # type: ignore[call-overload]
+        file.chmod(mode)
         link.unlink()
         link.symlink_to(tmp_path)
         assert f"{link}: link -> link" in _guard.changes(before, _guard.snapshot(watched))
