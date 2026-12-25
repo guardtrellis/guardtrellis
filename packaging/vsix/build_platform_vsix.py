@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Build one VS Code VSIX per platform with the guardtrellis binary inside (WS1.5).
 
-    # From a release directory (archives + SHA256SUMS), every target:
-    python packaging/vsix/build_platform_vsix.py --extension arms/vscode \\
-        --release-dir dist --version 0.3.0 --out dist/vsix [--sbom]
+    # Stage the editor separately for each target (arms/vscode/CONTRIBUTING.md).
+    # Its manifest pin and third-party notices belong to that target's build.
+    python packaging/vsix/build_platform_vsix.py --extension stage/linux-x64 \\
+        --release-dir dist --targets linux-x64 --version 0.3.0 --out dist/vsix --sbom
 
-    # From binaries you already have (a one-folder directory or a release archive each):
-    python packaging/vsix/build_platform_vsix.py --extension arms/vscode --out dist/vsix \\
-        --binary linux-x64=build/guardtrellis \\
-        --binary win32-x64=dist/guardtrellis-0.3.0-windows-x64.zip
+    # From a matching one-folder directory or release archive:
+    python packaging/vsix/build_platform_vsix.py --extension stage/linux-x64 --out dist/vsix \\
+        --binary linux-x64=build/guardtrellis
 
 vsce and its whole dependency tree come from packaging/vsix/tools/package-lock.json, which
 pins every package with an integrity hash; they are installed with `npm ci --ignore-scripts`
@@ -33,6 +33,7 @@ builder checks the inventories before packaging and nests each in its VSIX's SBO
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -56,6 +57,7 @@ import gt_targets  # noqa: E402
 from gt_targets import Config, ReleaseError, Target  # noqa: E402
 
 _IGNORE = shutil.ignore_patterns(".git", "*.vsix")
+PIN = "guardtrellis-binary.json"
 
 
 @dataclass(frozen=True)
@@ -219,6 +221,38 @@ def check_vsix(vsix: Path, folder: Path, target: Target, binary_dir: str) -> str
         return gt_targets.sha256_file(folder / target.executable)
 
 
+def check_binary_pin(vsix: Path, package: dict[str, Any], target: Target, config: Config) -> None:
+    """Check the bytes the editor will read, before writing the VSIX or its SBOM."""
+    pin_path = f"extension/{PIN}"
+    binary_dir = config.section("vsix")["binary_dir"]
+    build_path = f"extension/{binary_dir}/{config.section('archive')['manifest']}"
+    with zipfile.ZipFile(vsix) as bundle:
+        names = bundle.namelist()
+        # GuardTrellis requires its pin even if accidentally omitted from the file list.
+        requires_pin = package.get("name") == "guardtrellis-vscode" or PIN in (
+            package.get("files") or []
+        )
+        if not requires_pin and pin_path not in names:
+            return
+        if names.count(pin_path) != 1 or names.count(build_path) != 1:
+            raise ReleaseError(f"{vsix.name} needs exactly one {PIN} and one build manifest")
+        raw = bundle.read(build_path)
+        try:
+            pin = json.loads(bundle.read(pin_path))
+            build = json.loads(raw)
+        except ValueError as error:
+            raise ReleaseError(f"invalid {PIN} or build manifest in {vsix.name}") from error
+    if (
+        not isinstance(pin, dict)
+        or pin.get("manifest_sha256") != hashlib.sha256(raw).hexdigest()
+        or pin.get("version") != package["version"]
+        or not isinstance(build, dict)
+        or build.get("version") != package["version"]
+        or build.get("target") != target.name
+    ):
+        raise ReleaseError(f"{PIN} does not match the {target.name} build for {vsix.name}")
+
+
 def _npm_env() -> dict[str, str]:
     return dict(
         os.environ,
@@ -343,6 +377,7 @@ def build_one(
             detail = (result.stderr or result.stdout).strip()[-500:]
             raise ReleaseError(f"vsce package --target {target.vscode_target} failed: {detail}")
         binary_sha = check_vsix(staged_vsix, folder, target, binary_dir)
+        check_binary_pin(staged_vsix, manifest, target, config)
         sbom_path = None
         if binary_sbom is not None:
             npm = shutil.which("npm")
@@ -450,6 +485,8 @@ def main(argv: list[str] | None = None) -> int:
             raise ReleaseError("Node.js (node and npm) is needed to install and run vsce")
         if Path(tempfile.gettempdir()).resolve().is_relative_to(args.extension.resolve()):
             raise ReleaseError("the temporary directory must lie outside the extension folder")
+        if len(binaries) > 1 and (args.extension / PIN).exists():
+            raise ReleaseError(f"{PIN} is build-specific. Stage and package one target at a time")
         built = []
         with tempfile.TemporaryDirectory(prefix="guardtrellis-vsce.") as tools:
             vsce = install_vsce(
