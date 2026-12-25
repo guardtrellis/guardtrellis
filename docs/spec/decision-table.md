@@ -47,8 +47,10 @@ Codex cannot edit a tool result, so on its `PostToolUse` a redaction travels as 
 reason is the redacted output (`redact_via: block_with_reason`).
 
 On Claude Code, a replacement for a built-in tool's output (`updatedToolOutput`) must match
-that tool's output shape exactly, or Claude Code ignores it and shows the original. WS1.3
-builds replacements per tool and keeps a golden for each built-in tool's shape.
+that tool's output shape exactly, or Claude Code ignores it and shows the original. The SDK
+has [response examples](../../sdk/tests/hooks/fixtures/claude_code_tool_responses.json)
+for selected shapes. The [live inventory check](../../tools/capture/README.md#claude-code-output-check)
+compares those examples to the current client. Other built-ins remain unconfirmed.
 
 ## Policies
 

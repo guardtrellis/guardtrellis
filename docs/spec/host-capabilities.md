@@ -28,6 +28,11 @@ Source: [Claude Code hooks reference](https://code.claude.com/docs/en/hooks).
 | `PostToolUse` | `tool_input`, `tool_response`, `tool_use_id` | Replace what the model sees with `updatedToolOutput`, which must match the tool's output shape; for built-in tools a mismatched value is ignored and the original is used. MCP output is not schema-checked. `decision: "block"` only adds a reason; the model still sees the output | Exit 2 only shows stderr to the model, since the tool already ran | captured · 2.1.335 (Bash only) |
 | `PostToolUseFailure` | `tool_input`, `error` (string), `is_interrupt` | Add context only; cannot change the error text | Same | captured · 2.1.335 (Bash only) |
 
+A separate [output check](../../tools/capture/README.md#claude-code-output-check)
+on 2.1.335 observed the client accepting forced replacements for selected built-ins.
+It checks response shapes and the result sent to the model. Other built-ins and
+unobserved variants remain a gap even on that version.
+
 Defaults: command hooks time out after 600 s, 30 s on `UserPromptSubmit`. Exit 0 applies the
 JSON on stdout; exit 2 blocks on pre-events and prompts; any other code proceeds. Hook config
 edits take effect in a running session, so self-protection is the SDK's job (WS1.3).

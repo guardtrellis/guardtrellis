@@ -115,6 +115,8 @@ From the decision table's "What the table leaves unprotected", for Claude Code a
 
 Also:
 
+- Replacement coverage depends on each built-in's response format. The local tests
+  cover selected formats. New or changed formats can expose the original result.
 - Before Claude Code 2.1.295, a hook that fails lets the action through (`onFailure` needs
   2.1.295; doctor warns).
 - `disableAllHooks: true` in any settings file turns every hook off, GuardTrellis's

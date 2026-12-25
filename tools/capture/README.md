@@ -9,6 +9,32 @@ Use a disposable profile and project with synthetic content. The capture script 
 raw input in `~/.guardtrellis-capture` and lets the action proceed. Keep this directory
 outside the checkout. Never capture a working session or real credentials.
 
+## Claude Code output check
+
+Run `sdk/.venv/bin/python -I tools/capture/claude_outputs.py` from a clean macOS
+checkout with the locked SDK and the supported Claude Code CLI available on PATH.
+This is a local diagnostic. It creates disposable homes and projects and uses the
+end-to-end suite's loopback model. It supplies no real API key or MCP servers.
+
+The test reads the normal and expanded tool lists offered to the model. It never
+executes a newly discovered name. Each scripted case keeps the live tool response
+and gives the installed SDK an invalid input type to force its whole-result
+withholding path. The observer relays the replacement alone. The recorder checks
+the corresponding tool result by call ID. The original coming back after a
+deliberately wrong replacement is the negative control. `ToolSearch` returns
+a tool reference under the wrong shape and an empty match result under the valid one.
+
+On 25 December 2026 the 2.1.335 client on macOS arm64 offered 22 callable tools.
+Eight cases covering seven tools passed, including both create and update for
+`Write` and replacing a single code cell with `NotebookEdit`. Both negative controls
+detected original output. Fifteen tools lacked live checks, including `WebFetch`
+which has a response example. Fourteen also lacked examples.
+
+An untested tool, unmatched response shape, failed replacement or missed control
+keeps the report incomplete and exits nonzero. Rerun on client changes and each
+30-day evidence cycle. This report cannot lift the output cap. It never writes
+scoring evidence, records raw payloads or certifies unobserved formats.
+
 ## Captures from 23 December 2026
 
 The [14 captures](../../tests/fixtures/hosts/) came from real CLIs on macOS arm64.
