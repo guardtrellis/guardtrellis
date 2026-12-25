@@ -16,7 +16,9 @@ their layout is decided.
 
 A manifest without a version, or one that cannot be read, fails the check: every artifact
 must embed VERSION. Manifests under node_modules/ and test or fixture directories are not
-artifacts and are skipped. Versions must be equal as strings. The SDK's own check
+artifacts and are skipped. Versions must be equal as strings, with one exception: while VERSION
+is a final X.Y.Z, the SDK may be its release candidate, X.Y.ZrcN. PyPI takes that form, and the
+editor and plugin manifests cannot. The SDK's own check
 (sdk/scripts/release_artifacts.py) still verifies agreement inside the SDK.
 """
 
@@ -36,6 +38,18 @@ SKIPPED_DIRS = frozenset({"node_modules", ".git"})
 NOT_ARTIFACT_DIRS = frozenset({"tests", "test", "__tests__", "fixtures"})
 PLUGIN_DIR = re.compile(r"^\.[A-Za-z0-9_-]+-plugin$")
 VERSION_TAG = re.compile(r"^v?\d+\.\d+")
+
+
+SDK = "sdk/pyproject.toml"
+
+
+def carries(path: str, version: str, expected: str) -> bool:
+    """Whether the artifact at ``path`` may carry ``version`` when VERSION is ``expected``."""
+    if version == expected:
+        return True
+    final = re.fullmatch(r"\d+\.\d+\.\d+", expected) is not None
+    candidate = re.fullmatch(re.escape(expected) + r"rc[1-9]\d*", version) is not None
+    return path == SDK and final and candidate
 
 
 class ManifestError(ValueError):
@@ -116,7 +130,7 @@ def artifact_versions(root: Path) -> dict[str, str]:
     found: dict[str, str] = {}
     pyproject = root / "sdk" / "pyproject.toml"
     with pyproject.open("rb") as handle:
-        found["sdk/pyproject.toml"] = tomllib.load(handle)["project"]["version"]
+        found[SDK] = tomllib.load(handle)["project"]["version"]
     for relative in manifest_paths(root):
         for label, version in _manifest_versions(root, relative):
             found[label] = version
@@ -130,13 +144,15 @@ def main(root: Path = ROOT) -> int:
     except ManifestError as error:
         print(f"Every artifact must carry VERSION ({expected}): {error}")
         return 1
-    mismatches = {path: v for path, v in versions.items() if v != expected}
+    mismatches = {path: v for path, v in versions.items() if not carries(path, v, expected)}
     if mismatches:
         print(f"VERSION is {expected}, but:")
         for path, version in mismatches.items():
             print(f"  - {path} says {version}")
         return 1
     print(f"All {len(versions)} artifact(s) carry {expected}: {', '.join(versions)}")
+    if versions[SDK] != expected:
+        print(f"The SDK is the release candidate {versions[SDK]}")
     return 0
 
 

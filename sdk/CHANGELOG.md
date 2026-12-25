@@ -4,7 +4,11 @@ See [PyPI](https://pypi.org/project/guardtrellis/) for package availability and
 [GitHub releases](https://github.com/guardtrellis/guardtrellis/releases) for published
 artifacts and verification evidence.
 
-## 0.3.0
+## 0.3.0rc1
+
+Release candidate of 0.3.0, Python package only. `pip install guardtrellis` keeps installing the
+latest stable release; ask for this one with `guardtrellis==0.3.0rc1`. The standalone binaries,
+editor extension and agent plugins described below are not published yet.
 
 GuardTrellis becomes a local guard for AI agents as well as an SDK. The SDK stays the single
 source of detection and policy; agent hosts and editors reach it through one command.

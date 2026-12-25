@@ -120,3 +120,30 @@ def test_dependencies_and_test_fixtures_are_not_artifacts(version, tmp_path, cap
         },
     )
     assert version.main(root) == 0, capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("sdk", "expected", "code"),
+    [
+        ("0.3.0rc1", "0.3.0", 0),
+        ("0.3.0rc12", "0.3.0", 0),
+        ("0.3.0rc0", "0.3.0", 1),
+        ("0.3.0b1", "0.3.0", 1),
+        ("0.3.1rc1", "0.3.0", 1),
+        ("0.3.0", "0.3.0rc1", 1),
+        ("0.3.0rc1rc1", "0.3.0rc1", 1),
+    ],
+)
+def test_only_a_release_candidate_of_version_is_accepted_for_the_sdk(
+    version, tmp_path, sdk, expected, code
+):
+    root = make_tree(tmp_path, {})
+    (root / "VERSION").write_text(f"{expected}\n")
+    (root / "sdk" / "pyproject.toml").write_text(f'[project]\nname = "x"\nversion = "{sdk}"\n')
+    assert version.main(root) == code
+
+
+def test_an_arm_cannot_carry_the_sdks_release_candidate(version, tmp_path, capsys):
+    root = make_tree(tmp_path, {"arms/vscode/package.json": {"version": f"{VERSION}rc1"}})
+    assert version.main(root) == 1
+    assert "arms/vscode/package.json says 0.3.0rc1" in capsys.readouterr().out

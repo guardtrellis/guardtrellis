@@ -14,20 +14,20 @@ for the historical `0.1.x` API promise and current maintenance scope.
 Supported Python: 3.11–3.14. Apache-2.0 licensed.
 
 <!-- guardtrellis-release:start -->
-**Version: `0.3.0`.** See [PyPI](https://pypi.org/project/guardtrellis/0.3.0/)
+**Version: `0.3.0rc1`.** See [PyPI](https://pypi.org/project/guardtrellis/0.3.0rc1/)
 for availability and [release notes](https://github.com/guardtrellis/guardtrellis/releases).
 A source checkout may describe a candidate that has not been published yet.
 
 Install this version in an activated virtual environment:
 
 ```sh
-python -m pip install 'guardtrellis==0.3.0'
+python -m pip install 'guardtrellis==0.3.0rc1'
 ```
 
 An explicit version opts into a prerelease when applicable. Optional integrations:
-`'guardtrellis[fastapi]==0.3.0'`,
-`'guardtrellis[openai]==0.3.0'`,
-`'guardtrellis[gemini]==0.3.0'`.
+`'guardtrellis[fastapi]==0.3.0rc1'`,
+`'guardtrellis[openai]==0.3.0rc1'`,
+`'guardtrellis[gemini]==0.3.0rc1'`.
 <!-- guardtrellis-release:end -->
 
 ## Quickstart
