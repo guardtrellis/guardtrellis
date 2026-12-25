@@ -2,7 +2,7 @@ name: sdk
 
 # The SDK's tests, lint, types, frozen evaluations and distribution checks. Which matrix
 # runs depends on the event (docs/runbook.md, "CI and its cost"):
-#   pull request                  Linux, Python 3.12
+#   pull request                  Linux, Python 3.12, except the internal rehearsal
 #   push to the trunk, nightly,   Linux, macOS and Windows on Python 3.11 to 3.14
 #   run by hand                   (the nightly only when the trunk changed in 30 hours)
 # The steps live in the repo, not here: scripts/ci_plan.sh picks the matrix and
@@ -63,8 +63,11 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      REHEARSAL_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
     outputs:
       matrix: ${{ steps.pick.outputs.matrix }}
+      rehearsal: ${{ steps.pick.outputs.rehearsal }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -268,8 +271,8 @@ jobs:
           exit "$status"
 
   # --- Wave 2 gate: enforcement (E2E), platform (the matrix above), and Wave 1's three ----
-  # A pull request runs one Linux cell and no full E2E tier, so platform and enforcement
-  # cannot reach the gate there: these jobs run on the trunk, the nightly and by hand.
+  # The rehearsal runs the full SDK matrix and can record platform evidence.
+  # The full E2E tier and Wave 2 gate still run only outside pull requests.
 
   # Platform evidence: green cells of the full matrix (scripts/evidence/platform_matrix.py),
   # from the markers the green cells uploaded. It runs whatever the cells did; a missing
@@ -277,7 +280,7 @@ jobs:
   evidence-platform:
     name: evidence (platform)
     needs: [plan, test]
-    if: ${{ !cancelled() && github.event_name != 'schedule' && github.event_name != 'pull_request' }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name != 'pull_request' || needs.plan.outputs.rehearsal == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -390,3 +393,109 @@ jobs:
           fi
           exit "$status"
 
+
+  # Temporary, read-only jobs for the internal readiness rehearsal only. The
+  # existing evidence and gates above are independent of these extra measurements.
+  rehearsal-native:
+    name: native install (${{ matrix.os }})
+    needs: plan
+    if: github.event_name != 'schedule' && needs.plan.outputs.rehearsal == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-26, windows-2025]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install uv (pinned, with hashes)
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
+      - name: Build, install without Python and check the three prompts
+        id: probe
+        run: python scripts/evidence/install.py --out "${{ runner.temp }}/native/${{ matrix.os }}.json"
+      # Product failures have a report and a failing job. Keep both visible.
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        if: ${{ !cancelled() && steps.probe.outcome != 'skipped' }}
+        with:
+          name: rehearsal-native-${{ matrix.os }}
+          path: ${{ runner.temp }}/native/${{ matrix.os }}.json
+          if-no-files-found: error
+          retention-days: 30
+
+  rehearsal-install:
+    name: native install (all systems)
+    needs: [plan, rehearsal-native]
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.plan.outputs.rehearsal == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: rehearsal-native-*
+          path: ${{ runner.temp }}/native
+          merge-multiple: true
+      - name: Require all three native reports from this run
+        id: combine
+        run: |
+          python scripts/evidence/install_matrix.py --out "$RUNNER_TEMP/evidence/install.json" \
+            "$RUNNER_TEMP/native/ubuntu-latest.json" "$RUNNER_TEMP/native/macos-26.json" \
+            "$RUNNER_TEMP/native/windows-2025.json"
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        if: ${{ !cancelled() && steps.combine.outcome != 'skipped' }}
+        with:
+          name: rehearsal-install
+          path: ${{ runner.temp }}/evidence/install.json
+          if-no-files-found: error
+          retention-days: 30
+
+  rehearsal-mutation:
+    name: mutation sample and code quality
+    needs: plan
+    if: github.event_name != 'schedule' && needs.plan.outputs.rehearsal == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install uv (pinned, with hashes)
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r scripts/ci-requirements.txt
+      - name: Install the locked test and mutation tools
+        working-directory: sdk
+        run: uv sync --frozen --all-extras --group dev --group build --group observability --group mutation --python 3.12
+      - name: Run the documented deterministic sample
+        run: |
+          sdk/.venv/bin/python scripts/mutation/run.py --method sample --max-children 3 \
+            --out "$RUNNER_TEMP/mutation/mutation.json"
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: rehearsal-mutation
+          path: ${{ runner.temp }}/mutation/mutation.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Repeat the full quality checks on the same checkout with the sample
+        run: |
+          python scripts/evidence/code_quality.py --mutation "$RUNNER_TEMP/mutation/mutation.json" \
+            --out "$RUNNER_TEMP/evidence/code_quality.json"
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: rehearsal-code-quality
+          path: ${{ runner.temp }}/evidence/code_quality.json
+          if-no-files-found: error
+          retention-days: 30
