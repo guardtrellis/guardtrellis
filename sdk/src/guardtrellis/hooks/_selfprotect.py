@@ -398,22 +398,30 @@ def _words(command: str, deadline: float) -> list[str]:
     from ._shell import Unread
 
     home = _paths.expand("~")
-    words: list[str] = []
+    # Only the lifecycle name set is needed here. Identical tokens expand the same
+    # way in both readings. The shell analyzer still reads every occurrence in order.
+    seen: set[str] = set()
+    words: dict[str, None] = {}
     for text in (_unquote(command), command.replace("'", "").replace('"', "")):
         text = text.replace("${HOME}", home).replace("$HOME", home).replace("$(", " ")
         for token in _TOKEN_SPLIT.split(text):
             if time.thread_time() > deadline:
                 raise Unread
-            if not token:
+            if not token or token in seen:
                 continue
+            seen.add(token)
             for expanded in _braces(token) if "{" in token else [token]:
                 for word in _WORD_SPLIT.split(expanded):
                     if not word:
                         continue
-                    words.append(word)
+                    words[_paths.expand(word)] = None
                     if "=" in word:
-                        words.extend(part for part in word.split("=")[1:] if part)
-    return list(dict.fromkeys(_paths.expand(word) for word in words))
+                        for part in word.split("=")[1:]:
+                            if part:
+                                words[_paths.expand(part)] = None
+    if time.thread_time() > deadline:
+        raise Unread
+    return list(words)
 
 
 def _basename(word: str) -> str:

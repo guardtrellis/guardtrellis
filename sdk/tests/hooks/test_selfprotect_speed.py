@@ -15,6 +15,7 @@ import shlex
 import time
 import tracemalloc
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -222,6 +223,54 @@ def test_a_huge_command_is_decided_quickly(home, shape):
     start = time.thread_time()
     _selfprotect.inspect("Bash", {"command": command}, cwd=str(home / "proj"))
     assert time.thread_time() - start < _selfprotect.SHELL_SECONDS + 2
+
+
+def test_lifecycle_words_expand_a_repeated_token_once_per_command(home, monkeypatch):
+    """The lifecycle check needs the names, not the number of times a token appeared."""
+    calls = []
+    expand = _selfprotect._braces
+
+    def counted(token):
+        calls.append(token)
+        return expand(token)
+
+    monkeypatch.setattr(_selfprotect, "_braces", counted)
+    token = "env={one,two}"
+    command = f"{token} " * 500 + r"one 'a b' x=y=z foo\bar foo/bar"
+    expected = ["env=one", "one", "env=two", "two", "a", "b", "x=y=z", "y", "z"]
+    for _ in range(2):
+        assert _selfprotect._words(command, float("inf")) == [
+            *expected,
+            "foobar",
+            "foo/bar",
+            r"foo\bar",
+        ]
+    assert calls == [token, token]
+
+
+def test_lifecycle_words_keep_a_protected_action_after_many_repetitions(home):
+    prefix = "echo " + "{one,two} " * 500 + "&& guardtrellis "
+    cwd = str(home / "proj")
+    assert _selfprotect.inspect("Bash", {"command": prefix + "status"}, cwd=cwd) is None
+    result = _selfprotect.inspect("Bash", {"command": prefix + "uninstall"}, cwd=cwd)
+    assert result == _selfprotect.BINARY
+
+
+def test_lifecycle_words_charge_expansion_to_the_deadline(home, monkeypatch):
+    """An expensive last batch of expansions cannot finish outside the command budget."""
+    now = 0.0
+    expand = _paths.expand
+
+    def slow(word):
+        nonlocal now
+        if word == r"last\word":
+            now = 2.0
+        return expand(word)
+
+    monkeypatch.setattr(_paths, "expand", slow)
+    monkeypatch.setattr(_selfprotect, "time", SimpleNamespace(thread_time=lambda: now))
+    with pytest.raises(_shell.Unread):
+        _selfprotect._words(r"first last\word", 1.0)
 
 
 def test_words_are_cheap_without_the_time_limit(home, monkeypatch):
