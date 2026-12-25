@@ -4,6 +4,9 @@ Keep documentation examples (`captured_from.method` of `docs-example`) alongside
 client inputs (`capture`). Only the observed event and tool move to `captured` in the
 [capability table](../../docs/spec/host-capabilities.md). Enforcing a decision in a
 running client needs a separate trial.
+For Cursor prompts, shell commands and MCP arguments, use the
+[desktop controls](cursor/README.md) with a signed-in, disposable client.
+That trial does not require or retain raw hook captures.
 
 Use a disposable profile and project with synthetic content. The capture script records
 raw input in `~/.guardtrellis-capture` and lets the action proceed. Keep this directory
