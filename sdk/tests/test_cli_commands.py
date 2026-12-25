@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from guardtrellis import __version__, _cli, cli, policies, protocol
+from guardtrellis._semver import to_semver
 from guardtrellis.cli import version
 
 REQUEST = {
@@ -44,7 +45,7 @@ def test_version_json_is_the_documented_contract():
     assert proc.returncode == 0 and not proc.stderr
     info = json.loads(proc.stdout)
     assert set(info) == {"version", "protocols", "hosts", "policies", "build"}
-    assert info["version"] == __version__
+    assert info["version"] == to_semver(__version__)
     assert info["protocols"] == [1]
     assert info["hosts"] == ["claude-code", "codex", "copilot", "cursor"]
     assert info["policies"] == list(policies.policy_names())
@@ -106,7 +107,7 @@ def test_check_protocol_answers_an_oversized_packet_once_without_echo():
     assert proc.stdout.count(b"\n") == 1 and b"PLANTED" not in proc.stdout
     assert json.loads(proc.stdout) == {
         "version": 1,
-        "sdkVersion": __version__,
+        "sdkVersion": to_semver(__version__),
         "action": "error",
         "findings": [{"code": "packet_limit_exceeded", "start": 0, "end": 0}],
     }

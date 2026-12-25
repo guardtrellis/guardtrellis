@@ -13,9 +13,3 @@ _NAMES = {"a": "alpha", "b": "beta", "rc": "rc"}
 def to_semver(version: str) -> str:
     match = _CANDIDATE.fullmatch(version)
     return version if match is None else f"{match[1]}-{_NAMES[match[2]]}.{match[3]}"
-
-
-def current() -> str:
-    from . import __version__
-
-    return to_semver(__version__)

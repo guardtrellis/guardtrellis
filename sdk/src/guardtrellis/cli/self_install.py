@@ -763,18 +763,20 @@ def main(args: Sequence[str]) -> int:
             "itself; this one runs from a Python installation\n"
         )
         return 1
-    from .. import _semver
+    from .. import __version__
+    from .._semver import to_semver
     from ._delivery import target
 
     executable = Path(os.path.abspath(sys.executable))
     windows = sys.platform == "win32"
+    version = to_semver(__version__)
     layout = Layout(parsed.prefix or default_prefix(os.environ, Path.home(), windows), windows)
     try:
         if parsed.mode == "check":
             manifest = check_bundle(executable, parsed.manifest)
             body: dict[str, Any] = {
                 "status": "intact",
-                "bundled_version": _semver.current(),
+                "bundled_version": version,
                 "manifest_sha256": manifest.digest,
                 "files": len(manifest.files),
             }
@@ -783,7 +785,7 @@ def main(args: Sequence[str]) -> int:
         outcome = self_install(
             executable,
             expected_manifest=parsed.manifest,
-            version=_semver.current(),
+            version=version,
             target=target(),
             layout=layout,
             dry_run=parsed.mode == "dry-run",

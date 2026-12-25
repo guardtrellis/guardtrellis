@@ -29,11 +29,12 @@ def _parse(args: Sequence[str]) -> str | None:
 
 
 def _failure_response(code: str) -> dict[str, Any]:
-    from .. import _semver
+    from .. import __version__
+    from .._semver import to_semver
 
     return {
         "version": 1,
-        "sdkVersion": _semver.current(),
+        "sdkVersion": to_semver(__version__),
         "action": "error",
         "findings": [{"code": code, "start": 0, "end": 0}],
     }

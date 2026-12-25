@@ -399,9 +399,10 @@ def _scan(request: Request, load_config: LoadConfig | None = None) -> Outcome:
 
 
 def _sdk_version() -> str:
-    from . import _semver
+    from . import __version__
+    from ._semver import to_semver
 
-    return _semver.current()
+    return to_semver(__version__)
 
 
 def _failure(*codes: str) -> dict[str, Any]:

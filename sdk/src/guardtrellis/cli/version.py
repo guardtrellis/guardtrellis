@@ -15,11 +15,12 @@ HOSTS = ("claude-code", "codex", "copilot", "cursor")
 
 def info() -> dict[str, Any]:
     """The ``version --json`` object."""
-    from .. import _semver, policies
+    from .. import __version__, policies
+    from .._semver import to_semver
     from ._delivery import target
 
     return {
-        "version": _semver.current(),
+        "version": to_semver(__version__),
         "protocols": list(PROTOCOLS),
         "hosts": list(HOSTS),
         "policies": list(policies.policy_names()),

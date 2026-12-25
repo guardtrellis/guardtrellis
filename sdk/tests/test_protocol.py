@@ -25,7 +25,8 @@ from typing import Any
 import pytest
 from jsonschema import Draft202012Validator
 
-from guardtrellis import Finding, _semver, protocol
+from guardtrellis import Finding, __version__, protocol
+from guardtrellis._semver import to_semver
 from guardtrellis.guard import MAX_FINDINGS, capped_findings
 
 SCHEMA_PATH = Path(__file__).resolve().parents[2] / "docs" / "spec" / "protocol-v1.schema.json"
@@ -87,7 +88,7 @@ def utf16(text: str) -> list[int]:
 def expected(action: str, findings=(), text: str | None = None) -> bytes:
     body: dict[str, Any] = {
         "version": 1,
-        "sdkVersion": _semver.current(),
+        "sdkVersion": to_semver(__version__),
         "action": action,
         "findings": [{"code": code, "start": start, "end": end} for code, start, end in findings],
     }

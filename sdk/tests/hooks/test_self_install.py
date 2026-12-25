@@ -21,11 +21,12 @@ from typing import Any
 
 import pytest
 
-from guardtrellis import _semver, delivery
+from guardtrellis import __version__, delivery
+from guardtrellis._semver import to_semver
 from guardtrellis.cli import self_install as si
 from guardtrellis.cli._hostconfig import Refused
 
-APP_VERSION = _semver.current()
+APP_VERSION = to_semver(__version__)
 POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="symbolic links and modes")
 
 

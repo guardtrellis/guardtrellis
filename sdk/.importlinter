@@ -63,7 +63,7 @@ layers =
     tools
     scanners : json_check
     guard
-    detectors : models : policies : _stripe_keys : _connection_strings : (_secret_formats) : (_pii_checksums)
+    detectors : models : policies : _stripe_keys : _connection_strings : (_secret_formats) : (_pii_checksums) : _semver
 
 [importlinter:contract:detectors-leaf]
 name = Detectors import nothing else from guardtrellis
