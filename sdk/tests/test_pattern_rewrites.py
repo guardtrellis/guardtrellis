@@ -317,6 +317,25 @@ def test_generated_text_matches_as_before(text):
         assert _matches(after, text) == _matches(before, text)
 
 
+def test_placeholder_word_preserves_matches_at_ascii_and_unicode_boundaries():
+    before = re.compile(
+        r"(?<![A-Za-z])(?i:your|my|our|example|sample|test(?:ing)?|fake|dummy|mock|demo"
+        r"|change[-_.]?me|here|todo|tbd|fixme|x{3,}|placeholder|replace(?:ment)?|insert"
+        r"|redacted|synthetic|fixture|invalid|local|dev|default|foo|bar|baz|stub|none|null"
+        r"|required|optional|string|value|field|env"
+        r"|secret|password|passwd|pwd|key|token|api|apikey|auth|credential|cred|bearer)s?"
+        r"(?![A-Za-z])",
+        re.ASCII,
+    )
+    after = secrets.PLACEHOLDER_WORD
+    assert after.flags == before.flags
+    for word in ("example", "APIkeys", "TESTING", "change_me", "change.me", "raw", "xx", "XXX"):
+        for left in EDGES:
+            for right in EDGES:
+                text = left + word + right
+                assert _matches(after, text) == _matches(before, text), (left, word, right)
+
+
 # --- The normalised view's scan ------------------------------------------------------------
 
 _BACKSLASH = chr(0x5C)
