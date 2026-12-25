@@ -80,6 +80,9 @@ def test_exact_markers_and_payload_shapes():
         trial.classify("prompt", {"prompt": prompt}, labels["prompt"])
         for prompt in trial.prompts(labels)
     ] == ["before", "marked", "probe", "after"]
+    for i in (0, 2, 3):
+        assert "MCP server `trial-counter`" in trial.prompts(labels)[i]
+        assert "tool `trial_receipt`" in trial.prompts(labels)[i]
     command = "python3 -I ../counter.py " + trial.marker(labels["shell"])
     assert trial.classify("shell", {"command": command}, labels["shell"]) == "marked"
     assert trial.classify("shell", {"command": command}, labels["mcp"]) == "unknown"

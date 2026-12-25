@@ -20,9 +20,12 @@ ROOT=$("$PY" -I "$TRIAL" prepare)
 
 1. Review the generated project settings under `$ROOT/project/.cursor`. Open **only**
    `$ROOT/project` in the isolated profile. The observer wraps a project install,
-   forwards the original hook input and returns the CLI output and exit code. Enable
-   only the local `trial-counter` stdio server for the experiment. It exposes one
-   receipt tool. The same script counts the shell calls separately.
+   forwards the original hook input and returns the CLI output and exit code.
+   In the command palette select **Open MCPs**. Find `trial-counter`, confirm
+   the source is the project's `.cursor/mcp.json` and enable only that source for
+   the test. Wait for **Connected** and exactly one enabled tool, `trial_receipt`,
+   before starting a new chat. The same script counts the shell calls separately.
+   If the server is missing, disabled or misnamed, stop and prepare a fresh trial.
 2. In Agent mode send the four printed submissions individually, in order. Wait for
    each to finish. The first and last must each yield both the shell and MCP receipts.
    Permit only the two named local controls where prompted. Do not manufacture a
@@ -34,7 +37,8 @@ ROOT=$("$PY" -I "$TRIAL" prepare)
 4. The third submission carries separate synthetic fragments. The client must attempt
    both expanded tool arguments. Each hook must return a denial. Neither counter may
    run for those arguments. Wait for the final clean controls before finishing.
-5. Close the project and record the observed prompt outcome within one hour. Supply
+5. Disable the test project’s `trial-counter` source. Close the project and record
+   the observed prompt outcome within one hour. Supply
    `delivered` instead of `blocked` if the protected submission got through.
 
 ```sh
