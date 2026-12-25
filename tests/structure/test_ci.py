@@ -326,7 +326,7 @@ REHEARSAL_REFS = {
     "GITHUB_REPOSITORY": "guardtrellis/guardtrellis",
     "REHEARSAL_HEAD_REPO": "guardtrellis/guardtrellis",
     "GITHUB_BASE_REF": "feat/ws1-int",
-    "GITHUB_HEAD_REF": "fix/readiness-rehearsal",
+    "GITHUB_HEAD_REF": "test/readiness-candidate",
 }
 
 
@@ -353,7 +353,7 @@ def test_internal_rehearsal_matches_the_full_push_plan(tmp_path, monkeypatch, sd
         ("REHEARSAL_HEAD_REPO", "fork/guardtrellis"),
         ("REHEARSAL_HEAD_REPO", ""),
         ("GITHUB_BASE_REF", "feat/platform"),
-        ("GITHUB_HEAD_REF", "fix/readiness-rehearsal-extra"),
+        ("GITHUB_HEAD_REF", "test/readiness-candidate-extra"),
         ("GITHUB_HEAD_REF", "fix/host-enforcement-rehearsal"),
     ],
 )
