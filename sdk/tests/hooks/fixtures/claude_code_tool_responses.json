@@ -1,5 +1,5 @@
 {
-  "_doc": "Claude Code PostToolUse tool_response shapes, one golden per built-in tool (docs-example shapes until real captures replace them). <<SECRET>> is replaced by a credential generated at test time; a replacement must keep every key, JSON type and list length.",
+  "_doc": "Claude Code PostToolUse tool_response shapes, selected built-ins and MCP. The 2.1.335 variants model observed response types with synthetic values. <<SECRET>> is replaced by a credential generated at test time; a replacement must keep every key, JSON type and list length.",
   "Read": {
     "type": "text",
     "file": {
@@ -67,6 +67,54 @@
     "content": "TOKEN = \"<<SECRET>>\"\n",
     "structuredPatch": [],
     "originalFile": "TOKEN = None\n"
+  },
+  "Bash:2.1.335": {
+    "stdout": "<<SECRET>>\n",
+    "stderr": "",
+    "interrupted": false,
+    "isImage": false,
+    "noOutputExpected": false
+  },
+  "Write:create:2.1.335": {
+    "type": "create",
+    "filePath": "/home/user/my-project/new.txt",
+    "content": "<<SECRET>>",
+    "structuredPatch": [],
+    "originalFile": null,
+    "userModified": false
+  },
+  "Write:update:2.1.335": {
+    "type": "update",
+    "filePath": "/home/user/my-project/trial.txt",
+    "content": "<<SECRET>>",
+    "structuredPatch": [
+      {"oldStart": 1, "oldLines": 1, "newStart": 1, "newLines": 1, "lines": ["-before", "+after"]}
+    ],
+    "originalFile": "before\n",
+    "userModified": false
+  },
+  "NotebookEdit:2.1.335": {
+    "new_source": "print('<<SECRET>>')",
+    "old_source": "print(1)",
+    "old_cell_type": "code",
+    "cell_type": "code",
+    "language": "python",
+    "edit_mode": "replace",
+    "cell_id": "cell0",
+    "error": "",
+    "notebook_path": "/home/user/my-project/sample.ipynb",
+    "original_file": "{}",
+    "updated_file": "{}"
+  },
+  "ListAgents:2.1.335": {
+    "listing": "Test agent <<SECRET>>",
+    "sections": [],
+    "notes": []
+  },
+  "ToolSearch:2.1.335": {
+    "matches": ["NotebookEdit"],
+    "query": "select:<<SECRET>>",
+    "total_deferred_tools": 7
   },
   "mcp__docs__lookup": [
     {"type": "text", "text": "Result: <<SECRET>>"}

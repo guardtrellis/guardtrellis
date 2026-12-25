@@ -144,3 +144,34 @@ def test_a_placeholder_takes_the_built_in_tools_shape(tool, expected):
 )
 def test_only_known_enum_values_are_kept(key, value, kept):
     assert _shapes.enum_value(key, value) is kept
+
+
+@pytest.mark.parametrize(
+    ("tool", "field"),
+    [("NotebookEdit", "new_source"), ("ListAgents", "listing"), ("ToolSearch", "query")],
+)
+def test_tool_specific_withholding_uses_only_fixed_fields(tool, field):
+    original = {
+        field: "ORIGINAL",
+        "old_cell_type": "ORIGINAL",
+        "edit_mode": "ORIGINAL",
+        "cell_id": "ORIGINAL",
+        "matches": ["ORIGINAL"],
+        "sections": [{"text": "ORIGINAL"}],
+        "untrusted_key": "ORIGINAL",
+    }
+    result = _shapes.blocked(original, tool, N)
+    assert result == _shapes.placeholder(tool, N)
+    assert result[field] == N
+    assert "ORIGINAL" not in str(result) and "untrusted_key" not in result
+    # Tool-specific fields do not become echoable keys for arbitrary responses.
+    assert not _shapes.safe_key("cell_id")
+    assert not _shapes.safe_key("sections")
+    assert not _shapes.safe_key("matches")
+
+
+@pytest.mark.parametrize("mode", ["create", "update"])
+def test_write_notice_appears_in_the_field_rendered_by_the_client(mode):
+    value = {"type": mode, "filePath": "/project/private", "content": "private"}
+    result = _shapes.blocked(value, "Write", N)
+    assert result == {"type": mode, "filePath": N, "content": ""}
