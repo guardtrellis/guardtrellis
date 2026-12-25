@@ -13,6 +13,7 @@ import os
 import shutil
 import sys
 import tarfile
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -189,11 +190,41 @@ def test_an_elf_file_objdump_cannot_read_fails_the_glibc_floor(tmp_path):
         build.glibc_floor(folder)
 
 
-def test_a_bundle_needing_a_newer_glibc_fails_the_build(targets, tmp_path, monkeypatch, capsys):
+@pytest.fixture
+def frozen(tmp_path, monkeypatch):
+    """The dev environment has the SDK dependencies but no PyInstaller."""
+    lock = tomllib.loads((build.REPO / "sdk" / "uv.lock").read_text("utf-8"))
+    (version,) = (p["version"] for p in lock["package"] if p["name"] == "pyinstaller")
+    info = tmp_path / f"pyinstaller-{version}.dist-info"
+    (info / "licenses").mkdir(parents=True)
+    (info / "METADATA").write_text(
+        f"Name: pyinstaller\nVersion: {version}\nLicense-File: COPYING.txt\n"
+    )
+    (info / "licenses" / "COPYING.txt").write_bytes(b"bootloader notice\n")
+    (info / "RECORD").write_text(f"{info.name}/licenses/COPYING.txt,,\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    def make(host):
+        target = build.load_target(host, VERSION)
+        folder = _onedir(tmp_path / "dist", target.executable)
+        runtime = folder / "_internal" / "libpython.so"
+        library = "python312.dll" if target.os == "windows" else "libpython3.12.so"
+        runtime.rename(runtime.with_name(library))
+        python = folder / "_internal" / "licenses" / "cpython"
+        python.mkdir(parents=True)
+        (python / "LICENSE.txt").write_bytes(b"This target's interpreter text\n")
+        return folder
+
+    return make
+
+
+def test_a_bundle_needing_a_newer_glibc_fails_the_build(
+    targets, tmp_path, monkeypatch, capsys, frozen
+):
     if build.host_target() != "linux-x64":
         pytest.skip("the glibc check is for Linux targets")
     dist = tmp_path / "dist"
-    _onedir(dist)
+    frozen("linux-x64")
     monkeypatch.setattr(build, "glibc_floor", lambda folder: (2, 35))
     argv = ["--target", "linux-x64", "--targets", str(targets), "--dist", str(dist)]
     assert build.main([*argv, "--skip-build", "--no-smoke", "--max-glibc", "2.17"]) == 1
@@ -203,7 +234,7 @@ def test_a_bundle_needing_a_newer_glibc_fails_the_build(targets, tmp_path, monke
 
 
 def test_the_build_writes_its_manifest_inside_the_folder_and_beside_the_archive(
-    targets, tmp_path, capsys
+    targets, tmp_path, capsys, frozen
 ):
     """Every file of the one-folder build is in guardtrellis-manifest.json (the SDK's
     delivery.build_manifest), which the archive carries and the release publishes."""
@@ -212,10 +243,10 @@ def test_the_build_writes_its_manifest_inside_the_folder_and_beside_the_archive(
     from guardtrellis import delivery
 
     dist = tmp_path / "dist"
-    folder = _onedir(dist)
     argv = ["--target", build.host_target(), "--targets", str(targets), "--dist", str(dist)]
     if build.host_target() not in ("linux-x64", "windows-x64"):
         pytest.skip("the reduced targets table lists linux-x64 and windows-x64")
+    folder = frozen(build.host_target())
     assert build.main([*argv, "--skip-build", "--no-smoke"]) == 0
     inside = folder / "guardtrellis-manifest.json"
     target = build.load_target(build.host_target(), VERSION, targets)
@@ -238,12 +269,12 @@ def test_the_build_writes_its_manifest_inside_the_folder_and_beside_the_archive(
 
 
 def test_a_file_that_changes_after_the_manifest_fails_the_build(
-    targets, tmp_path, monkeypatch, capsys
+    targets, tmp_path, monkeypatch, capsys, frozen
 ):
     if build.host_target() not in ("linux-x64", "windows-x64"):
         pytest.skip("the reduced targets table lists linux-x64 and windows-x64")
     dist = tmp_path / "dist"
-    folder = _onedir(dist)
+    folder = frozen(build.host_target())
 
     def tamper(binary, report):
         (folder / "_internal" / "guardtrellis" / "decision-table.json").write_text('{"x": 1}')
@@ -254,3 +285,73 @@ def test_a_file_that_changes_after_the_manifest_fails_the_build(
     assert "decision-table.json" in capsys.readouterr().err
     target = build.load_target(build.host_target(), VERSION, targets)
     assert not (dist / target.archive).exists()
+
+
+@pytest.mark.parametrize("host", ["linux-x64", "windows-x64"])
+def test_standalone_notices_are_bound_to_the_build(
+    targets, tmp_path, monkeypatch, capsys, host, frozen
+):
+    from guardtrellis import delivery
+
+    dist = tmp_path / "dist"
+    target = build.load_target(host, VERSION, targets)
+    folder = frozen(host)
+    if host == "windows-x64":
+        (folder / "_internal" / "VCRUNTIME140.dll").write_bytes(b"fixture")
+    monkeypatch.setattr(build, "host_target", lambda: host)
+    monkeypatch.setattr(build, "pyinstaller", lambda dist, work: folder)
+    argv = ["--dist", str(dist), "--work", str(tmp_path / "work"), "--no-smoke"]
+    assert build.main(argv) == 0
+    with (
+        zipfile.ZipFile(dist / target.archive)
+        if target.ext == ".zip"
+        else tarfile.open(dist / target.archive)
+    ) as bundle:
+
+        def read(name):
+            path = f"{target.root}/{name}"
+            if isinstance(bundle, zipfile.ZipFile):
+                return bundle.read(path)
+            return bundle.extractfile(path).read()
+
+        assert read("LICENSE.txt") == (build.REPO / "LICENSE").read_bytes()
+        notices = read("ThirdPartyNotices.txt")
+    assert b"This target's interpreter text" in notices
+    assert b"bootloader notice" in notices and b"pkg:pypi/referencing@" in notices
+    assert b"pkg:generic/openssl" in notices
+    assert (b"pkg:generic/msvc-runtime" in notices) == (host == "windows-x64")
+    manifest = delivery.verify_build(folder, None)
+    assert {"LICENSE.txt", "ThirdPartyNotices.txt"} <= manifest.files.keys()
+
+    # Only the executable changes when simulating the signing step.
+    (folder / target.executable).write_bytes(b"repackaged fixture")
+    assert build.main([*argv, "--skip-build"]) == 0
+    assert (folder / "ThirdPartyNotices.txt").read_bytes() == notices
+    archived = (dist / target.archive).read_bytes()
+    (folder / "ThirdPartyNotices.txt").write_bytes(b"other notices")
+    assert build.main([*argv, "--skip-build"]) == 1
+    assert "ThirdPartyNotices.txt" in capsys.readouterr().err
+    assert (dist / target.archive).read_bytes() == archived
+    (folder / "ThirdPartyNotices.txt").write_bytes(notices)
+    (folder / "LICENSE.txt").unlink()
+    assert build.main([*argv, "--skip-build"]) == 1
+    assert "LICENSE.txt" in capsys.readouterr().err
+    assert (dist / target.archive).read_bytes() == archived
+
+
+@pytest.mark.parametrize("problem", ["empty", "not recorded", "wrong version"])
+def test_incomplete_component_notices_stop_the_build(tmp_path, frozen, problem):
+    folder = frozen("linux-x64")
+    (info,) = tmp_path.glob("pyinstaller-*.dist-info")
+    if problem == "empty":
+        (info / "licenses" / "COPYING.txt").write_bytes(b" \n")
+    elif problem == "not recorded":
+        with (info / "METADATA").open("a") as handle:
+            handle.write("License-File: nested/NOTICE\n")
+    else:
+        (info / "METADATA").write_text("Name: pyinstaller\nVersion: 0.0.1\n")
+    target = build.load_target("linux-x64", VERSION)
+    with pytest.raises(build.BuildError, match="pyinstaller"):
+        build.write_notices(folder, target, VERSION)
+    assert not (folder / "ThirdPartyNotices.txt").exists()
+    assert not (folder / target.manifest).exists()

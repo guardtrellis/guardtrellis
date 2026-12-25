@@ -186,6 +186,7 @@ def test_claude_directory_icon_bundles_the_sdk_logo():
 
 
 def test_every_path_a_plugin_manifest_names_exists_inside_the_plugin():
+    project_licence = (ROOT / "LICENSE").read_text(encoding="utf-8").strip()
     for manifest in (
         ARMS / "claude-code/plugin/.claude-plugin/plugin.json",
         ARMS / "cursor/plugin/.cursor-plugin/plugin.json",
@@ -198,6 +199,11 @@ def test_every_path_a_plugin_manifest_names_exists_inside_the_plugin():
                 assert target.is_relative_to(plugin.resolve()) and target.exists(), (manifest, key)
         assert (plugin / "README.md").is_file()
         assert (plugin / "hooks" / "hooks.json").is_file()
+        # A plugin can be installed without the rest of the repository.
+        licence = plugin / "LICENSE"
+        assert data["license"] == "Apache-2.0"
+        assert licence.is_file() and not licence.is_symlink()
+        assert licence.read_text(encoding="utf-8").strip() == project_licence
 
 
 def _claude_install(home: Path, marketplace: str, plugin: str) -> Path:
