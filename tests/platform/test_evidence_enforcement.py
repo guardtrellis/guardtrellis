@@ -56,7 +56,7 @@ PLANTED = "ghp_" + "".join(
     random.SystemRandom().choice(string.ascii_letters + string.digits) for _ in range(36)
 )
 # What the spec leaves open (decision-table.md), and Codex's file reads, which no hook sees.
-OPEN = {("copilot", "prompt"), ("cursor", "file_read"), ("cursor", "tool_output"), ("codex", "file_read")}
+OPEN = {("copilot", "prompt"), ("cursor", "tool_output"), ("codex", "file_read")}
 
 
 @pytest.fixture(autouse=True)
@@ -130,6 +130,10 @@ class FakeRun:
     def scenario(
         self, host: str, channel: str, status: str = "pass", protected: bool = True, **fields: Any
     ) -> str:
+        if (host, channel) == ("cursor", "file_read"):
+            fields = dict(
+                event="preToolUse", variant="Read", policy="agent-default", cls="sensitive_path", observed="blocked"
+            ) | fields
         self.scenarios += 1
         return self.add(
             "matrix",
@@ -277,7 +281,7 @@ def test_a_clean_run_is_contract_tested_wherever_the_spec_protects(tmp_path):
             assert matrix[host][channel] == expected, (host, channel)
     assert evidence["details"]["coverage"]["codex"]["file_read"]["results"] == 0
     assert evidence["details"]["coverage"]["cursor"]["tool_output"]["spec_gaps"]
-    assert score(evidence) == pytest.approx(10 * 0.6 * 12 / 16)
+    assert score(evidence) == 4.87  # 13 contract-tested cells, rounded by score_enforcement
 
 
 def test_the_channels_are_the_ones_the_score_weighs():
@@ -290,6 +294,7 @@ def test_the_spec_rows_match_the_decision_table_exactly():
     assert set(gaps) == OPEN
     _, fail_open = en.spec_rows(HOSTS)
     assert set(fail_open) == {
+        ("cursor", "file_read"),
         ("claude-code", "tool_output"),
         ("codex", "tool_args"),
         ("codex", "tool_output"),
@@ -385,6 +390,29 @@ def test_a_run_or_file_of_this_build_dated_before_its_commit_writes_nothing(tmp_
         _evidence_file(files, "codex", f"git:{SHA}", rows, "2026-12-03T20:00:00+00:00")
         extra = ["--real-host-evidence", str(files)]
     _breach(tmp_path, run, *extra)
+
+
+@pytest.mark.parametrize(
+    "change,expected",
+    [
+        ({}, "contract-tested"),
+        ({"event": "beforeTabFileRead"}, "none"),
+        ({"cls": "scan_error"}, "none"),
+        ({"variant": "Other"}, "none"),
+        ({"observed": "allowed"}, "none"),
+        ({"policy": "audit"}, "none"),
+        ({"protected": False}, "none"),
+    ],
+)
+def test_cursor_read_needs_the_path_deny_and_stays_capped(tmp_path, change, expected):
+    run = FakeRun()
+    row = next(r for r in run.results if r.get("event") == "preToolUse")
+    row.update(change)
+    run.real_host("cursor", "file_read", "pass", "pass")
+    code, evidence = produce(tmp_path, run)
+    assert code == 0
+    assert evidence["metrics"]["matrix"]["cursor"]["file_read"] == expected
+    assert evidence["details"]["coverage"]["cursor"]["file_read"]["partial_gaps"]
 
 
 def test_a_documented_fail_open_path_caps_a_channel_at_contract_tested(tmp_path):

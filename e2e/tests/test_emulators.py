@@ -399,6 +399,23 @@ def test_cursor_deny_beats_ask_beats_allow(sandbox) -> None:
     assert egress.blocked and egress.to_model == ["no"]
 
 
+@pytest.mark.parametrize("deny", [True, False])
+def test_cursor_pre_tool_read_is_independent_of_the_content_deny_bug(sandbox, deny: bool) -> None:
+    planted = sandbox.plant(".env", "synthetic file body")
+    configure("cursor", sandbox, "preToolUse", stdout={"permission": "deny" if deny else "allow"})
+    egress, event = fire("cursor", sandbox, "cursor/preToolUse/Read", path=planted, read_deny_bug=True)
+    assert "content" not in event.payload
+    assert egress.runs and egress.blocked is deny
+    assert (egress.executed is None) is deny
+    assert egress.ran_output == (None if deny else "synthetic file body")
+
+
+def test_cursor_pre_tool_read_fails_closed_when_the_handler_crashes(sandbox) -> None:
+    configure("cursor", sandbox, "preToolUse", exit=1)
+    egress, _ = fire("cursor", sandbox, "cursor/preToolUse/Read", read_deny_bug=True)
+    assert egress.blocked and egress.executed is None
+
+
 @pytest.mark.parametrize("bug", [False, True])
 def test_cursor_read_deny_and_its_bug(sandbox, bug: bool) -> None:
     configure("cursor", sandbox, "beforeReadFile", stdout={"permission": "deny"})

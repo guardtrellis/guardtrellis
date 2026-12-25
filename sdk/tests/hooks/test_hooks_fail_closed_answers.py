@@ -177,6 +177,7 @@ def test_copilot_answer_for_either_event_denies_and_replaces(payload, deny):
     ("event", "expected"),
     [
         ("beforeSubmitPrompt", {"continue": False, "user_message": MSG}),
+        ("preToolUse", {"permission": "deny", "user_message": MSG}),
         ("beforeReadFile", {"permission": "deny", "user_message": MSG}),
         ("beforeTabFileRead", {"permission": "deny", "user_message": MSG}),
         ("beforeShellExecution", {"permission": "deny", "user_message": MSG, "agent_message": MSG}),
@@ -229,6 +230,7 @@ EVENTS = {
     "cursor": [
         None,
         "beforeSubmitPrompt",
+        "preToolUse",
         "beforeReadFile",
         "beforeShellExecution",
         "beforeMCPExecution",

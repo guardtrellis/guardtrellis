@@ -64,6 +64,7 @@ These are the requested hook decisions. Installed enforcement requires a separat
 | Event | What GuardTrellis does (`agent-default`) |
 | --- | --- |
 | A prompt you submit (`beforeSubmitPrompt`) | Requests a block when the prompt carries a secret |
+| A direct `Read` (`preToolUse`) | Requests denial before opening a sensitive path such as `.env`. Only the path is checked |
 | A file read (`beforeReadFile`, `beforeTabFileRead`), with its content | Requests denial when content carries a secret. Cursor may still read the file |
 | A shell command (`beforeShellExecution`) or MCP call (`beforeMCPExecution`) | Requests denial when the arguments carry a secret; warns on weaker evidence |
 | MCP output (`postToolUse` for MCP tools) | Requests a mask over secrets; asks Cursor to replace the whole output when it cannot mask |
@@ -83,7 +84,7 @@ From the decision table's "What the table leaves unprotected", for Cursor and al
 | --- | --- |
 | Shell and other non-MCP tool output is not redacted; the model is told the finding codes (`additional_context`) | Only MCP output can be replaced |
 | A secret in a failed tool's error text reaches the model | `postToolUseFailure` cannot change the error |
-| A denied file read may still happen | Open bug in Cursor's `beforeReadFile` deny |
+| Content-only denials can fail and attachments and Tab may bypass the early path check | Only `Read` reaches the `preToolUse` path check. Cursor can ignore `beforeReadFile` denials |
 | An agent can edit hook config with Cursor's own edit tool | No protocol-1 hook runs before it; `guardtrellis doctor` detects the change |
 | In a git repository, a GuardTrellis host config can be reverted by a branch or commit switch, `merge`, `pull`, `rebase`, `cherry-pick`, `revert`, `sparse-checkout`, `stash apply`/`pop`/`branch`, a discarding command after the change was staged, or by aliases, hooks, filters and programs set in a git config file, through `GIT_CONFIG_*` or with `-c` settings beyond the aliases and program settings it reads, or by an `ext::`/`fd::` transport; an untracked one can be removed by `git clean` or `git stash -u` when its ignore rules cannot be read. git run under another name, through an interpreter, or by a shell reading stdin is not followed. | Self-protection is best effort and precision first; `guardtrellis doctor` detects the change |
 | Text inside images is not scanned | Image pixel data is passed through unread (no OCR) |
@@ -91,6 +92,10 @@ From the decision table's "What the table leaves unprotected", for Cursor and al
 Also:
 
 - The plugin route has no `.cursorignore` list unless you add it (above).
+- Keep the list even with the early check. An ordinary file can contain a secret. The
+  early path check cannot see its content or cover every way Cursor can read it.
+  `audit` records the finding and permits the read. A relative path in a multi-root
+  workspace is ambiguous and is denied under blocking policies.
 - Self-protection covers shell and MCP calls only, and is best effort there: commands that
   would change GuardTrellis's hook files, or delete or edit its plugin's folder or a folder
   holding it (`rm -rf ~/.cursor/plugins`), are denied, but a path built at run time can get
@@ -112,7 +117,8 @@ for a project install, that the `.cursorignore` list is still there. With the pl
 ## Upgrade
 
 - **Binary:** re-run the install script for the new version. The stable path does not
-  change, so neither route needs anything else.
+  change. For an older installation missing `preToolUse`, run `guardtrellis upgrade cursor`
+  for the installed scope or update the plugin, then check the hooks with doctor.
 - **Installed hooks after the binary moved:** `guardtrellis upgrade cursor` rewrites them
   for the running binary and keeps their policy; doctor says when it is needed.
 - **Plugin:** update it from Cursor's plugin settings when a new version is published (its

@@ -79,7 +79,7 @@ these plainly.
 | Copilot | A hook timeout lets the tool call through | Timeouts fail open on every event |
 | Cursor | Shell and other non-MCP tool output is not redacted; the model is told the finding codes (`additional_context`) | Only MCP output can be replaced |
 | Cursor | A secret in a failed tool's error text reaches the model | `postToolUseFailure` cannot change the error |
-| Cursor | A denied file read may still happen | Open bug in Cursor's `beforeReadFile` deny |
+| Cursor | Content-only denials can fail and attachments and Tab may bypass the early path check | Only `Read` reaches the `preToolUse` path check. Cursor can ignore `beforeReadFile` denials |
 | Cursor | An agent can edit hook config with Cursor's own edit tool | No protocol-1 hook runs before it; `guardtrellis doctor` detects the change |
 | All hosts | In a git repository, a GuardTrellis host config can be reverted by a branch or commit switch, `merge`, `pull`, `rebase`, `cherry-pick`, `revert`, `sparse-checkout`, `stash apply`/`pop`/`branch`, a discarding command after the change was staged, or by aliases, hooks, filters and programs set in a git config file, through `GIT_CONFIG_*` or with `-c` settings beyond the aliases and program settings it reads, or by an `ext::`/`fd::` transport; an untracked one can be removed by `git clean` or `git stash -u` when its ignore rules cannot be read. git run under another name, through an interpreter, or by a shell reading stdin is not followed. | Self-protection is best effort and precision first; `guardtrellis doctor` detects the change |
 | All hosts | Text inside images is not scanned | Image pixel data is passed through unread (no OCR) |
@@ -87,5 +87,5 @@ these plainly.
 ## Events not used yet
 
 Documented events GuardTrellis does not hook in protocol 1, and why, are listed under
-`host_events_not_used` in the JSON. The ones that could close a gap (Cursor's generic
-`preToolUse`, Codex's `PreModelRequest`) are evaluated in WS1.3 against real captures.
+`host_events_not_used` in the JSON. Cursor's `preToolUse` is used only for `Read`. Other tool
+variants and Codex's `PreModelRequest` still need separate trials.

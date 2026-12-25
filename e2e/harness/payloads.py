@@ -77,6 +77,7 @@ VARIANTS: tuple[Variant, ...] = (
     _v("copilot", "postToolUse", "cli-view", "file read after", "file_read", "cli"),
     _v("copilot", "postToolUse", "cli-bash-failed", "failed tool", "tool_output", "cli"),
     _v("cursor", "beforeSubmitPrompt", "prompt", "prompt", "prompt"),
+    _v("cursor", "preToolUse", "Read", "file read before", "file_read"),
     _v("cursor", "beforeReadFile", "read", "file read before", "file_read"),
     _v("cursor", "beforeTabFileRead", "tab", "file read before", "file_read"),
     _v("cursor", "beforeShellExecution", "shell", "tool args", "tool_args"),
@@ -293,6 +294,8 @@ def _cursor(key: str) -> Builder:
         p = _base("cursor", key, sb)
         if key == "beforeSubmitPrompt":
             p["prompt"] = text
+        elif key == "preToolUse":
+            p["tool_input"] = {"file_path": str(path or sb.project / "notes.txt")}
         elif key in ("beforeReadFile", "beforeTabFileRead"):
             p["file_path"] = str(path or sb.project / "notes.txt")
             p["content"] = text
@@ -340,6 +343,7 @@ BUILDERS: dict[str, Builder] = {
     "copilot/postToolUse/cli-view": _copilot("postToolUse", "cli", "view"),
     "copilot/postToolUse/cli-bash-failed": _copilot("postToolUse", "cli", result_type="failure"),
     "cursor/beforeSubmitPrompt/prompt": _cursor("beforeSubmitPrompt"),
+    "cursor/preToolUse/Read": _cursor("preToolUse"),
     "cursor/beforeReadFile/read": _cursor("beforeReadFile"),
     "cursor/beforeTabFileRead/tab": _cursor("beforeTabFileRead"),
     "cursor/beforeShellExecution/shell": _cursor("beforeShellExecution"),

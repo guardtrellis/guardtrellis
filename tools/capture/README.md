@@ -26,7 +26,24 @@ only the sample text from the Copilot output wrapper.
 | Codex 0.173.0 | Prompt and both shell events | Patch and MCP tools |
 | Copilot CLI 1.0.119 | Prompt, pre-tool and post-tool in both formats | Other tools, the cloud agent and VS Code agent mode |
 
-Cursor events, including MCP and Tab, still have documentation examples only.
+## Cursor on 25 December 2026
+
+A signed-in 3.34.8 desktop trial on macOS arm64 used a disposable project with three
+synthetic files. The observer forwarded each event to the installed project hook and
+returned its answer unchanged. It retained the names and types of required fields,
+the version match, whether the path was absolute and which fixture matched. The
+[fixture](../../tests/fixtures/hosts/cursor/captured-3.34.8-preToolUse.json) uses
+synthetic IDs and a normalized absolute path. Other Cursor events remain examples.
+
+| Direct `Read` in order | `preToolUse` | Later events |
+| --- | --- | --- |
+| Ordinary text file | Allow | `beforeReadFile` and `postToolUse` |
+| Synthetic `.tfvars.json` file outside the ignore patterns | Deny | `postToolUseFailure` with `permission_denied` only |
+| Second ordinary text file | Allow | `beforeReadFile` and `postToolUse` |
+
+This shows what the file tool did. It cannot establish what the editor indexed,
+what reached the provider, or how attachments, Tab and other tools behave.
+The fixture checks the input contract only and earns no real-host credit.
 
 ## 1. Point each host at the capture script
 
@@ -74,6 +91,7 @@ The captures above used user-level configuration in each temporary home.
 ```json
 { "version": 1, "hooks": {
   "beforeSubmitPrompt":   [{ "command": "python3 /path/to/repo/tools/capture/capture_hook.py --host cursor" }],
+  "preToolUse":           [{ "matcher": "Read", "command": "python3 /path/to/repo/tools/capture/capture_hook.py --host cursor" }],
   "beforeReadFile":       [{ "command": "python3 /path/to/repo/tools/capture/capture_hook.py --host cursor" }],
   "beforeTabFileRead":    [{ "command": "python3 /path/to/repo/tools/capture/capture_hook.py --host cursor" }],
   "beforeShellExecution": [{ "command": "python3 /path/to/repo/tools/capture/capture_hook.py --host cursor" }],

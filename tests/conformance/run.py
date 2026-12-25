@@ -288,6 +288,7 @@ SHAPES: dict[str, dict[str, dict[str, Any]]] = {
     },
     "cursor": {
         "beforeSubmitPrompt": {"block": CURSOR_STOP, "allow": [{"continue": True}]},
+        "preToolUse": {"block": CURSOR_DENY, "allow": [{"permission": "allow"}]},
         "beforeReadFile": {"block": CURSOR_DENY, "allow": [{"permission": "allow"}]},
         "beforeTabFileRead": {"block": CURSOR_DENY, "allow": [{"permission": "allow"}]},
         "beforeShellExecution": {
@@ -368,6 +369,7 @@ def _plants(s: str) -> dict[tuple[str, str], Callable[[dict[str, Any]], dict[str
         ("copilot", "preToolUse"): copilot_pre,
         ("copilot", "postToolUse"): copilot_post,
         ("cursor", "beforeSubmitPrompt"): put(prompt=f"deploy with {s}"),
+        ("cursor", "preToolUse"): put_input(file_path="/home/user/project/.env"),
         ("cursor", "beforeReadFile"): put(content=f"TOKEN={s}\n"),
         ("cursor", "beforeTabFileRead"): put(content=f"export const t = '{s}';\n"),
         ("cursor", "beforeShellExecution"): put(command=f"echo {s}"),
@@ -528,7 +530,7 @@ def define(suite: Suite) -> None:  # noqa: C901 - one flat list of cases reads b
         suite.cases.append((f"hook.{host}.{stem}.answers", "hook", answers))
         # Filenames distinguish versions and variants. Every event needs a decision test.
         planted = plants[host, event](payload)
-        cls = "sensitive_path" if event.endswith(":Read") else "secret"
+        cls = "sensitive_path" if table["host_events"][host][event]["kind"] == "file_read_pre" else "secret"
 
         def enforced(
             host: str = host,

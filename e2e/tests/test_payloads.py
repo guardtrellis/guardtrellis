@@ -26,7 +26,7 @@ def test_payloads_validate_against_the_host_schema(variant, sandbox) -> None:
     event = payloads.build(variant, sandbox, canary.text)  # validates
     decoded = json.loads(event.encode())
     assert decoded == event.payload
-    if variant.event_key != "PreToolUse:Read":
+    if spec.kind_of(variant.host, variant.event_key) != "file_read_pre":
         assert canary.secrets[0].value in event.encode().decode()
 
 
