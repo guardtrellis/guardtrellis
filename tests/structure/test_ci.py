@@ -319,3 +319,94 @@ def test_every_action_is_pinned_to_a_commit_and_uv_to_hashes():
     requirements = (SCRIPTS / "ci-requirements.txt").read_text()
     assert re.search(r"^uv==\d+\.\d+\.\d+ \\$", requirements, re.MULTILINE)
     assert len(re.findall(r"--hash=sha256:[0-9a-f]{64}", requirements)) >= 5
+
+
+# Only the review branch in the upstream repository can expand a PR into this rehearsal.
+REHEARSAL_REFS = {
+    "GITHUB_REPOSITORY": "guardtrellis/guardtrellis",
+    "REHEARSAL_HEAD_REPO": "guardtrellis/guardtrellis",
+    "GITHUB_BASE_REF": "feat/ws1-int",
+    "GITHUB_HEAD_REF": "fix/readiness-rehearsal",
+}
+
+
+def test_internal_rehearsal_matches_the_full_push_plan(tmp_path, monkeypatch, sdk):
+    job = sdk["jobs"]["plan"]
+    assert job["env"] == {
+        "REHEARSAL_HEAD_REPO": "${{ github.event.pull_request.head.repo.full_name }}"
+    }
+    assert job["outputs"]["rehearsal"] == "${{ steps.pick.outputs.rehearsal }}"
+    for key, value in REHEARSAL_REFS.items():
+        monkeypatch.setenv(key, value)
+    code, out = plan(tmp_path, "pull_request")
+    assert code == 0 and out["rehearsal"] == "true"
+    assert json.loads(out["matrix"])["include"] == FULL
+    for event in ("push", "workflow_dispatch"):
+        code, out = plan(tmp_path, event)
+        assert code == 0 and set(out) == {"matrix"}
+
+
+@pytest.mark.parametrize(
+    ("key", "other"),
+    [
+        ("GITHUB_REPOSITORY", "fork/guardtrellis"),
+        ("REHEARSAL_HEAD_REPO", "fork/guardtrellis"),
+        ("REHEARSAL_HEAD_REPO", ""),
+        ("GITHUB_BASE_REF", "feat/platform"),
+        ("GITHUB_HEAD_REF", "fix/readiness-rehearsal-extra"),
+        ("GITHUB_HEAD_REF", "fix/host-enforcement-rehearsal"),
+    ],
+)
+def test_rehearsal_identity_must_match_in_full(tmp_path, monkeypatch, key, other):
+    for name, value in {**REHEARSAL_REFS, key: other}.items():
+        monkeypatch.setenv(name, value)
+    code, out = plan(tmp_path, "pull_request")
+    assert code == 0 and set(out) == {"matrix"}
+    assert json.loads(out["matrix"])["include"] == LINUX_312
+
+
+def test_rehearsal_is_read_only_and_keeps_gate_evidence_separate(sdk):
+    jobs = sdk["jobs"]
+    assert sdk["permissions"] == {"contents": "read"}
+    rehearsal = {name for name in jobs if name.startswith("rehearsal-")}
+    assert rehearsal == {"rehearsal-native", "rehearsal-install", "rehearsal-mutation"}
+    for name in rehearsal:
+        job = jobs[name]
+        assert "needs.plan.outputs.rehearsal == 'true'" in job["if"]
+        assert "permissions" not in job and "continue-on-error" not in job
+        assert job["steps"][0]["uses"] == CHECKOUT
+        assert job["steps"][0]["with"] == {"persist-credentials": False}
+        for step in job["steps"]:
+            assert "continue-on-error" not in step and "secrets." not in str(step)
+            if step.get("uses", "").startswith("actions/upload-artifact@"):
+                assert step["with"]["name"].startswith("rehearsal-")
+                assert step["with"]["if-no-files-found"] == "error"
+    assert "needs.plan.outputs.rehearsal == 'true'" in jobs["evidence-platform"]["if"]
+    for name in ("evidence-install", "e2e", "readiness-gate-wave2"):
+        assert "rehearsal" not in jobs[name]["if"]
+
+
+def test_rehearsal_checks_every_native_result_and_scores_the_same_sample(sdk):
+    jobs = sdk["jobs"]
+    native = jobs["rehearsal-native"]
+    runs = native["strategy"]["matrix"]["os"]
+    assert set(runs) == {entry["os"] for entry in FULL} and len(runs) == 3
+    assert native["strategy"]["fail-fast"] is False
+    assert "native/${{ matrix.os }}.json" in next(
+        s["run"] for s in native["steps"] if s.get("id") == "probe"
+    )
+    assert native["steps"][-1]["with"]["name"] == "rehearsal-native-${{ matrix.os }}"
+    install = jobs["rehearsal-install"]
+    assert install["needs"] == ["plan", "rehearsal-native"]
+    assert install["steps"][2]["with"]["pattern"] == "rehearsal-native-*"
+    combine = next(s["run"] for s in install["steps"] if s.get("id") == "combine")
+    assert "install_matrix.py" in combine and all(
+        f"native/{runner}.json" in combine for runner in runs
+    )
+    steps = jobs["rehearsal-mutation"]["steps"]
+    commands = [s["run"] for s in steps if "run" in s]
+    assert "scripts/mutation/run.py --method sample" in commands[-2]
+    report = '"$RUNNER_TEMP/mutation/mutation.json"'
+    assert f"--out {report}" in commands[-2]
+    assert f"scripts/evidence/code_quality.py --mutation {report}" in commands[-1]
+    assert steps[-1]["with"]["name"] == "rehearsal-code-quality"
