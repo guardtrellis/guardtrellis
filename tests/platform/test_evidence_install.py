@@ -40,7 +40,7 @@ rs = sys.modules.get("readiness_score_for_enforcement") or _load(
 )
 THRESHOLDS = ev.load_thresholds()
 SHA = "12" * 20
-VERSION = (ROOT / "VERSION").read_text().strip()
+VERSION = inst.check_version.app_version(ROOT)  # what an app built here reports
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="install.sh is the macOS and Linux installer"
 )

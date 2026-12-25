@@ -21,6 +21,8 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "packaging"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import check_version  # noqa: E402
 import gt_evidence as ev  # noqa: E402
 import gt_targets  # noqa: E402
 
@@ -73,7 +75,7 @@ def combine(paths: list[Path], root: Path) -> dict[str, Any]:
     thresholds = ev.load_thresholds(root / "gates/thresholds.toml")
     limit = thresholds["install"]["max_seconds"]
     config = gt_targets.load(root / "packaging/targets.toml")
-    version = (root / "VERSION").read_text(encoding="utf-8").strip()
+    version = check_version.app_version(root)
     today = oldest = ev.today()
     records: dict[str, dict[str, Any]] = {}
     times: dict[str, float] = {}

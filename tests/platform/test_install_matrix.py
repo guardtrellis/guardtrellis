@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "evidence"))
 import install_matrix as matrix  # noqa: E402
 
 SHA = "b2" * 20
-VERSION = (ROOT / "VERSION").read_text().strip()
+VERSION = matrix.check_version.app_version(ROOT)  # what an app built here reports
 TARGETS = {"linux": "linux-x64", "macos": "darwin-arm64", "windows": "windows-x64"}
 
 

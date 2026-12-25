@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,10 @@ def _load(name: str):
 dr = _load("dry_run")
 gt_targets = dr.gt_targets
 VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+# The SDK alone may be a release candidate of VERSION (scripts/check_version.py).
+SDK_VERSION = tomllib.loads((ROOT / "sdk" / "pyproject.toml").read_text(encoding="utf-8"))[
+    "project"
+]["version"]
 ALL_BUT_RENDER = ["--skip", "pypi", "--skip", "binary", "--skip", "vsix", "--skip", "arms"]
 
 
@@ -226,12 +231,12 @@ def test_a_missing_python_tool_is_not_run(tmp_path, monkeypatch):
     code, manifest = run(
         tmp_path / "out", "--skip", "binary", "--skip", "vsix", "--skip", "arms", "--skip", "render"
     )
-    wheel = by_name(manifest)[f"guardtrellis-{VERSION}-py3-none-any.whl"]
+    wheel = by_name(manifest)[f"guardtrellis-{SDK_VERSION}-py3-none-any.whl"]
     assert validator(wheel, "twine")["result"] == "not run"
     assert validator(wheel, "pypi-metadata")["result"] == "passed"
     assert validator(wheel, "version")["result"] == "passed"
-    assert wheel["result"] == "not run" and wheel["version"] == VERSION
-    sbom = by_name(manifest)[f"guardtrellis-{VERSION}-py3-none-any.whl.cdx.json"]
+    assert wheel["result"] == "not run" and wheel["version"] == SDK_VERSION
+    sbom = by_name(manifest)[f"guardtrellis-{SDK_VERSION}-py3-none-any.whl.cdx.json"]
     assert sbom["result"] == "passed"
     assert code == 0 and manifest["result"] == "incomplete"
 
@@ -267,6 +272,23 @@ def test_a_version_mismatch_fails_the_run(tmp_path, monkeypatch):
     assert code == 1 and manifest["result"] == "failed"
 
 
+def test_an_sdk_candidate_may_be_rehearsed_but_never_released(tmp_path):
+    root = arms_root(tmp_path)
+    project = root / "sdk" / "pyproject.toml"
+    project.write_text(f'[project]\nname = "guardtrellis"\nversion = "{VERSION}rc7"\n')
+
+    def agreement(release: bool) -> dict:
+        out = tmp_path / f"out-{release}"
+        rehearsal = dr.DryRun(dr.Options(root=root, out=out, release=release))
+        assert rehearsal.wheel() == f"guardtrellis-{VERSION}rc7-py3-none-any.whl"
+        rehearsal.check_version_agreement()
+        return rehearsal.version_agreement
+
+    assert agreement(False)["result"] == "passed"
+    refused = agreement(True)
+    assert refused["result"] == "failed" and f"{VERSION}rc7" in refused["detail"]
+
+
 def test_a_schema_violation_fails_the_run(tmp_path, monkeypatch):
     fake_claude(tmp_path, monkeypatch, passes=True)
     root = arms_root(tmp_path)
@@ -294,7 +316,7 @@ def test_a_marketplace_entry_outside_the_bundle_fails(tmp_path, monkeypatch):
 def expected_artifacts(root: Path) -> set[str]:
     """Every file a release publishes, named from targets.toml independently of dry_run.py."""
     config = gt_targets.load(root / "packaging" / "targets.toml")
-    names = {f"guardtrellis-{VERSION}-py3-none-any.whl", f"guardtrellis-{VERSION}.tar.gz"}
+    names = {f"guardtrellis-{SDK_VERSION}-py3-none-any.whl", f"guardtrellis-{SDK_VERSION}.tar.gz"}
     names |= {f"{n}.cdx.json" for n in list(names)}
     names.add("SHA256SUMS")
     package = root / "arms" / "vscode" / "package.json"
@@ -385,7 +407,7 @@ def test_release_mode_accepts_nothing_less_than_everything(tmp_path, monkeypatch
     assert manifest["mode"] == "release"
     assert code == 1 and manifest["result"] == "failed"
     assert any(reason.startswith("--release") for reason in manifest["reasons"])
-    assert by_name(manifest)[f"guardtrellis-{VERSION}.tar.gz"]["result"] == "not built"
+    assert by_name(manifest)[f"guardtrellis-{SDK_VERSION}.tar.gz"]["result"] == "not built"
     host = by_name(manifest)[f"guardtrellis-{VERSION}-linux-x64.tar.gz"]
     assert host["result"] == "not built" and "--release builds no binary" in host["note"]
 

@@ -37,8 +37,9 @@ def main(args: Sequence[str]) -> int:
         text = json.dumps(info(), separators=(",", ":")) + "\n"
     elif not args:
         from .. import __version__
+        from .._semver import to_semver
 
-        text = f"guardtrellis {__version__}\n"
+        text = f"guardtrellis {to_semver(__version__)}\n"
     else:
         try:
             sys.stderr.write("guardtrellis: usage: guardtrellis version [--json]\n")

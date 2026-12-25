@@ -41,7 +41,7 @@ import re
 import shlex
 import tarfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
@@ -270,6 +270,9 @@ def _present(sandbox, path: Path) -> bool:
 def run_page(host: str, page: Page, binary, sandbox):  # type: ignore[no-untyped-def]
     """Run ``page``'s commands in ``sandbox``: (problems, the run, when it started)."""
     version = str((binary.version_info or {}).get("version"))
+    if re.fullmatch(re.escape(page.version) + r"-rc\.[0-9]+", version):
+        # A candidate rehearses the page of its final version: the same commands, its assets.
+        page = replace(page, run=[block.replace(page.version, version) for block in page.run], version=version)
     problems: list[str] = []
     if page.version != version:
         problems.append(f"the page installs v{page.version}, this build is {version}")

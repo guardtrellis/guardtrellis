@@ -61,6 +61,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gt_evidence as ev  # noqa: E402
 
 sys.path.insert(0, str(ev.ROOT / "packaging"))
+sys.path.insert(0, str(ev.ROOT / "scripts"))
+import check_version  # noqa: E402
 import render  # noqa: E402
 
 DIMENSION = "install"
@@ -125,6 +127,8 @@ def plan(root: Path, uv: str, work: Path, target: str) -> list[ev.Step]:
                 str(BUILD),
                 "--target",
                 target,
+                "--version",
+                check_version.app_version(root),
                 "--dist",
                 str(work / "dist"),
                 "--work",
@@ -420,7 +424,7 @@ def main(argv: list[str] | None = None, runner: Callable[[ev.Step], int] = ev.ru
         if os_key is None:
             raise ev.EvidenceDefinitionError(f"no install dimension key for {sys.platform}")
         target, spec = host_target(root / "packaging" / "targets.toml")
-        version = (root / "VERSION").read_text(encoding="utf-8").strip()
+        version = check_version.app_version(root)
         work = ev.work_dir(args.work, "gt-install-").resolve()
         steps = plan(root, args.uv, work, target)
         failures: list[str] = []

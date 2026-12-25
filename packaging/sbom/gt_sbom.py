@@ -444,7 +444,9 @@ def python_sbom(
     """SBOM for a binary archive (target given, pyinstaller=True) or the wheel/sdist, with
     the root package's `extras` when the artifact bundles them. ``build`` is the one-folder
     build, whose native libraries are listed (native_libraries)."""
-    gt_targets.check_version(version)
+    # A wheel or sdist (no target) may be a release candidate, written the PEP 440 way.
+    final = version if target is not None else re.sub(r"(?<=[0-9])rc[1-9][0-9]*$", "", version)
+    gt_targets.check_version(final)
     config = gt_targets.load()
     project = config.section("project")
     top, nodes = lock_closure(lock, str(project["name"]), target, python, extras)

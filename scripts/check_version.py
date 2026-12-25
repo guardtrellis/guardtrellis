@@ -52,6 +52,20 @@ def carries(path: str, version: str, expected: str) -> bool:
     return path == SDK and final and candidate
 
 
+def sdk_version(root: Path, expected: str) -> str:
+    """What the wheel and sdist carry: VERSION, or the SDK's release candidate of it."""
+    with (root / SDK).open("rb") as handle:
+        version = str(tomllib.load(handle)["project"]["version"])
+    return version if carries(SDK, version, expected) else expected
+
+
+def app_version(root: Path) -> str:
+    """The version an app built from this checkout reports: VERSION, or 0.3.0-rc.1 (SemVer)
+    from the SDK candidate 0.3.0rc1. The installers refuse an app under any other version."""
+    sdk = sdk_version(root, read_version_file(root))
+    return re.sub(r"(?<=\d)rc(\d+)$", r"-rc.\1", sdk)
+
+
 class ManifestError(ValueError):
     """A manifest has no version, or cannot be read."""
 

@@ -20,8 +20,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evidence"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "packaging"))
+import check_version as versions  # noqa: E402
 import gt_evidence as ev  # noqa: E402
 import gt_targets  # noqa: E402
 import robustness  # noqa: E402
@@ -195,7 +197,8 @@ def inspect_manifest(manifest: dict[str, Any], version: str, root: Path) -> dict
     config = gt_targets.load(root / "packaging/targets.toml")
     extension = json.loads((root / "arms/vscode/package.json").read_text(encoding="utf-8"))["name"]
     items = {r["artifact"]: r for r in rows}
-    packages = {f"guardtrellis-{version}-py3-none-any.whl", f"guardtrellis-{version}.tar.gz"}
+    sdk = versions.sdk_version(root, version)
+    packages = {f"guardtrellis-{sdk}-py3-none-any.whl", f"guardtrellis-{sdk}.tar.gz"}
     for target in config.targets.values():
         archive = config.archive_name(version, target.name)
         packages.add(archive)

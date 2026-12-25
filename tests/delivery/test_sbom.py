@@ -409,3 +409,12 @@ def test_cli_extra_flag(tmp_path: Path, archive: Path) -> None:
     assert gt_sbom.main(["python", "--lock", str(LOCK), "--extra", "openai", *args]) == 0
     names = {c["name"] for c in json.loads(out.read_text())["components"]}
     assert "openai" in names
+
+
+def test_only_the_python_package_may_be_a_release_candidate(tmp_path):
+    artifact = tmp_path / f"guardtrellis-{VERSION}rc1-py3-none-any.whl"
+    artifact.write_bytes(b"wheel")
+    made = gt_sbom.python_sbom(LOCK, artifact, f"{VERSION}rc1")
+    assert made["metadata"]["component"]["version"] == f"{VERSION}rc1"
+    with pytest.raises(gt_sbom.ReleaseError, match="not a release version"):
+        gt_sbom.python_sbom(LOCK, artifact, f"{VERSION}rc1", target="linux-x64", python="3.12.8")

@@ -458,6 +458,8 @@ class DryRun:
         self.version = gt_targets.check_version(
             (self.root / "VERSION").read_text(encoding="utf-8").strip()
         )
+        self.versions = _load_module(self.root / "scripts" / "check_version.py", "gt_check_version")
+        self.sdk_version: str = self.versions.sdk_version(self.root, self.version)
         self.config = gt_targets.load(self.root / "packaging" / "targets.toml")
         self.assets: Path = gt_targets.ensure_dir(self.out, "assets")
         self.work: Path = gt_targets.ensure_dir(self.out, "work")
@@ -481,16 +483,20 @@ class DryRun:
         self.artifacts[artifact.artifact] = artifact
         return artifact
 
-    def built(self, artifact: Artifact, path: Path, version: str | None) -> Artifact:
-        """Mark ``artifact`` built at ``path``, with its hash and the version it carries."""
+    def built(
+        self, artifact: Artifact, path: Path, version: str | None, expected: str | None = None
+    ) -> Artifact:
+        """Mark ``artifact`` built at ``path``, with its hash and the version it carries
+        (``expected``: VERSION unless given)."""
+        expected = expected or self.version
         artifact.built = True
         artifact.path = path.relative_to(self.out).as_posix()
         artifact.sha256 = checks.sha256_file(path)
         artifact.version = version
         if version is None:
             artifact.check("version", FAILED, "the artifact's version could not be read")
-        elif version != self.version:
-            artifact.check("version", FAILED, f"carries {version}, VERSION is {self.version}")
+        elif version != expected:
+            artifact.check("version", FAILED, f"carries {version}, expected {expected}")
         else:
             artifact.check("version", PASSED)
         return artifact
@@ -513,10 +519,10 @@ class DryRun:
     # names ---------------------------------------------------------------------------------
 
     def wheel(self) -> str:
-        return f"guardtrellis-{self.version}-py3-none-any.whl"
+        return f"guardtrellis-{self.sdk_version}-py3-none-any.whl"
 
     def sdist(self) -> str:
-        return f"guardtrellis-{self.version}.tar.gz"
+        return f"guardtrellis-{self.sdk_version}.tar.gz"
 
     def sbom(self, name: str) -> str:
         return str(self.config.sbom_name(name))
@@ -557,13 +563,18 @@ class DryRun:
         return self.manifest()
 
     def check_version_agreement(self) -> None:
-        module = _load_module(self.root / "scripts" / "check_version.py", "gt_check_version")
         try:
-            versions = module.artifact_versions(self.root)
+            versions = self.versions.artifact_versions(self.root)
         except (ValueError, OSError, KeyError) as error:
             self.version_agreement = {"result": FAILED, "detail": str(error), "sources": {}}
             return
-        wrong = {where: v for where, v in versions.items() if v != self.version}
+        # A rehearsal accepts an SDK release candidate; a release needs VERSION everywhere.
+        wrong = {
+            where: v
+            for where, v in versions.items()
+            if v != self.version
+            and (self.o.release or not self.versions.carries(where, v, self.version))
+        }
         self.version_agreement = {
             "result": FAILED if wrong else PASSED,
             "detail": "; ".join(f"{w} says {v}" for w, v in wrong.items()),
@@ -612,10 +623,10 @@ class DryRun:
                 self.not_built(sbom, f"{dist.artifact} was not built")
                 continue
             path = gt_targets.write_file(self.assets / dist.artifact, made.read_bytes())
-            self.built(dist, path, _dist_version(path))
+            self.built(dist, path, _dist_version(path), self.sdk_version)
             try:
                 release_artifacts.project_version()
-                release_artifacts.check_metadata(path, self.version)
+                release_artifacts.check_metadata(path, self.sdk_version)
             except (ValueError, KeyError, OSError) as error:
                 dist.check("pypi-metadata", FAILED, str(error))
             else:
@@ -631,10 +642,22 @@ class DryRun:
                 why = "twine is not installed (sync sdk/ with --group release)"
                 dist.check("twine", NOT_RUN, why)
             self.make_sbom(
-                sbom, ["python", "--lock", self.root / "sdk" / "uv.lock"], path, dist.artifact
+                sbom,
+                ["python", "--lock", self.root / "sdk" / "uv.lock"],
+                path,
+                dist.artifact,
+                self.sdk_version,
             )
 
-    def make_sbom(self, sbom: Artifact, args: list[Any], artifact: Path, label: str) -> Path | None:
+    def make_sbom(
+        self,
+        sbom: Artifact,
+        args: list[Any],
+        artifact: Path,
+        label: str,
+        version: str | None = None,
+    ) -> Path | None:
+        version = version or self.version
         out = self.assets / sbom.artifact
         done = self.tools.run(
             f"sbom-{label}",
@@ -643,7 +666,7 @@ class DryRun:
                 self.root / "packaging" / "sbom" / "gt_sbom.py",
                 *args,
                 "--version",
-                self.version,
+                version,
                 "--artifact",
                 artifact,
                 "--out",
@@ -656,8 +679,8 @@ class DryRun:
             sbom.built = True
             sbom.check("sbom", FAILED, f"gt_sbom.py failed: {done.tail}")
             return None
-        self.built(sbom, out, _sbom_version(out))
-        sbom.problems("sbom", checks.sbom_problems(out, artifact=artifact, version=self.version))
+        self.built(sbom, out, _sbom_version(out), version)
+        sbom.problems("sbom", checks.sbom_problems(out, artifact=artifact, version=version))
         return out
 
     # binaries --------------------------------------------------------------------------------
@@ -1813,7 +1836,7 @@ class DryRun:
             result = "incomplete"
         else:
             result = PASSED
-        if self.o.release and result == "incomplete":
+        if self.o.release and (gaps or self.blockers):
             result = FAILED
             reasons.append("--release: every artifact must be built and checked, with no blocker")
         missing = [a for a in artifacts if a.result == NOT_BUILT]

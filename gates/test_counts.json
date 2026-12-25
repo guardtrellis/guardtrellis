@@ -15,12 +15,12 @@
       "reason": "The 0.3.0 candidate: 132 host, Git, scanner and index checks (#192, #182, #193, #198), three lifecycle scan checks, 15 for escapes inside nested JSON (#137) and five for the SemVer form of a release candidate."
     },
     "platform": {
-      "count": 624,
+      "count": 625,
       "skipped": 0,
       "reason": "The 0.3.0 candidate: host, installer, release preview and native aggregation checks (#192, #187, #195, #196) and 18 platform release checks (#177)."
     },
     "structure": {
-      "count": 230,
+      "count": 231,
       "skipped": 0,
       "reason": "Eight cases for the SDK carrying a release candidate of VERSION, and no other artifact."
     },

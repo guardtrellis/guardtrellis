@@ -37,7 +37,9 @@ a = Analysis(
     datas=collect_data_files("guardtrellis") + [(str(python_license), "licenses/cpython")],
     # readline: nothing here reads a terminal line by line, and on a runner whose Python links
     # GNU readline (GPL) it would bring libreadline.so into the binary (vscode.yml's SBOM check).
-    excludes=["tkinter", "unittest", "pydoc", "test", "readline"],
+    # _uuid: the same for the runner's libuuid.so. Only the uuid module uses it, for host-based
+    # identifiers nothing here makes, and uuid works without it.
+    excludes=["tkinter", "unittest", "pydoc", "test", "readline", "_uuid"],
     # Modules as .pyc files under _internal/, loaded by Python's own path finder: about
     # 8 ms faster per start than PyInstaller's archive importer (docs/spec/latency.md).
     noarchive=True,

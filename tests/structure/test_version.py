@@ -147,3 +147,12 @@ def test_an_arm_cannot_carry_the_sdks_release_candidate(version, tmp_path, capsy
     root = make_tree(tmp_path, {"arms/vscode/package.json": {"version": f"{VERSION}rc1"}})
     assert version.main(root) == 1
     assert "arms/vscode/package.json says 0.3.0rc1" in capsys.readouterr().out
+
+
+def test_an_app_reports_the_candidate_in_semver(version, tmp_path):
+    (tmp_path / "sdk").mkdir()
+    (tmp_path / "VERSION").write_text("0.3.0\n")
+    project = tmp_path / "sdk" / "pyproject.toml"
+    for sdk, app in (("0.3.0", "0.3.0"), ("0.3.0rc2", "0.3.0-rc.2")):
+        project.write_text(f'[project]\nname = "guardtrellis"\nversion = "{sdk}"\n')
+        assert version.app_version(tmp_path) == app

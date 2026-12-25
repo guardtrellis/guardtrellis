@@ -99,7 +99,9 @@ def _parse(argv: Sequence[str]) -> _Config | bytes:
     if list(argv) in (["check", "--help"], ["check", "-h"]):
         return _HELP
     if list(argv) in (["--version"], ["check", "--version"]):
-        return f"guardtrellis {__version__}\n".encode("ascii")
+        from ._semver import to_semver
+
+        return f"guardtrellis {to_semver(__version__)}\n".encode("ascii")
     if not argv or argv[0] != "check":
         raise _Failure("invalid_command")
     flags = {"--stdin", "--connection-strings", "--stripe-keys"}
