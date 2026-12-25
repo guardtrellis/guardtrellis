@@ -10,7 +10,7 @@ The plugin provides hook settings and three commands. Its hooks call the binary 
 `${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis/bin/guardtrellis`, so install the
 binary first (macOS and Linux), then add the GuardTrellis marketplace and install the plugin
 from it (`guardtrellis@guardtrellis`); the steps are in the arm's README linked below.
-Until the binary is installed, every prompt and tool call is blocked.
+Until the binary is installed, prompts and Bash calls can be blocked.
 
 | Command | What it does |
 | --- | --- |

@@ -14,7 +14,7 @@ agent disabling or uninstalling its own plugin, so the user runs these in a term
   so the two routes never run together.
 - **Remove the binary** too, if nothing else uses it: delete
   `${XDG_DATA_HOME:-$HOME/.local/share}/guardtrellis` (see the install README). Do this
-  last: while the plugin is enabled and the binary is missing, every prompt and tool call is blocked.
+  last: while the plugin is enabled and the binary is missing, prompts and Bash calls can be blocked.
 
 The audit log is separate from the binary. On macOS it is
 `~/Library/Logs/GuardTrellis/audit.jsonl`. On Linux it is
