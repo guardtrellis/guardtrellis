@@ -15,7 +15,8 @@ Greek homoglyph in a word that mixes scripts and whose skeleton starts like a to
 (`"ghp_" + "..."`, implicit `"a" "b"`), hex and base32 runs that decode to text, a second
 percent-decoding level (`%255F`), named HTML references for ASCII punctuation
 (`&lowbar;`, `&commat;`), decimal digits of every script (Arabic-Indic), and the longest
-vendor prefixes with a word glued in front (`EXAMPLEsk-proj-...`).
+vendor prefixes with a word glued in front (`EXAMPLEsk-proj-...`). Since issue #137 also:
+`\uXXXX` whose backslash was itself escaped (JSON inside JSON), at any depth.
 
 ## Secrets
 
@@ -26,7 +27,6 @@ vendor prefixes with a word glued in front (`EXAMPLEsk-proj-...`).
 | `reversed_github` | The token reversed | No reverse view | Not planned |
 | `rot13_github` | ROT13 of a line holding the token | No ROT13 view | Not planned |
 | `gzip_base64_github` | base64 of gzip | Decompression is out of the work budget | Not planned in the hot path |
-| `double_json_escape_github` | `\\u005f` (an escaped backslash, then `u005f`) | Backslash parity: this is the literal text `\u005f`, not an escape (a review fix) | Decoding a second level, which would reintroduce the parity bug |
 | `long_binary_prefix_base64_github` | 100 binary bytes, then a line with the token, in one base64 run | Long runs are sniffed: if their first 48 bytes show no printable stretch of 16 characters, the run is taken for an image or digest and skipped. A short binary prefix is read through | Decoding every long run in full, which costs time on every image |
 | `base64_after_budget_decoys_github` | An encoded token after 300 encoded decoys | The base64 pass stops at 256 text runs | Reported as `coverage_partial_encoded` (agent-default warns), not silent; raising the budget trades latency |
 

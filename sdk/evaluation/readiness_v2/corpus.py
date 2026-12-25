@@ -226,6 +226,7 @@ def _boosted_disguises() -> list[tuple[str, str, str | None]]:
         ("double_percent_encoded_github", token.replace("_", "%255F"), None),
         ("named_html_entity_github", token.replace("_", "&lowbar;"), None),
         ("glued_prefix_openai", "EXAMPLE" + openai, None),
+        ("double_json_escape_github", token.replace("_", BACKSLASH * 2 + "u005f"), None),
     ]
 
 
@@ -254,10 +255,6 @@ def known_miss_cases() -> list[Case]:
         (
             "gzip_base64_github",
             base64.b64encode(compressed.getvalue()).decode(),
-        ),
-        (
-            "double_json_escape_github",
-            token.replace("_", BACKSLASH + BACKSLASH + "u005f"),
         ),
         ("base64_after_budget_decoys_github", decoys + "\nnote: " + _b64(sentence)),
         ("long_binary_prefix_base64_github", base64.b64encode(binary + sentence.encode()).decode()),

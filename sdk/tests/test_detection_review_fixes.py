@@ -7,8 +7,10 @@ with chr() so no file in the repository carries a decodable disguise.
 from __future__ import annotations
 
 import base64
+import json
 import random
 import string
+import time
 
 import pytest
 
@@ -222,12 +224,48 @@ def test_every_escape_form_the_view_checks_for_is_decoded(spelling):
     assert _redacted("t=" + disguised + ";") == "t=[SECRET];"
 
 
-@pytest.mark.parametrize(("backslashes", "decoded"), [(1, True), (2, False), (3, True), (4, False)])
-def test_json_unescape_tracks_backslash_parity(backslashes, decoded):
+@pytest.mark.parametrize("backslashes", [1, 2, 3, 4, 8, 9, 16, 33])
+def test_a_unicode_escape_is_decoded_however_often_it_was_escaped(backslashes):
+    """JSON inside JSON doubles each backslash, so an even run is an escape too (#137)."""
     token = _token()
-    text = BACKSLASH * backslashes + "u0067" + token[1:]
+    text = "t=" + BACKSLASH * backslashes + "u0067" + token[1:] + ";"
     action, _ = _check(text)
-    assert (action == Action.BLOCK) is decoded
+    assert action == Action.BLOCK
+    masked = _redacted(text)
+    assert token[1:] not in masked
+    assert masked.endswith("[SECRET];")
+
+
+@pytest.mark.parametrize("levels", [1, 2, 3, 4])
+def test_a_secret_and_an_email_inside_nested_json_are_found(levels):
+    secret = "".join(f"{BACKSLASH}u{ord(char):04x}" for char in _token())
+    email = f"casey{BACKSLASH}u0040example.com"
+    text = f'{{"token": "{secret}", "email": "{email}"}}'
+    for _ in range(levels - 1):
+        text = json.dumps({"body": text})
+    assert _check(text)[0] == Action.BLOCK
+    found = PIIScanner().scan(text, stage=Stage.INPUT)
+    assert "pii_email" in {finding.code for finding in found.findings}
+
+
+@pytest.mark.parametrize("escape", ["x67", "U00000067", "u{67}"])
+def test_other_escapes_still_track_backslash_parity(escape):
+    token = _token()
+    for backslashes, decoded in ((1, True), (2, False), (3, True), (4, False)):
+        text = BACKSLASH * backslashes + escape + token[1:]
+        assert (_check(text)[0] == Action.BLOCK) is decoded
+
+
+def test_long_backslash_runs_are_read_in_linear_time():
+    def cost(size):
+        start = time.thread_time()
+        _secret_formats.normalized_view(BACKSLASH * size + "u")
+        return time.thread_time() - start
+
+    cost(50_000)  # warm the compiled patterns
+    small = min(cost(100_000) for _ in range(3))
+    large = min(cost(400_000) for _ in range(3))
+    assert large < 10 * small + 0.05  # four times the text; quadratic would be sixteen
 
 
 def test_escapes_outside_unicode_and_lone_backslashes_are_kept_as_written():

@@ -477,15 +477,18 @@ def _reads_as_words(value: str) -> bool:
 # Normalised view. Removed: format characters (Cf), combining and enclosing marks
 # (Mn, Me), control characters other than tab/LF/CR, and terminal (ANSI CSI) escape
 # sequences. Folded: NFKC per character, Unicode tag characters to the ASCII they
-# shadow. Decoded: \uXXXX, \u{X..}, \UXXXXXXXX and \xXX escapes (an escaped backslash
-# is kept, so parity holds), %XX for ASCII, and numeric HTML character references.
+# shadow. Decoded: \uXXXX however often its backslash was escaped; \u{X..}, \UXXXXXXXX
+# and \xXX escapes (there an escaped backslash is kept, so parity holds); %XX for ASCII,
+# and numeric HTML character references.
 # Spans map back to original character offsets.
 # ---------------------------------------------------------------------------
 
 _ESCAPES = (
-    r"(?P<backslash>\\\\)"
+    # JSON inside JSON doubles the backslash at each level (\\u005f, \\\\u005f). At most 8
+    # are read at once: a longer run is walked two at a time, so the scan stays linear.
+    r"\\{1,8}+u(?P<u4>[0-9A-Fa-f]{4})"
+    r"|(?P<backslash>\\\\)"
     r"|\\u\{(?P<brace>[0-9A-Fa-f]{1,6})\}"
-    r"|\\u(?P<u4>[0-9A-Fa-f]{4})"
     r"|\\U(?P<u8>[0-9A-Fa-f]{8})"
     r"|\\x(?P<x2>[0-9A-Fa-f]{2})"
     # One more level of percent decoding, bounded: %25 then two hex digits (%255F).
