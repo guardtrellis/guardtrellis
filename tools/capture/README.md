@@ -9,6 +9,14 @@ Use a disposable profile and project with synthetic content. The capture script 
 raw input in `~/.guardtrellis-capture` and lets the action proceed. Keep this directory
 outside the checkout. Never capture a working session or real credentials.
 
+## Codex image read on 25 December 2026
+
+The [0.173.0 example](../../tests/fixtures/hosts/codex/captured-0.173.0-PreToolUse__view_image.json)
+uses synthetic IDs and paths in a real `PreToolUse` input from macOS arm64. The
+[trusted CLI trial](../../e2e/tests/test_real_hosts_codex_user_scope.py) separately
+checks the offered tools, two allowed local images and a path denial between them.
+Repeat it with the supported client after changes. A payload alone cannot prove a denial.
+
 ## Captures from 23 December 2026
 
 The [14 captures](../../tests/fixtures/hosts/) came from real CLIs on macOS arm64.

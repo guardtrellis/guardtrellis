@@ -66,6 +66,7 @@
     },
     "codex": {
       "UserPromptSubmit": {"kind": "prompt", "can": ["block", "warn", "log", "allow"]},
+      "PreToolUse:view_image": {"kind": "file_read_pre", "can": ["block", "warn", "log", "allow"]},
       "PreToolUse": {"kind": "tool_args", "can": ["block", "warn", "log", "allow"]},
       "PostToolUse": {"kind": "tool_output", "can": ["block", "warn", "log", "allow"], "redact_via": "block_with_reason"}
     },

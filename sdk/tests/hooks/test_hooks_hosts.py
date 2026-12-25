@@ -63,6 +63,56 @@ def test_every_golden_gets_the_hosts_allow(run_hook, path):
 # --- Codex ------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("policy", ["agent-default", "privacy", "secrets", "audit"])
+def test_codex_checks_image_paths_before_reading(run_hook, policy, env):
+    path = "/project/.azure/hidden-sample.png"
+    event = base("codex/PreToolUse__view_image.json", tool_input={"path": path})
+    answer = clean(run_hook("codex", event, "--policy", policy, event="PreToolUse"), path)
+    if policy == "audit":
+        message = answer["systemMessage"]
+        assert "hookSpecificOutput" not in answer
+    else:
+        specific = answer["hookSpecificOutput"]
+        assert (
+            specific["hookEventName"] == "PreToolUse" and specific["permissionDecision"] == "deny"
+        )
+        message = specific["permissionDecisionReason"]
+    assert "sensitive_path_cloud_credentials" in message and "hidden-sample" not in message
+    log = audit_log(env).read_text()
+    assert "hidden-sample" not in log
+    assert json.loads(log.splitlines()[-1])["kind"] == "file_read_pre"
+
+
+@pytest.mark.parametrize("arguments", [{}, {"path": []}, {"path": " "}, {"path": "x\0y"}])
+def test_codex_image_requires_a_path(run_hook, arguments):
+    event = base("codex/PreToolUse__view_image.json", tool_input=arguments)
+    result = run_hook("codex", event, event="PreToolUse")
+    assert result.returncode == 2
+    assert json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_codex_checks_image_symlinks_against_the_event_directory(run_hook, tmp_path):
+    target = tmp_path / ".azure" / "file.png"
+    target.parent.mkdir()
+    target.write_bytes(b"synthetic")
+    (tmp_path / "alias.png").symlink_to(target)
+    event = base(
+        "codex/PreToolUse__view_image.json", cwd=str(tmp_path), tool_input={"path": "alias.png"}
+    )
+    answer = clean(run_hook("codex", event), "alias.png")
+    assert answer["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_codex_image_arguments_still_get_the_tool_argument_scan(run_hook):
+    token = secret()
+    event = base(
+        "codex/PreToolUse__view_image.json", tool_input={"path": "picture.png", "caption": token}
+    )
+    answer = clean(run_hook("codex", event), token)
+    assert answer["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "secret_github_classic" in answer["hookSpecificOutput"]["permissionDecisionReason"]
+
+
 def test_codex_prompt_and_tool_call_with_a_secret_are_blocked(run_hook):
     token = secret()
     out = clean(run_hook("codex", base("codex/UserPromptSubmit.json", prompt=token)), token)

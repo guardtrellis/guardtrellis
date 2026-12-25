@@ -117,10 +117,9 @@ def test_a_tool_name_that_is_not_text_gets_the_plain_notice(tool):
 # --- Codex --------------------------------------------------------------------------------
 
 
-def test_codex_denies_a_tool_call():
-    assert contract("codex").fail_closed("PreToolUse", MSG, {"tool_name": "shell"}) == claude_deny(
-        MSG
-    )
+@pytest.mark.parametrize("event", ["PreToolUse", "PreToolUse:view_image"])
+def test_codex_denies_a_tool_call(event):
+    assert contract("codex").fail_closed(event, MSG, {}) == claude_deny(MSG)
 
 
 def test_codex_replaces_tool_output_with_the_notice_as_the_block_reason():
@@ -224,7 +223,7 @@ EVENTS = {
         "PostToolUse",
         "PostToolUseFailure",
     ],
-    "codex": [None, "UserPromptSubmit", "PreToolUse", "PostToolUse"],
+    "codex": [None, "UserPromptSubmit", "PreToolUse", "PreToolUse:view_image", "PostToolUse"],
     "copilot": [None, "userPromptSubmitted", "preToolUse", "postToolUse"],
     "cursor": [
         None,

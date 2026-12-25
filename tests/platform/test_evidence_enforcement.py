@@ -55,8 +55,8 @@ COMMITTED = dt.datetime(2026, 12, 4, 1, 0, tzinfo=dt.UTC)  # when HEAD was commi
 PLANTED = "ghp_" + "".join(
     random.SystemRandom().choice(string.ascii_letters + string.digits) for _ in range(36)
 )
-# What the spec leaves open (decision-table.md), and Codex's file reads, which no hook sees.
-OPEN = {("copilot", "prompt"), ("cursor", "file_read"), ("cursor", "tool_output"), ("codex", "file_read")}
+# What the spec leaves open (decision-table.md).
+OPEN = {("copilot", "prompt"), ("cursor", "file_read"), ("cursor", "tool_output")}
 
 
 @pytest.fixture(autouse=True)
@@ -95,8 +95,6 @@ class FakeRun:
         self.scenarios = 0
         for host in HOSTS:
             for channel in en.CHANNELS:
-                if (host, channel) == ("codex", "file_read"):
-                    continue  # no event: nothing runs
                 status = "gap" if (host, channel) in OPEN else "pass"
                 self.scenario(host, channel, status=status)
                 self.add(
@@ -195,7 +193,7 @@ class FakeRun:
         coverage = {
             host: {
                 channel: {
-                    "hard_gaps": ["a row"] if (host, channel) in OPEN - {("codex", "file_read")} else [],
+                    "hard_gaps": ["a row"] if (host, channel) in OPEN else [],
                     "scenarios": sum(
                         1 for r in self.results if r.get("host") == host and r.get("channel") == channel
                     ),
@@ -275,9 +273,9 @@ def test_a_clean_run_is_contract_tested_wherever_the_spec_protects(tmp_path):
         for channel in en.CHANNELS:
             expected = "none" if (host, channel) in OPEN else "contract-tested"
             assert matrix[host][channel] == expected, (host, channel)
-    assert evidence["details"]["coverage"]["codex"]["file_read"]["results"] == 0
+    assert evidence["details"]["coverage"]["codex"]["file_read"]["results"] == 2
     assert evidence["details"]["coverage"]["cursor"]["tool_output"]["spec_gaps"]
-    assert score(evidence) == pytest.approx(10 * 0.6 * 12 / 16)
+    assert score(evidence) == 4.87  # 13 contract-tested cells, rounded by score_enforcement
 
 
 def test_the_channels_are_the_ones_the_score_weighs():
@@ -385,6 +383,17 @@ def test_a_run_or_file_of_this_build_dated_before_its_commit_writes_nothing(tmp_
         _evidence_file(files, "codex", f"git:{SHA}", rows, "2026-12-03T20:00:00+00:00")
         extra = ["--real-host-evidence", str(files)]
     _breach(tmp_path, run, *extra)
+
+
+def test_codex_native_read_can_verify_without_promoting_other_tool_paths(tmp_path):
+    run = FakeRun()
+    for channel in ("file_read", "tool_args", "tool_output"):
+        run.real_host("codex", channel, "pass", "pass")
+    code, evidence = produce(tmp_path, run)
+    assert code == 0
+    cells = evidence["metrics"]["matrix"]["codex"]
+    assert cells["file_read"] == "verified"
+    assert cells["tool_args"] == cells["tool_output"] == "contract-tested"
 
 
 def test_a_documented_fail_open_path_caps_a_channel_at_contract_tested(tmp_path):

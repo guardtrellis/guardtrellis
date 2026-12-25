@@ -1,0 +1,25 @@
+{
+  "captured_from": {
+    "method": "capture",
+    "host_version": "0.173.0",
+    "os": "darwin-arm64",
+    "captured_on": "2026-12-25",
+    "truncated": false
+  },
+  "host": "codex",
+  "event": "PreToolUse:view_image",
+  "payload": {
+    "cwd": "/home/user/my-project",
+    "hook_event_name": "PreToolUse",
+    "model": "gpt-5",
+    "permission_mode": "default",
+    "session_id": "session_id-control",
+    "tool_input": {
+      "path": "/home/user/my-project/control.png"
+    },
+    "tool_name": "view_image",
+    "tool_use_id": "tool_use_id-control",
+    "transcript_path": "/home/user/transcript.jsonl",
+    "turn_id": "turn_id-control"
+  }
+}

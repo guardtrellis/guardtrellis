@@ -98,6 +98,7 @@ EVENTS: dict[str, dict[str, tuple[str, Check]]] = {
     "codex": {
         "UserPromptSubmit": ("UserPromptSubmit", _codex_prompt),
         "PreToolUse": ("PreToolUse", _codex_system),
+        "PreToolUse:view_image": ("PreToolUse__view_image", _codex_system),
         "PostToolUse": ("PostToolUse", _codex_system),
     },
     "copilot": {
@@ -139,9 +140,9 @@ def _flag(event: str) -> str:
 
 
 def _named(event: str) -> str:
-    """The event key --event names when the payload is not read: a Claude Code read is a
+    """The event key --event names when the payload is not read: a Claude Code or Codex read is a
     PreToolUse until its payload says which tool it is."""
-    return "PreToolUse" if event == "PreToolUse:Read" else event
+    return "PreToolUse" if event in ("PreToolUse:Read", "PreToolUse:view_image") else event
 
 
 def _broken(host: str, event: str, case: str) -> bytes:

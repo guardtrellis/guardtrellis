@@ -71,6 +71,8 @@ def write_fixture(root: Path, record: dict) -> None:
         raise ValueError("need a complete, versioned hook capture")
     if host == "claude-code" and event == "PreToolUse" and payload.get("tool_name") == "Read":
         record["event"] = "PreToolUse:Read"
+    if host == "codex" and event == "PreToolUse" and payload.get("tool_name") == "view_image":
+        record["event"] = "PreToolUse:view_image"
     variant = ".snake_case" if host == "copilot" and "hook_event_name" in payload else ""
     stem = f"captured-{version}-{record['event'].replace(':', '__')}{variant}"
     directory = root / host

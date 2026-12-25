@@ -93,6 +93,33 @@
         }
       }
     },
+    "PreToolUse:view_image": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/PreToolUse"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tool_name": {
+              "const": "view_image"
+            },
+            "tool_input": {
+              "type": "object",
+              "required": [
+                "path"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
     "PostToolUse": {
       "type": "object",
       "required": [

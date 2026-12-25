@@ -33,11 +33,16 @@ What that means for each channel:
 | Channel | Claude Code | Codex | Copilot | Cursor |
 | --- | --- | --- | --- | --- |
 | Prompt | Block | Block | Not protected | Block |
-| File read | Redact after reading; deny sensitive paths before | Only reads done through shell commands | Redact after the tool runs | Deny with content in hand (pending the bug) |
+| File read | Redact after reading; deny sensitive paths before | Deny sensitive `view_image` paths. Shell reads are tool calls | Redact after the tool runs | Deny with content in hand (pending the bug) |
 | Tool arguments | Deny | Deny (Bash, `apply_patch`, MCP) | Deny | Deny (shell, MCP) |
 | Tool output | Redact, or replace the whole output | Block with a redacted reason | Redact, or replace the whole output | Redact or replace MCP output; other tools' output (shell included) is not protected, and the finding codes go in `additional_context` |
 | Tool error text | Not protected (warn only) | Not hooked | Not protected | Not protected |
 | Hook failure | Blocks with `onFailure` (2.1.295+) | Blocks with `onFailure` (0.173+) | Crash denies, timeout proceeds | Blocks with `failClosed` |
+
+Codex's native file-read result is **path-only**. On the tested CLI, `view_image`
+was the only direct local file reader offered. The check does not cover pixels,
+user-supplied attachments or another client's file tools. Shell and MCP reads count
+as tool calls and keep the limits below.
 
 On Claude Code and Cursor, GuardTrellis can also run as a marketplace plugin instead of
 installed hooks: one route per host, so `guardtrellis install` stops while the plugin runs.
@@ -62,7 +67,7 @@ The decision table leaves these open, because of what each host lets a hook do:
 | Claude Code | A secret in a failed tool's error text reaches the model, with a warning | `PostToolUseFailure` can only add context |
 | Claude Code | File content is judged after it is read, not before | `PreToolUse` on Read carries only the path |
 | Claude Code | A replacement that does not match a built-in tool's output shape is ignored | Claude Code validates `updatedToolOutput` against the tool's schema |
-| Codex | Hosted tools (such as web search) are not gated; reads through Codex's own file tools are not seen | Hooks cover Bash, `apply_patch`, MCP and local tools only. Reads done with shell commands are covered as Bash |
+| Codex | Hosted tools, direct MCP app calls and `write_stdin` input to a running command bypass the tool checks. Early output may reach the model before the command ends | The hooks see the command start and finish. The native file check covers `view_image` paths only |
 | Copilot | Prompts are not checked | Config-file hooks' output on `userPromptSubmitted` is dropped |
 | Copilot | A secret in a failed tool's error text reaches the model | `postToolUseFailure` can only add guidance |
 | Copilot | A hook timeout lets the tool call through | Timeouts fail open on every event |
