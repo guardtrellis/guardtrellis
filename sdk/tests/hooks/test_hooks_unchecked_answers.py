@@ -130,6 +130,7 @@ def test_an_event_that_cannot_warn_gets_nothing(host, event):
     ("event", "expected"),
     [
         ("beforeSubmitPrompt", {"continue": True}),
+        ("preToolUse", {"permission": "allow"}),
         ("beforeReadFile", {"permission": "allow"}),
         ("beforeTabFileRead", {"permission": "allow"}),
         ("afterShellExecution", {}),

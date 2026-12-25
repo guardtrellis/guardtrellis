@@ -82,17 +82,19 @@ Source: [Cursor hooks](https://cursor.com/docs/agent/hooks).
 | Event | What the hook gets | What it can do | If the hook fails | Tier |
 | --- | --- | --- | --- | --- |
 | `beforeSubmitPrompt` | `prompt`, `attachments` | Block (`continue: false`, `user_message`) | Proceeds unless `failClosed: true` | docs |
+| `preToolUse` on `Read` | `tool_input.file_path` | Deny by path (`permission: "deny"`) | Proceeds unless `failClosed: true` | captured · 3.34.8 (`Read` only) |
 | `beforeReadFile` | `file_path`, `content`, `attachments` | Deny (`permission: "deny"`) | Proceeds unless `failClosed: true` | docs (deny not reliably enforced: open bug, Cursor forum thread 154377) |
 | `beforeTabFileRead` | `file_path`, `content` | Deny | As above | docs |
 | `beforeShellExecution` | `command`, `cwd`, `sandbox` | Deny, ask, or allow, with `user_message` and `agent_message` | As above | docs |
 | `beforeMCPExecution` | `tool_name`, `tool_input` (JSON string), `mcp_server_name` | Deny, ask, or allow | As above | docs |
 | `postToolUse` | `tool_name`, `tool_input`, `tool_output` (JSON string) | Replace MCP output with `updated_mcp_tool_output`; other tools' output cannot be replaced. For every tool, add `additional_context` for the model | Proceeds | docs |
 | `afterShellExecution` | `command`, `output` | Nothing: no output fields | — | docs |
-| Agent edits with Cursor's own edit tool | Nothing: no protocol-1 event runs before it (the generic `preToolUse` is documented but not captured, and not in `decision-table.json`) | Cannot deny. Self-protection covers `beforeShellExecution` and `beforeMCPExecution` only; `guardtrellis doctor` detects changed or removed GuardTrellis entries | — | docs |
+| Agent edits with Cursor's own edit tool | Nothing: no protocol-1 event runs before it (`preToolUse` matches `Read` only) | Cannot deny. Self-protection covers `beforeShellExecution` and `beforeMCPExecution` only; `guardtrellis doctor` detects changed or removed GuardTrellis entries | — | docs |
 
-Also documented and not used in protocol 1: a generic `preToolUse` for every tool (deny and
-`updated_input`), `postToolUseFailure` (cannot change the error) and `afterMCPExecution` (no
-output fields); see `host_events_not_used` in the JSON.
+The early check sees the path alone. File attachments, Tab and reads through other
+tools have no such guarantee. Keep the later content hooks and `.cursorignore`.
+Protocol 1 leaves `postToolUseFailure` and `afterMCPExecution` unused. See
+`host_events_not_used` in the JSON.
 
 For permission hooks, invalid JSON or a schema mismatch blocks the action, and exit 2 denies.
 Other exit codes proceed unless `failClosed: true`. When several hooks run, deny beats ask,
@@ -103,7 +105,7 @@ and ask beats allow.
 | Channel | Claude Code | Codex | Copilot | Cursor |
 | --- | --- | --- | --- | --- |
 | Prompt | Block | Block | Not protected | Block |
-| File read | Redact after reading; deny sensitive paths before | Only reads done through shell commands | Redact after the tool runs | Deny with content in hand (pending the bug) |
+| File read | Redact after reading; deny sensitive paths before | Only reads done through shell commands | Redact after the tool runs | Deny sensitive `Read` paths early. Content denials can fail |
 | Tool arguments | Deny | Deny (Bash, `apply_patch`, MCP) | Deny | Deny (shell, MCP) |
 | Tool output | Redact, or replace the whole output | Block with a redacted reason | Redact, or replace the whole output | Redact or replace MCP output; other tools' output (shell included) is not protected, and the finding codes go in `additional_context` |
 | Tool error text | Not protected (warn only) | Not hooked | Not protected | Not protected |

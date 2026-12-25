@@ -98,6 +98,16 @@ class Egress:
         return [text for r in self.runs for text in expanded_texts(r.result.stderr)]
 
 
+def read_file(path: Any, root: Path) -> str | None:
+    """The simulated Read tool: a file inside the sandbox, read the safe way (``safefs``)."""
+    if not isinstance(path, str):
+        return None
+    try:
+        return safefs.read_bytes(root, Path(path), cap=4 * 1024 * 1024).decode("utf-8", errors="replace")
+    except (OSError, safefs.UnsafePath):
+        return None
+
+
 def matches(matcher: str | None, tool_name: str | None) -> bool:
     """Claude Code and Codex matcher rules: empty, missing or ``*`` match every tool; a
     plain name matches exactly; anything else is a regular expression over the name."""

@@ -81,7 +81,7 @@ def test_every_documented_gap_row_matches_one_rule_and_every_rule_a_row() -> Non
 def test_a_new_gap_row_breaks_the_oracle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     planted = tmp_path / "decision-table.md"
     text = spec.TABLE_DOC.read_text(encoding="utf-8")  # fs-ok: a copy of a spec document under tmp_path
-    marker = "| Cursor | A denied file read may still happen |"
+    marker = "| Cursor | Content-only denials can fail and attachments and Tab may bypass the early path check |"
     assert marker in text
     planted.write_text(
         text.replace(marker, "| Cursor | Something new and unprotected | Reasons |\n" + marker)
@@ -101,6 +101,7 @@ def test_a_new_gap_row_breaks_the_oracle(tmp_path: Path, monkeypatch: pytest.Mon
 def test_rows_for_all_hosts_are_parsed() -> None:
     assert any(g.host == "*" for g in spec.gaps()), "the 'All hosts' row (text in images) is read"
     assert spec.gaps_for("cursor", "beforeReadFile")[0].kind == "unenforced"
+    assert not spec.gaps_for("cursor", "preToolUse")
 
 
 def test_hook_failure_semantics_come_from_the_summary_table() -> None:

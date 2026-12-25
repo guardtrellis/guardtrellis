@@ -108,6 +108,7 @@ EVENTS: dict[str, dict[str, tuple[str, Check]]] = {
     },
     "cursor": {
         "beforeSubmitPrompt": ("beforeSubmitPrompt", lambda out: out == {"continue": True}),
+        "preToolUse": ("preToolUse", lambda out: out == {"permission": "allow"}),
         "beforeReadFile": ("beforeReadFile", lambda out: out == {"permission": "allow"}),
         "beforeTabFileRead": ("beforeTabFileRead", lambda out: out == {"permission": "allow"}),
         "beforeShellExecution": ("beforeShellExecution", _cursor_gate),

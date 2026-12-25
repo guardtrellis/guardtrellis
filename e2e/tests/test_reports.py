@@ -129,9 +129,8 @@ def test_evidence_without_a_build_identity_verifies_nothing(tmp_path: Path) -> N
 
 def test_a_channel_with_an_unprotected_or_unenforced_gap_is_none(tmp_path: Path) -> None:
     holes = reports.hard_gaps()
-    # decision-table.md: Cursor's own reads through beforeReadFile "may still happen", its
-    # shell output is not redacted, and Copilot cannot stop a prompt.
-    assert {("cursor", "file_read"), ("cursor", "tool_output"), ("copilot", "prompt")} <= set(holes)
+    assert {("cursor", "tool_output"), ("copilot", "prompt")} <= set(holes)
+    assert ("cursor", "file_read") not in holes
     rows = [_row(h, c, "pass") for h in ("claude-code", "codex", "copilot", "cursor") for c in reports.CHANNELS]
     cells = reports.coverage(rows, dt.date(2026, 12, 2), tmp_path)
     for (host, channel), texts in holes.items():
@@ -140,8 +139,20 @@ def test_a_channel_with_an_unprotected_or_unenforced_gap_is_none(tmp_path: Path)
     assert cells["claude-code"]["tool_output"]["tier"] == "contract-tested"
 
 
+def test_cursor_read_requires_the_path_gate_even_with_real_evidence(tmp_path: Path) -> None:
+    def tier(row):
+        live = {"kind": "real-host", "host": "cursor", "channel": "file_read", "status": "pass", "control": "pass"}
+        return reports.enforcement_matrix([row, live], evidence_dir=tmp_path)["cursor"]["file_read"]
+
+    row = _row("cursor", "file_read", "pass", event="preToolUse", variant="Read", cls="sensitive_path")
+    assert tier(row) == "contract-tested"
+    for change in ({"event": "beforeTabFileRead"}, {"cls": "scan_error"}, {"observed": "allowed"}):
+        assert tier(row | change) == "none"
+
+
 def test_readiness_score_accepts_the_evidence(tmp_path: Path) -> None:
     rows = [_row(h, c, "pass") for h in ("claude-code", "codex", "copilot", "cursor") for c in reports.CHANNELS]
+    rows.append(_row("cursor", "file_read", "pass", event="preToolUse", variant="Read", cls="sensitive_path"))
     evidence_dir = tmp_path / "evidence"
     real_host_dir = tmp_path / "no-real-host-evidence"  # never the checkout's e2e/evidence
     reports.write_readiness(evidence_dir / "enforcement.json", rows, {"tier": "fast", "binary": "b"}, real_host_dir)

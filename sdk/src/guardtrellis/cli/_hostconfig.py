@@ -46,6 +46,7 @@ EVENTS = {
     "copilot": ("userPromptSubmitted", "preToolUse", "postToolUse"),
     "cursor": (
         "beforeSubmitPrompt",
+        "preToolUse",
         "beforeReadFile",
         "beforeTabFileRead",
         "beforeShellExecution",
@@ -464,6 +465,8 @@ def entries(
                 "command": command(host, binary, event, windows, policy),
                 "failClosed": True,
             }
+            if event == "preToolUse":
+                out[event]["matcher"] = "Read"
     return out
 
 

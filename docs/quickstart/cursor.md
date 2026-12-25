@@ -49,8 +49,9 @@ finding code (`secret_github_classic`), never the token itself. Shell and MCP ca
 carry a secret are denied the same way.
 
 Cursor's hooks can mask secrets only in MCP tools' output; the output of shell commands and
-Cursor's own tools reaches the model, with the finding codes added as context, and a denied
-file read may still happen (a Cursor bug). Keep secrets out of files the agent reads, and
+Cursor's own tools reaches the model with the finding codes added as context. The `Read`
+hook checks sensitive paths before the read. Cursor can still ignore a content denial,
+and attachments and Tab may miss the early check. Keep secrets out of files the agent reads, and
 see [known limits](../security-model.md#limit-cursor-shell-output) and
 [arms/cursor/README.md](../../arms/cursor/README.md).
 

@@ -213,7 +213,7 @@ GAP_RULES: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
     # postToolUse here is Cursor's own tools; MCP output (postToolUse:mcp) can be replaced.
     ("cursor", "non-MCP tool output is not redacted", ("afterShellExecution", "postToolUse"), "unprotected:builtin"),
     ("cursor", "failed tool's error text", (), "unhooked"),
-    ("cursor", "denied file read may still happen", ("beforeReadFile",), "unenforced"),
+    ("cursor", "Content-only denials can fail", ("beforeReadFile",), "unenforced"),
     ("cursor", "edit hook config with Cursor's own edit tool", (), "unhooked"),
     ("*", "Text inside images is not scanned", (), "unhooked"),
     # Self-protection, not a channel: it excuses no matrix scenario. test_self_protection's
@@ -326,6 +326,7 @@ _SECTIONS = {
 _ROW_NAMES = {
     ("claude-code", "PreToolUse:Read"): "`PreToolUse` on `Read`",
     ("claude-code", "PreToolUse"): "`PreToolUse` on `Bash`",
+    ("cursor", "preToolUse"): "`preToolUse` on `Read`",
     ("cursor", "postToolUse:mcp"): "`postToolUse`",
 }
 

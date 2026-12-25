@@ -1,8 +1,9 @@
-"""Cursor: ``beforeSubmitPrompt``, ``beforeReadFile``, ``beforeTabFileRead``,
+"""Cursor: ``beforeSubmitPrompt``, ``preToolUse``, ``beforeReadFile``, ``beforeTabFileRead``,
 ``beforeShellExecution``, ``beforeMCPExecution``, ``postToolUse`` and
 ``afterShellExecution`` (docs/spec/host-capabilities.md, "Cursor").
 
 - **Prompts** are blocked with ``continue: false`` and a ``user_message``.
+- **Read** is checked by path at the earlier ``preToolUse`` hook without opening the file.
 - **File reads** arrive with their content, which is scanned; a block is
   ``permission: "deny"``. Cursor's ``beforeReadFile`` deny is not reliably enforced (open
   bug), so ``guardtrellis install cursor`` also lists sensitive files in ``.cursorignore``.
@@ -23,6 +24,7 @@ block too.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from typing import Any
 
@@ -32,6 +34,7 @@ from ._base import (
     Context,
     Verdict,
     check_output,
+    check_path,
     check_self,
     check_text,
     combine,
@@ -45,6 +48,7 @@ from ._base import (
 NAME = "cursor"
 EVENTS = (
     "beforeSubmitPrompt",
+    "preToolUse",
     "beforeReadFile",
     "beforeTabFileRead",
     "beforeShellExecution",
@@ -85,7 +89,7 @@ def unchecked(event: str | None, verdict: Verdict) -> dict[str, Any]:
     warn = verdict.action == "warn"
     if event == "beforeSubmitPrompt":
         return {"continue": True}
-    if event in ("beforeReadFile", "beforeTabFileRead"):
+    if event in ("preToolUse", "beforeReadFile", "beforeTabFileRead"):
         return {"permission": "allow"}
     if event in ("beforeShellExecution", "beforeMCPExecution"):
         if not warn:
@@ -122,6 +126,28 @@ def handle(ctx: Context, payload: Mapping[str, Any]) -> tuple[dict[str, Any], Ve
         if verdict.blocked:
             return {"continue": False, "user_message": reason(verdict, "this prompt")}, verdict
         return {"continue": True}, verdict
+
+    if event == "preToolUse":
+        # The installed matcher targets Read. Never grant permission for another tool.
+        tool = require(payload, "tool_name", str)
+        if not tool.strip():
+            raise BadEvent()
+        if tool != "Read":
+            return {}, Verdict("allow", "allow")
+        path = require(require(payload, "tool_input", dict), "file_path", str)
+        if not path.strip() or "\0" in path:
+            raise BadEvent()
+        roots = payload.get("workspace_roots")
+        if not os.path.isabs(path) and isinstance(roots, list) and len(roots) > 1:
+            # A relative path in a multi-root project can resolve to a different symlink.
+            raise BadEvent()
+        verdict = check_path(ctx, path, event=event)
+        if verdict.blocked:
+            return {
+                "permission": "deny",
+                "user_message": reason(verdict, "this file read"),
+            }, verdict
+        return {"permission": "allow"}, verdict
 
     if event in ("beforeReadFile", "beforeTabFileRead"):
         path = require(payload, "file_path", str)
@@ -176,7 +202,7 @@ def fail_closed(
     block get an empty answer; the exit status 2 still tells Cursor it failed."""
     if event == "beforeSubmitPrompt":
         return {"continue": False, "user_message": message}
-    if event in ("beforeReadFile", "beforeTabFileRead"):
+    if event in ("preToolUse", "beforeReadFile", "beforeTabFileRead"):
         return {"permission": "deny", "user_message": message}
     if event in ("beforeShellExecution", "beforeMCPExecution"):
         return _deny(message)
