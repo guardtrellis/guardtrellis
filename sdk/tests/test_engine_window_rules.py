@@ -157,6 +157,22 @@ def test_one_hit_survives_per_finding():
     ]
 
 
+def test_failure_status_follows_only_the_merged_span():
+    hits = [
+        _hit("a", 0, 5),
+        _hit("a", 2, 3, failed=True),  # contained in a larger span
+        _hit("a", 4, 8),  # a later overlap extends the failed span
+        _hit("a", 8, 9),  # touching is not overlapping
+        _hit("a", 12, 13, failed=True),
+        _hit("a", 12, 13),  # duplicate with different status
+    ]
+    assert engine._dedupe(hits) == [
+        _hit("a", 0, 8, failed=True),
+        _hit("a", 8, 9),
+        _hit("a", 12, 13, failed=True),
+    ]
+
+
 # --- The masking pass past the cap ----------------------------------------------------------------
 
 
@@ -232,12 +248,18 @@ def test_a_trusted_answer_is_kept_as_masks_in_original_positions():
         Action.BLOCK,
         (
             Finding("secret_jwt", 6, 9),
-            Finding("secret_jwt", 1, 5),
             Finding("pii_email", 3, 3),
             Finding("x"),
+            Finding("pii_email", 2, 4),
+            Finding("secret_jwt", 1, 5),
         ),
     )
     accounted, found = _mask(_Listing(answer))
     assert accounted is True
-    assert list(found.masks) == [(101, 105, "secret_jwt"), (106, 109, "secret_jwt")]
+    # Position-free findings cannot hide a later mask. Nested spans sort by start.
+    assert list(found.masks) == [
+        (101, 105, "secret_jwt"),
+        (102, 104, "pii_email"),
+        (106, 109, "secret_jwt"),
+    ]
     assert found.hits == []

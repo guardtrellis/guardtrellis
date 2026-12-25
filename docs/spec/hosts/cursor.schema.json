@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "cursor hook event payloads (stdin)",
-  "description": "Input shapes from https://cursor.com/docs/agent/hooks, checked 2026-11-29. Hosts add fields over time, so extra properties are allowed.",
+  "description": "Input shapes from https://cursor.com/docs/agent/hooks, checked 2026-11-29. Read preToolUse observed in 3.34.8 on 2026-12-25. Hosts add fields over time, so extra properties are allowed.",
   "$defs": {
     "beforeSubmitPrompt": {
       "type": "object",
@@ -48,6 +48,64 @@
         },
         "attachments": {
           "type": "array"
+        }
+      }
+    },
+    "preToolUse": {
+      "type": "object",
+      "required": [
+        "conversation_id",
+        "generation_id",
+        "hook_event_name",
+        "workspace_roots",
+        "tool_name",
+        "tool_input"
+      ],
+      "properties": {
+        "conversation_id": {
+          "type": "string"
+        },
+        "generation_id": {
+          "type": "string"
+        },
+        "hook_event_name": {
+          "const": "preToolUse"
+        },
+        "workspace_roots": {
+          "type": "array"
+        },
+        "model": {
+          "type": "string"
+        },
+        "cursor_version": {
+          "type": "string"
+        },
+        "user_email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transcript_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool_name": {
+          "const": "Read"
+        },
+        "tool_input": {
+          "type": "object",
+          "required": [
+            "file_path"
+          ],
+          "properties": {
+            "file_path": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
         }
       }
     },

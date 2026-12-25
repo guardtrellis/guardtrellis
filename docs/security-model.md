@@ -33,15 +33,26 @@ What that means for each channel:
 | Channel | Claude Code | Codex | Copilot | Cursor |
 | --- | --- | --- | --- | --- |
 | Prompt | Block | Block | Not protected | Block |
-| File read | Redact after reading; deny sensitive paths before | Only reads done through shell commands | Redact after the tool runs | Deny with content in hand (pending the bug) |
+| File read | Redact after reading; deny sensitive paths before | Deny sensitive `view_image` paths. Shell reads are tool calls | Redact after the tool runs | Deny sensitive `Read` paths early. Content denials can fail |
 | Tool arguments | Deny | Deny (Bash, `apply_patch`, MCP) | Deny | Deny (shell, MCP) |
 | Tool output | Redact, or replace the whole output | Block with a redacted reason | Redact, or replace the whole output | Redact or replace MCP output; other tools' output (shell included) is not protected, and the finding codes go in `additional_context` |
 | Tool error text | Not protected (warn only) | Not hooked | Not protected | Not protected |
 | Hook failure | Blocks with `onFailure` (2.1.295+) | Blocks with `onFailure` (0.173+) | Crash denies, timeout proceeds | Blocks with `failClosed` |
 
+Codex's native file-read result is **path-only**. On the tested CLI, `view_image`
+was the only direct local file reader offered. The check does not cover pixels,
+user-supplied attachments or another client's file tools. Shell and MCP reads count
+as tool calls and keep the limits below.
+
 On Claude Code and Cursor, GuardTrellis can also run as a marketplace plugin instead of
 installed hooks: one route per host, so `guardtrellis install` stops while the plugin runs.
 Both routes run the same hooks; the managed files the arms ship (below) are a third.
+
+Claude Code checks the shape of replacements. On 2.1.335 the
+[output trial](../tools/capture/README.md#claude-code-output-check) covered selected
+responses from `Read`, `Bash`, `Edit`, `Write`, `NotebookEdit`, `ListAgents` and
+`ToolSearch`. Other tools or response variants can still return the original output.
+A replaced result does not undo a tool's actions.
 
 The VS Code extension checks open files and lists findings in the Problems panel (it blocks
 nothing there), masks drafts you prepare before you copy them, and sets up Copilot's hooks.
@@ -62,13 +73,13 @@ The decision table leaves these open, because of what each host lets a hook do:
 | Claude Code | A secret in a failed tool's error text reaches the model, with a warning | `PostToolUseFailure` can only add context |
 | Claude Code | File content is judged after it is read, not before | `PreToolUse` on Read carries only the path |
 | Claude Code | A replacement that does not match a built-in tool's output shape is ignored | Claude Code validates `updatedToolOutput` against the tool's schema |
-| Codex | Hosted tools (such as web search) are not gated; reads through Codex's own file tools are not seen | Hooks cover Bash, `apply_patch`, MCP and local tools only. Reads done with shell commands are covered as Bash |
+| Codex | Hosted tools, direct MCP app calls and `write_stdin` input to a running command bypass the tool checks. Early output may reach the model before the command ends | The hooks see the command start and finish. The native file check covers `view_image` paths only |
 | Copilot | Prompts are not checked | Config-file hooks' output on `userPromptSubmitted` is dropped |
 | Copilot | A secret in a failed tool's error text reaches the model | `postToolUseFailure` can only add guidance |
 | Copilot | A hook timeout lets the tool call through | Timeouts fail open on every event |
 | Cursor | Shell and other non-MCP tool output is not redacted; the model is told the finding codes (`additional_context`) | Only MCP output can be replaced |
 | Cursor | A secret in a failed tool's error text reaches the model | `postToolUseFailure` cannot change the error |
-| Cursor | A denied file read may still happen | Open bug in Cursor's `beforeReadFile` deny |
+| Cursor | Content-only denials can fail and attachments and Tab may bypass the early path check | Only `Read` reaches the `preToolUse` path check. Cursor can ignore `beforeReadFile` denials |
 | Cursor | An agent can edit hook config with Cursor's own edit tool | No protocol-1 hook runs before it; `guardtrellis doctor` detects the change |
 | All hosts | In a git repository, a GuardTrellis host config can be reverted by a branch or commit switch, `merge`, `pull`, `rebase`, `cherry-pick`, `revert`, `sparse-checkout`, `stash apply`/`pop`/`branch`, a discarding command after the change was staged, or by aliases, hooks, filters and programs set in a git config file, through `GIT_CONFIG_*` or with `-c` settings beyond the aliases and program settings it reads, or by an `ext::`/`fd::` transport; an untracked one can be removed by `git clean` or `git stash -u` when its ignore rules cannot be read. git run under another name, through an interpreter, or by a shell reading stdin is not followed. | Self-protection is best effort and precision first; `guardtrellis doctor` detects the change |
 | All hosts | Text inside images is not scanned | Image pixel data is passed through unread (no OCR) |
@@ -91,7 +102,9 @@ Each host can also switch hooks off or let them fail open:
   load the hook files a repository holds under `.github/hooks/`. A post-tool hook that
   cannot run shows the tool's output unchecked.
 - **Cursor.** A hook proceeds when it fails unless it sets `failClosed: true`, which
-  GuardTrellis's entries do; a post-tool hook that fails lets the output through.
+  GuardTrellis's entries do. The early `Read` check only compares paths to sensitive
+  path rules. It cannot protect an ordinary file by content, attachments, or reads
+  through other tools. Keep `.cursorignore`. A failed post-tool hook lets output through.
 
 `guardtrellis doctor` checks each host's version against the minimum GuardTrellis needs, and
 whether a plugin route really runs (below).
@@ -203,6 +216,7 @@ event by event, from [host capabilities](spec/host-capabilities.md):
 | GitHub Copilot | `preToolUse` | A crash or non-zero exit denies the call; a timeout lets it through |
 | GitHub Copilot | `postToolUse` | Proceeds |
 | Cursor | `beforeSubmitPrompt` | Proceeds unless `failClosed: true` |
+| Cursor | `preToolUse` on `Read` | Proceeds unless `failClosed: true` |
 | Cursor | `beforeReadFile` | Proceeds unless `failClosed: true` |
 | Cursor | `beforeTabFileRead` | As above |
 | Cursor | `beforeShellExecution` | As above |

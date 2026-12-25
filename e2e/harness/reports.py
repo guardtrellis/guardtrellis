@@ -182,8 +182,8 @@ def _real_host_evidence(
 CHANNEL_KINDS = ("matrix", "fail-closed", "robustness")
 
 
-# Gap kinds that mean a channel is not protected on that host at all: one such row on any
-# of the channel's events leaves the channel at "none", whatever its other events show.
+# Gaps that leave the channel at none. Cursor's late read deny remains unenforced,
+# but the separate Read path gate can earn partial credit (see coverage).
 HARD_GAP_KINDS = ("unprotected", "unenforced")
 
 
@@ -197,6 +197,8 @@ def hard_gaps() -> dict[tuple[str, str], list[str]]:
         if variant.channel not in CHANNELS:
             continue
         for gap in spec.gaps_for(variant.host, variant.event_key, variant.tool_hint):
+            if (variant.host, variant.event_key, gap.kind) == ("cursor", "beforeReadFile", "unenforced"):
+                continue
             if gap.kind in HARD_GAP_KINDS:
                 note = f"{variant.event_key}: {gap.text}"
                 if note not in found[(variant.host, variant.channel)]:
@@ -211,7 +213,8 @@ def coverage(
     identity: str | None = None,
 ) -> dict[str, dict[str, dict[str, Any]]]:
     """Per host and channel: the tier and exactly what it rests on. A channel with an
-    unprotected or unenforced gap row on any of its events is "none"."""
+    hard gap is "none". Cursor file reads require a protected path denial and
+    remain capped even if the real host passes."""
     thresholds = _thresholds()
     hosts = thresholds["enforcement"]["hosts"]
     today = today or dt.date.today()
@@ -232,12 +235,26 @@ def coverage(
             protecting = sum(
                 1 for r in rows if r["status"] == "pass" and r.get("protected", True) and r.get("kind") == "matrix"
             )
+            path_only = (host, channel) == ("cursor", "file_read")
+            if path_only:
+                protecting = sum(
+                    1
+                    for r in rows
+                    if r.get("kind") == "matrix"
+                    and r.get("status") == "pass"
+                    and r.get("protected") is True
+                    and r.get("event") == "preToolUse"
+                    and r.get("variant") == "Read"
+                    and r.get("policy") == "agent-default"
+                    and r.get("cls") == "sensitive_path"
+                    and r.get("observed") == "blocked"
+                )
             gaps = holes.get((host, channel), [])
             tier = "none"
             if rows and counts["fail"] == counts["xfail"] == counts["unchecked"] == 0 and protecting and not gaps:
                 tier = "contract-tested"
             verified = real.get(host, {}).get(channel) == "verified"
-            if verified and tier == "contract-tested":
+            if verified and tier == "contract-tested" and not path_only:
                 tier = "verified"
             found[host][channel] = {
                 "tier": tier,
@@ -282,7 +299,7 @@ def write_readiness(
             "contract-tested: every emulated matrix, fail-closed and robustness result for the host and channel "
             "passed with its outside-write check complete, none pending, and at least one matrix scenario passed "
             "protected; documented gaps never count, "
-            "and an unprotected or unenforced gap row on any of the channel's events leaves it at none. "
+            "and a hard gap leaves it at none. Cursor file reads need an early path denial and are capped. "
             "verified: also a passing real-host result with a passing positive control, from this run or from a "
             "fresh e2e/evidence file for the same build (binary_identity: the file's sha256 or the git commit)."
         ),

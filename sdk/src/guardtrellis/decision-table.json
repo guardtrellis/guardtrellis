@@ -66,6 +66,7 @@
     },
     "codex": {
       "UserPromptSubmit": {"kind": "prompt", "can": ["block", "warn", "log", "allow"]},
+      "PreToolUse:view_image": {"kind": "file_read_pre", "can": ["block", "warn", "log", "allow"]},
       "PreToolUse": {"kind": "tool_args", "can": ["block", "warn", "log", "allow"]},
       "PostToolUse": {"kind": "tool_output", "can": ["block", "warn", "log", "allow"], "redact_via": "block_with_reason"}
     },
@@ -76,6 +77,7 @@
     },
     "cursor": {
       "beforeSubmitPrompt": {"kind": "prompt", "can": ["block", "log", "allow"]},
+      "preToolUse": {"kind": "file_read_pre", "can": ["block", "log", "allow"]},
       "beforeReadFile": {"kind": "file_read_content", "can": ["block", "log", "allow"]},
       "beforeTabFileRead": {"kind": "file_read_content", "can": ["block", "log", "allow"]},
       "beforeShellExecution": {"kind": "tool_args", "can": ["block", "warn", "log", "allow"]},
@@ -98,7 +100,6 @@
       "permissionRequest": "Fires only on approval prompts; preToolUse already sees every tool call"
     },
     "cursor": {
-      "preToolUse": "Generic hook for every tool, with deny and updated_input; overlaps beforeShellExecution, beforeMCPExecution and beforeReadFile. Evaluate in WS1.3 with captures; it may close the non-shell tool gap",
       "postToolUseFailure": "Cannot change the error text (listed as a gap)",
       "afterMCPExecution": "No output fields; postToolUse covers MCP results"
     }

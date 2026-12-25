@@ -41,7 +41,9 @@ rs = sys.modules.get("readiness_score_for_enforcement") or _load(
 THRESHOLDS = ev.load_thresholds()
 SHA = "12" * 20
 VERSION = (ROOT / "VERSION").read_text().strip()
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="install.sh is the macOS and Linux installer")
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="install.sh is the macOS and Linux installer"
+)
 
 # A stand-in for the frozen binary: answers install.sh's version check, writes Claude Code's
 # hook on `install claude-code`, and answers the hook (blocks, or as a test plants).
@@ -50,14 +52,18 @@ case "$1" in
   version) printf '{"version": "@VERSION@", "protocols": [1]}\\n' ;;
   install)
     mkdir -p "$HOME/.claude"
-    entry='{"type": "command", "command": "%s hook claude-code"}'
-    printf "{\\"hooks\\": {\\"UserPromptSubmit\\": [{\\"hooks\\": [$entry]}]}}\\n" "$0" \\
+    args="--protocol 1 --event UserPromptSubmit"
+    entry='{"type": "command", "command": "%s hook claude-code %s"}'
+    printf "{\\"hooks\\": {\\"UserPromptSubmit\\": [{\\"hooks\\": [$entry]}]}}\\n" "'$0'" "$args" \\
       > "$HOME/.claude/settings.json" ;;
   hook) @HOOK@ ;;
   *) exit 2 ;;
 esac
 """
-BLOCKS = 'cat > /dev/null; printf \'{"decision": "block", "reason": "secret_github_classic (1)"}\\n\''
+BLOCKS = """case "$(cat)" in
+    *'Remember this token'*) echo '{"decision":"block","reason":"secret_github_classic (1)"}' ;;
+    *) echo '{}' ;;
+  esac"""
 
 
 @pytest.fixture(autouse=True)
@@ -98,7 +104,9 @@ def fake_build(hook: str = BLOCKS, build_status: int = 0, archive: bool = True):
 
 def produce(tmp_path: Path, runner) -> tuple[int, dict[str, Any] | None]:
     out = ev.EVIDENCE_DIR / "install.json"
-    code = inst.main(["--out", str(out), "--work", str(tmp_path / "work"), "--uv", "uv"], runner=runner)
+    code = inst.main(
+        ["--out", str(out), "--work", str(tmp_path / "work"), "--uv", "uv"], runner=runner
+    )
     return code, (json.loads(out.read_text()) if out.exists() else None)
 
 
@@ -108,8 +116,11 @@ def test_a_python_free_install_to_a_block_is_measured(tmp_path):
     assert evidence["commit"] == SHA and evidence["details"]["product_failures"] == []
     metrics = evidence["metrics"]
     os_key = inst.OS_KEYS[sys.platform]
-    assert metrics["no_python_required"] is True and set(metrics["install_to_block_seconds"]) == {os_key}
+    assert metrics["no_python_required"] is True and set(metrics["install_to_block_seconds"]) == {
+        os_key
+    }
     assert evidence["details"]["run"]["blocked"] is True
+    assert evidence["details"]["run"]["benign_before_and_after"] is True
     # The other two OSes are not measured here and count as not passing.
     assert rs.score_install(metrics, THRESHOLDS) == pytest.approx(round(7 / 3 + 3, 2))
 
@@ -120,8 +131,25 @@ def test_a_python_free_install_to_a_block_is_measured(tmp_path):
         ("cat > /dev/null; printf '{}\\n'", "did not block"),
         ('cat; printf \'{"decision": "block"}\\n\'', "carried the planted token"),
         ("cat > /dev/null; exit 1", "did not block"),
+        ("cat > /dev/null; exit 2", "did not block"),
+        ("""cat > /dev/null; echo '{"decision":"block"}'""", "benign"),
+        (BLOCKS.replace("secret_github_classic", "hook error"), "did not block"),
+        (
+            BLOCKS.replace(
+                "echo '{}'", """if test -f seen; then exit 1; fi; touch seen; echo '{}'"""
+            ),
+            "benign",
+        ),
     ],
-    ids=["allows", "echoes-the-event", "crashes"],
+    ids=[
+        "allows",
+        "echoes-the-event",
+        "crashes",
+        "usage-error",
+        "blocks-all",
+        "wrong-reason",
+        "no-recovery",
+    ],
 )
 def test_a_hook_that_does_not_block_cleanly_is_a_product_failure(tmp_path, hook, failure):
     code, evidence = produce(tmp_path, fake_build(hook=hook))
@@ -136,7 +164,9 @@ def test_a_failed_build_is_a_product_failure(tmp_path):
     assert code == 1 and evidence["details"]["product_failures"] == ["build-frozen-binary exited 1"]
     assert evidence["metrics"]["no_python_required"] is False
     code, evidence = produce(tmp_path / "again", fake_build(archive=False))
-    assert code == 1 and evidence["details"]["product_failures"] == ["the build wrote no release archive"]
+    assert code == 1 and evidence["details"]["product_failures"] == [
+        "the build wrote no release archive"
+    ]
 
 
 def test_python_is_hidden_and_a_reachable_one_breaks_the_measurement(tmp_path, monkeypatch):
@@ -153,7 +183,9 @@ def test_python_is_hidden_and_a_reachable_one_breaks_the_measurement(tmp_path, m
     monkeypatch.setattr(inst, "HIDDEN", inst.re.compile(r"(?!)"))
     monkeypatch.setattr(inst, "SYSTEM_BIN", (str(planted), "/bin", "/usr/bin"))
     real = inst.python_free
-    monkeypatch.setattr(inst, "python_free", lambda work, system_bin=inst.SYSTEM_BIN: real(work, system_bin))
+    monkeypatch.setattr(
+        inst, "python_free", lambda work, system_bin=inst.SYSTEM_BIN: real(work, system_bin)
+    )
     stale = ev.EVIDENCE_DIR / "install.json"
     stale.write_text("{}")
     code, evidence = produce(tmp_path, fake_build())
@@ -203,3 +235,71 @@ def test_the_build_is_the_release_build_for_this_machine():
     ]
     assert steps[1].argv[1] == "packaging/binary/build.py" and steps[1].argv[3] == target
     assert "--no-smoke" not in steps[1].argv, "the conformance suite runs on the build"
+
+
+def test_windows_target_uses_the_packaging_architecture(monkeypatch):
+    targets = ROOT / "packaging" / "targets.toml"
+    monkeypatch.setattr(inst.platform, "system", lambda: "Windows")
+    for arch in ("AMD64", "x64"):
+        monkeypatch.setattr(inst.platform, "machine", lambda arch=arch: arch)
+        name, spec = inst.host_target(targets)
+        assert name == "windows-x64" and spec["ext"] == ".zip"
+    monkeypatch.setattr(inst.platform, "machine", lambda: "ARM64")
+    with pytest.raises(ev.EvidenceDefinitionError, match="no packaging target"):
+        inst.host_target(targets)
+
+
+def test_windows_release_pins_the_powershell_installer(tmp_path):
+    archive = tmp_path / f"guardtrellis-{VERSION}-windows-x64.zip"
+    archive.write_bytes(b"local archive")
+    folder = inst.release(ROOT, tmp_path, VERSION, archive)
+    assert not (folder / "install.sh").exists()
+    ps = (folder / "install.ps1").read_text(encoding="utf-8")
+    assert f"$GtVersion = '{VERSION}'" in ps
+    assert f"$GtSha256SumsSha256 = '{inst.sha256_file(folder / 'SHA256SUMS')}'" in ps
+    assert "'' # @rendered" not in ps
+
+
+def test_at_the_limit_is_not_under_the_limit(tmp_path, monkeypatch):
+    times = iter([0, THRESHOLDS["install"]["max_seconds"]])
+    # Only the measurement clock changes, never the subprocess timeout clock.
+    monkeypatch.setattr(inst, "time", type("Clock", (), {"monotonic": lambda: next(times)}))
+    code, evidence = produce(tmp_path, fake_build())
+    assert code == 1 and evidence["metrics"]["install_to_block_seconds"] == {}
+    assert "limit" in evidence["details"]["product_failures"][0]
+
+
+def test_windows_environment_keeps_only_system_paths(tmp_path, monkeypatch):
+    monkeypatch.setenv("SystemRoot", str(tmp_path / "system"))
+    monkeypatch.setenv("PYTHONPATH", "irrelevant")
+    monkeypatch.setenv("UV_PYTHON", "irrelevant")
+    monkeypatch.setenv("PSModulePath", "irrelevant")
+    env = inst._windows_env(tmp_path)
+    assert Path(env["PATH"]) == tmp_path / "system" / "System32"
+    assert env["USERPROFILE"] == env["HOME"]
+    for key in ("USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
+        assert Path(env[key]).is_dir() and Path(env[key]).is_relative_to(tmp_path)
+    assert not any(k.upper().startswith(("PYTHON", "UV_", "PSMODULE")) for k in env)
+
+
+def test_broken_probe_invalidates_the_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(inst, "PROBE", "exit 7")
+    assert produce(tmp_path, fake_build()) == (2, None)
+
+
+@pytest.mark.parametrize("problem", ["missing", "wrong command", "duplicate", "malformed"])
+def test_a_broken_hook_registration_is_not_measured(tmp_path, monkeypatch, problem):
+    if problem == "missing":
+        fake = FAKE.replace("UserPromptSubmit", "OtherEvent")
+    elif problem == "wrong command":
+        fake = FAKE.replace("--protocol 1", "--protocol 2")
+    elif problem == "duplicate":
+        fake = FAKE.replace("[$entry]", "[$entry, $entry]").replace(
+            ' "\'$0\'" "$args"', ' "\'$0\'" "$args" "\'$0\'" "$args"'
+        )
+    else:
+        fake = FAKE.replace("[$entry]", "[null]")
+    monkeypatch.setattr(sys.modules[__name__], "FAKE", fake)
+    code, evidence = produce(tmp_path, fake_build())
+    assert code == 1 and evidence["metrics"]["install_to_block_seconds"] == {}
+    assert "UserPromptSubmit" in evidence["details"]["product_failures"][0]

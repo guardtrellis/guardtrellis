@@ -20,6 +20,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from guardtrellis.detectors import pii, secrets
+from guardtrellis.detectors.lazy import LazyPattern
 
 _B = r"(?<![A-Za-z0-9_\-])"
 _E = r"(?![A-Za-z0-9_\-])"
@@ -80,6 +81,26 @@ BEFORE: dict[tuple[str, str], tuple[str, int]] = {
         0,
     ),
 }
+
+
+def test_lazy_patterns_respect_the_start_and_end_of_each_window():
+    pattern = LazyPattern("word", re.IGNORECASE)
+    text = "Word, word"
+    first = pattern.match(text)
+    assert first is not None and first.span() == (0, 4)
+    for method in (pattern.search, pattern.match):
+        assert method(text, 6, 9) is None
+        last = method(text, 6, 10)
+        assert last is not None and last.span() == (6, 10)
+    assert list(pattern.finditer(text, 6, 9)) == []
+    assert [item.span() for item in pattern.finditer(text, 6, 10)] == [(6, 10)]
+
+
+def test_prefixed_tokens_do_not_start_inside_an_uppercase_identifier():
+    # Exercise the builder directly as well as the module-level compiled expressions.
+    start = re.compile(secrets._token("item_"))
+    assert start.search("Xitem_") is None
+    assert start.search("X.item_") is not None
 
 
 def _current(where: str, name: str) -> re.Pattern[str]:
@@ -294,6 +315,25 @@ ATOMS = [
 def test_generated_text_matches_as_before(text):
     for before, after in PAIRS.values():
         assert _matches(after, text) == _matches(before, text)
+
+
+def test_placeholder_word_preserves_matches_at_ascii_and_unicode_boundaries():
+    before = re.compile(
+        r"(?<![A-Za-z])(?i:your|my|our|example|sample|test(?:ing)?|fake|dummy|mock|demo"
+        r"|change[-_.]?me|here|todo|tbd|fixme|x{3,}|placeholder|replace(?:ment)?|insert"
+        r"|redacted|synthetic|fixture|invalid|local|dev|default|foo|bar|baz|stub|none|null"
+        r"|required|optional|string|value|field|env"
+        r"|secret|password|passwd|pwd|key|token|api|apikey|auth|credential|cred|bearer)s?"
+        r"(?![A-Za-z])",
+        re.ASCII,
+    )
+    after = secrets.PLACEHOLDER_WORD
+    assert after.flags == before.flags
+    for word in ("example", "APIkeys", "TESTING", "change_me", "change.me", "raw", "xx", "XXX"):
+        for left in EDGES:
+            for right in EDGES:
+                text = left + word + right
+                assert _matches(after, text) == _matches(before, text), (left, word, right)
 
 
 # --- The normalised view's scan ------------------------------------------------------------

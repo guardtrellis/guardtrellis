@@ -84,8 +84,15 @@ public, spending money) always waits for a person.
 ## CI and its cost
 
 This repo is public, so standard GitHub-hosted runners cost nothing, macOS and Windows
-included. Pull requests stay on one fast cell; everything that reaches the trunk gets the full
-three-OS, four-Python matrix.
+included. Ordinary pull requests stay on one fast cell. Everything that reaches the trunk
+gets the full three-OS, four-Python matrix.
+
+**Temporary readiness rehearsal.** The internal `fix/readiness-rehearsal` pull request
+into `feat/ws1-int` also runs the full SDK matrix. Only that repository and branch pair
+enable the three native [installer checks](native-install-evidence.md) and the documented
+mutation sample with a fresh Linux quality run. The `rehearsal-` artifacts are separate
+from Wave 1. Keep the test merge ID with the evidence. Never import a result from another
+revision. Leave this workflow change out of integration. It grants no release approval.
 
 | When | What runs |
 | --- | --- |
@@ -198,6 +205,26 @@ issue. Platform evidence (`scripts/evidence/platform_matrix.py`)
 comes only from CI's three-OS matrix. A run that breaks the measurement protocol (deselected
 or skipped tests, too few examples, another build, a dirty tree) writes nothing; a product
 failure writes honest failing evidence, which `gate.py` refuses to pass a gate on.
+
+### Time the first block
+
+From a clean checkout run `python scripts/evidence/install.py --out ../install.json`
+on each native machine. Choose a fresh output path outside the checkout.
+Keep the reports in separate OS directories along with
+their commit and archive hashes. The build uses uv and Python 3.12. The timed
+install hides Python from PATH and uses an empty profile in a path with spaces.
+Windows x64 needs PowerShell 7 (`pwsh.exe`) and permission to run the local
+installer under the existing execution policy.
+
+The timer includes the PATH probes, offline installer, Claude Code hook setup,
+two harmless prompts and the marked prompt between them. The registered hook
+must allow both controls and report the expected detector on the marked prompt.
+A run at or above 300 seconds fails. An unavailable probe invalidates the run.
+
+Each file measures only its own OS. The prebuilt local archive skips attestation
+and the probe invokes the hook directly. Keep the clean-machine checks for the
+signed downloads, actual client and upgrade separate. A passing fixture test
+or one local timing cannot complete the release gate.
 
 ## Test quarantine
 

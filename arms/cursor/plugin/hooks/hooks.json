@@ -7,6 +7,13 @@
         "failClosed": true
       }
     ],
+    "preToolUse": [
+      {
+        "command": "case \"${XDG_DATA_HOME-}\" in /*) d=$XDG_DATA_HOME ;; \"\") case \"${HOME-}\" in /*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac; exec \"$d/guardtrellis/bin/guardtrellis\" hook cursor --protocol 1 --event preToolUse",
+        "failClosed": true,
+        "matcher": "Read"
+      }
+    ],
     "beforeReadFile": [
       {
         "command": "case \"${XDG_DATA_HOME-}\" in /*) d=$XDG_DATA_HOME ;; \"\") case \"${HOME-}\" in /*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac; exec \"$d/guardtrellis/bin/guardtrellis\" hook cursor --protocol 1 --event beforeReadFile",

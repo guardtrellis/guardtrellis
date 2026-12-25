@@ -158,8 +158,11 @@ UNQUOTED_NAME = re.compile(r"\A[a-z]+(?:_[a-z]+)+", re.ASCII)
 # Unquoted, a phrase with more words after it on the line is prose ("api_key:
 # Explicitly-provided API key, or None").
 PROSE_AFTER = re.compile(r"(?<=\S)[ \t]+[A-Za-z]", re.ASCII)  # read right after a value
+# Every alternative starts with an ASCII letter. At a boundary, rule out digits,
+# punctuation and whitespace once before trying the entire word list.
 PLACEHOLDER_WORD = re.compile(
-    r"(?<![A-Za-z])(?i:your|my|our|example|sample|test(?:ing)?|fake|dummy|mock|demo"
+    r"(?<![A-Za-z])(?=[A-Za-z])"
+    r"(?i:your|my|our|example|sample|test(?:ing)?|fake|dummy|mock|demo"
     r"|change[-_.]?me|here|todo|tbd|fixme|x{3,}|placeholder|replace(?:ment)?|insert"
     r"|redacted|synthetic|fixture|invalid|local|dev|default|foo|bar|baz|stub|none|null"
     r"|required|optional|string|value|field|env"

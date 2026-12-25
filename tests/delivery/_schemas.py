@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -55,14 +56,32 @@ def _unavailable(reason: str) -> None:
     pytest.skip(reason)
 
 
+def _fetch(url: str) -> bytes:
+    """Allow two short retries for a transient upstream failure on a pinned GET."""
+    delays = iter((1, 3))
+    while True:
+        try:
+            with urllib.request.urlopen(url, timeout=30) as response:  # noqa: S310 (pinned https URL)
+                return response.read()
+        except urllib.error.HTTPError as error:
+            error.close()
+            delay = next(delays, None)
+            if (
+                error.code not in {502, 503, 504}
+                or delay is None
+                or (error.headers and error.headers.get("Retry-After"))
+            ):
+                raise
+            time.sleep(delay)
+
+
 def load(name: str, directory: Path) -> dict[str, Any]:
     """The pinned schema, fetched into `directory` (a session temp dir) on first use."""
     url, sha256 = PINNED[name]
     path = directory / f"{name}.json"
     if not path.exists():
         try:
-            with urllib.request.urlopen(url, timeout=30) as response:  # noqa: S310 (pinned https URL)
-                data = response.read()
+            data = _fetch(url)
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             _unavailable(f"cannot fetch the {name} schema: {error}")
         if hashlib.sha256(data).hexdigest() != sha256:
