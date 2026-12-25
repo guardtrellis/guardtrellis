@@ -220,6 +220,7 @@ def test_each_program_writes_what_it_names_as_output(home, command, denied):
         ("git log --output={s}", True),
         ("git log -o {s}", True),
         ("git commit -o {s}", False),  # commit's -o is --only, a pathspec
+        ("git COMMIT -o {s}", True),  # the parser preserves subcommand case
         ("git -C {d} rm settings.json", True),
         ("git status", False),
     ],

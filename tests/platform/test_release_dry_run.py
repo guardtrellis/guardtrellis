@@ -569,9 +569,16 @@ def test_vsix_refuses_an_unverified_cpython_licence(tmp_path, monkeypatch, text,
     assert "CPython" in vsix.checks[-1].detail
 
 
-def test_prebuilt_archives_are_checked_against_their_build_manifests(tmp_path):
-    prebuilt = fake_prebuilt(tmp_path / "prebuilt", ["windows-x64", "linux-arm64"])
+def test_prebuilt_archives_are_checked_against_their_build_manifests(tmp_path, monkeypatch):
+    # The fixture executables are text files, even on a matching host. The separate
+    # host conformance test below checks that the real suite rejects them.
+    targets = ["windows-x64", "linux-arm64"]
+    calls: list = []
+    passing_conformance(monkeypatch, calls)
+    prebuilt = fake_prebuilt(tmp_path / "prebuilt", targets)
     code, manifest = run(tmp_path / "out", *ALL_BUT_RENDER, "--prebuilt", str(prebuilt))
+    host = manifest["host_target"]
+    assert [target for target, _ in calls] == ([host] if host in targets else [])
     items = by_name(manifest)
     for name in (
         f"guardtrellis-{VERSION}-windows-x64.zip",
@@ -590,7 +597,8 @@ def test_prebuilt_archives_are_checked_against_their_build_manifests(tmp_path):
     assert code == 0
 
 
-def test_a_prebuilt_archive_that_differs_from_its_manifest_fails_the_run(tmp_path):
+def test_a_prebuilt_archive_that_differs_from_its_manifest_fails_the_run(tmp_path, monkeypatch):
+    passing_conformance(monkeypatch)
     prebuilt = fake_prebuilt(tmp_path / "prebuilt", ["linux-arm64"], tamper="linux-arm64")
     code, manifest = run(tmp_path / "out", *ALL_BUT_RENDER, "--prebuilt", str(prebuilt))
     item = by_name(manifest)[f"guardtrellis-{VERSION}-linux-arm64.tar.gz"]
@@ -721,7 +729,8 @@ def test_without_release_a_prebuilt_host_archive_is_taken_not_rebuilt(
         assert validator(host, "glibc-floor")["result"] == "passed"
 
 
-def test_a_prebuilt_file_must_match_the_sha256sums_it_came_with(tmp_path):
+def test_a_prebuilt_file_must_match_the_sha256sums_it_came_with(tmp_path, monkeypatch):
+    passing_conformance(monkeypatch)
     prebuilt = fake_prebuilt(tmp_path / "prebuilt", ["linux-arm64"])
     sums = prebuilt / "SHA256SUMS"
     archive = f"guardtrellis-{VERSION}-linux-arm64.tar.gz"
@@ -738,7 +747,8 @@ def test_a_prebuilt_file_must_match_the_sha256sums_it_came_with(tmp_path):
     assert validator(by_name(manifest)[archive], "prebuilt-sums")["result"] == "not run"
 
 
-def test_a_linux_archive_needing_a_newer_glibc_fails(tmp_path):
+def test_a_linux_archive_needing_a_newer_glibc_fails(tmp_path, monkeypatch):
+    passing_conformance(monkeypatch)
     prebuilt = fake_prebuilt(
         tmp_path / "prebuilt", ["linux-arm64"], glibc={"linux-arm64": ["GLIBC_2.17", "GLIBC_2.28"]}
     )
@@ -753,6 +763,7 @@ def test_a_linux_archive_needing_a_newer_glibc_fails(tmp_path):
     code, manifest = run(tmp_path / "out2", *ALL_BUT_RENDER, "--prebuilt", str(prebuilt))
     item = by_name(manifest)[f"guardtrellis-{VERSION}-linux-arm64.tar.gz"]
     assert validator(item, "glibc-floor")["result"] == "passed"
+    assert code == 0
 
 
 def test_the_glibc_floor_is_the_manylinux_builds(tmp_path):

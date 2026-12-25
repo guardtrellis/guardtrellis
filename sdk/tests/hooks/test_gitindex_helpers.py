@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import struct
 from pathlib import Path
 
 import pytest
@@ -80,6 +81,8 @@ def test_components_are_compared_as_folding_file_systems_see_them(name, folded):
         ("CLAUDE~1", "...", False),  # nothing to compare the short name with
         ("other", ".claude", False),
         ("MY~1", "my file", True),  # spaces are dropped from the long name
+        ("MYFILE~1", "my file", True),
+        ("MYFILE~1", "my folder", False),
     ],
 )
 def test_names_match_case_insensitively_and_by_short_name(entry, wanted, same):
@@ -257,6 +260,38 @@ def test_a_file_is_read_up_to_its_limit_and_refused_past_it(tmp_path):
     assert _gitindex._read(str(path), 9) is None
     assert _gitindex._read(str(tmp_path / "missing"), 10) is None
     assert _gitindex._read(str(tmp_path), 10) is None  # a directory
+
+
+def test_split_index_bitmap_keeps_positions_across_runs_and_literals():
+    # One empty word, bits 0 and 63 of a literal, one full word, then bit 2.
+    run_and_literal = (1 << 33) | (1 << 1)
+    words = (run_and_literal, (1 << 63) | 1, run_and_literal | 1, 4)
+    data = struct.pack(">II4QI", 256, len(words), *words, 2)
+    end, positions = _gitindex._ewah(b"prefix" + data, 6)
+    assert end == 6 + len(data)
+    assert list(positions) == [64, 127, *range(128, 192), 194]
+
+
+@pytest.mark.parametrize(("encoded", "value"), [(b"\x81\x01", 257), (b"\x80\x80\x02", 16514)])
+def test_v4_prefix_length_leaves_the_stream_at_the_name(tmp_path, encoded, value):
+    path = tmp_path / "entry"
+    path.write_bytes(encoded + b"file\0")
+    with path.open("rb") as handle:
+        stream = _gitindex._Stream(handle.fileno(), path.stat().st_size)
+        assert stream.varint() == value
+        assert stream.offset == len(encoded)
+
+
+def test_fallback_read_respects_offset_and_count_even_after_a_short_read(tmp_path, monkeypatch):
+    path = tmp_path / "letters"
+    path.write_bytes(b"abcdefgh")
+    read = os.read
+    with path.open("rb") as handle, monkeypatch.context() as patch:
+        patch.delattr(os, "pread", raising=False)
+        patch.setattr(os, "read", lambda fd, count: read(fd, min(count, 2)))
+        assert _gitindex._pread(handle.fileno(), 3, 1) == b"bcd"
+        assert _gitindex._pread(handle.fileno(), 1, 6) == b"g"
+        assert _gitindex._pread(handle.fileno(), 3, 7) == b"h"
 
 
 def test_a_file_larger_than_one_read_is_read_whole(tmp_path):

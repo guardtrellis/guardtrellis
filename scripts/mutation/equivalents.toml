@@ -19,14 +19,6 @@ change = '''
 reason = "_find's scan_chars parameter defaults to MAX_SCAN_CHARS, so dropping the explicit argument passes the same value"
 
 [[equivalent]]
-mutant = "guardtrellis.hooks._shapes.x_placeholder__mutmut_7"
-change = '''
--return blocked(template, tool_name, text)
-+return blocked(template, None, text)
-'''
-reason = "blocked() never reads its tool_name argument, so passing None instead of the tool name changes nothing"
-
-[[equivalent]]
 mutant = "guardtrellis.hooks._gitindex.xǁ_Answersǁ_spellings__mutmut_29"
 change = '''
 -first = bytes(path[:stop]).decode("utf-8", "surrogateescape")
@@ -51,14 +43,6 @@ change = '''
 reason = "when the directory is the root, the slice after the root is empty and counts zero separators, so the depth is 0 either way"
 
 [[equivalent]]
-mutant = "guardtrellis.hooks._shell.x__git__mutmut_133"
-change = '''
--elif word == name and index + 1 < len(rest) and sub != "commit":
-+elif word == name and index + 1 < len(rest) and sub != "COMMIT":
-'''
-reason = "a target found for commit is never used, since the next check skips every target of commit, tag, checkout and switch"
-
-[[equivalent]]
 mutant = "guardtrellis.hooks._base.x__walk__mutmut_39"
 change = '''
 -leaves.append(_Leaf(path, key, text, number=True))
@@ -75,7 +59,7 @@ change = '''
 reason = "the last element of rsplit is the text after the last separator whatever the split limit (1 or 2), so the base name is the same"
 
 [[equivalent]]
-mutant = "guardtrellis.hooks._shell.x_analyze__mutmut_208"
+mutant = "guardtrellis.hooks._shell.x_analyze__mutmut_408"
 change = '''
 -code = None
 +code = ""
