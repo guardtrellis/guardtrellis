@@ -20,9 +20,9 @@
       "reason": "Rehearse 28 host cases plus 13 installer, 24 release preview and 32 native aggregation checks."
     },
     "structure": {
-      "count": 222,
+      "count": 231,
       "skipped": 0,
-      "reason": "PR #148 round 3: no workflow below the top-level .github/workflows, and release.yml keeps its PyPI identity (+7)."
+      "reason": "Exercise the internal rehearsal plan, fork exclusions and read-only jobs in nine tests."
     },
     "arms": {
       "count": 140,
