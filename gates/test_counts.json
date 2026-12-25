@@ -20,7 +20,7 @@
       "reason": "The 0.3.0 candidate: host, installer, release preview and native aggregation checks (#192, #187, #195, #196) 18 platform release checks (#177), six for the proof that lifts the cap on Claude Code's tool output, and two for the memory a mutation-testing worker may use."
     },
     "structure": {
-      "count": 231,
+      "count": 240,
       "skipped": 0,
       "reason": "Nine cases for the SDK carrying a release candidate of VERSION, and no other artifact."
     },
