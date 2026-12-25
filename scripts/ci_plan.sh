@@ -30,7 +30,7 @@ case "$EVENT" in
     if [[ "${GITHUB_REPOSITORY:-}" == guardtrellis/guardtrellis &&
           "${REHEARSAL_HEAD_REPO:-}" == guardtrellis/guardtrellis &&
           "${GITHUB_BASE_REF:-}" == feat/ws1-int &&
-          "${GITHUB_HEAD_REF:-}" == fix/readiness-rehearsal ]]; then
+          "${GITHUB_HEAD_REF:-}" == test/readiness-candidate ]]; then
       matrix="$full"
       echo 'rehearsal=true' >> "$GITHUB_OUTPUT"
     fi
