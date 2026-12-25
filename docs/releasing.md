@@ -7,6 +7,13 @@ The release workflow is
 `.github/workflows/release.yml`. It validates on pull requests and offers three manual
 targets: `validate`, `testpypi`, and `pypi`. It never publishes on a push, pull request, or tag.
 
+> **This is the 0.2 maintenance branch.** `main` holds 0.3, so 0.2.x security fixes are released
+> from `release/0.2`. Read `main` as `release/0.2` in this guide, and pass `--ref release/0.2`
+> to every `gh workflow run`. The `testpypi` and `pypi` environments must allow this branch;
+> their reviewers, the TestPyPI rehearsal and the hash checks are the same as for `main`.
+> Publish 0.2.x here only for the fixes the support policy covers. A 0.2.x upload never becomes
+> what `pip install guardtrellis` picks once a stable 0.3 is on PyPI.
+
 ## What the workflow does
 
 1. **Validate:** check version agreement, build one wheel and one source archive, and run

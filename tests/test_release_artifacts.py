@@ -557,13 +557,13 @@ def test_publishing_repository_matches_canonical_package_and_generated_links():
 @pytest.mark.parametrize(
     "repository,ref,may_query_github",
     [
-        (REPOSITORY, "refs/heads/main", True),
-        ("sahilmathur254/guardtrellis", "refs/heads/main", False),
-        ("other/guardtrellis", "refs/heads/main", False),
+        (REPOSITORY, "refs/heads/release/0.2", True),
+        ("sahilmathur254/guardtrellis", "refs/heads/release/0.2", False),
+        ("other/guardtrellis", "refs/heads/release/0.2", False),
         (REPOSITORY, "refs/heads/other", False),
     ],
 )
-def test_both_publication_guards_require_the_canonical_main_repository_before_github_calls(
+def test_both_publication_guards_require_the_canonical_release_branch_before_github_calls(
     tmp_path, release_workflow, job_name, step_name, repository, ref, may_query_github
 ):
     step = next(
@@ -611,7 +611,7 @@ def promotion_preflight(tmp_path, release_workflow):
         "conclusion": "success",
         "event": "workflow_dispatch",
         "path": ".github/workflows/release.yml",
-        "head_branch": "main",
+        "head_branch": "release/0.2",
         "head_sha": COMMIT,
         "repository": {"id": 101, "full_name": REPOSITORY},
         "head_repository": {"full_name": REPOSITORY},
@@ -624,7 +624,7 @@ def promotion_preflight(tmp_path, release_workflow):
             "id": int(RUN),
             "repository_id": 101,
             "head_repository_id": 101,
-            "head_branch": "main",
+            "head_branch": "release/0.2",
             "head_sha": COMMIT,
         },
     }
@@ -684,7 +684,7 @@ def promotion_preflight(tmp_path, release_workflow):
                 "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
                 "PREFLIGHT_FIXTURES": str(tmp_path),
                 "GITHUB_REPOSITORY": REPOSITORY,
-                "GITHUB_REF": "refs/heads/main",
+                "GITHUB_REF": "refs/heads/release/0.2",
                 "GITHUB_SHA": COMMIT,
                 "REHEARSAL_RUN_ID": RUN,
                 "REHEARSAL_ARTIFACT_ID": ARTIFACT,
