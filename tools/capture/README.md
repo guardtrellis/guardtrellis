@@ -4,10 +4,47 @@ Keep documentation examples (`captured_from.method` of `docs-example`) alongside
 client inputs (`capture`). Only the observed event and tool move to `captured` in the
 [capability table](../../docs/spec/host-capabilities.md). Enforcing a decision in a
 running client needs a separate trial.
+For Cursor prompts, shell commands and MCP arguments, use the
+[desktop controls](cursor/README.md) with a signed-in, disposable client.
+That trial does not require or retain raw hook captures.
 
 Use a disposable profile and project with synthetic content. The capture script records
 raw input in `~/.guardtrellis-capture` and lets the action proceed. Keep this directory
 outside the checkout. Never capture a working session or real credentials.
+
+## Codex image read on 25 December 2026
+
+The [0.173.0 example](../../tests/fixtures/hosts/codex/captured-0.173.0-PreToolUse__view_image.json)
+uses synthetic IDs and paths in a real `PreToolUse` input from macOS arm64. The
+[trusted CLI trial](../../e2e/tests/test_real_hosts_codex_user_scope.py) separately
+checks the offered tools, two allowed local images and a path denial between them.
+Repeat it with the supported client after changes. A payload alone cannot prove a denial.
+
+## Claude Code output check
+
+Run `sdk/.venv/bin/python -I tools/capture/claude_outputs.py` from a clean macOS
+checkout with the locked SDK and the supported Claude Code CLI available on PATH.
+This is a local diagnostic. It creates disposable homes and projects and uses the
+end-to-end suite's loopback model. It supplies no real API key or MCP servers.
+
+The test reads the normal and expanded tool lists offered to the model. It never
+executes a newly discovered name. Each scripted case keeps the live tool response
+and gives the installed SDK an invalid input type to force its whole-result
+withholding path. The observer relays the replacement alone. The recorder checks
+the corresponding tool result by call ID. The original coming back after a
+deliberately wrong replacement is the negative control. `ToolSearch` returns
+a tool reference under the wrong shape and an empty match result under the valid one.
+
+On 25 December 2026 the 2.1.335 client on macOS arm64 offered 22 callable tools.
+Eight cases covering seven tools passed, including both create and update for
+`Write` and replacing a single code cell with `NotebookEdit`. Both negative controls
+detected original output. Fifteen tools lacked live checks, including `WebFetch`
+which has a response example. Fourteen also lacked examples.
+
+An untested tool, unmatched response shape, failed replacement or missed control
+keeps the report incomplete and exits nonzero. Rerun on client changes and each
+30-day evidence cycle. This report cannot lift the output cap. It never writes
+scoring evidence, records raw payloads or certifies unobserved formats.
 
 ## Captures from 23 December 2026
 
@@ -26,7 +63,24 @@ only the sample text from the Copilot output wrapper.
 | Codex 0.173.0 | Prompt and both shell events | Patch and MCP tools |
 | Copilot CLI 1.0.119 | Prompt, pre-tool and post-tool in both formats | Other tools, the cloud agent and VS Code agent mode |
 
-Cursor events, including MCP and Tab, still have documentation examples only.
+## Cursor on 25 December 2026
+
+A signed-in 3.34.8 desktop trial on macOS arm64 used a disposable project with three
+synthetic files. The observer forwarded each event to the installed project hook and
+returned its answer unchanged. It retained the names and types of required fields,
+the version match, whether the path was absolute and which fixture matched. The
+[fixture](../../tests/fixtures/hosts/cursor/captured-3.34.8-preToolUse.json) uses
+synthetic IDs and a normalized absolute path. Other Cursor events remain examples.
+
+| Direct `Read` in order | `preToolUse` | Later events |
+| --- | --- | --- |
+| Ordinary text file | Allow | `beforeReadFile` and `postToolUse` |
+| Synthetic `.tfvars.json` file outside the ignore patterns | Deny | `postToolUseFailure` with `permission_denied` only |
+| Second ordinary text file | Allow | `beforeReadFile` and `postToolUse` |
+
+This shows what the file tool did. It cannot establish what the editor indexed,
+what reached the provider, or how attachments, Tab and other tools behave.
+The fixture checks the input contract only and earns no real-host credit.
 
 ## 1. Point each host at the capture script
 
@@ -74,6 +128,7 @@ The captures above used user-level configuration in each temporary home.
 ```json
 { "version": 1, "hooks": {
   "beforeSubmitPrompt":   [{ "command": "python3 /path/to/repo/tools/capture/capture_hook.py --host cursor" }],
+  "preToolUse":           [{ "matcher": "Read", "command": "python3 /path/to/repo/tools/capture/capture_hook.py --host cursor" }],
   "beforeReadFile":       [{ "command": "python3 /path/to/repo/tools/capture/capture_hook.py --host cursor" }],
   "beforeTabFileRead":    [{ "command": "python3 /path/to/repo/tools/capture/capture_hook.py --host cursor" }],
   "beforeShellExecution": [{ "command": "python3 /path/to/repo/tools/capture/capture_hook.py --host cursor" }],

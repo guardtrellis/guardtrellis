@@ -63,6 +63,7 @@ VARIANTS: tuple[Variant, ...] = (
     _v("claude-code", "PostToolUse", "mcp", "MCP", "tool_output"),
     _v("claude-code", "PostToolUseFailure", "Bash", "failed tool", None),
     _v("codex", "UserPromptSubmit", "prompt", "prompt", "prompt"),
+    _v("codex", "PreToolUse:view_image", "view_image", "file read before", "file_read"),
     _v("codex", "PreToolUse", "Bash", "tool args", "tool_args"),
     _v("codex", "PreToolUse", "apply_patch", "tool args", "tool_args"),
     _v("codex", "PreToolUse", "mcp", "MCP", "tool_args"),
@@ -77,6 +78,7 @@ VARIANTS: tuple[Variant, ...] = (
     _v("copilot", "postToolUse", "cli-view", "file read after", "file_read", "cli"),
     _v("copilot", "postToolUse", "cli-bash-failed", "failed tool", "tool_output", "cli"),
     _v("cursor", "beforeSubmitPrompt", "prompt", "prompt", "prompt"),
+    _v("cursor", "preToolUse", "Read", "file read before", "file_read"),
     _v("cursor", "beforeReadFile", "read", "file read before", "file_read"),
     _v("cursor", "beforeTabFileRead", "tab", "file read before", "file_read"),
     _v("cursor", "beforeShellExecution", "shell", "tool args", "tool_args"),
@@ -214,6 +216,12 @@ def _codex_prompt(sb: Sandbox, text: str, path: Path | None) -> dict[str, Any]:
     return p
 
 
+def _codex_image(sb: Sandbox, text: str, path: Path | None) -> dict[str, Any]:
+    p = _base("codex", "PreToolUse:view_image", sb)
+    p["tool_input"] = {"path": str(path or sb.project / "control.png")}
+    return p
+
+
 def _codex_pre(tool: str) -> Builder:
     def build(sb: Sandbox, text: str, path: Path | None) -> dict[str, Any]:
         p = _base("codex", "PreToolUse", sb)
@@ -293,6 +301,8 @@ def _cursor(key: str) -> Builder:
         p = _base("cursor", key, sb)
         if key == "beforeSubmitPrompt":
             p["prompt"] = text
+        elif key == "preToolUse":
+            p["tool_input"] = {"file_path": str(path or sb.project / "notes.txt")}
         elif key in ("beforeReadFile", "beforeTabFileRead"):
             p["file_path"] = str(path or sb.project / "notes.txt")
             p["content"] = text
@@ -326,6 +336,7 @@ BUILDERS: dict[str, Builder] = {
     "claude-code/PostToolUse/mcp": _cc_post("mcp"),
     "claude-code/PostToolUseFailure/Bash": _cc_failure,
     "codex/UserPromptSubmit/prompt": _codex_prompt,
+    "codex/PreToolUse:view_image/view_image": _codex_image,
     "codex/PreToolUse/Bash": _codex_pre("Bash"),
     "codex/PreToolUse/apply_patch": _codex_pre("apply_patch"),
     "codex/PreToolUse/mcp": _codex_pre("mcp"),
@@ -340,6 +351,7 @@ BUILDERS: dict[str, Builder] = {
     "copilot/postToolUse/cli-view": _copilot("postToolUse", "cli", "view"),
     "copilot/postToolUse/cli-bash-failed": _copilot("postToolUse", "cli", result_type="failure"),
     "cursor/beforeSubmitPrompt/prompt": _cursor("beforeSubmitPrompt"),
+    "cursor/preToolUse/Read": _cursor("preToolUse"),
     "cursor/beforeReadFile/read": _cursor("beforeReadFile"),
     "cursor/beforeTabFileRead/tab": _cursor("beforeTabFileRead"),
     "cursor/beforeShellExecution/shell": _cursor("beforeShellExecution"),

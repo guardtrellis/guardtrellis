@@ -38,6 +38,7 @@ EXPECTED_ALLOW = {
     "copilot": {},
     "cursor": {
         "beforeSubmitPrompt": {"continue": True},
+        "preToolUse": {"permission": "allow"},
         "beforeReadFile": {"permission": "allow"},
         "beforeTabFileRead": {"permission": "allow"},
         "beforeShellExecution": {"permission": "allow"},
@@ -61,6 +62,56 @@ def test_every_golden_gets_the_hosts_allow(run_hook, path):
 
 
 # --- Codex ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("policy", ["agent-default", "privacy", "secrets", "audit"])
+def test_codex_checks_image_paths_before_reading(run_hook, policy, env):
+    path = "/project/.azure/hidden-sample.png"
+    event = base("codex/PreToolUse__view_image.json", tool_input={"path": path})
+    answer = clean(run_hook("codex", event, "--policy", policy, event="PreToolUse"), path)
+    if policy == "audit":
+        message = answer["systemMessage"]
+        assert "hookSpecificOutput" not in answer
+    else:
+        specific = answer["hookSpecificOutput"]
+        assert (
+            specific["hookEventName"] == "PreToolUse" and specific["permissionDecision"] == "deny"
+        )
+        message = specific["permissionDecisionReason"]
+    assert "sensitive_path_cloud_credentials" in message and "hidden-sample" not in message
+    log = audit_log(env).read_text()
+    assert "hidden-sample" not in log
+    assert json.loads(log.splitlines()[-1])["kind"] == "file_read_pre"
+
+
+@pytest.mark.parametrize("arguments", [{}, {"path": []}, {"path": " "}, {"path": "x\0y"}])
+def test_codex_image_requires_a_path(run_hook, arguments):
+    event = base("codex/PreToolUse__view_image.json", tool_input=arguments)
+    result = run_hook("codex", event, event="PreToolUse")
+    assert result.returncode == 2
+    assert json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_codex_checks_image_symlinks_against_the_event_directory(run_hook, tmp_path):
+    target = tmp_path / ".azure" / "file.png"
+    target.parent.mkdir()
+    target.write_bytes(b"synthetic")
+    (tmp_path / "alias.png").symlink_to(target)
+    event = base(
+        "codex/PreToolUse__view_image.json", cwd=str(tmp_path), tool_input={"path": "alias.png"}
+    )
+    answer = clean(run_hook("codex", event), "alias.png")
+    assert answer["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_codex_image_arguments_still_get_the_tool_argument_scan(run_hook):
+    token = secret()
+    event = base(
+        "codex/PreToolUse__view_image.json", tool_input={"path": "picture.png", "caption": token}
+    )
+    answer = clean(run_hook("codex", event), token)
+    assert answer["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "secret_github_classic" in answer["hookSpecificOutput"]["permissionDecisionReason"]
 
 
 def test_codex_prompt_and_tool_call_with_a_secret_are_blocked(run_hook):
@@ -332,6 +383,53 @@ def test_copilot_output_warnings_never_resend_the_original_text():
 
 
 # --- Cursor -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("policy", ["agent-default", "privacy", "secrets", "audit"])
+def test_cursor_read_checks_the_path_before_content(run_hook, env, policy):
+    path = "/project/mark-private/../.env"
+    event = base("cursor/preToolUse.json", tool_input={"file_path": path})
+    result = run_hook("cursor", event, "--policy", policy, event="preToolUse")
+    answer = clean(result, "mark-private")
+    if policy == "audit":
+        assert answer == {"permission": "allow"}
+    else:
+        assert answer["permission"] == "deny"
+        assert "sensitive_path_env_file" in answer["user_message"]
+    log = audit_log(env).read_text()
+    assert "mark-private" not in log
+    record = json.loads(log.splitlines()[-1])
+    assert record["kind"] == "file_read_pre"
+    assert record["action"] == ("log" if policy == "audit" else "block")
+
+
+@pytest.mark.parametrize(
+    "tool_input", [{}, {"file_path": None}, {"file_path": " "}, {"file_path": "x\0y"}]
+)
+def test_cursor_read_requires_a_usable_path(run_hook, tool_input):
+    event = base("cursor/preToolUse.json", tool_input=tool_input)
+    result = run_hook("cursor", event)
+    assert result.returncode == 2 and json.loads(result.stdout)["permission"] == "deny"
+
+
+def test_cursor_read_checks_symlinks_and_ambiguous_workspace_roots(run_hook, tmp_path):
+    link = tmp_path / "notes.txt"
+    (tmp_path / ".env").write_text("synthetic")
+    link.symlink_to(tmp_path / ".env")
+    event = base(
+        "cursor/preToolUse.json",
+        workspace_roots=[str(tmp_path)],
+        tool_input={"file_path": link.name},
+    )
+    assert clean(run_hook("cursor", event), link.name)["permission"] == "deny"
+    event["workspace_roots"].insert(0, str(tmp_path / "other"))
+    result = run_hook("cursor", event)
+    assert result.returncode == 2 and json.loads(result.stdout)["permission"] == "deny"
+
+
+def test_cursor_pre_tool_does_not_grant_permissions_to_other_tools(run_hook):
+    event = base("cursor/preToolUse.json", tool_name="Shell", tool_input={"command": "pwd"})
+    assert clean(run_hook("cursor", event), "pwd") == {}
 
 
 def test_cursor_blocks_prompts_reads_shell_and_mcp_calls_with_a_secret(run_hook):

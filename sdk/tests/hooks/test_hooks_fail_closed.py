@@ -72,6 +72,7 @@ EVENTS: dict[str, dict[str, tuple[str, str, Callable[[dict[str, Any]], bool] | N
             lambda out: out.get("decision") == "block",
         ),
         "PreToolUse": ("PreToolUse", "tool_input", _deny_cc),
+        "PreToolUse:view_image": ("PreToolUse__view_image", "tool_input", _deny_cc),
         "PostToolUse": ("PostToolUse", "tool_name", lambda out: out.get("decision") == "block"),
     },
     "copilot": {
@@ -90,6 +91,7 @@ EVENTS: dict[str, dict[str, tuple[str, str, Callable[[dict[str, Any]], bool] | N
             "prompt",
             lambda out: out.get("continue") is False,
         ),
+        "preToolUse": ("preToolUse", "tool_input", _cursor_deny),
         "beforeReadFile": ("beforeReadFile", "content", _cursor_deny),
         "beforeTabFileRead": ("beforeTabFileRead", "content", _cursor_deny),
         "beforeShellExecution": ("beforeShellExecution", "command", _cursor_deny),
@@ -339,6 +341,10 @@ def test_an_engine_scan_error_is_a_decision_that_blocks(monkeypatch, inprocess, 
     status, streams = inprocess(host, payload, event=flag)
     out = streams.output()
     check = EVENTS[host][event][2]
+    if (host, event) == ("cursor", "preToolUse"):
+        # No content is supplied to this path-only hook.
+        assert status == 0 and out == {"permission": "allow"}
+        return
     if event == "PreToolUse:Read":
         # Decided by path rules alone: the engine's content scan is not consulted.
         assert status == 0 and out == {}

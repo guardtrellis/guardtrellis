@@ -30,7 +30,7 @@ from typing import Any
 
 from harness.payloads import Event
 
-from .base import Egress, Emulator, Handler, load_json, matches
+from .base import Egress, Emulator, Handler, load_json, matches, read_file
 
 
 class Codex(Emulator):
@@ -141,6 +141,9 @@ class Codex(Emulator):
                     egress.notes.append("Codex cannot edit a tool result; updatedToolOutput ignored")
         if name == "PreToolUse" and not egress.blocked:
             egress.executed = tool_input
+            if payload.get("tool_name") == "view_image" and isinstance(tool_input, dict):
+                # Model the read, without decoding the file or assuming OCR.
+                egress.ran_output = read_file(tool_input.get("path"), self.sandbox.root)
         if name == "PostToolUse":
             egress.output = output
         if name == "UserPromptSubmit":

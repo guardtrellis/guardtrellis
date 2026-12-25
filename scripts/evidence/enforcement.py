@@ -115,10 +115,10 @@ SPEC_ROWS: tuple[SpecRow, ...] = (
     ),
     SpecRow(
         "codex",
-        "reads through Codex's own file tools are not seen",
-        ("file_read",),
-        "no hook sees Codex's own file reads (reads through the shell are tool calls); hosted tools "
-        "such as web search are not gated",
+        "direct MCP app calls",
+        (),
+        "the native read gate checks view_image paths. Hosted tools, direct MCP app calls and input "
+        "to running commands miss tool checks and early output can precede the post-hook",
         ("tool_args", "tool_output"),
     ),
     SpecRow("copilot", "Prompts are not checked", ("prompt",), "the prompt hook's output is dropped"),
@@ -134,7 +134,13 @@ SPEC_ROWS: tuple[SpecRow, ...] = (
         "cursor", "non-MCP tool output is not redacted", ("tool_output",), "only MCP output can be replaced"
     ),
     SpecRow("cursor", "failed tool's error text", (), "tool error text, not a weighed channel"),
-    SpecRow("cursor", "denied file read may still happen", ("file_read",), "the read deny is not enforced"),
+    SpecRow(
+        "cursor",
+        "Content-only denials can fail",
+        (),
+        "Read paths can be denied early, but a content denial, Tab or an attachment can still let a file through",
+        ("file_read",),
+    ),
     SpecRow("cursor", "edit hook config with Cursor's own edit tool", (), "self-protection, not a channel"),
     SpecRow("*", "host config can be reverted", (), "self-protection, not a channel"),
     SpecRow("*", "Text inside images is not scanned", (), "a limit on every channel"),
@@ -545,6 +551,21 @@ def judge(
                 for r in cell
                 if r.get("kind") == "matrix" and r.get("status") == "pass" and r.get("protected") is True
             )
+            # Only the direct Read path gate earns partial credit. A content hook,
+            # a blocked scan error or an unrelated Tab pass cannot substitute for it.
+            if (host, channel) == ("cursor", "file_read"):
+                protecting = sum(
+                    1
+                    for r in cell
+                    if r.get("kind") == "matrix"
+                    and r.get("status") == "pass"
+                    and r.get("protected") is True
+                    and r.get("event") == "preToolUse"
+                    and r.get("variant") == "Read"
+                    and r.get("policy") == "agent-default"
+                    and r.get("cls") == "sensitive_path"
+                    and r.get("observed") == "blocked"
+                )
             open_rows = gaps.get((host, channel), [])
             live = real.get((host, channel), RealHost())
             partial = fail_open.get((host, channel), [])

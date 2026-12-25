@@ -71,7 +71,7 @@ through ([known limits](../security-model.md#limit-weak-findings)).
 
 ## Next
 
-- What is and is not protected (Codex's own file tools and hosted tools are not seen):
+- What is and is not protected (including `view_image` path checks and limits on running commands):
   [arms/codex/README.md](../../arms/codex/README.md).
 - Choose another policy with `guardtrellis install codex --policy privacy` (also personal
   data) or `--policy audit` (warns, never blocks).

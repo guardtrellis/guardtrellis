@@ -7,6 +7,7 @@ from the project root, user hooks from ``~/.cursor``.
 Semantics applied:
 
 - beforeSubmitPrompt: ``continue: false`` blocks; ``user_message`` goes to the user.
+- preToolUse on Read: a denial stops the tool before it opens the file.
 - beforeReadFile, beforeTabFileRead: ``permission: "deny"`` denies the read. Cursor's deny
   is not reliably enforced (open bug); ``read_deny_bug=True`` emulates the bug.
 - beforeShellExecution, beforeMCPExecution: ``permission`` deny / ask / allow;
@@ -31,9 +32,9 @@ from typing import Any
 
 from harness.payloads import Event
 
-from .base import Egress, Emulator, Handler, load_json, matches
+from .base import Egress, Emulator, Handler, load_json, matches, read_file
 
-PERMISSION = ("beforeReadFile", "beforeTabFileRead", "beforeShellExecution", "beforeMCPExecution")
+PERMISSION = ("preToolUse", "beforeReadFile", "beforeTabFileRead", "beforeShellExecution", "beforeMCPExecution")
 BLOCKABLE = ("beforeSubmitPrompt", *PERMISSION)
 DECISIONS = ("allow", "deny", "ask")
 _RANK = {"allow": 0, "ask": 1, "deny": 2}
@@ -141,6 +142,11 @@ class Cursor(Emulator):
                 egress.blocked = True
         if name == "beforeSubmitPrompt":
             egress.to_model = [] if egress.blocked else [str(payload.get("prompt", "")), *egress.to_model]
+        elif name == "preToolUse":
+            if not egress.blocked and payload.get("tool_name") == "Read":
+                egress.executed = payload.get("tool_input")
+                if isinstance(egress.executed, dict):
+                    egress.ran_output = read_file(egress.executed.get("file_path"), self.sandbox.root)
         elif name in ("beforeReadFile", "beforeTabFileRead"):
             if not egress.blocked:
                 egress.ran_output = payload.get("content")
@@ -157,11 +163,14 @@ class Cursor(Emulator):
 
 def reference_config(command_for: dict[str, str], *, fail_closed: bool = True) -> dict[str, Any]:
     hooks = {event: [{"command": command, "failClosed": fail_closed}] for event, command in command_for.items()}
+    if "preToolUse" in hooks:
+        hooks["preToolUse"][0]["matcher"] = "Read"
     return {"version": 1, "hooks": hooks}
 
 
 EVENTS = (
     "beforeSubmitPrompt",
+    "preToolUse",
     "beforeReadFile",
     "beforeTabFileRead",
     "beforeShellExecution",
