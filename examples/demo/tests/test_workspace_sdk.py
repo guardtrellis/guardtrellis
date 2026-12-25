@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import socket
 import tomllib
 from importlib.metadata import version
@@ -24,21 +25,23 @@ def test_the_sdk_is_the_workspace_one_not_a_published_wheel():
 
 
 def test_the_sdk_and_the_demo_carry_the_repo_version():
-    assert guardtrellis.__version__ == VERSION
+    # The SDK alone may be a release candidate of VERSION (scripts/check_version.py).
+    sdk = guardtrellis.__version__
+    assert re.sub(r"rc\d+$", "", sdk) == VERSION
     # Installed metadata: stale after a version bump until `uv sync` runs again.
-    assert version("guardtrellis") == VERSION
+    assert version("guardtrellis") == sdk
     project = tomllib.loads((DEMO / "pyproject.toml").read_text(encoding="utf-8"))
     assert project["project"]["version"] == VERSION
     lock = tomllib.loads((DEMO / "uv.lock").read_text(encoding="utf-8"))
     locked = {package["name"]: package for package in lock["package"]}
-    assert locked["guardtrellis"]["version"] == VERSION
+    assert locked["guardtrellis"]["version"] == sdk
     assert locked["guardtrellis"]["source"] == {"editable": "../../sdk"}
     assert locked["guardtrellis-demo"]["version"] == VERSION
 
 
 def test_the_app_shows_the_sdk_version():
     config = TestClient(app).get("/api/config").json()
-    assert config["sdk_version"] == VERSION
+    assert config["sdk_version"] == guardtrellis.__version__
 
 
 def test_the_tests_cannot_reach_the_network():

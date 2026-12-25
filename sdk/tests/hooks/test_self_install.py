@@ -21,10 +21,11 @@ from typing import Any
 
 import pytest
 
-from guardtrellis import __version__, delivery
+from guardtrellis import _semver, delivery
 from guardtrellis.cli import self_install as si
 from guardtrellis.cli._hostconfig import Refused
 
+APP_VERSION = _semver.current()
 POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="symbolic links and modes")
 
 
@@ -39,7 +40,7 @@ def _through(link: Path) -> Path:
     return link.parent / os.readlink(link) if sys.platform == "win32" else link
 
 
-def seal(root: Path, version: str = __version__) -> str:
+def seal(root: Path, version: str = APP_VERSION) -> str:
     """Write the build manifest as the build does; its SHA-256."""
     manifest = root / delivery.MANIFEST_NAME
     if manifest.exists():
@@ -49,7 +50,7 @@ def seal(root: Path, version: str = __version__) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def make_bundle(root: Path, version: str = __version__, name: str = "guardtrellis") -> Path:
+def make_bundle(root: Path, version: str = APP_VERSION, name: str = "guardtrellis") -> Path:
     """A stand-in one-folder build: an executable that answers ``version --json``, an
     _internal folder as PyInstaller lays it out (the package's data among it), and the
     build manifest."""
@@ -76,7 +77,7 @@ def manifest_of(exe: Path) -> str:
     return _digest(exe.parent / delivery.MANIFEST_NAME)
 
 
-def answers(version: str = __version__) -> Any:
+def answers(version: str = APP_VERSION) -> Any:
     """A version runner that does not start a process: what the copy would report."""
 
     def run(executable: Path) -> str | None:
@@ -96,7 +97,7 @@ def place(
     layout: si.Layout,
     *,
     manifest: str | None = None,
-    version: str = __version__,
+    version: str = APP_VERSION,
     version_of: Any = None,
     junctions: Any = None,
     dry_run: bool = False,
@@ -136,22 +137,22 @@ def test_a_first_install_copies_writes_a_receipt_and_links_the_stable_path(tmp_p
     assert outcome.stable == stable
     assert stable.is_symlink()
     target = os.readlink(stable)
-    assert target.startswith(f"../versions/{__version__}.")
+    assert target.startswith(f"../versions/{APP_VERSION}.")
     assert target.endswith("/guardtrellis")
     copy = layout.prefix / "versions" / target.split("/")[2]
-    assert len(copy.name) == len(__version__) + 7  # "<version>." and six random characters
+    assert len(copy.name) == len(APP_VERSION) + 7  # "<version>." and six random characters
     assert (copy / "_internal" / "base_library.zip").read_bytes() == b"fictional library"
     assert _digest(_through(stable)) == _digest(exe)
     receipt, problem = delivery.read_receipt(copy)
     assert problem is None and receipt is not None
     assert receipt.tool == "guardtrellis self-install"
-    assert receipt.version == __version__
+    assert receipt.version == APP_VERSION
     assert receipt.binary_sha256 == _digest(exe)
     assert receipt.manifest_sha256 == manifest_of(exe)
     assert receipt.source == "bundled"
     assert receipt.stable_path == str(stable)
     assert receipt.attestation_state == "editor-package"
-    assert delivery.verify_build(copy, manifest_of(exe)).version == __version__
+    assert delivery.verify_build(copy, manifest_of(exe)).version == APP_VERSION
 
 
 def test_running_it_again_changes_nothing(tmp_path, layout):
@@ -274,7 +275,7 @@ def test_a_newer_installed_version_is_kept(tmp_path, layout):
     assert outcome.status == "kept"
     assert outcome.previous_version == "99.0.0"
     # Review 2, N5: the version at the stable path is the one kept, not the bundled one.
-    assert outcome.version == "99.0.0" and outcome.bundled_version == __version__
+    assert outcome.version == "99.0.0" and outcome.bundled_version == APP_VERSION
     assert _digest(_through(outcome.stable)) == _digest(newer)
 
 
@@ -569,10 +570,10 @@ def test_the_command_installs_this_frozen_binary_and_prints_json(
     assert status == 0
     assert out["status"] == "installed"
     assert out["stable_path"] == str(prefix / "bin" / "guardtrellis")
-    assert out["version"] == out["bundled_version"] == __version__
+    assert out["version"] == out["bundled_version"] == APP_VERSION
     # The copy really runs: its version answer was read from a child process.
     proc = subprocess.run([out["stable_path"], "version", "--json"], capture_output=True)
-    assert json.loads(proc.stdout)["version"] == __version__
+    assert json.loads(proc.stdout)["version"] == APP_VERSION
     assert si.main(base) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "unchanged"
     assert si.main([*base, "--dry-run"]) == 0
@@ -594,7 +595,7 @@ def test_the_command_refuses_a_wrong_digest_with_exit_1(tmp_path, isolate, monke
 
 
 @POSIX_ONLY
-@pytest.mark.parametrize("installed", ["0.0.1", __version__, "99.0.0"])
+@pytest.mark.parametrize("installed", ["0.0.1", APP_VERSION, "99.0.0"])
 def test_a_cli_the_user_installed_with_install_sh_is_never_replaced(tmp_path, layout, installed):
     theirs = plant_install_sh(layout, installed, tmp_path)
     before = os.readlink(layout.prefix / "bin" / "guardtrellis")
@@ -602,7 +603,7 @@ def test_a_cli_the_user_installed_with_install_sh_is_never_replaced(tmp_path, la
     for dry_run in (True, False):
         outcome = place(exe, layout, dry_run=dry_run)
         assert outcome.status == "foreign"
-        assert outcome.version == installed and outcome.bundled_version == __version__
+        assert outcome.version == installed and outcome.bundled_version == APP_VERSION
     assert os.readlink(layout.prefix / "bin" / "guardtrellis") == before
     assert sorted(p.name for p in (layout.prefix / "versions").iterdir()) == [theirs.parent.name]
 
@@ -666,7 +667,7 @@ def test_a_second_run_waits_for_the_first_and_then_decides_again(tmp_path, layou
         seen.append("first copy checked")
         inside.set()
         assert release.wait(10)
-        return __version__
+        return APP_VERSION
 
     results: dict[str, Any] = {}
 
@@ -715,10 +716,10 @@ def test_concurrent_processes_leave_one_working_stable_path(tmp_path, layout):
         "from guardtrellis.cli import self_install as si\n"
         "def slow(executable):\n"
         "    time.sleep(0.6)\n"
-        f"    return {__version__!r}\n"
+        f"    return {APP_VERSION!r}\n"
         f"layout = si.Layout(Path({str(layout.prefix)!r}), False)\n"
         f"out = si.self_install(Path({str(exe)!r}), expected_manifest={manifest_of(exe)!r},\n"
-        f"    version={__version__!r}, target='linux-x64', layout=layout, version_of=slow)\n"
+        f"    version={APP_VERSION!r}, target='linux-x64', layout=layout, version_of=slow)\n"
         "print(out.status)\n"
     )
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
@@ -736,7 +737,7 @@ def test_concurrent_processes_leave_one_working_stable_path(tmp_path, layout):
     copy = stable.resolve().parent
     assert stable.resolve().is_file()
     receipt, problem = delivery.read_receipt(copy)
-    assert problem is None and receipt is not None and receipt.version == __version__
+    assert problem is None and receipt is not None and receipt.version == APP_VERSION
     delivery.verify_build(copy, manifest_of(exe))
 
 
@@ -754,7 +755,7 @@ def test_an_installer_that_moves_the_stable_path_mid_install_wins(tmp_path, layo
         link = layout.prefix / "bin" / ".theirs"
         link.symlink_to(f"../versions/{copy.name}/guardtrellis")
         os.replace(link, layout.prefix / "bin" / "guardtrellis")
-        return __version__
+        return APP_VERSION
 
     with pytest.raises(Refused, match="changed while installing"):
         place(exe, layout, version_of=installer_switches_meanwhile)
