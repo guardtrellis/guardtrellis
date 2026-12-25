@@ -1,6 +1,10 @@
 # GuardTrellis
 
-GuardTrellis keeps secrets and personal data out of what AI coding agents read and send.
+GuardTrellis checks for secrets and personal data locally. Depending on the host, action
+and policy, it can block a request, mask a result or issue a warning that allows delivery.
+Agent hooks can check only the text the host sends them. See the
+[security model](docs/security-model.md) for coverage and gaps.
+
 This repo holds the whole platform: the Python SDK that does all detection, and thin
 integrations ("arms") for VS Code, Cursor, Claude Code, Codex and GitHub Copilot that call it.
 The platform is being built in four waves; this layout is on the `feat/platform` branch until
@@ -55,7 +59,9 @@ The e-mail address is masked before `model` sees it, and the made-up GitHub toke
 blocked, so `model` is never called. More, including the terminal command and why a
 warning still delivers the text: [sdk/README.md](sdk/README.md#quickstart).
 
-**Coding agents and VS Code.** One page per host, from nothing to a blocked secret:
+**Coding agents and VS Code.** These integrations are under review. The published Python
+package alone does not install the preview hooks. Check the [tested versions and known
+gaps](docs/launch/README.md) before following a candidate guide.
 [Claude Code](docs/quickstart/claude-code.md), [Codex](docs/quickstart/codex.md),
 [GitHub Copilot CLI](docs/quickstart/copilot.md), [Cursor](docs/quickstart/cursor.md) and
 [VS Code](docs/quickstart/vscode.md). What each host lets GuardTrellis protect, and what it
@@ -65,6 +71,8 @@ cannot stop, is in the [security model](docs/security-model.md).
 
 Start with [docs/runbook.md](docs/runbook.md) for how work flows, and
 [docs/provenance.md](docs/provenance.md) for where each part came from.
+Before syncing the SDK for tests, check the [development dependency note](sdk/CONTRIBUTING.md#set-up-a-contribution)
+on LangGraph and `orjson`.
 
 ```sh
 python scripts/readiness_score.py            # today's readiness score

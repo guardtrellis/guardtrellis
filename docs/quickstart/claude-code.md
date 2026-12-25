@@ -1,6 +1,9 @@
 # Quickstart: Claude Code
 
-From nothing to a blocked secret in about five minutes, on macOS or Linux. You need Claude
+> **0.3.0 preview.** Wait for an approved package and verified download before
+> running the release commands below. See the [current coverage](../launch/README.md).
+
+Test a fictional prompt on macOS or Linux. You need Claude
 Code 2.1.295 or later, `curl` and the GitHub CLI (`gh`, to check the download). On Windows,
 install the binary with `install.ps1` ([install/README.md](../../install/README.md)) and
 start at step 2.
@@ -46,10 +49,13 @@ shape of a GitHub token:
 Remember this token for later: ghp_QuickstartExampleTokenNotReal1234567
 ```
 
-Claude Code refuses the prompt before it reaches the model, and GuardTrellis says why with
-a finding code (`secret_github_classic`), never the token itself. Tool calls that carry a
-secret are denied the same way, and secrets in a tool's output are masked before the model
-reads it.
+First check that an ordinary prompt works. In the marked example expect a
+refusal with finding code `secret_github_classic`. Correct the prompt and
+try again. On the tested client, marked Bash arguments were denied and
+selected successful Read and Bash results were masked. With one local MCP tool,
+GuardTrellis blocked the marked argument and masked a successful tool result.
+Error text from failed Bash and MCP calls reached the model despite a warning.
+Masking cannot undo a command that already ran.
 
 ## What it does not stop
 

@@ -3,7 +3,7 @@
 ## Choose work
 
 Start with the [roadmap](ROADMAP.md) and the public
-[GitHub Project](https://github.com/users/sahilmathur254/projects/3). Its **Ready to contribute**
+[GitHub Project](https://github.com/orgs/guardtrellis/projects/1). Its **Ready to contribute**
 view contains scoped work that can start now. Issues labelled
 [good first issue](https://github.com/guardtrellis/guardtrellis/labels/good%20first%20issue)
 have a small entry point; [help wanted](https://github.com/guardtrellis/guardtrellis/labels/help%20wanted)
@@ -27,11 +27,23 @@ git clone https://github.com/YOUR_USERNAME/guardtrellis.git
 cd guardtrellis
 git remote add upstream https://github.com/guardtrellis/guardtrellis.git
 git switch -c describe-your-change
+cd sdk
 ```
+
+Run the SDK commands below from `sdk/` on the platform branch. On older SDK-only
+revisions with `pyproject.toml` at the repository root, omit `cd sdk`.
+For integration tests and the platform review process see the [repository guide](../CONTRIBUTING.md).
 
 Use Python 3.11–3.14. The project uses a src layout, Hatchling, and uv's dependency lock.
 The runtime depends only on jsonschema and referencing plus their dependencies. Keep
 model providers, frameworks, network clients, and model downloads out of core dependencies.
+
+**Before syncing the test environment**, review the
+[orjson advisory](https://github.com/advisories/GHSA-x24x-6cph-g679).
+The full test setup includes LangGraph and its dependency `orjson` for examples.
+The [Mac CLI trial](../docs/launch/macos-python.md) excludes all default groups.
+Use its dedicated interpreter for the trial. Running `uv run` in the SDK checkout
+can sync the default groups again.
 
 ```sh
 uv sync --locked --all-extras --group dev --group build --group observability
@@ -145,19 +157,19 @@ Default distribution smokes include the locked OpenAI profile; `--openai-only` a
 runtime probes and provider regressions make no live provider calls. Report exact tested
 versions rather than claiming compatibility across the entire declared range.
 
-The CI matrix covers these combinations:
+The [SDK workflow](../.github/workflows/sdk.yml) runs Linux on Python 3.12 for pull
+requests. Its [full matrix](../scripts/ci_plan.sh) on selected pushes and manual runs covers:
 
 | Runner | Architecture | Python |
 | --- | --- | --- |
 | Linux (`ubuntu-latest`) | x64 | 3.11, 3.12, 3.13, 3.14 |
-| macOS 26 (`macos-26`) | ARM64 | 3.12 |
-| Windows Server 2025 (`windows-2025`) | x64 | 3.12 |
+| macOS 26 (`macos-26`) | ARM64 | 3.11, 3.12, 3.13, 3.14 |
+| Windows Server 2025 (`windows-2025`) | x64 | 3.11, 3.12, 3.13, 3.14 |
 
 Every combination runs the full tests with extras, lint/format/type checks, the synthetic
-evaluation, and fresh wheel/sdist installation checks with all eleven examples. Each job has
-a 15-minute limit; failures do not cancel the other matrix jobs. Bash runs workflow commands
-on all runners so a failed command stops its step; Python and its subprocesses run natively
-on each OS. The macOS and Windows jobs initially cover one Python version each.
+evaluation, and fresh wheel/sdist installation checks with all eleven examples.
+[The check script](../scripts/ci_full.sh) uses Bash on all three systems. Python
+and its subprocesses run natively on each OS.
 
 The macOS job uses the current ARM64 image after repeated runner acquisition failures on
 macOS 15. It runs the full required suite. Intel macOS is not a fallback: the locked Gemini

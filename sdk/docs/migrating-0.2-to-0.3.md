@@ -16,7 +16,10 @@ detection changes is in [What changes for callers in 0.3.0](compatibility_0.3.md
 
 ## Installing
 
-From PyPI, as before:
+Check [PyPI](https://pypi.org/project/guardtrellis/) for current availability.
+While 0.3 is in review, use a separate environment and the
+[pinned source instructions](../../docs/launch/communications.md#what-existing-users-need-to-know)
+to try the candidate. Once a 0.3 release is available on PyPI, install it with
 
 ```sh
 python -m pip install 'guardtrellis>=0.3,<0.4'
@@ -26,11 +29,17 @@ To stay on 0.2, install `'guardtrellis<0.3'`. Its README and guides, with exampl
 match it, are at the
 [v0.2.1 tag](https://github.com/guardtrellis/guardtrellis/blob/v0.2.1/README.md).
 
-From source, the SDK has moved into the repository's `sdk/` folder. Work from there:
+For development from source, check out a revision with the `sdk/` directory.
+Replace `<commit>` with the reviewed commit ID and work from that directory.
+These commands install the full development environment, including the LangGraph
+example dependencies. Review the [orjson advisory](https://github.com/advisories/GHSA-x24x-6cph-g679)
+before continuing. For a CLI trial on macOS, use the [isolated setup](../../docs/launch/macos-python.md).
 
 ```sh
 git clone https://github.com/guardtrellis/guardtrellis.git
-cd guardtrellis/sdk
+cd guardtrellis
+git switch --detach "<commit>"
+cd sdk
 uv sync --all-extras --group dev
 uv run pytest
 ```

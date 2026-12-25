@@ -260,7 +260,8 @@ Sahil merges; these must hold first, because GitHub reads them from the default 
    them with `sdk.yml`'s and `platform.yml`'s checks when the merge lands.
 3. **Community files.** The SDK's issue templates are in `.github/ISSUE_TEMPLATE/`. Keep
    `SECURITY.md`, `CONTRIBUTING.md` and `LICENSE` at the root, so GitHub still shows the
-   security policy and the licence (`CONTRIBUTING.md` is only in `sdk/` so far).
+   security policy and the licence. The [root guide](../CONTRIBUTING.md) points to
+   the [SDK instructions](../sdk/CONTRIBUTING.md) for Python development.
 4. **Links and installs.** Links into `src/` on `main` and `pip install git+https://…` need the
    `sdk/` path (`#subdirectory=sdk`). Say so in the release notes.
 

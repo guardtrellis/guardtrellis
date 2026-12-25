@@ -14,11 +14,14 @@
 ## Ask a question or report a bug
 
 Open an issue on [the issue tracker](https://github.com/guardtrellis/guardtrellis/issues).
-Include `guardtrellis version --json`, how you installed it, your OS, the agent host and
-its version, the policy, and what `guardtrellis doctor` says.
+Share the version number, install method, OS, host version, policy, scope and
+the name of any failing check. Read `guardtrellis version --json` and
+`guardtrellis doctor` locally on the platform build. Do not paste their raw
+output. For the Python SDK include the Python version and relevant extras.
 
-Reproduce with **made-up** secrets and personal data. Never paste real credentials, text
-GuardTrellis blocked, or audit log lines from a real machine beyond finding codes and counts.
+Reproduce with **made-up** data. Leave out real prompts, credentials, account
+details, file contents, local paths, screenshots and raw logs. Share finding
+codes and counts only. For a preview trial use the [feedback guide](docs/launch/beta.md).
 
 Security problems go privately, as [SECURITY.md](SECURITY.md) describes, never in an issue.
 

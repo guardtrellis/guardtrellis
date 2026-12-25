@@ -52,7 +52,8 @@ Codex runs hooks unless `[features] hooks = false` is set in `config.toml`.
 | A prompt you submit (`UserPromptSubmit`) | Blocks a prompt carrying a secret; warns on weaker evidence and personal data |
 | A local image read (`PreToolUse` on `view_image`) | Denies sensitive paths before the read and checks the arguments. Pixels are never scanned |
 | A tool call (`PreToolUse`: shell commands, `apply_patch`, MCP and other local tools) | Denies a call whose arguments carry a secret |
-| A tool's output (`PostToolUse`) | Codex cannot edit a result, so a secret in output is blocked: the model sees GuardTrellis's reason, which is the output with every finding masked, instead of the output |
+| A successful tool result sent through `PostToolUse` | Codex can replace the result with the reason for blocking it. GuardTrellis supplies the result with detected values masked. |
+| A failed tool's error | Codex has no corresponding failure hook. A local MCP tool's original error reached the model in the CLI trial. Keep private information out of error messages. |
 
 The pinned CLI exposed `view_image` as its direct local file reader. On a trusted
 installation, `guardtrellis` checks paths such as `.azure/control.png` before the
