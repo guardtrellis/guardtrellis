@@ -19,14 +19,6 @@ change = '''
 reason = "_find's scan_chars parameter defaults to MAX_SCAN_CHARS, so dropping the explicit argument passes the same value"
 
 [[equivalent]]
-mutant = "guardtrellis.hooks._shapes.x_placeholder__mutmut_7"
-change = '''
--return blocked(template, tool_name, text)
-+return blocked(template, None, text)
-'''
-reason = "blocked() never reads its tool_name argument, so passing None instead of the tool name changes nothing"
-
-[[equivalent]]
 mutant = "guardtrellis.hooks._gitindex.xǁ_Answersǁ_spellings__mutmut_29"
 change = '''
 -first = bytes(path[:stop]).decode("utf-8", "surrogateescape")
