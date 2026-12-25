@@ -115,10 +115,10 @@ SPEC_ROWS: tuple[SpecRow, ...] = (
     ),
     SpecRow(
         "codex",
-        "reads through Codex's own file tools are not seen",
-        ("file_read",),
-        "no hook sees Codex's own file reads (reads through the shell are tool calls); hosted tools "
-        "such as web search are not gated",
+        "direct MCP app calls",
+        (),
+        "the native read gate checks view_image paths. Hosted tools, direct MCP app calls and input "
+        "to running commands miss tool checks and early output can precede the post-hook",
         ("tool_args", "tool_output"),
     ),
     SpecRow("copilot", "Prompts are not checked", ("prompt",), "the prompt hook's output is dropped"),

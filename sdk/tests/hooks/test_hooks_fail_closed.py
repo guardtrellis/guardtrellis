@@ -72,6 +72,7 @@ EVENTS: dict[str, dict[str, tuple[str, str, Callable[[dict[str, Any]], bool] | N
             lambda out: out.get("decision") == "block",
         ),
         "PreToolUse": ("PreToolUse", "tool_input", _deny_cc),
+        "PreToolUse:view_image": ("PreToolUse__view_image", "tool_input", _deny_cc),
         "PostToolUse": ("PostToolUse", "tool_name", lambda out: out.get("decision") == "block"),
     },
     "copilot": {

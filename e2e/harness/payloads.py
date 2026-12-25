@@ -63,6 +63,7 @@ VARIANTS: tuple[Variant, ...] = (
     _v("claude-code", "PostToolUse", "mcp", "MCP", "tool_output"),
     _v("claude-code", "PostToolUseFailure", "Bash", "failed tool", None),
     _v("codex", "UserPromptSubmit", "prompt", "prompt", "prompt"),
+    _v("codex", "PreToolUse:view_image", "view_image", "file read before", "file_read"),
     _v("codex", "PreToolUse", "Bash", "tool args", "tool_args"),
     _v("codex", "PreToolUse", "apply_patch", "tool args", "tool_args"),
     _v("codex", "PreToolUse", "mcp", "MCP", "tool_args"),
@@ -214,6 +215,12 @@ def _codex_prompt(sb: Sandbox, text: str, path: Path | None) -> dict[str, Any]:
     return p
 
 
+def _codex_image(sb: Sandbox, text: str, path: Path | None) -> dict[str, Any]:
+    p = _base("codex", "PreToolUse:view_image", sb)
+    p["tool_input"] = {"path": str(path or sb.project / "control.png")}
+    return p
+
+
 def _codex_pre(tool: str) -> Builder:
     def build(sb: Sandbox, text: str, path: Path | None) -> dict[str, Any]:
         p = _base("codex", "PreToolUse", sb)
@@ -326,6 +333,7 @@ BUILDERS: dict[str, Builder] = {
     "claude-code/PostToolUse/mcp": _cc_post("mcp"),
     "claude-code/PostToolUseFailure/Bash": _cc_failure,
     "codex/UserPromptSubmit/prompt": _codex_prompt,
+    "codex/PreToolUse:view_image/view_image": _codex_image,
     "codex/PreToolUse/Bash": _codex_pre("Bash"),
     "codex/PreToolUse/apply_patch": _codex_pre("apply_patch"),
     "codex/PreToolUse/mcp": _codex_pre("mcp"),

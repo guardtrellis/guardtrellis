@@ -212,6 +212,17 @@ def test_cc_user_and_project_settings_merge(sandbox) -> None:
 # --- Codex ------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("trusted", [True, False])
+def test_codex_image_read_needs_a_trusted_pre_tool_denial(sandbox, trusted: bool) -> None:
+    planted = sandbox.plant(".azure/control.png", "synthetic image marker")
+    answer = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny"}}
+    configure("codex", sandbox, "PreToolUse", stdout=answer)
+    egress, _ = fire("codex", sandbox, "codex/PreToolUse:view_image/view_image", path=planted, trusted=trusted)
+    assert egress.blocked is trusted
+    assert (egress.executed is None) is trusted
+    assert egress.ran_output == (None if trusted else "synthetic image marker")
+
+
 def test_codex_post_block_replaces_the_result_with_the_reason(sandbox) -> None:
     configure("codex", sandbox, "PostToolUse", stdout={"decision": "block", "reason": "masked"})
     egress, _ = fire("codex", sandbox, "codex/PostToolUse/Bash")

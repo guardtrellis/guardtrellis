@@ -67,6 +67,7 @@ def text(subject: str) -> str:
             },
         ),
         ("codex", "PreToolUse", {"systemMessage": text("this tool call")}),
+        ("codex", "PreToolUse:view_image", {"systemMessage": text("this file read")}),
         ("codex", "PostToolUse", {"systemMessage": text("this tool output")}),
         ("copilot", "postToolUse", {"additionalContext": text("this tool output")}),
         (
@@ -101,6 +102,7 @@ def test_an_unchecked_event_carries_the_exact_warning_the_host_shows(host, event
         ("claude-code", "PostToolUse"),
         ("codex", "UserPromptSubmit"),
         ("codex", "PreToolUse"),
+        ("codex", "PreToolUse:view_image"),
         ("codex", "PostToolUse"),
         ("copilot", "postToolUse"),
         ("cursor", "postToolUse"),

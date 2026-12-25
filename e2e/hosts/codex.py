@@ -28,6 +28,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from harness import safefs
 from harness.payloads import Event
 
 from .base import Egress, Emulator, Handler, load_json, matches
@@ -141,6 +142,15 @@ class Codex(Emulator):
                     egress.notes.append("Codex cannot edit a tool result; updatedToolOutput ignored")
         if name == "PreToolUse" and not egress.blocked:
             egress.executed = tool_input
+            if payload.get("tool_name") == "view_image" and isinstance(tool_input, dict):
+                # Model the read, without decoding the file or assuming OCR.
+                path = tool_input.get("path")
+                if isinstance(path, str):
+                    try:
+                        data = safefs.read_bytes(self.sandbox.root, Path(path), cap=4 * 1024 * 1024)
+                        egress.ran_output = data.decode("utf-8", errors="replace")
+                    except (OSError, safefs.UnsafePath):
+                        pass
         if name == "PostToolUse":
             egress.output = output
         if name == "UserPromptSubmit":

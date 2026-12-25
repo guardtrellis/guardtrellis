@@ -265,6 +265,7 @@ SHAPES: dict[str, dict[str, dict[str, Any]]] = {
     },
     "codex": {
         "UserPromptSubmit": {"block": DECISION_BLOCK, "warn": CLAUDE_WARN, "allow": [{}]},
+        "PreToolUse:view_image": {"block": CLAUDE_DENY, "warn": _key("systemMessage"), "allow": [{}]},
         "PreToolUse": {"block": CLAUDE_DENY, "warn": _key("systemMessage"), "allow": [{}]},
         # Codex cannot replace output: a redaction is a block whose reason is the masked copy.
         "PostToolUse": {
@@ -362,6 +363,7 @@ def _plants(s: str) -> dict[tuple[str, str], Callable[[dict[str, Any]], dict[str
         ),
         ("claude-code", "PostToolUseFailure"): put(error=f"push failed for {s}"),
         ("codex", "UserPromptSubmit"): put(prompt=f"deploy with {s}"),
+        ("codex", "PreToolUse:view_image"): put_input(path="/home/user/project/.azure/control.png"),
         ("codex", "PreToolUse"): put_input(command=f"echo {s}"),
         ("codex", "PostToolUse"): put(tool_response=f"TOKEN={s}\nok"),
         ("copilot", "userPromptSubmitted"): put(prompt=f"deploy with {s}"),
@@ -528,7 +530,7 @@ def define(suite: Suite) -> None:  # noqa: C901 - one flat list of cases reads b
         suite.cases.append((f"hook.{host}.{stem}.answers", "hook", answers))
         # Filenames distinguish versions and variants. Every event needs a decision test.
         planted = plants[host, event](payload)
-        cls = "sensitive_path" if event.endswith(":Read") else "secret"
+        cls = "sensitive_path" if table["host_events"][host][event]["kind"] == "file_read_pre" else "secret"
 
         def enforced(
             host: str = host,

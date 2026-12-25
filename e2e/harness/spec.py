@@ -206,7 +206,7 @@ GAP_RULES: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
     ("claude-code", "failed tool's error text", ("PostToolUseFailure",), "unprotected"),
     ("claude-code", "judged after it is read", ("PreToolUse:Read",), "limit"),
     ("claude-code", "does not match a built-in tool's output shape", ("PostToolUse",), "limit:builtin"),
-    ("codex", "Hosted tools", (), "unhooked"),
+    ("codex", "direct MCP app calls", (), "unhooked"),
     ("copilot", "Prompts are not checked", ("userPromptSubmitted",), "unprotected"),
     ("copilot", "failed tool's error text", (), "unhooked"),
     ("copilot", "hook timeout lets the tool call through", ("preToolUse",), "failure"),
