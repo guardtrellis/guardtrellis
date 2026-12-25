@@ -155,8 +155,10 @@ LATER = [
     "Sigstore signature bundles (*.sigstore.json): release-platform.yml (Wave 4)",
     "macOS signing and notarization and Windows signing of the executables, then the build "
     "manifest written again (build.py --skip-build --no-smoke) before archiving",
-    "conformance and the latency gate for each target's binary: binaries.yml, on that "
-    "target's runner (this run repeats conformance for the host's archive only)",
+    (
+        "Review conformance and latency reports from binaries.yml for each target. "
+        "Confirm latency on physical Macs before release. Intel CI records it without a gate."
+    ),
 ]
 PLACEHOLDER_PUBLISHER = re.compile(r"placeholder", re.I)
 # Open owner items in SECURITY.md that a release must not ship with.
@@ -817,11 +819,18 @@ class DryRun:
         self.check_prebuilt_sums(archive, self.assets / archive.artifact)
         if given is not None:
             self.check_prebuilt_sums(manifest, self.assets / manifest.artifact)
-        archive.note = (
-            "from --prebuilt; conformance ran here too"
-            if target.name == self.host
-            else "from --prebuilt; conformance and the latency gate ran on its runner"
-        )
+        # A prebuilt archive supplies no runner reports. Only the host runs conformance here.
+        archive.note = "from --prebuilt. "
+        if target.name != self.host:
+            archive.note += "Check conformance on the target runner. "
+        if target.name == "darwin-x64":
+            archive.note += (
+                "CI records latency without enforcing the budget. Confirm on a physical Intel Mac."
+            )
+        elif target.os == "darwin":
+            archive.note += "Confirm hook latency on an Apple silicon Mac."
+        else:
+            archive.note += "Check the runner's hook latency report."
         given_sbom = self._prebuilt(sbom.artifact)
         if given_sbom is None:
             self.not_built(sbom, "not in --prebuilt")
@@ -2052,7 +2061,8 @@ def summary(manifest: dict[str, Any]) -> str:
     title = "release dry run" + (" (--release)" if manifest["mode"] == "release" else "")
     lines = [f"{title} {manifest['version']}: {manifest['result']}"]
     for item in manifest["artifacts"]:
-        details = [item["note"]] if item["result"] == NOT_BUILT else []
+        prebuilt = item["kind"] == "binary-archive" and item["origin"] == PREBUILT
+        details = [item["note"]] if item["result"] == NOT_BUILT or prebuilt else []
         bad = [v["validator"] for v in item["validators"] if v["result"] != PASSED]
         if bad:
             details.append(", ".join(f"{v} {r}" for v, r in _results(item, bad)))
