@@ -129,6 +129,7 @@ def test_a_secret_blocks_a_prompt_without_echoing_it_in_metadata():
         ("secret_github_classic", 12, 52)
     ]
     assert decision.classes == (("secret", 1),)
+    assert (decision.host, decision.event) == ("claude-code", "UserPromptSubmit")
     assert decision.masked == "deploy with [SECRET] please"
     assert secret not in repr(decision) and secret not in str(decision.diagnostics())
     assert decision.diagnostics()["codes"] == {"secret_github_classic": 1}
@@ -236,6 +237,20 @@ def test_malformed_and_unknown_codes_are_scan_errors_and_never_echoed(code):
     shown += repr(found) + repr(decision.counts())
     if code:
         assert code not in shown and "hunter2" not in shown.lower()
+
+
+def test_raw_and_normalized_scans_keep_the_requested_stage():
+    calls = []
+
+    class Recording(Returns):
+        def scan(self, text: str, *, stage: Stage) -> Check:
+            calls.append((text, stage))
+            return Check()
+
+    detector = Detector("recording", frozenset({"secret"}), Recording)
+    text = "a\u200bb"
+    assert not find(text, [detector], stage=Stage.RETRIEVAL).hits
+    assert calls == [(text, Stage.RETRIEVAL), ("ab", Stage.RETRIEVAL)]
 
 
 def test_scanner_limit_errors_are_scan_errors():
@@ -441,6 +456,7 @@ def test_the_budget_counts_what_is_scanned_and_cuts_between_characters():
     )
     # 150 view characters hold "ok " and 49 whole expansions: 52 original characters.
     assert [hit.finding for hit in found.hits] == [Finding(UNREAD, 52 - 20, len(text))]
+    assert found.hits[0].detector == "engine" and found.hits[0].failed is True
 
 
 def test_a_token_straddling_the_budget_edge_lies_in_the_unread_part():
@@ -991,6 +1007,26 @@ def test_a_custom_scanner_that_does_not_declare_it_lists_everything_is_masked_wh
     assert listing == {cls: cls is scanners.InvisibleScanner for cls in listing}
 
 
+def test_the_second_pass_maps_masks_from_the_normalized_text_only():
+    from guardtrellis.guard import uncapped_findings_enabled
+
+    class Normalized(Returns):
+        lists_every_finding = True
+
+        def scan(self, text: str, *, stage: Stage) -> Check:
+            if text != "abcdef":
+                return Check()
+            first = Finding("secret_github_classic", 1, 4)
+            last = Finding("secret_github_classic", 5, 6)
+            more = last if uncapped_findings_enabled() else Finding(OVER_CAP)
+            return Check(Action.BLOCK, (first, more))
+
+    detector = Detector("normalized", frozenset({"secret"}), Normalized)
+    decision = run("abc\u200bdef", kind="tool_output", detectors=[detector])
+    assert decision.findings == (Finding("secret_github_classic", 1, 5), Finding(OVER_CAP))
+    assert decision.text == "a[SECRET]e[SECRET]"
+
+
 def test_the_masking_pass_runs_only_where_it_can_redact():
     calls: list[bool] = []
 
@@ -1328,6 +1364,8 @@ def test_a_key_header_inside_the_budget_is_still_listed_through_the_end():
 
 def test_findings_are_classified_by_code_and_an_error_answer_still_fails_closed():
     check = Check(Action.ERROR, (Finding("coverage_partial_encoded"),))
+    hits = find("abc", returning(check)).hits
+    assert engine.Hit(Finding("scanner_error"), "fixed", failed=True) in hits
     decision = run("abc", kind="prompt", detectors=returning(check))
     assert {item.code for item in decision.findings} == {
         "coverage_partial_encoded",

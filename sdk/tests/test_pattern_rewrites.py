@@ -20,6 +20,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from guardtrellis.detectors import pii, secrets
+from guardtrellis.detectors.lazy import LazyPattern
 
 _B = r"(?<![A-Za-z0-9_\-])"
 _E = r"(?![A-Za-z0-9_\-])"
@@ -80,6 +81,26 @@ BEFORE: dict[tuple[str, str], tuple[str, int]] = {
         0,
     ),
 }
+
+
+def test_lazy_patterns_respect_the_start_and_end_of_each_window():
+    pattern = LazyPattern("word", re.IGNORECASE)
+    text = "Word, word"
+    first = pattern.match(text)
+    assert first is not None and first.span() == (0, 4)
+    for method in (pattern.search, pattern.match):
+        assert method(text, 6, 9) is None
+        last = method(text, 6, 10)
+        assert last is not None and last.span() == (6, 10)
+    assert list(pattern.finditer(text, 6, 9)) == []
+    assert [item.span() for item in pattern.finditer(text, 6, 10)] == [(6, 10)]
+
+
+def test_prefixed_tokens_do_not_start_inside_an_uppercase_identifier():
+    # Exercise the builder directly as well as the module-level compiled expressions.
+    start = re.compile(secrets._token("item_"))
+    assert start.search("Xitem_") is None
+    assert start.search("X.item_") is not None
 
 
 def _current(where: str, name: str) -> re.Pattern[str]:
