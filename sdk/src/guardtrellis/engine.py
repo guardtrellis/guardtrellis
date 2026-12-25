@@ -923,25 +923,29 @@ def _take(
 
 def _dedupe(hits: list[Hit]) -> list[Hit]:
     """One hit per finding: identical spans collapse, and overlapping spans of one code
-    (the same secret seen in the text and in its normalised view) merge into their union."""
+    (the same secret seen in the text and in its normalised view) merge into their union.
+    A failure on any part of the union remains a failure of that span."""
     unplaced: dict[tuple[str, str, bool], Hit] = {}
-    spans: dict[tuple[str, str], list[tuple[int, int]]] = {}
+    spans: dict[tuple[str, str], list[tuple[int, int, bool]]] = {}
     for hit in hits:
         start, end = hit.finding.start, hit.finding.end
         if start is None or end is None:
             unplaced.setdefault((hit.finding.code, hit.detector, hit.failed), hit)
         else:
-            spans.setdefault((hit.finding.code, hit.detector), []).append((start, end))
+            spans.setdefault((hit.finding.code, hit.detector), []).append((start, end, hit.failed))
     out = list(unplaced.values())
     for (code, detector), items in spans.items():
         items.sort()
-        merged: list[list[int]] = []
-        for start, end in items:
-            if merged and start < merged[-1][1]:
-                merged[-1][1] = max(merged[-1][1], end)
-            elif not merged or (start, end) != tuple(merged[-1]):
-                merged.append([start, end])
-        out.extend(Hit(Finding(code, start, end), detector) for start, end in merged)
+        remaining = iter(items)
+        low, high, failed = next(remaining)
+        for start, end, failure in remaining:
+            if start < high or (start, end) == (low, high):
+                high = max(high, end)
+                failed = failed or failure
+            else:
+                out.append(Hit(Finding(code, low, high), detector, failed))
+                low, high, failed = start, end, failure
+        out.append(Hit(Finding(code, low, high), detector, failed))
     return out
 
 
