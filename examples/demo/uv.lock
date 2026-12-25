@@ -414,13 +414,11 @@ requires-dist = [
     { name = "httpx2", marker = "extra == 'gemini'", specifier = ">=2.12,<3" },
     { name = "httpx2", marker = "extra == 'openai'", specifier = ">=2.12,<3" },
     { name = "jsonschema", specifier = ">=4.23,<5" },
-    { name = "langgraph", marker = "extra == 'langgraph'", specifier = ">=1,<2" },
-    { name = "langsmith", marker = "extra == 'langgraph'", specifier = ">=0.3,<1" },
     { name = "openai", marker = "extra == 'openai'", specifier = ">=3,<4" },
     { name = "referencing", specifier = ">=0.35,<0.38" },
     { name = "uvicorn", marker = "extra == 'fastapi'", specifier = ">=0.30,<1" },
 ]
-provides-extras = ["fastapi", "langgraph", "openai", "gemini"]
+provides-extras = ["fastapi", "openai", "gemini"]
 
 [package.metadata.requires-dev]
 binary = [{ name = "pyinstaller", specifier = ">=6.11,<7" }]
@@ -435,6 +433,10 @@ dev = [
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "ruff", specifier = ">=0.11,<1" },
     { name = "types-jsonschema", specifier = ">=4.23" },
+]
+langgraph = [
+    { name = "langgraph", specifier = ">=1,<2" },
+    { name = "langsmith", specifier = ">=0.3,<1" },
 ]
 mutation = [{ name = "mutmut", specifier = "==3.10.0" }]
 observability = [
