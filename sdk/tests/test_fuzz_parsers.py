@@ -185,6 +185,8 @@ def _event_key(host: str, payload: Any, flag: str | None) -> str | None:
     if not isinstance(payload, dict) or not isinstance(payload.get("hook_event_name"), str):
         return None
     name = payload["hook_event_name"]
+    if host == "codex" and name == "PreToolUse" and payload.get("tool_name") == "view_image":
+        return "PreToolUse:view_image"
     if host == "claude-code" and name == "PreToolUse" and payload.get("tool_name") == "Read":
         return "PreToolUse:Read"
     if host == "cursor" and name == "postToolUse":

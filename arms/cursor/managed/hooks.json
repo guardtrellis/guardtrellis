@@ -7,6 +7,13 @@
         "failClosed": true
       }
     ],
+    "preToolUse": [
+      {
+        "command": "/usr/local/guardtrellis/bin/guardtrellis hook cursor --protocol 1 --event preToolUse",
+        "failClosed": true,
+        "matcher": "Read"
+      }
+    ],
     "beforeReadFile": [
       {
         "command": "/usr/local/guardtrellis/bin/guardtrellis hook cursor --protocol 1 --event beforeReadFile",

@@ -8,7 +8,8 @@ and booleans, nulls, small numbers and known enum values (``type: "text"``, ``mo
 kept; numbers of seven or more digits become 0, and every key outside a closed set
 (``KNOWN_KEYS``) is dropped with its value, at any depth, scanned clean or not. Nothing the
 event chose comes back: a key or an enum value is kept only from a closed set.
-``sdk/tests/test_hooks_shapes.py`` holds a golden per built-in tool's shape.
+Some tools need a fixed response with no data from the original. The supported examples
+are in ``sdk/tests/hooks/fixtures/claude_code_tool_responses.json``. Coverage is partial.
 """
 
 from __future__ import annotations
@@ -144,14 +145,49 @@ def safe_key(key: str) -> bool:
     return key in KNOWN_KEYS
 
 
+def _fixed_notice(tool: str | None, text: str) -> dict[str, Any] | None:
+    """Use a closed response where dropping an unfamiliar field breaks the entire shape.
+
+    These fields apply only to these built-ins. Never whitelist them for arbitrary
+    payloads, copy unknown objects or return unscanned text from the original.
+    """
+    if tool == "NotebookEdit":
+        return {
+            "new_source": text,
+            "old_source": "",
+            "old_cell_type": "code",
+            "cell_type": "code",
+            "language": "",
+            "edit_mode": "replace",
+            "cell_id": "",
+            "error": "",
+            "notebook_path": "",
+            "original_file": "",
+            "updated_file": "",
+        }
+    if tool == "ListAgents":
+        return {"listing": text, "sections": [], "notes": []}
+    if tool == "ToolSearch":
+        return {"matches": [], "query": text, "total_deferred_tools": 0}
+    return None
+
+
 def blocked(value: Any, tool_name: str | None, text: str) -> Any:
     """``value`` with every string withheld and ``text`` (the notice) where the tool's text
     was. A scalar becomes the notice; a container without strings keeps its shape. Only
-    ``KNOWN_KEYS`` are kept, at every depth: any other key is dropped with its value, even
+    ``KNOWN_KEYS`` are copied, at every depth. Other keys are dropped with their values, even
     one scanned clean, so a withheld answer carries nothing of the original's own (half of
     a secret split over two keys scans clean on its own)."""
     if not isinstance(value, Mapping | list):
         return text
+    if isinstance(value, Mapping):
+        fixed = _fixed_notice(tool_name, text)
+        if fixed is not None:
+            return fixed
+        # On successful writes Claude renders the path alone, so a notice put in
+        # content is invisible. Do not echo the actual path, even on this branch.
+        if tool_name == "Write" and isinstance(value.get("filePath"), str) and value["filePath"]:
+            return _blank(value, None, (), ("filePath",), text, safe_key)
     return _blank(value, None, (), _first_text_path(value, safe_key), text, safe_key)
 
 
@@ -195,6 +231,9 @@ _TEMPLATES: dict[str, Any] = {
 def placeholder(tool_name: str | None, text: str) -> Any:
     """A replacement carrying ``text`` in a built-in tool's shape, or ``text`` itself
     (accepted for MCP output) when the tool is not a known built-in."""
+    fixed = _fixed_notice(tool_name, text)
+    if fixed is not None:
+        return fixed
     template = _TEMPLATES.get(tool_name or "")
     if template is None:
         return text

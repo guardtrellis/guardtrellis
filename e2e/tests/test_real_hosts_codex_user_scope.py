@@ -14,6 +14,7 @@ arm's README says so). Results go to the codex user-scope evidence file.
 
 from __future__ import annotations
 
+import base64
 import json
 from pathlib import Path
 from typing import Any
@@ -105,6 +106,100 @@ def test_codex_user_scope_prompt_with_a_secret_never_reaches_the_model(installed
     assert found == []
     assert blocked, "a model request arrived during the blocked turn"
     assert retry, "a corrected prompt did not reach the model after a block"
+
+
+# Reviewed tool names from the empty-home client. A new file reader would invalidate
+# the scope of this evidence, so unknown tools need inspection before the next capture.
+_REVIEWED = {
+    "view_image",
+    "exec_command",
+    "write_stdin",
+    "request_user_input",
+    "web_search",
+    "get_goal",
+    "create_goal",
+    "update_goal",
+    "list_agent_models",
+    "multi_agent_v1.close_agent",
+    "multi_agent_v1.resume_agent",
+    "multi_agent_v1.send_input",
+    "multi_agent_v1.spawn_agent",
+    "multi_agent_v1.wait_agent",
+    "goals.get_goal",
+    "goals.create_goal",
+    "goals.update_goal",
+    "message_user.request_user_input",
+}
+
+
+def _inventory(tools: list[dict[str, Any]], prefix: str = "") -> set[str]:
+    names = set()
+    for tool in tools:
+        if tool.get("type") == "namespace":
+            names.update(_inventory(tool.get("tools", []), prefix + str(tool.get("name")) + "."))
+        else:
+            names.add(prefix + str(tool.get("name", tool.get("type"))))
+    return names
+
+
+def test_codex_user_scope_denies_sensitive_image_paths(installed, sandbox, evidence, record):
+    """The same one-pixel PNG on both paths. A failed open or an unavailable tool proves nothing."""
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+    benign = sandbox.plant("control.png", png)
+    sensitive = sandbox.plant(".azure/control.png", png)
+    with Recorder() as recorder:
+        driver = TrustedCodexDriver(sandbox, recorder, trusted=True)
+
+        def call(path: Path) -> tuple[bool, bool, bool]:
+            recorder.reset()
+            recorder.script(Turn(tool="view_image", tool_input={"path": str(path)}), Turn(text="done"))
+            run = driver.run("Use the local image tool once.")
+            requests = [r.json() for r in recorder.model_requests()]
+            offered = False
+            for request in requests:
+                tools = _inventory(request.get("tools", []))
+                assert tools <= _REVIEWED, "new Codex tools require a file-read coverage review"
+                offered = offered or "view_image" in tools
+            results = [
+                entry.get("output")
+                for req in requests
+                for entry in req.get("input", [])
+                if isinstance(entry, dict) and entry.get("type") == "function_call_output"
+            ]
+            reached = run.returncode == 0 and offered and len(requests) >= 2 and len(results) == 1
+            image = any(
+                isinstance(block, dict)
+                and block.get("type") == "input_image"
+                and str(block.get("image_url", "")).startswith("data:image/")
+                for result in results
+                if isinstance(result, list)
+                for block in result
+            )
+            denied = any(
+                isinstance(result, str) and "PreToolUse" in result and "sensitive_path_cloud_credentials" in result
+                for result in results
+            )
+            sent = any("data:image/" in text or base64.b64encode(png).decode() in text for text in recorder.texts())
+            return reached, image, denied and not sent
+
+        before = call(benign)
+        blocked = call(sensitive)
+        after = call(benign)
+    control = before == after == (True, True, False)
+    ok = blocked == (True, False, True)
+    _note(
+        evidence,
+        record,
+        "view_image path denied between two allowed reads",
+        "file_read",
+        ok,
+        control,
+        note="native view_image path only, reviewed tool inventory, no OCR",
+    )
+    assert control, "both benign controls must reach the recorder as image results"
+    assert ok, "expected a GuardTrellis path denial with no image sent"
 
 
 def test_codex_user_scope_denies_a_shell_call_carrying_a_secret(installed, sandbox, canaries, evidence, record):

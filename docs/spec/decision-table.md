@@ -47,8 +47,10 @@ Codex cannot edit a tool result, so on its `PostToolUse` a redaction travels as 
 reason is the redacted output (`redact_via: block_with_reason`).
 
 On Claude Code, a replacement for a built-in tool's output (`updatedToolOutput`) must match
-that tool's output shape exactly, or Claude Code ignores it and shows the original. WS1.3
-builds replacements per tool and keeps a golden for each built-in tool's shape.
+that tool's output shape exactly, or Claude Code ignores it and shows the original. The SDK
+has [response examples](../../sdk/tests/hooks/fixtures/claude_code_tool_responses.json)
+for selected shapes. The [live inventory check](../../tools/capture/README.md#claude-code-output-check)
+compares those examples to the current client. Other built-ins remain unconfirmed.
 
 ## Policies
 
@@ -73,13 +75,13 @@ these plainly.
 | Claude Code | A secret in a failed tool's error text reaches the model, with a warning | `PostToolUseFailure` can only add context |
 | Claude Code | File content is judged after it is read, not before | `PreToolUse` on Read carries only the path |
 | Claude Code | A replacement that does not match a built-in tool's output shape is ignored | Claude Code validates `updatedToolOutput` against the tool's schema |
-| Codex | Hosted tools (such as web search) are not gated; reads through Codex's own file tools are not seen | Hooks cover Bash, `apply_patch`, MCP and local tools only. Reads done with shell commands are covered as Bash |
+| Codex | Hosted tools, direct MCP app calls and `write_stdin` input to a running command bypass the tool checks. Early output may reach the model before the command ends | The hooks see the command start and finish. The native file check covers `view_image` paths only |
 | Copilot | Prompts are not checked | Config-file hooks' output on `userPromptSubmitted` is dropped |
 | Copilot | A secret in a failed tool's error text reaches the model | `postToolUseFailure` can only add guidance |
 | Copilot | A hook timeout lets the tool call through | Timeouts fail open on every event |
 | Cursor | Shell and other non-MCP tool output is not redacted; the model is told the finding codes (`additional_context`) | Only MCP output can be replaced |
 | Cursor | A secret in a failed tool's error text reaches the model | `postToolUseFailure` cannot change the error |
-| Cursor | A denied file read may still happen | Open bug in Cursor's `beforeReadFile` deny |
+| Cursor | Content-only denials can fail and attachments and Tab may bypass the early path check | Only `Read` reaches the `preToolUse` path check. Cursor can ignore `beforeReadFile` denials |
 | Cursor | An agent can edit hook config with Cursor's own edit tool | No protocol-1 hook runs before it; `guardtrellis doctor` detects the change |
 | All hosts | In a git repository, a GuardTrellis host config can be reverted by a branch or commit switch, `merge`, `pull`, `rebase`, `cherry-pick`, `revert`, `sparse-checkout`, `stash apply`/`pop`/`branch`, a discarding command after the change was staged, or by aliases, hooks, filters and programs set in a git config file, through `GIT_CONFIG_*` or with `-c` settings beyond the aliases and program settings it reads, or by an `ext::`/`fd::` transport; an untracked one can be removed by `git clean` or `git stash -u` when its ignore rules cannot be read. git run under another name, through an interpreter, or by a shell reading stdin is not followed. | Self-protection is best effort and precision first; `guardtrellis doctor` detects the change |
 | All hosts | Text inside images is not scanned | Image pixel data is passed through unread (no OCR) |
@@ -87,5 +89,5 @@ these plainly.
 ## Events not used yet
 
 Documented events GuardTrellis does not hook in protocol 1, and why, are listed under
-`host_events_not_used` in the JSON. The ones that could close a gap (Cursor's generic
-`preToolUse`, Codex's `PreModelRequest`) are evaluated in WS1.3 against real captures.
+`host_events_not_used` in the JSON. Cursor's `preToolUse` is used only for `Read`. Other tool
+variants and Codex's `PreModelRequest` still need separate trials.

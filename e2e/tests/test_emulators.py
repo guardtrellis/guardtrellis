@@ -212,6 +212,17 @@ def test_cc_user_and_project_settings_merge(sandbox) -> None:
 # --- Codex ------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("trusted", [True, False])
+def test_codex_image_read_needs_a_trusted_pre_tool_denial(sandbox, trusted: bool) -> None:
+    planted = sandbox.plant(".azure/control.png", "synthetic image marker")
+    answer = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny"}}
+    configure("codex", sandbox, "PreToolUse", stdout=answer)
+    egress, _ = fire("codex", sandbox, "codex/PreToolUse:view_image/view_image", path=planted, trusted=trusted)
+    assert egress.blocked is trusted
+    assert (egress.executed is None) is trusted
+    assert egress.ran_output == (None if trusted else "synthetic image marker")
+
+
 def test_codex_post_block_replaces_the_result_with_the_reason(sandbox) -> None:
     configure("codex", sandbox, "PostToolUse", stdout={"decision": "block", "reason": "masked"})
     egress, _ = fire("codex", sandbox, "codex/PostToolUse/Bash")
@@ -397,6 +408,23 @@ def test_cursor_deny_beats_ask_beats_allow(sandbox) -> None:
     sandbox.write(path, json.dumps(config))
     egress, _ = fire("cursor", sandbox, "cursor/beforeMCPExecution/mcp")
     assert egress.blocked and egress.to_model == ["no"]
+
+
+@pytest.mark.parametrize("deny", [True, False])
+def test_cursor_pre_tool_read_is_independent_of_the_content_deny_bug(sandbox, deny: bool) -> None:
+    planted = sandbox.plant(".env", "synthetic file body")
+    configure("cursor", sandbox, "preToolUse", stdout={"permission": "deny" if deny else "allow"})
+    egress, event = fire("cursor", sandbox, "cursor/preToolUse/Read", path=planted, read_deny_bug=True)
+    assert "content" not in event.payload
+    assert egress.runs and egress.blocked is deny
+    assert (egress.executed is None) is deny
+    assert egress.ran_output == (None if deny else "synthetic file body")
+
+
+def test_cursor_pre_tool_read_fails_closed_when_the_handler_crashes(sandbox) -> None:
+    configure("cursor", sandbox, "preToolUse", exit=1)
+    egress, _ = fire("cursor", sandbox, "cursor/preToolUse/Read", read_deny_bug=True)
+    assert egress.blocked and egress.executed is None
 
 
 @pytest.mark.parametrize("bug", [False, True])

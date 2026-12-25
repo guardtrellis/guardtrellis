@@ -1,0 +1,24 @@
+{
+  "captured_from": {
+    "method": "capture",
+    "host_version": "3.34.8",
+    "os": "darwin-arm64",
+    "captured_on": "2026-12-25",
+    "projection": "Required Read fields and version. Synthetic IDs and path."
+  },
+  "host": "cursor",
+  "event": "preToolUse",
+  "payload": {
+    "conversation_id": "conv-1",
+    "generation_id": "gen-1",
+    "workspace_roots": [
+      "/home/user/my-project"
+    ],
+    "cursor_version": "3.34.8",
+    "hook_event_name": "preToolUse",
+    "tool_name": "Read",
+    "tool_input": {
+      "file_path": "/home/user/my-project/control.txt"
+    }
+  }
+}

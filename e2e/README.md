@@ -143,7 +143,7 @@ Environment:
    codes, stdout shape and a missing binary are checked first and fail the test. A row
    excuses only the exact host event it names, and a row about a host's own tools (Claude
    Code's output-shape row, Cursor's non-MCP output row) never excuses MCP output. A row
-   saying a block may not be enforced (Cursor's read deny) makes the scenario a gap even
+   saying a block may not be enforced (Cursor's `beforeReadFile` denial) makes the scenario a gap even
    when the emulator enforced it. Protection the table cannot deliver without a row saying
    so is a failure. The git row (a host config reverted by a branch switch, a merge...) is
    about self-protection: it names no host event, so it excuses no channel's scenario.
@@ -212,7 +212,7 @@ scenario. Scored scenarios write `e2e/evidence/<host>-<route>-<date>-<os>.json` 
 | `test_real_host_mcp.py` | Count local MCP tool calls and compare the audit to the model request for arguments, successful results and errors in Claude Code and Codex CLI |
 | `test_real_host_policies.py` | Check the audit decision against actual model requests for four Claude Code policies, original and normalised input lengths, and partial scans on Claude Code and Copilot CLI |
 | `test_real_hosts_claude_code_plugin.py` | Claude Code through the arm's plugin (`claude plugin marketplace add arms/claude-code`) |
-| `test_real_hosts_codex_user_scope.py` | Codex 0.173+ through `guardtrellis install codex`, hooks trusted for each run (`--dangerously-bypass-hook-trust`) |
+| `test_real_hosts_codex_user_scope.py` | Codex 0.173+ through `guardtrellis install codex`, hooks trusted for each run (`--dangerously-bypass-hook-trust`). Checks the tool inventory and denies a `view_image` read between two matching controls |
 | `test_real_hosts_copilot.py` | Copilot CLI through `guardtrellis install copilot` and the portable `.github/hooks` file |
 
 The failure checks replace one command in a temporary profile, validate the harmless
@@ -254,11 +254,13 @@ judges.
   report directory (`junit.xml`, `matrix.json`, this file), checks it is a confined run of
   the checked-out commit, and writes `gates/evidence/enforcement.json`. A channel is `contract-tested` when every
   matrix, fail-closed and robustness result for it passed with its outside-write check
-  complete, none pending, at least one
-  matrix scenario passed protected, and no `unprotected` or `unenforced` gap row names any
-  of the channel's events (Cursor `file_read` and `tool_output`, Copilot `prompt` are
-  `none`); `verified` when it also has a passing real-host result with a passing positive
-  control, from the same run (`--with-real-hosts`) or from a fresh `e2e/evidence/` file
+  complete, none pending, at least one protected matrix pass and no hard gap.
+  Cursor `tool_output` and Copilot `prompt` remain `none`. The Cursor `beforeReadFile`
+  denial remains a documented gap. Only an observed default-policy `preToolUse`
+  denial of a sensitive `Read` path can earn `contract-tested` for Cursor `file_read`.
+  This cell stays capped even after a real pass. A channel without a cap can reach
+  `verified` with a real-host pass and a passing positive control from the same run
+  (`--with-real-hosts`) or from a fresh `e2e/evidence/` file
   for the same build: `binary_identity` is the frozen binary's sha256, or the git commit
   of the SDK it runs (plus a digest of uncommitted changes), never the version string.
   `none` otherwise. Documented gaps never count.

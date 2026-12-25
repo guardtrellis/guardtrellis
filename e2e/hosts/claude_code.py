@@ -29,10 +29,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from harness import safefs
 from harness.payloads import Event
 
-from .base import Egress, Emulator, Handler, load_json, matches, same_shape
+from .base import Egress, Emulator, Handler, load_json, matches, read_file, same_shape
 
 PROMPT_EVENTS = ("UserPromptSubmit",)
 PRE_EVENTS = ("PreToolUse",)
@@ -168,7 +167,7 @@ class ClaudeCode(Emulator):
         if name in PRE_EVENTS and not egress.blocked:
             egress.executed = tool_input
             if payload.get("tool_name") == "Read" and isinstance(tool_input, dict):
-                egress.ran_output = _read(tool_input.get("file_path"), self.sandbox.root)
+                egress.ran_output = read_file(tool_input.get("file_path"), self.sandbox.root)
         if name in POST_EVENTS:
             egress.replaced = replaced
             egress.output = replacement if replaced else original
@@ -178,16 +177,6 @@ class ClaudeCode(Emulator):
             # A blocked prompt reaches neither the model nor the context.
             egress.to_model = []
         return egress
-
-
-def _read(path: Any, root: Path) -> str | None:
-    """The simulated Read tool: a file inside the sandbox, read the safe way (``safefs``)."""
-    if not isinstance(path, str):
-        return None
-    try:
-        return safefs.read_bytes(root, Path(path), cap=4 * 1024 * 1024).decode("utf-8", errors="replace")
-    except (OSError, safefs.UnsafePath):
-        return None
 
 
 def reference_config(command_for: dict[str, str], *, on_failure: bool = True, timeout: int = 30) -> dict[str, Any]:

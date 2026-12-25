@@ -91,9 +91,9 @@ def test_readme_states_every_gap_word_for_word(host, decision_table):
 
 def test_a_readme_missing_a_gap_is_caught(decision_table):
     text = (ARMS / "cursor" / "README.md").read_text(encoding="utf-8")
-    planted = text.replace("| A denied file read may still happen |", "| A denied read is fine |")
+    planted = text.replace("| Content-only denials can fail and attachments and Tab may bypass the early path check |", "| A denied read is fine |")
     assert missing_gaps(planted, "cursor", decision_table) == [
-        "| A denied file read may still happen | Open bug in Cursor's `beforeReadFile` deny |"
+        "| Content-only denials can fail and attachments and Tab may bypass the early path check | Only `Read` reaches the `preToolUse` path check. Cursor can ignore `beforeReadFile` denials |"
     ]
 
 
