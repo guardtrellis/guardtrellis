@@ -96,6 +96,7 @@ these plainly.
 | Codex | Hosted tools, direct MCP app calls and `write_stdin` input to a running command bypass the tool checks. Early output may reach the model before the command ends | The hooks see the command start and finish. The native file check covers `view_image` paths only |
 | Copilot | A secret in a failed tool's error text reaches the model | `postToolUseFailure` can only add guidance |
 | Copilot | A hook that times out lets the prompt or tool call through, and a prompt hook that crashes lets the prompt through | Timeouts fail open on every event; only `preToolUse` denies when its hook crashes |
+| Copilot | Output of a command still running after 30 seconds, or of a command or agent in the background, reaches the model unchecked when it finishes | Copilot reads it into the conversation by itself and runs no hook |
 | Cursor | Shell and other non-MCP tool output is not redacted; the model is told the finding codes (`additional_context`) | Only MCP output can be replaced |
 | Cursor | A secret in a failed tool's error text reaches the model | `postToolUseFailure` cannot change the error |
 | Cursor | Content-only denials can fail and attachments and Tab may bypass the early path check | Only `Read` reaches the `preToolUse` path check. Cursor can ignore `beforeReadFile` denials |

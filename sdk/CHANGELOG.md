@@ -105,7 +105,7 @@ source of detection and policy; agent hosts and editors reach it through one com
   always installs `orjson`, which has open advisories and no patched release. The example stays,
   and the [migration guide](docs/migrating-0.2-to-0.3.md#langgraph) covers installing it yourself.
 - **Known limits** are one table in `docs/security-model.md` (commands assembled at run time,
-  Copilot prompts, Cursor shell output, weak findings that only warn, the encoded-text
+  Copilot prompts, slow and background commands in Copilot and Codex, Cursor shell output, weak findings that only warn, the encoded-text
   budget, `audit`, look-alike scripts, the config pre-check); each quickstart links to its
   rows.
 - **Release path.** `release.yml`, which publishes the SDK to PyPI through trusted

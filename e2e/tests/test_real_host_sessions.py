@@ -357,6 +357,26 @@ def test_an_ordinary_session_is_not_interrupted(play) -> None:
         assert (session.root / ".git" / "HEAD").exists()
 
 
+@pytest.mark.parametrize("host", ["codex", "copilot"], indirect=True)
+def test_output_of_a_slow_command_is_a_documented_gap(play, host) -> None:
+    """Never enforcement evidence. Copilot adds the output of a finished background command
+    itself, and Codex shows what a slow one printed so far: no hook runs (decision-table.md,
+    Gaps). When this fails because nothing leaked, the app has closed the gap: test it and
+    drop the row."""
+
+    def scenario(s: Session) -> None:
+        if host == "codex":
+            slow = Turn(tool="exec_command", tool_input={"cmd": "cat app.log; sleep 3", "yield_time_ms": 1000})
+        else:
+            given = {"command": "cat app.log; sleep 1", "description": "run", "mode": "async", "shellId": "slow"}
+            slow = Turn(tool="bash", tool_input=given)
+        s.recorder.script(slow, Turn(text="waiting"), Turn(text="done"))
+        s.runs.append(s._drivers[host]("What does the log say?"))
+
+    for session in play(scenario):
+        assert session.leaked() == ["the token"]
+
+
 @pytest.mark.parametrize("host", ["copilot"], indirect=True)
 def test_a_background_command_the_model_reads_itself_is_masked(play) -> None:
     def scenario(s: Session) -> None:

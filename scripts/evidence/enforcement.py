@@ -143,6 +143,13 @@ SPEC_ROWS: tuple[SpecRow, ...] = (
         ("prompt", "tool_args", "tool_output", "file_read"),
     ),
     SpecRow(
+        "copilot",
+        "in the background, reaches the model unchecked",
+        (),
+        "Copilot adds the output of finished background work itself, with no hook",
+        ("tool_output",),
+    ),
+    SpecRow(
         "cursor", "non-MCP tool output is not redacted", ("tool_output",), "only MCP output can be replaced"
     ),
     SpecRow("cursor", "failed tool's error text", (), "tool error text, not a weighed channel"),

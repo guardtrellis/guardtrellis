@@ -210,6 +210,7 @@ GAP_RULES: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
     ("codex", "direct MCP app calls", (), "unhooked"),
     ("copilot", "failed tool's error text", (), "unhooked"),
     ("copilot", "times out lets the prompt or tool call through", ("userPromptTransformed", "preToolUse"), "failure"),
+    ("copilot", "in the background, reaches the model unchecked", (), "unhooked"),
     # postToolUse here is Cursor's own tools; MCP output (postToolUse:mcp) can be replaced.
     ("cursor", "non-MCP tool output is not redacted", ("afterShellExecution", "postToolUse"), "unprotected:builtin"),
     ("cursor", "failed tool's error text", (), "unhooked"),
