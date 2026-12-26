@@ -6,6 +6,7 @@ on 26 December 2026 by running the real clients: ``Read .env`` was denied, and `
 from __future__ import annotations
 
 import json
+import os
 import time
 
 import pytest
@@ -259,7 +260,8 @@ def test_which_arguments_of_a_call_are_commands(tool, arguments, codes, tmp_path
 
 
 def _names(prompt, cwd, limit=1000):
-    return [(path.rsplit("/", 1)[-1], text) for path, text in _reads.mentioned(prompt, cwd, limit)]
+    found = _reads.mentioned(prompt, cwd, limit)
+    return [(os.path.basename(path), text) for path, text in found]
 
 
 def test_mentions_are_found_as_claude_code_finds_them(tmp_path):
@@ -291,7 +293,7 @@ def test_mentions_are_found_as_claude_code_finds_them(tmp_path):
 
 def test_a_mentioned_picture_has_no_text_and_a_long_file_is_cut_past_the_limit(tmp_path):
     (tmp_path / "p.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\xff" * 50)
-    (tmp_path / "long.txt").write_text("é" * 50)
+    (tmp_path / "long.txt").write_text("é" * 50, encoding="utf-8")
     (tmp_path / "bytes.txt").write_bytes(b"ok \xff end")
     assert _names("@p.png", str(tmp_path)) == [("p.png", "")]
     assert _names("@long.txt", str(tmp_path), 10) == [("long.txt", "é" * 11)]
