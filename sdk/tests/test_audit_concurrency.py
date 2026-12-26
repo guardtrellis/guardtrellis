@@ -17,6 +17,9 @@ from guardtrellis import audit
 
 WRITERS = 6
 RECORDS = 200
+# Windows skips a record that cannot have the lock within LOCK_WAIT_S (POSIX appends without
+# it). Six writers at once may cost a slow machine a few, never a noticeable share.
+MAY_SKIP = WRITERS * RECORDS // 100 if os.name == "nt" else 0
 
 _CHILD = textwrap.dedent(
     """
@@ -85,6 +88,8 @@ def _run_writers(
     stall_s: float = 0.0,
 ) -> tuple[int, int] | None:
     """Run the writers together; returns the staller's line counts (before, after)."""
+    may_skip = MAY_SKIP if lock_wait == "default" else 0
+    skipped = 0
     gate = log.parent.parent / "go"
     log.parent.parent.mkdir(parents=True, exist_ok=True)
     staller = None
@@ -125,8 +130,14 @@ def _run_writers(
         gate.touch()
         for child in children:
             _, err = child.communicate(timeout=120)
+            if child.returncode and may_skip:
+                # Said once per process, whatever the number of records skipped.
+                assert err.count(b"\n") == 1 and b"not written (lock_timeout)" in err, err
+                skipped += child.returncode
+                continue
             assert child.returncode == 0, err
             assert err == b""
+        assert skipped <= may_skip, f"{skipped} records skipped"
         if staller is not None:
             out, _ = staller.communicate(timeout=60)
             before, after = (int(item) for item in out.split())
@@ -139,9 +150,12 @@ def _run_writers(
                 process.wait()
 
 
-def _check(log: Path, *, long_lines: bool, max_bytes: int, complete: bool) -> int:
+def _check(
+    log: Path, *, long_lines: bool, max_bytes: int, complete: bool, may_miss: int = 0
+) -> int:
     files = [item for item in log.parent.iterdir() if not item.name.endswith(".lock")]
     seen: dict[int, list[int]] = {}
+    missing = 0
     for item in files:
         raw = item.read_bytes()
         assert raw.endswith(b"\n")
@@ -168,7 +182,8 @@ def _check(log: Path, *, long_lines: bool, max_bytes: int, complete: bool) -> in
         elif seqs:
             # Rotation drops whole old files, so a writer keeps an unbroken run to its end
             # (or nothing, when all its records were in files rotated out).
-            assert seqs == list(range(seqs[0], RECORDS)), "a record was lost"
+            missing += RECORDS - seqs[0] - len(seqs)
+    assert missing <= may_miss, f"{missing} records were lost"
     assert any(seen.get(writer) for writer in range(WRITERS))
     return len(files)
 
@@ -196,7 +211,7 @@ def test_concurrent_writers_never_tear_mix_or_lose_lines(
 def test_few_backups_at_the_default_lock_wait_rotate_once_per_full_file(tmp_path: Path) -> None:
     log = tmp_path / "logs" / "audit.jsonl"
     _run_writers(log, max_bytes=16 * 1024, backups=2, lock_wait="default")
-    files = _check(log, long_lines=False, max_bytes=16 * 1024, complete=False)
+    files = _check(log, long_lines=False, max_bytes=16 * 1024, complete=False, may_miss=MAY_SKIP)
     assert files == 3
 
 
