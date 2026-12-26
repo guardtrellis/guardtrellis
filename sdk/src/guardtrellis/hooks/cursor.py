@@ -35,6 +35,7 @@ from ._base import (
     Verdict,
     check_output,
     check_path,
+    check_reads,
     check_self,
     check_text,
     combine,
@@ -161,7 +162,11 @@ def handle(ctx: Context, payload: Mapping[str, Any]) -> tuple[dict[str, Any], Ve
 
     if event == "beforeShellExecution":
         command = require(payload, "command", str)
-        verdict = combine(check_self(ctx, "shell", command), check_text(ctx, command))
+        verdict = combine(
+            check_self(ctx, "shell", command),
+            check_reads(ctx, "shell", command, event="preToolUse"),
+            check_text(ctx, command),
+        )
         return _gate(verdict, "this command"), verdict
 
     if event == "beforeMCPExecution":
@@ -169,7 +174,11 @@ def handle(ctx: Context, payload: Mapping[str, Any]) -> tuple[dict[str, Any], Ve
         raw = require(payload, "tool_input", (str, dict))
         arguments = parse_json_text(raw) if isinstance(raw, str) else raw
         text = arguments if isinstance(arguments, str) else flatten(arguments)
-        verdict = combine(check_self(ctx, tool, arguments), check_text(ctx, text))
+        verdict = combine(
+            check_self(ctx, tool, arguments),
+            check_reads(ctx, tool, arguments, event="preToolUse"),
+            check_text(ctx, text),
+        )
         return _gate(verdict, "this tool call"), verdict
 
     if event in (MCP_OUTPUT, "postToolUse"):

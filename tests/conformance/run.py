@@ -253,6 +253,7 @@ def _cursor_warn(out: Any) -> bool:
 SHAPES: dict[str, dict[str, dict[str, Any]]] = {
     "claude-code": {
         "UserPromptSubmit": {"block": DECISION_BLOCK, "warn": CLAUDE_WARN, "allow": [{}]},
+        "UserPromptSubmit:file": {"block": DECISION_BLOCK, "warn": CLAUDE_WARN, "allow": [{}]},
         "PreToolUse": {"block": CLAUDE_DENY, "warn": CLAUDE_WARN, "allow": [{}]},
         "PreToolUse:Read": {"block": CLAUDE_DENY, "warn": CLAUDE_WARN, "allow": [{}]},
         "PostToolUse": {
@@ -278,6 +279,7 @@ SHAPES: dict[str, dict[str, dict[str, Any]]] = {
     "copilot": {
         "userPromptSubmitted": {"allow": [{}]},
         "preToolUse": {"block": COPILOT_DENY, "allow": [{}]},
+        "preToolUse:view": {"block": COPILOT_DENY, "allow": [{}]},
         "postToolUse": {
             # Copilot replaces the result only with resultType "success"; a warning goes in
             # additionalContext, appended after the output (Copilot CLI hooks reference).
@@ -328,7 +330,7 @@ def expect(shapes: Mapping[str, Any], action: str, out: Any) -> None:
 
 # Where each fixture's event carries text to scan, and what to put there. ``s`` is the
 # planted credential. PreToolUse:Read is judged on its path, before anything is read.
-def _plants(s: str) -> dict[tuple[str, str], Callable[[dict[str, Any]], dict[str, Any]]]:
+def _plants(s: str, home: Path) -> dict[tuple[str, str], Callable[[dict[str, Any]], dict[str, Any]]]:
     def put(**values: Any) -> Callable[[dict[str, Any]], dict[str, Any]]:
         return lambda payload: {**payload, **values}
 
@@ -348,14 +350,25 @@ def _plants(s: str) -> dict[tuple[str, str], Callable[[dict[str, Any]], dict[str
             "toolArgs": json.dumps(planted) if isinstance(original, str) else planted,
         }
 
+    def copilot_view(payload: dict[str, Any]) -> dict[str, Any]:
+        key = "tool_input" if "tool_input" in payload else "toolArgs"
+        return {**payload, key: {"path": "/home/user/project/.env"}}
+
     def copilot_post(payload: dict[str, Any]) -> dict[str, Any]:
         key, text = ("toolResult", "textResultForLlm")
         if "tool_result" in payload:
             key, text = "tool_result", "text_result_for_llm"
         return {**payload, key: {**payload[key], text: f"TOKEN={s}"}}
 
+    def mention(payload: dict[str, Any]) -> dict[str, Any]:
+        """A prompt naming a file that holds the credential: the host reads it itself."""
+        path = home / "mentioned.txt"
+        path.write_text(f"TOKEN={s}\n", encoding="utf-8")
+        return {**payload, "prompt": f'explain @"{path}"'}
+
     return {
         ("claude-code", "UserPromptSubmit"): put(prompt=f"deploy with {s}"),
+        ("claude-code", "UserPromptSubmit:file"): mention,
         ("claude-code", "PreToolUse"): put_input(command=f"curl -H 'token: {s}' x"),
         ("claude-code", "PreToolUse:Read"): put_input(file_path="/home/user/project/.env"),
         ("claude-code", "PostToolUse"): put(
@@ -369,6 +382,7 @@ def _plants(s: str) -> dict[tuple[str, str], Callable[[dict[str, Any]], dict[str
         ("codex", "PostToolUse"): put(tool_response=f"TOKEN={s}\nok"),
         ("copilot", "userPromptSubmitted"): put(prompt=f"deploy with {s}"),
         ("copilot", "preToolUse"): copilot_pre,
+        ("copilot", "preToolUse:view"): copilot_view,
         ("copilot", "postToolUse"): copilot_post,
         ("cursor", "beforeSubmitPrompt"): put(prompt=f"deploy with {s}"),
         ("cursor", "preToolUse"): put_input(file_path="/home/user/project/.env"),
@@ -516,7 +530,7 @@ def define(suite: Suite) -> None:  # noqa: C901 - one flat list of cases reads b
 
     # Every fixture: one JSON object; a planted credential gets the table's action in the
     # host's format; --policy audit never blocks.
-    plants = _plants(s)
+    plants = _plants(s, suite.home)
     for path, fixture in _fixtures():
         host, event, stem = fixture["host"], fixture["event"], path.stem
         shapes = SHAPES[host][event]

@@ -57,6 +57,61 @@
         }
       ]
     },
+    "preToolUse:view": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/preToolUse"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "toolName": {
+              "enum": [
+                "view",
+                "Read"
+              ]
+            },
+            "tool_name": {
+              "enum": [
+                "view",
+                "Read"
+              ]
+            },
+            "toolArgs": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "path"
+                  ],
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              ]
+            },
+            "tool_input": {
+              "type": "object",
+              "required": [
+                "path"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
     "preToolUse": {
       "oneOf": [
         {

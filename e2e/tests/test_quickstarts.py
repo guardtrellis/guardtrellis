@@ -24,7 +24,8 @@ The block marked ``<!-- quickstart: try ... -->`` is what the page tells the use
 to the agent. The host emulator then fires that event through the hooks the page's commands
 installed: ``try prompt`` sends the block as the prompt, which must be blocked; ``try
 tool_output FILE`` runs the page's request on FILE (made by the page's commands) as a shell
-tool, whose output must reach the model with the page's made-up token masked. The token
+tool: the call must be allowed, and its output must reach the model with the page's made-up
+token masked. The token
 must not reach the model, any hook's stdout or stderr, or the audit log.
 
 One result per page (kind ``quickstart``); scripts/evidence/docs.py counts the pages whose
@@ -36,6 +37,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import platform
 import re
 import shlex
@@ -68,7 +70,8 @@ PINS = {
     "sha256sums": re.compile(r"^GT_SHA256SUMS_SHA256='' # @rendered sha256sums$", re.M),
     "trusted-root": re.compile(r"^GT_TRUSTED_ROOT_SHA256='' # @rendered trusted-root$", re.M),
 }
-# The shell event each `try tool_output` runs through, per host.
+# The shell call that runs each `try tool_output`, and the event its output comes back in.
+SHELL_CALL = {"claude-code": "PreToolUse", "codex": "PreToolUse", "copilot": "preToolUse"}
 SHELL_OUTPUT = {
     "claude-code": ("PostToolUse", "Bash"),
     "codex": ("PostToolUse", "Bash"),
@@ -304,6 +307,13 @@ def run_quickstart(host: str, page: Page, binary, sandbox) -> tuple[list[str], b
         material = sandbox.safe_read_text(sandbox.project / page.try_file)
         key, name = SHELL_OUTPUT[host]
         variant = next(v for v in payloads.variants(host, key) if v.name == name)
+        call = payloads.build(payloads.variants(host, SHELL_CALL[host])[0], sandbox, "hello")
+        command = json.dumps({"command": f"cat {page.try_file}"})
+        call.payload["toolArgs" if host == "copilot" else "tool_input"] = (
+            command if host == "copilot" else json.loads(command)
+        )
+        if emulator(host, sandbox).fire(call).blocked:
+            problems.append(f"the command the page asks for (cat {page.try_file}) was denied")
     canary = _canary(host, material)
     egress = emulator(host, sandbox).fire(payloads.build(variant, sandbox, material))
     seconds = time.monotonic() - started

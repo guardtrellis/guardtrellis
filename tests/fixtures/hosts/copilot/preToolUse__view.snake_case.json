@@ -1,0 +1,22 @@
+{
+  "captured_from": {
+    "method": "capture",
+    "host_version": "1.0.119",
+    "os": "darwin-arm64",
+    "captured_on": "2026-12-26",
+    "truncated": false
+  },
+  "host": "copilot",
+  "event": "preToolUse:view",
+  "payload": {
+    "cwd": "/home/user/my-project",
+    "hook_event_name": "PreToolUse",
+    "session_id": "session_id-alias",
+    "timestamp": "2026-12-26T00:00:00.000Z",
+    "tool_input": {
+      "path": "/home/user/my-project/README.md"
+    },
+    "tool_name": "Read",
+    "tool_use_id": "tool_use_id-alias"
+  }
+}

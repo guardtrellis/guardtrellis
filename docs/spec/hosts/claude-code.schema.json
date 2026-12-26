@@ -36,6 +36,22 @@
         }
       }
     },
+    "UserPromptSubmit:file": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/UserPromptSubmit"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "pattern": "(^|\\s)@\\S"
+            }
+          }
+        }
+      ]
+    },
     "PreToolUse": {
       "type": "object",
       "required": [

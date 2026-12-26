@@ -29,7 +29,7 @@ from typing import Any
 
 from harness.payloads import Event
 
-from .base import Egress, Emulator, Handler, load_json
+from .base import Egress, Emulator, Handler, load_json, read_file
 
 
 class Copilot(Emulator):
@@ -140,6 +140,8 @@ class Copilot(Emulator):
                     egress.notes.append("no modifiedResult; the result stands")
         if name == "preToolUse" and not egress.blocked:
             egress.executed = args
+            if payload.get("toolName", payload.get("tool_name")) in ("view", "Read") and isinstance(args, dict):
+                egress.ran_output = read_file(args.get("path"), self.sandbox.root)
         if name == "postToolUse":
             egress.output = output
         return egress

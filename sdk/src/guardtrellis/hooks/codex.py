@@ -5,7 +5,8 @@
 - **Before a tool runs** (``Bash``, ``apply_patch``, MCP and local tools), self-protection
   reads shell commands and patch headers, the arguments are scanned, and a block is
   ``permissionDecision: "deny"``.
-  The local ``view_image`` tool also gets a sensitive-path check before the read.
+  The local ``view_image`` tool also gets a sensitive-path check before the read, and so
+  does a file a shell command would print.
 - **After a tool runs**, Codex cannot edit the result: ``decision: "block"`` replaces what
   the model sees with the ``reason``. A redaction therefore travels as a block whose reason
   is the redacted output (``redact_via: block_with_reason``); a block's reason is a notice.
@@ -26,6 +27,7 @@ from ._base import (
     Verdict,
     check_output,
     check_path,
+    check_reads,
     check_self,
     check_text,
     combine,
@@ -99,7 +101,11 @@ def handle(ctx: Context, payload: Mapping[str, Any]) -> tuple[dict[str, Any], Ve
         arguments = require(payload, "tool_input", dict)
         # Keep ordinary tool argument and self-protection checks for image calls too.
         call = replace(ctx, event="PreToolUse") if event == IMAGE_EVENT else ctx
-        verdict = combine(check_self(call, tool, arguments), check_text(call, flatten(arguments)))
+        verdict = combine(
+            check_self(call, tool, arguments),
+            check_reads(call, tool, arguments, event=IMAGE_EVENT),
+            check_text(call, flatten(arguments)),
+        )
         subject = "this tool call"
         if event == IMAGE_EVENT:
             path = require(arguments, "path", str)

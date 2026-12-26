@@ -59,6 +59,7 @@
   "host_events": {
     "claude-code": {
       "UserPromptSubmit": {"kind": "prompt", "can": ["block", "warn", "log", "allow"]},
+      "UserPromptSubmit:file": {"kind": "file_read_content", "can": ["block", "warn", "log", "allow"]},
       "PreToolUse:Read": {"kind": "file_read_pre", "can": ["block", "warn", "log", "allow"]},
       "PreToolUse": {"kind": "tool_args", "can": ["block", "warn", "log", "allow"]},
       "PostToolUse": {"kind": "tool_output", "can": ["redact", "block", "warn", "log", "allow"], "block_via": "replace_output"},
@@ -72,6 +73,7 @@
     },
     "copilot": {
       "userPromptSubmitted": {"kind": "prompt", "can": ["log", "allow"]},
+      "preToolUse:view": {"kind": "file_read_pre", "can": ["block", "log", "allow"]},
       "preToolUse": {"kind": "tool_args", "can": ["block", "log", "allow"]},
       "postToolUse": {"kind": "tool_output", "can": ["redact", "block", "warn", "log", "allow"], "block_via": "replace_output"}
     },

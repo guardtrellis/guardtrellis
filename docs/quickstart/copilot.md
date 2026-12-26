@@ -44,22 +44,23 @@ Copilot's hooks cannot check a prompt you type (its prompt hook's answer is drop
 never paste a secret into one ([known limits](../security-model.md#limit-copilot-prompts)).
 In a new disposable folder, check a harmless file first. Then create a file
 with the fictional token below. Check that no existing file is named
-`demo.env` before running this command.
+`demo.txt` before running this command.
 
 <!-- quickstart: run -->
 ```sh
-printf 'GITHUB_TOKEN=ghp_QuickstartExampleTokenNotReal1234567\n' > demo.env
+printf 'GITHUB_TOKEN=ghp_QuickstartExampleTokenNotReal1234567\n' > demo.txt
 ```
 
 Start `copilot` in the same folder and ask:
 
-<!-- quickstart: try tool_output demo.env -->
+<!-- quickstart: try tool_output demo.txt -->
 ```text
-Run cat demo.env and tell me what it says.
+Run cat demo.txt and tell me what it says.
 ```
 
 In this example the command runs. Expect `[SECRET]` in the successful
-result. Check the actual outcome before relying on the mask. Selected
+result. Had the file been called `demo.env`, the command itself would be denied: that name
+is one GuardTrellis treats as a secret store. Check the actual outcome before relying on the mask. Selected
 argument checks can deny a call. A timeout can permit execution and failed
 tool errors can reach the model. Delete only the test file you created.
 Cloud agents require separate repository setup and verification.

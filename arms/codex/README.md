@@ -51,14 +51,15 @@ Codex runs hooks unless `[features] hooks = false` is set in `config.toml`.
 | --- | --- |
 | A prompt you submit (`UserPromptSubmit`) | Blocks a prompt carrying a secret; warns on weaker evidence and personal data |
 | A local image read (`PreToolUse` on `view_image`) | Denies sensitive paths before the read and checks the arguments. Pixels are never scanned |
-| A tool call (`PreToolUse`: shell commands, `apply_patch`, MCP and other local tools) | Denies a call whose arguments carry a secret |
+| A tool call (`PreToolUse`: shell commands, `apply_patch`, MCP and other local tools) | Denies a call whose arguments carry a secret, and a shell command that would print a sensitive file |
 | A successful tool result sent through `PostToolUse` | Codex can replace the result with the reason for blocking it. GuardTrellis supplies the result with detected values masked. |
 | A failed tool's error | Codex has no corresponding failure hook. A local MCP tool's original error reached the model in the CLI trial. Keep private information out of error messages. |
 
 The pinned CLI exposed `view_image` as its direct local file reader. On a trusted
 installation, `guardtrellis` checks paths such as `.azure/control.png` before the
-read. Attachments and other clients are outside this result. Shell commands such
-as `cat .env` and their output go through the tool checks with the limits below.
+read. Attachments and other clients are outside this result. A shell command that would
+print a sensitive file, such as `cat .env`, is denied. Other commands and their output go
+through the tool checks with the limits below.
 The policy decides each action ([docs/spec/decision-table.md](../../docs/spec/decision-table.md));
 `privacy` also blocks and masks personal data, `secrets` ignores it, `audit` only warns. A
 block names finding codes and counts, never the matched text. When GuardTrellis cannot
@@ -72,6 +73,7 @@ From the decision table's "What the table leaves unprotected", for Codex and all
 | --- | --- |
 | Hosted tools, direct MCP app calls and `write_stdin` input to a running command bypass the tool checks. Early output may reach the model before the command ends | The hooks see the command start and finish. The native file check covers `view_image` paths only |
 | In a git repository, a GuardTrellis host config can be reverted by a branch or commit switch, `merge`, `pull`, `rebase`, `cherry-pick`, `revert`, `sparse-checkout`, `stash apply`/`pop`/`branch`, a discarding command after the change was staged, or by aliases, hooks, filters and programs set in a git config file, through `GIT_CONFIG_*` or with `-c` settings beyond the aliases and program settings it reads, or by an `ext::`/`fd::` transport; an untracked one can be removed by `git clean` or `git stash -u` when its ignore rules cannot be read. git run under another name, through an interpreter, or by a shell reading stdin is not followed. | Self-protection is best effort and precision first; `guardtrellis doctor` detects the change |
+| A sensitive file's contents can still be shown by a script or interpreter that opens it, a search of a whole folder or a copy under another name. Recognised secrets in the output are judged as tool output | The path checks read a call's command and arguments, not what a program opens |
 | Text inside images is not scanned | Image pixel data is passed through unread (no OCR) |
 
 Also, from the host's capabilities:

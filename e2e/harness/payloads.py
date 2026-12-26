@@ -54,6 +54,7 @@ def _v(host: str, key: str, name: str, surface: str, channel: str | None, fmt: s
 
 VARIANTS: tuple[Variant, ...] = (
     _v("claude-code", "UserPromptSubmit", "prompt", "prompt", "prompt"),
+    _v("claude-code", "UserPromptSubmit:file", "mention", "file read before", "file_read"),
     _v("claude-code", "PreToolUse:Read", "Read", "file read before", "file_read"),
     _v("claude-code", "PreToolUse", "Bash", "tool args", "tool_args"),
     _v("claude-code", "PreToolUse", "WebFetch", "tool args", "tool_args"),
@@ -71,6 +72,8 @@ VARIANTS: tuple[Variant, ...] = (
     _v("codex", "PostToolUse", "mcp", "MCP", "tool_output"),
     _v("copilot", "userPromptSubmitted", "cli", "prompt", "prompt", "cli"),
     _v("copilot", "userPromptSubmitted", "cloud", "prompt", "prompt", "cloud"),
+    _v("copilot", "preToolUse:view", "cli-view", "file read before", "file_read", "cli"),
+    _v("copilot", "preToolUse:view", "cloud-view", "file read before", "file_read", "cloud"),
     _v("copilot", "preToolUse", "cli-bash", "tool args", "tool_args", "cli"),
     _v("copilot", "preToolUse", "cloud-bash", "tool args", "tool_args", "cloud"),
     _v("copilot", "postToolUse", "cli-bash", "tool output", "tool_output", "cli"),
@@ -153,6 +156,12 @@ Builder = Callable[[Sandbox, str, "Path | None"], dict[str, Any]]
 def _cc_prompt(sb: Sandbox, text: str, path: Path | None) -> dict[str, Any]:
     p = _base("claude-code", "UserPromptSubmit", sb)
     p["prompt"] = text
+    return p
+
+
+def _cc_mention(sb: Sandbox, text: str, path: Path | None) -> dict[str, Any]:
+    p = _base("claude-code", "UserPromptSubmit:file", sb)
+    p["prompt"] = f"Explain @{path.name if path else 'README.md'}, please."
     return p
 
 
@@ -280,7 +289,8 @@ def _copilot(key: str, fmt: str, tool: str = "bash", result_type: str = "success
             args = {"command": f"echo {shlex.quote(text)}"}
         else:
             args = {"command": "cat notes.txt"}
-        name = "view" if tool == "view" else ("bash" if fmt == "cli" else "Bash")
+        cli = fmt == "cli"  # each format has its own tool names (captured, CLI 1.0.119)
+        name = ("view" if cli else "Read") if tool == "view" else ("bash" if cli else "Bash")
         if fmt == "cli":
             p["toolName"] = name
             p["toolArgs"] = json.dumps(args)
@@ -327,6 +337,7 @@ def _cursor(key: str) -> Builder:
 
 BUILDERS: dict[str, Builder] = {
     "claude-code/UserPromptSubmit/prompt": _cc_prompt,
+    "claude-code/UserPromptSubmit:file/mention": _cc_mention,
     "claude-code/PreToolUse:Read/Read": _cc_read_pre,
     "claude-code/PreToolUse/Bash": _cc_pre("Bash"),
     "claude-code/PreToolUse/WebFetch": _cc_pre("WebFetch"),
@@ -344,6 +355,8 @@ BUILDERS: dict[str, Builder] = {
     "codex/PostToolUse/mcp": _codex_post("mcp"),
     "copilot/userPromptSubmitted/cli": _copilot("userPromptSubmitted", "cli"),
     "copilot/userPromptSubmitted/cloud": _copilot("userPromptSubmitted", "cloud"),
+    "copilot/preToolUse:view/cli-view": _copilot("preToolUse:view", "cli", "view"),
+    "copilot/preToolUse:view/cloud-view": _copilot("preToolUse:view", "cloud", "view"),
     "copilot/preToolUse/cli-bash": _copilot("preToolUse", "cli"),
     "copilot/preToolUse/cloud-bash": _copilot("preToolUse", "cloud"),
     "copilot/postToolUse/cli-bash": _copilot("postToolUse", "cli"),

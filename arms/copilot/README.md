@@ -60,7 +60,7 @@ denies every tool call.
 
 | Event | What GuardTrellis does (`agent-default`) |
 | --- | --- |
-| A tool call (`preToolUse`) | Denies a call whose arguments carry a secret; the cloud agent treats any ask as a deny |
+| A tool call (`preToolUse`) | Denies a call whose arguments carry a secret, and a file view, search or shell command that would show a secret store (`.env`, private keys, cloud credential files); the cloud agent treats any ask as a deny |
 | A tool's output (`postToolUse`) | Masks secrets before the model sees the output (`modifiedResult`); replaces the whole output when it cannot mask |
 | A prompt you submit (`userPromptSubmitted`) | Logged only (see below) |
 
@@ -80,6 +80,7 @@ From the decision table's "What the table leaves unprotected", for Copilot and a
 | A secret in a failed tool's error text reaches the model | `postToolUseFailure` can only add guidance |
 | A hook timeout lets the tool call through | Timeouts fail open on every event |
 | In a git repository, a GuardTrellis host config can be reverted by a branch or commit switch, `merge`, `pull`, `rebase`, `cherry-pick`, `revert`, `sparse-checkout`, `stash apply`/`pop`/`branch`, a discarding command after the change was staged, or by aliases, hooks, filters and programs set in a git config file, through `GIT_CONFIG_*` or with `-c` settings beyond the aliases and program settings it reads, or by an `ext::`/`fd::` transport; an untracked one can be removed by `git clean` or `git stash -u` when its ignore rules cannot be read. git run under another name, through an interpreter, or by a shell reading stdin is not followed. | Self-protection is best effort and precision first; `guardtrellis doctor` detects the change |
+| A sensitive file's contents can still be shown by a script or interpreter that opens it, a search of a whole folder or a copy under another name. Recognised secrets in the output are judged as tool output | The path checks read a call's command and arguments, not what a program opens |
 | Text inside images is not scanned | Image pixel data is passed through unread (no OCR) |
 
 Also, from the host's capabilities:

@@ -2,10 +2,12 @@
 ``PostToolUseFailure`` (docs/spec/host-capabilities.md, "Claude Code").
 
 - **Prompts** are blocked with ``decision: "block"``; warnings go into the model's context
-  (``additionalContext``) and to the user (``systemMessage``).
+  (``additionalContext``) and to the user (``systemMessage``). Claude Code reads a file the
+  prompt mentions with ``@`` itself, with no tool call, so those files are checked here.
 - **Before a tool runs**, ``Read``, ``Edit``, ``MultiEdit``, ``Write`` and ``NotebookEdit``
   are checked against the sensitive-path rules (a read only carries its path), every call
-  that can change files is checked by self-protection, and the arguments of every tool but
+  that can change files is checked by self-protection, a shell command or ``Grep`` that
+  would show a sensitive file is checked as a read of it, and the arguments of every tool but
   ``Read`` are scanned. A block is ``permissionDecision: "deny"``.
 - **After a tool runs**, its output is redacted through ``updatedToolOutput`` in the tool's
   own output shape (``_base.check_output``); a block replaces the output with a notice in
@@ -24,8 +26,10 @@ from ._base import (
     BadEvent,
     Context,
     Verdict,
+    check_mentions,
     check_output,
     check_path,
+    check_reads,
     check_self,
     check_text,
     codes_text,
@@ -41,6 +45,7 @@ from ._base import (
 NAME = "claude-code"
 EVENTS = ("UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure")
 READ_EVENT = "PreToolUse:Read"
+FILE_EVENT = "UserPromptSubmit:file"  # a file the prompt mentions with @ (decision table)
 # Tools that read or rewrite a file by path, and the argument holding the path.
 PATH_TOOLS = {
     "Read": "file_path",
@@ -88,7 +93,11 @@ def _warn(event: str, text: str) -> dict[str, Any]:
 def handle(ctx: Context, payload: Mapping[str, Any]) -> tuple[dict[str, Any], Verdict]:
     event = ctx.event
     if event == "UserPromptSubmit":
-        verdict = check_text(ctx, require(payload, "prompt", str))
+        prompt = require(payload, "prompt", str)
+        verdict = combine(
+            check_text(ctx, prompt),
+            check_mentions(ctx, prompt, path_event=READ_EVENT, content_event=FILE_EVENT),
+        )
         if verdict.blocked:
             return {"decision": "block", "reason": reason(verdict, "this prompt")}, verdict
         if verdict.action == "warn":
@@ -103,6 +112,7 @@ def handle(ctx: Context, payload: Mapping[str, Any]) -> tuple[dict[str, Any], Ve
         if key is not None:
             verdicts.append(check_path(ctx, require(arguments, key, str), event=READ_EVENT))
         verdicts.append(check_self(ctx, tool, arguments))
+        verdicts.append(check_reads(ctx, tool, arguments, event=READ_EVENT))
         if event == "PreToolUse":
             verdicts.append(check_text(ctx, flatten(arguments)))
         verdict = combine(*verdicts)

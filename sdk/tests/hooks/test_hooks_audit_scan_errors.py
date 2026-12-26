@@ -90,6 +90,7 @@ def _cursor_gate(out: dict[str, Any]) -> bool:
 EVENTS: dict[str, dict[str, tuple[str, Check]]] = {
     "claude-code": {
         "UserPromptSubmit": ("UserPromptSubmit", _claude_warn("UserPromptSubmit")),
+        "UserPromptSubmit:file": ("UserPromptSubmit__file", _claude_warn("UserPromptSubmit")),
         "PreToolUse": ("PreToolUse", _claude_warn("PreToolUse")),
         "PreToolUse:Read": ("PreToolUse__Read", _claude_warn("PreToolUse")),
         "PostToolUse": ("PostToolUse", _claude_warn("PostToolUse")),
@@ -105,6 +106,7 @@ EVENTS: dict[str, dict[str, tuple[str, Check]]] = {
         # Prompts and tool calls cannot warn on Copilot (decision table: log): plain allow.
         "userPromptSubmitted": ("userPromptSubmitted", _nothing),
         "preToolUse": ("preToolUse", _nothing),
+        "preToolUse:view": ("preToolUse__view", _nothing),
         "postToolUse": ("postToolUse", lambda out: set(out) == {"additionalContext"}),
     },
     "cursor": {
@@ -141,9 +143,9 @@ def _flag(event: str) -> str:
 
 
 def _named(event: str) -> str:
-    """The event key --event names when the payload is not read: a Claude Code or Codex read is a
-    PreToolUse until its payload says which tool it is."""
-    return "PreToolUse" if event in ("PreToolUse:Read", "PreToolUse:view_image") else event
+    """The event key --event names when the payload is not read: a read, or a prompt that
+    mentions a file, is known only from its payload. An MCP result has its own flag."""
+    return event if event == "postToolUse:mcp" else event.split(":")[0]
 
 
 def _broken(host: str, event: str, case: str) -> bytes:

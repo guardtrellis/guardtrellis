@@ -122,6 +122,7 @@ def test_a_verdict_that_is_not_a_warning_adds_nothing(host, event):
         ("copilot", None),
         ("copilot", "userPromptSubmitted"),
         ("copilot", "preToolUse"),
+        ("copilot", "preToolUse:view"),
     ],
 )
 def test_an_event_that_cannot_warn_gets_nothing(host, event):

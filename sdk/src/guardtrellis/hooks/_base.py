@@ -526,6 +526,50 @@ def check_path(ctx: Context, path: str, *, event: str) -> Verdict:
     )
 
 
+def _shown_path(codes: list[str], action: str) -> Verdict:
+    return Verdict(
+        action,
+        action,
+        tuple(sorted((code, 1) for code in codes)),
+        rule="read",
+        classes=(("sensitive_path", len(codes)),),
+    )
+
+
+def check_reads(ctx: Context, tool_name: str, tool_input: Any, *, event: str) -> Verdict:
+    """A call that would show a sensitive file without being a file read: a shell command
+    that prints one, or a search inside one (``_reads``). Decided as the host's own read of
+    that path is (``event``, its ``file_read_pre`` row)."""
+    from . import _reads, _selfprotect, _shell
+
+    try:
+        codes = _reads.shown(tool_name, tool_input, ctx.cwd)
+    except _shell.Unread:
+        action = ctx.resolve(["scan_error"])
+        classes = (("scan_error", 1),)
+        return Verdict(action, action, ((_selfprotect.BUDGET, 1),), rule="self", classes=classes)
+    if not codes:
+        return ALLOW
+    return _shown_path(codes, ctx.resolve(["sensitive_path"] * len(codes), event=event))
+
+
+def check_mentions(ctx: Context, prompt: str, *, path_event: str, content_event: str) -> Verdict:
+    """The files a prompt mentions with ``@``. The client reads them itself, with no tool
+    call, and a prompt cannot be masked: a sensitive path or a secret inside blocks it."""
+    from ..engine import MAX_SCAN_CHARS
+    from . import _paths, _reads
+
+    found: list[Verdict] = []
+    for path, text in _reads.mentioned(prompt, ctx.cwd, MAX_SCAN_CHARS):
+        codes = _paths.sensitive(path, ctx.cwd)
+        if codes:
+            action = ctx.resolve(["sensitive_path"] * len(codes), event=path_event)
+            found.append(replace(_shown_path(codes, action), rule="mention-path"))
+        verdict = check_text(replace(ctx, event=content_event), text, file_path=path)
+        found.append(replace(verdict, rule="mention"))
+    return combine(*found)
+
+
 def check_self(ctx: Context, tool_name: str, tool_input: Any) -> Verdict:
     """Self-protection: an agent tool call that would change GuardTrellis's own hook
     entries, the host config files it writes, its config or its binary. Decided as a
@@ -582,8 +626,23 @@ def reason(verdict: Verdict, subject: str) -> str:
             f"GuardTrellis blocked {subject}: the path matches a sensitive-file rule ({found}). "
             "Ask the user for the specific value you need instead."
         )
+    if verdict.rule == "read":
+        return (
+            f"GuardTrellis blocked {subject}: it would show a file that matches a "
+            f"sensitive-file rule ({found}). Ask the user for the specific value you need instead."
+        )
+    if verdict.rule == "mention-path":
+        return (
+            f"GuardTrellis blocked {subject}: a file it mentions with @ matches a sensitive-file "
+            f"rule ({found}). Remove the mention, or write only the part that is needed."
+        )
     if any(cls == "scan_error" for cls, _ in verdict.classes):
         return f"GuardTrellis could not check {subject} ({found}), so it was blocked."
+    if verdict.rule == "mention":
+        return (
+            f"GuardTrellis blocked {subject}: a file it mentions with @ contains {found}. "
+            "Remove the mention, or the sensitive value from the file, and try again."
+        )
     return (
         f"GuardTrellis blocked {subject}: it contains {found}. "
         "Remove the sensitive value and try again."

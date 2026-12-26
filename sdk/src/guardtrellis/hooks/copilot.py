@@ -24,6 +24,7 @@ the hook's internal deadline answers before the ``timeoutSec`` that install writ
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 from ._base import (
@@ -31,6 +32,8 @@ from ._base import (
     Context,
     Verdict,
     check_output,
+    check_path,
+    check_reads,
     check_self,
     check_text,
     combine,
@@ -45,6 +48,7 @@ from ._base import (
 
 NAME = "copilot"
 EVENTS = ("userPromptSubmitted", "preToolUse", "postToolUse")
+VIEW_EVENT = "preToolUse:view"  # the file viewer's call, judged by its path (decision table)
 # Events whose answer can replace the tool output (``modifiedResult``), applied on exit 0.
 REPLACES_OUTPUT = frozenset({"postToolUse"})
 # snake_case payloads name their events as Claude Code does.
@@ -64,6 +68,19 @@ def _payload_event(payload: Mapping[str, Any]) -> str | None:
     return SNAKE_EVENTS.get(name, name)
 
 
+def _key(event: str, payload: Mapping[str, Any] | None) -> str:
+    """The file viewer's call is ``view`` in the camelCase format and ``Read`` in the
+    snake_case one (captured, CLI 1.0.119); both name the file in ``path``. Either name
+    counts in either format: the cloud agent's own payloads are not captured yet."""
+    payload = payload or {}
+    viewer = {"view", "Read"} & {
+        name
+        for name in (payload.get("toolName"), payload.get("tool_name"))
+        if isinstance(name, str)
+    }
+    return VIEW_EVENT if event == "preToolUse" and viewer else event
+
+
 def identify(payload: Mapping[str, Any], flag: str | None) -> str:
     named = _payload_event(payload)
     if flag is not None and named is not None and flag != named:
@@ -73,16 +90,17 @@ def identify(payload: Mapping[str, Any], flag: str | None) -> str:
         raise BadEvent()
     if event not in EVENTS:
         raise BadEvent("unknown_event")
-    return event
+    return _key(event, payload)
 
 
 def hint(payload: Mapping[str, Any] | None, flag: str | None) -> str | None:
     if flag is not None:
-        return flag
+        return _key(flag, payload)
     try:
-        return _payload_event(payload or {})
+        name = _payload_event(payload or {})
     except BadEvent:
         return None
+    return None if name is None else _key(name, payload)
 
 
 def unchecked(event: str | None, verdict: Verdict) -> dict[str, Any]:
@@ -142,12 +160,24 @@ def handle(ctx: Context, payload: Mapping[str, Any]) -> tuple[dict[str, Any], Ve
     if event == "userPromptSubmitted":
         return {}, check_text(ctx, require(payload, "prompt", str))
 
-    if event == "preToolUse":
+    if event in ("preToolUse", VIEW_EVENT):
         tool, arguments = _tool(payload)
         text = arguments if isinstance(arguments, str) else flatten(arguments)
-        verdict = combine(check_self(ctx, tool, arguments), check_text(ctx, text))
+        call = replace(ctx, event="preToolUse")
+        verdict = combine(
+            check_self(call, tool, arguments),
+            check_reads(call, tool, arguments, event=VIEW_EVENT),
+            check_text(call, text),
+        )
+        subject = "this tool call"
+        if event == VIEW_EVENT:
+            if not isinstance(arguments, dict):
+                raise BadEvent()
+            path = require(arguments, "path", str)
+            verdict = combine(verdict, check_path(ctx, path, event=VIEW_EVENT))
+            subject = "this file read"
         if verdict.blocked:
-            return _deny(reason(verdict, "this tool call"), payload), verdict
+            return _deny(reason(verdict, subject), payload), verdict
         return {}, verdict
 
     if event == "postToolUse":

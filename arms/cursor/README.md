@@ -66,7 +66,7 @@ These are the requested hook decisions. Installed enforcement requires a separat
 | A prompt you submit (`beforeSubmitPrompt`) | Requests a block when the prompt carries a secret |
 | A direct `Read` (`preToolUse`) | Requests denial before opening a sensitive path such as `.env`. Only the path is checked |
 | A file read (`beforeReadFile`, `beforeTabFileRead`), with its content | Requests denial when content carries a secret. Cursor may still read the file |
-| A shell command (`beforeShellExecution`) or MCP call (`beforeMCPExecution`) | Requests denial when the arguments carry a secret; warns on weaker evidence |
+| A shell command (`beforeShellExecution`) or MCP call (`beforeMCPExecution`) | Requests denial when the arguments carry a secret, or when a command would print a sensitive file; warns on weaker evidence |
 | MCP output (`postToolUse` for MCP tools) | Requests a mask over secrets; asks Cursor to replace the whole output when it cannot mask |
 | Other tools' output (`postToolUse`) | Cannot mask: tells the model the finding codes |
 | Shell output (`afterShellExecution`) | Logged only |
@@ -87,6 +87,7 @@ From the decision table's "What the table leaves unprotected", for Cursor and al
 | Content-only denials can fail and attachments and Tab may bypass the early path check | Only `Read` reaches the `preToolUse` path check. Cursor can ignore `beforeReadFile` denials |
 | An agent can edit hook config with Cursor's own edit tool | No protocol-1 hook runs before it; `guardtrellis doctor` detects the change |
 | In a git repository, a GuardTrellis host config can be reverted by a branch or commit switch, `merge`, `pull`, `rebase`, `cherry-pick`, `revert`, `sparse-checkout`, `stash apply`/`pop`/`branch`, a discarding command after the change was staged, or by aliases, hooks, filters and programs set in a git config file, through `GIT_CONFIG_*` or with `-c` settings beyond the aliases and program settings it reads, or by an `ext::`/`fd::` transport; an untracked one can be removed by `git clean` or `git stash -u` when its ignore rules cannot be read. git run under another name, through an interpreter, or by a shell reading stdin is not followed. | Self-protection is best effort and precision first; `guardtrellis doctor` detects the change |
+| A sensitive file's contents can still be shown by a script or interpreter that opens it, a search of a whole folder or a copy under another name. Recognised secrets in the output are judged as tool output | The path checks read a call's command and arguments, not what a program opens |
 | Text inside images is not scanned | Image pixel data is passed through unread (no OCR) |
 
 Also:

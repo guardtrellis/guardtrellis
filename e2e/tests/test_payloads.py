@@ -23,10 +23,13 @@ def test_every_table_event_has_a_variant_and_every_variant_a_builder() -> None:
 @pytest.mark.parametrize("variant", payloads.VARIANTS, ids=lambda v: v.id)
 def test_payloads_validate_against_the_host_schema(variant, sandbox) -> None:
     canary = CanaryFactory(21).make("github_classic")
-    event = payloads.build(variant, sandbox, canary.text)  # validates
+    planted = sandbox.plant("notes.txt", canary.text) if variant.name == "mention" else None
+    event = payloads.build(variant, sandbox, canary.text, path=planted)  # validates
     decoded = json.loads(event.encode())
     assert decoded == event.payload
-    if spec.kind_of(variant.host, variant.event_key) != "file_read_pre":
+    if planted is not None:  # the payload names the file; the client reads it by itself
+        assert "@notes.txt" in event.payload["prompt"]
+    elif spec.kind_of(variant.host, variant.event_key) != "file_read_pre":
         assert canary.secrets[0].value in event.encode().decode()
 
 

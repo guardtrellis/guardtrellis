@@ -33,7 +33,7 @@ What that means for each channel:
 | Channel | Claude Code | Codex | Copilot | Cursor |
 | --- | --- | --- | --- | --- |
 | Prompt | Block | Block | Not protected | Block |
-| File read | Redact after reading; deny sensitive paths before | Deny sensitive `view_image` paths. Shell reads are tool calls | Redact after the tool runs | Deny sensitive `Read` paths early. Content denials can fail |
+| File read | Redact after reading; deny sensitive paths before, in commands and searches too; block a prompt whose `@` file is sensitive or holds a secret | Deny sensitive `view_image` paths and commands that print a sensitive file. Other shell reads are tool calls | Redact after the tool runs; deny sensitive paths before, in commands and searches too | Deny sensitive `Read` paths and commands that print a sensitive file early. Content denials can fail |
 | Tool arguments | Deny | Deny (Bash, `apply_patch`, MCP) | Deny | Deny (shell, MCP) |
 | Tool output | Redact, or replace the whole output | Block with a redacted reason | Redact, or replace the whole output | Redact or replace MCP output; other tools' output (shell included) is not protected, and the finding codes go in `additional_context` |
 | Tool error text | Not protected (warn only) | Not hooked | Not protected | Not protected |
@@ -43,6 +43,13 @@ Codex's native file-read result is **path-only**. On the tested CLI, `view_image
 was the only direct local file reader offered. The check does not cover pixels,
 user-supplied attachments or another client's file tools. Shell and MCP reads count
 as tool calls and keep the limits below.
+
+On every host, a shell command that would print a sensitive file (`cat .env`,
+`grep KEY .env`, `base64 < id_rsa`) is denied as a direct read of it is, and so is a search
+inside one where the host has a search tool. Commands that only name or use the file still
+run: `ls`, `test -f .env`, `source .env`, `--env-file .env`, `cp .env.example .env`,
+`git add`. On Claude Code, a file named in a prompt with `@` is checked before the prompt
+is sent.
 
 On Claude Code and Cursor, GuardTrellis can also run as a marketplace plugin instead of
 installed hooks: one route per host, so `guardtrellis install` stops while the plugin runs.
@@ -72,6 +79,7 @@ The decision table leaves these open, because of what each host lets a hook do:
 | --- | --- | --- |
 | Claude Code | A secret in a failed tool's error text reaches the model, with a warning | `PostToolUseFailure` can only add context |
 | Claude Code | File content is judged after it is read, not before | `PreToolUse` on Read carries only the path |
+| Claude Code | What the client adds to a prompt by itself is not checked, apart from files named with `@`: the output of a custom command's `!` lines, MCP resources and memory files such as `CLAUDE.md` | No hook GuardTrellis uses is given that text |
 | Claude Code | A replacement that does not match a built-in tool's output shape is ignored | Claude Code validates `updatedToolOutput` against the tool's schema |
 | Codex | Hosted tools, direct MCP app calls and `write_stdin` input to a running command bypass the tool checks. Early output may reach the model before the command ends | The hooks see the command start and finish. The native file check covers `view_image` paths only |
 | Copilot | Prompts are not checked | Config-file hooks' output on `userPromptSubmitted` is dropped |
@@ -82,6 +90,7 @@ The decision table leaves these open, because of what each host lets a hook do:
 | Cursor | Content-only denials can fail and attachments and Tab may bypass the early path check | Only `Read` reaches the `preToolUse` path check. Cursor can ignore `beforeReadFile` denials |
 | Cursor | An agent can edit hook config with Cursor's own edit tool | No protocol-1 hook runs before it; `guardtrellis doctor` detects the change |
 | All hosts | In a git repository, a GuardTrellis host config can be reverted by a branch or commit switch, `merge`, `pull`, `rebase`, `cherry-pick`, `revert`, `sparse-checkout`, `stash apply`/`pop`/`branch`, a discarding command after the change was staged, or by aliases, hooks, filters and programs set in a git config file, through `GIT_CONFIG_*` or with `-c` settings beyond the aliases and program settings it reads, or by an `ext::`/`fd::` transport; an untracked one can be removed by `git clean` or `git stash -u` when its ignore rules cannot be read. git run under another name, through an interpreter, or by a shell reading stdin is not followed. | Self-protection is best effort and precision first; `guardtrellis doctor` detects the change |
+| All hosts | A sensitive file's contents can still be shown by a script or interpreter that opens it, a search of a whole folder or a copy under another name. Recognised secrets in the output are judged as tool output | The path checks read a call's command and arguments, not what a program opens |
 | All hosts | Text inside images is not scanned | Image pixel data is passed through unread (no OCR) |
 
 Each host can also switch hooks off or let them fail open:
@@ -205,6 +214,7 @@ event by event, from [host capabilities](spec/host-capabilities.md):
 | Host | Event | If the hook fails |
 | --- | --- | --- |
 | Claude Code | `UserPromptSubmit` | Proceeds, unless the handler sets `onFailure: "block"` (2.1.295+) |
+| Claude Code | `UserPromptSubmit` with an `@file` | As above |
 | Claude Code | `PreToolUse` on `Read` | As above |
 | Claude Code | `PreToolUse` on `Bash`, `WebFetch`, MCP | As above; a timed-out `PreToolUse` hook does not block unless `onFailure: "block"` |
 | Claude Code | `PostToolUse` | Exit 2 only shows stderr to the model, since the tool already ran |
@@ -214,6 +224,7 @@ event by event, from [host capabilities](spec/host-capabilities.md):
 | Codex | `PostToolUse` | Proceeds, unless the handler sets `onFailure: "block"` (0.173+) |
 | GitHub Copilot | `userPromptSubmitted` | Proceeds |
 | GitHub Copilot | `preToolUse` | A crash or non-zero exit denies the call; a timeout lets it through |
+| GitHub Copilot | `preToolUse` on `view` | As above |
 | GitHub Copilot | `postToolUse` | Proceeds |
 | Cursor | `beforeSubmitPrompt` | Proceeds unless `failClosed: true` |
 | Cursor | `preToolUse` on `Read` | Proceeds unless `failClosed: true` |

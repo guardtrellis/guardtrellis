@@ -119,8 +119,8 @@ def spoil_shape(event: payloads.Event, value: str) -> str:
     """JSON that is not an event the host's hooks take (hook-cli.md: "a field missing or of
     the wrong type, or an event name contradicting `--event`"), still carrying the canary.
     Where the payload names its event, it names another of the host's events; otherwise
-    the field that carries the canary is wrapped in a list, which the host's schema refuses
-    (checked). Returns what was done."""
+    the field that carries the canary (a file read's arguments, which name its file) is
+    wrapped in a list, which the host's schema refuses (checked). Returns what was done."""
     variant = event.variant
     payload = event.payload
     if "hook_event_name" in payload:
@@ -128,6 +128,8 @@ def spoil_shape(event: payloads.Event, value: str) -> str:
         payload["hook_event_name"] = others[0]
         return f"hook_event_name {others[0]} contradicts --event {variant.host_event}"
     carrying = [k for k, v in payload.items() if value in json.dumps(v, ensure_ascii=False)]
+    if not carrying and event.planted is not None:
+        carrying = [k for k, v in payload.items() if event.planted.name in json.dumps(v, ensure_ascii=False)]
     assert carrying, "no field carries the canary"
     payload[carrying[0]] = [payload[carrying[0]]]
     found = errors(payload, spec.payload_schema(variant.host, variant.event_key))

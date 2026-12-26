@@ -22,6 +22,11 @@ source of detection and policy; agent hosts and editors reach it through one com
   (an event over 16 MiB, invalid JSON, nesting past 200 levels, an unknown or malformed
   event, the deadline, an internal error) is a `scan_error` with its own code and fails
   closed under every policy but `audit`.
+- **Sensitive files, however they are read.** A shell command that would print a secret store
+  (`cat .env`, `grep KEY .env`, `base64 < id_rsa`), a search inside one and Copilot's file
+  viewer are denied like a direct read. On Claude Code, so is a prompt naming with `@` a
+  secret store or a file that holds a secret. `ls`, `source .env`, `--env-file .env` and
+  `cp .env.example .env` still run. What a script opens by itself is a documented gap.
 - **Install and health.** `guardtrellis install|uninstall|upgrade|doctor|version`: hook
   entries are written in canonical form from install's own arguments (`--policy` recorded
   in a receipt), never copied from existing entries; `doctor` checks binary, protocol,

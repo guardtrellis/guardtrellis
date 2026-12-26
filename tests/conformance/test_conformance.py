@@ -61,8 +61,8 @@ def test_this_checkouts_guardtrellis_conforms(tmp_path, capsys):
     assert "ghp_" not in report.read_text()
 
 
-def test_copilot_plant_keeps_the_original_argument_format():
-    plant = conformance._plants("marker")["copilot", "preToolUse"]
+def test_copilot_plant_keeps_the_original_argument_format(tmp_path):
+    plant = conformance._plants("marker", tmp_path)["copilot", "preToolUse"]
     args = {"command": "ls", "mode": "sync"}
     expected = {**args, "command": "echo marker"}
     assert plant({"toolArgs": args}) == {"toolArgs": expected}

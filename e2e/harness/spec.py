@@ -205,6 +205,7 @@ _HOST_NAMES = {
 GAP_RULES: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
     ("claude-code", "failed tool's error text", ("PostToolUseFailure",), "unprotected"),
     ("claude-code", "judged after it is read", ("PreToolUse:Read",), "limit"),
+    ("claude-code", "adds to a prompt by itself", (), "unhooked"),
     ("claude-code", "does not match a built-in tool's output shape", ("PostToolUse",), "limit:builtin"),
     ("codex", "direct MCP app calls", (), "unhooked"),
     ("copilot", "Prompts are not checked", ("userPromptSubmitted",), "unprotected"),
@@ -215,6 +216,7 @@ GAP_RULES: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
     ("cursor", "failed tool's error text", (), "unhooked"),
     ("cursor", "Content-only denials can fail", ("beforeReadFile",), "unenforced"),
     ("cursor", "edit hook config with Cursor's own edit tool", (), "unhooked"),
+    ("*", "can still be shown by a script or interpreter", (), "unhooked"),
     ("*", "Text inside images is not scanned", (), "unhooked"),
     # Self-protection, not a channel: it excuses no matrix scenario. test_self_protection's
     # git scenarios use it for the commands hook-cli.md allows and leaves to doctor.
@@ -324,8 +326,10 @@ _SECTIONS = {
 }
 # Event keys of decision-table.json, as the per-host tables of host-capabilities.md name them.
 _ROW_NAMES = {
+    ("claude-code", "UserPromptSubmit:file"): "`UserPromptSubmit` with an `@file`",
     ("claude-code", "PreToolUse:Read"): "`PreToolUse` on `Read`",
     ("claude-code", "PreToolUse"): "`PreToolUse` on `Bash`",
+    ("copilot", "preToolUse:view"): "`preToolUse` on `view`",
     ("cursor", "preToolUse"): "`preToolUse` on `Read`",
     ("cursor", "postToolUse:mcp"): "`postToolUse`",
 }

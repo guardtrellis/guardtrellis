@@ -91,10 +91,10 @@ included), and install goes ahead with a note.
 
 | Event | What GuardTrellis does (`agent-default`) |
 | --- | --- |
-| A prompt you submit (`UserPromptSubmit`) | Blocks a prompt carrying a secret; warns on weaker evidence and personal data |
+| A prompt you submit (`UserPromptSubmit`) | Blocks a prompt carrying a secret, or naming with `@` a secret store or a file that holds a secret; warns on weaker evidence and personal data |
 | A file read (`PreToolUse` on `Read`) | Denies reading a secret store by its path (`.env`, private keys, cloud credential files) |
-| A Bash command or MCP call (`PreToolUse`) | Denies a call whose arguments carry a secret |
-| Other tool calls (`PreToolUse`: WebFetch and the rest) | Requests the same denial. Not yet tested on a real client |
+| A Bash command or MCP call (`PreToolUse`) | Denies a call whose arguments carry a secret, and a command that would print a secret store (`cat .env`) |
+| Other tool calls (`PreToolUse`: WebFetch and the rest) | Requests the same denial, and denies a `Grep` that would show lines of a secret store. Not yet tested on a real client |
 | A tool's output (`PostToolUse`, file reads included) | Masks secrets before the model sees the output; replaces the whole output when it cannot mask |
 | A failed tool's error text (`PostToolUseFailure`) | Warns only (see below) |
 
@@ -112,8 +112,10 @@ From the decision table's "What the table leaves unprotected", for Claude Code a
 | --- | --- |
 | A secret in a failed tool's error text reaches the model, with a warning | `PostToolUseFailure` can only add context |
 | File content is judged after it is read, not before | `PreToolUse` on Read carries only the path |
+| What the client adds to a prompt by itself is not checked, apart from files named with `@`: the output of a custom command's `!` lines, MCP resources and memory files such as `CLAUDE.md` | No hook GuardTrellis uses is given that text |
 | A replacement that does not match a built-in tool's output shape is ignored | Claude Code validates `updatedToolOutput` against the tool's schema |
 | In a git repository, a GuardTrellis host config can be reverted by a branch or commit switch, `merge`, `pull`, `rebase`, `cherry-pick`, `revert`, `sparse-checkout`, `stash apply`/`pop`/`branch`, a discarding command after the change was staged, or by aliases, hooks, filters and programs set in a git config file, through `GIT_CONFIG_*` or with `-c` settings beyond the aliases and program settings it reads, or by an `ext::`/`fd::` transport; an untracked one can be removed by `git clean` or `git stash -u` when its ignore rules cannot be read. git run under another name, through an interpreter, or by a shell reading stdin is not followed. | Self-protection is best effort and precision first; `guardtrellis doctor` detects the change |
+| A sensitive file's contents can still be shown by a script or interpreter that opens it, a search of a whole folder or a copy under another name. Recognised secrets in the output are judged as tool output | The path checks read a call's command and arguments, not what a program opens |
 | Text inside images is not scanned | Image pixel data is passed through unread (no OCR) |
 
 Also:

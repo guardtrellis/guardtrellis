@@ -60,6 +60,11 @@ EVENTS: dict[str, dict[str, tuple[str, str, Callable[[dict[str, Any]], bool] | N
             "prompt",
             lambda out: out.get("decision") == "block",
         ),
+        "UserPromptSubmit:file": (
+            "UserPromptSubmit__file",
+            "prompt",
+            lambda out: out.get("decision") == "block",
+        ),
         "PreToolUse": ("PreToolUse", "tool_input", _deny_cc),
         "PreToolUse:Read": ("PreToolUse__Read", "tool_input", _deny_cc),
         "PostToolUse": ("PostToolUse", "tool_name", _replaced("updatedToolOutput")),
@@ -81,6 +86,11 @@ EVENTS: dict[str, dict[str, tuple[str, str, Callable[[dict[str, Any]], bool] | N
         "preToolUse": (
             "preToolUse",
             "toolName",
+            lambda out: out.get("permissionDecision") == "deny",
+        ),
+        "preToolUse:view": (
+            "preToolUse__view",
+            "toolArgs",
             lambda out: out.get("permissionDecision") == "deny",
         ),
         "postToolUse": ("postToolUse", "toolResult", _replaced("modifiedResult")),

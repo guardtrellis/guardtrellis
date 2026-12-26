@@ -73,6 +73,9 @@ def write_fixture(root: Path, record: dict) -> None:
         record["event"] = "PreToolUse:Read"
     if host == "codex" and event == "PreToolUse" and payload.get("tool_name") == "view_image":
         record["event"] = "PreToolUse:view_image"
+    viewer = payload.get("toolName", payload.get("tool_name")) in ("view", "Read")
+    if host == "copilot" and event == "preToolUse" and viewer:
+        record["event"] = "preToolUse:view"
     variant = ".snake_case" if host == "copilot" and "hook_event_name" in payload else ""
     stem = f"captured-{version}-{record['event'].replace(':', '__')}{variant}"
     directory = root / host

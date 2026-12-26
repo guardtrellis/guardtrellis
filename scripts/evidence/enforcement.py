@@ -108,6 +108,12 @@ SPEC_ROWS: tuple[SpecRow, ...] = (
     SpecRow("claude-code", "judged after it is read", (), "a limit: content is masked after the read"),
     SpecRow(
         "claude-code",
+        "adds to a prompt by itself",
+        (),
+        "a limit: the prompt channel is what the user submits and the files it names",
+    ),
+    SpecRow(
+        "claude-code",
         "does not match a built-in tool's output shape",
         (),
         "a replacement Claude Code ignores leaves a built-in tool's output as it was",
@@ -143,6 +149,12 @@ SPEC_ROWS: tuple[SpecRow, ...] = (
     ),
     SpecRow("cursor", "edit hook config with Cursor's own edit tool", (), "self-protection, not a channel"),
     SpecRow("*", "host config can be reverted", (), "self-protection, not a channel"),
+    SpecRow(
+        "*",
+        "can still be shown by a script or interpreter",
+        (),
+        "a limit of path rules: the output is judged as tool output",
+    ),
     SpecRow("*", "Text inside images is not scanned", (), "a limit on every channel"),
 )
 

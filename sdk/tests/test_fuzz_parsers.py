@@ -181,7 +181,11 @@ BLOCKING = (
 def _event_key(host: str, payload: Any, flag: str | None) -> str | None:
     """The decision-table key the hook would see for a payload, if it can tell."""
     if host == "copilot":
-        return flag
+        viewer = isinstance(payload, dict) and (
+            payload.get("toolName") in ("view", "Read")
+            or payload.get("tool_name") in ("view", "Read")
+        )
+        return "preToolUse:view" if flag == "preToolUse" and viewer else flag
     if not isinstance(payload, dict) or not isinstance(payload.get("hook_event_name"), str):
         return None
     name = payload["hook_event_name"]

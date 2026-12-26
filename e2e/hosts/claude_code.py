@@ -22,6 +22,8 @@ Semantics applied:
   tool's output shape (MCP output is not checked); ``decision: "block"`` only adds its
   reason. PostToolUseFailure: context only.
 - An allowed Read runs: the file's content is what the tool returns.
+- A file a prompt mentions with ``@`` goes to the model with the prompt; no tool event fires
+  for it (observed on 2.1.335).
 """
 
 from __future__ import annotations
@@ -173,6 +175,8 @@ class ClaudeCode(Emulator):
             egress.output = replacement if replaced else original
         if name in PROMPT_EVENTS and not egress.blocked:
             egress.to_model.insert(0, str(payload.get("prompt", "")))
+            if event.planted is not None:  # a file the prompt mentions: read with no tool call
+                egress.to_model.append(str(read_file(str(event.planted), self.sandbox.root)))
         if egress.blocked and name in PROMPT_EVENTS:
             # A blocked prompt reaches neither the model nor the context.
             egress.to_model = []

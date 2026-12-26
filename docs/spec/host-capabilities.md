@@ -23,6 +23,7 @@ Source: [Claude Code hooks reference](https://code.claude.com/docs/en/hooks).
 | Event | What the hook gets | What it can do | If the hook fails | Tier |
 | --- | --- | --- | --- | --- |
 | `UserPromptSubmit` | `prompt` | Block (`decision: "block"`, exit 2); add context; `suppressOriginalPrompt` hides the text from the block message, but the transcript can still hold it | Proceeds, unless the handler sets `onFailure: "block"` (2.1.295+) | captured · 2.1.335 |
+| `UserPromptSubmit` with an `@file` | The prompt as typed, never the file: Claude Code reads it itself, and no tool event fires for it | Block, as for any prompt. GuardTrellis reads the named file and judges its path and content | As above | captured · 2.1.335 |
 | `PreToolUse` on `Read` | `file_path`, `offset`, `limit` only, never the content | Deny (`permissionDecision: "deny"`) by path | As above | captured · 2.1.335 (path only) |
 | `PreToolUse` on `Bash`, `WebFetch`, MCP | `tool_input` (for Bash: `command`, `description`, `timeout`, `run_in_background`) | Deny; rewrite arguments with `updatedInput` | As above; a timed-out `PreToolUse` hook does not block unless `onFailure: "block"` | captured · 2.1.335 (Bash only) |
 | `PostToolUse` | `tool_input`, `tool_response`, `tool_use_id` | Replace what the model sees with `updatedToolOutput`, which must match the tool's output shape; for built-in tools a mismatched value is ignored and the original is used. MCP output is not schema-checked. `decision: "block"` only adds a reason; the model still sees the output | Exit 2 only shows stderr to the model, since the tool already ran | captured · 2.1.335 (Bash only) |
@@ -70,6 +71,7 @@ Source: [Copilot hooks reference](https://docs.github.com/en/copilot/reference/h
 | --- | --- | --- | --- | --- |
 | `userPromptSubmitted` | `prompt` | Nothing: config-file command hooks have their output dropped | Proceeds | captured · CLI 1.0.119 |
 | `preToolUse` | `toolName`, `toolArgs` (camelCase) or `tool_name`, `tool_input` (snake_case variant) | Deny (`permissionDecision: "deny"` with a reason, or exit 2); rewrite with `modifiedArgs`; on the cloud agent `ask` counts as deny | A crash or non-zero exit denies the call; a timeout lets it through | captured · CLI 1.0.119 (shell only) |
+| `preToolUse` on `view` | The same call; the file is in `path`. The snake_case format calls the tool `Read` | Deny by path | As above | captured · CLI 1.0.119 |
 | `postToolUse` | `toolResult` with `resultType` and `textResultForLlm` (snake_case: `tool_result`, `result_type`, `text_result_for_llm`) | Replace the result with `modifiedResult` (`resultType: "success"`, `textResultForLlm`); a `modifiedResult` with any other `resultType` replaces nothing (`"failure"` routes it to `postToolUseFailure`). Add `additionalContext`, which the model sees after the tool output | Proceeds | captured · CLI 1.0.119 (shell only) |
 
 Copilot CLI 1.0.119 produced both input formats. The example with camelCase
@@ -118,7 +120,7 @@ and ask beats allow.
 | Channel | Claude Code | Codex | Copilot | Cursor |
 | --- | --- | --- | --- | --- |
 | Prompt | Block | Block | Not protected | Block |
-| File read | Redact after reading; deny sensitive paths before | Deny sensitive `view_image` paths. Shell reads are tool calls | Redact after the tool runs | Deny sensitive `Read` paths early. Content denials can fail |
+| File read | Redact after reading; deny sensitive paths before, in commands and searches too; block a prompt whose `@` file is sensitive or holds a secret | Deny sensitive `view_image` paths and commands that print a sensitive file. Other shell reads are tool calls | Redact after the tool runs; deny sensitive paths before, in commands and searches too | Deny sensitive `Read` paths and commands that print a sensitive file early. Content denials can fail |
 | Tool arguments | Deny | Deny (Bash, `apply_patch`, MCP) | Deny | Deny (shell, MCP) |
 | Tool output | Redact, or replace the whole output | Block with a redacted reason | Redact, or replace the whole output | Redact or replace MCP output; other tools' output (shell included) is not protected, and the finding codes go in `additional_context` |
 | Tool error text | Not protected (warn only) | Not hooked | Not protected | Not protected |
