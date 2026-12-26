@@ -91,8 +91,9 @@ test('the Windows runtime notice retains the references to the Microsoft terms',
   });
   const notice = fs.readFileSync(path.join(vendored, 'msvc-runtime.txt'), 'utf8');
   assert.ok(text.includes(notice.trimEnd()));
-  assert.ok(text.includes('https://visualstudio.microsoft.com/license-terms/'));
-  assert.ok(text.includes('https://learn.microsoft.com/visualstudio/releases/2022/redistribution'));
+  const links = new Set(text.match(/https:\/\/[^\s<>()]*[^\s<>().,]/g));
+  assert.ok(links.has('https://visualstudio.microsoft.com/license-terms/'));
+  assert.ok(links.has('https://learn.microsoft.com/visualstudio/releases/2022/redistribution'));
   assert.match(text, /licence texts or references/);
 });
 
