@@ -86,11 +86,12 @@ controls: see [what changes in 0.3.0](compatibility_0.3.md), the
   permissions, resource constraints, and approvals. An allowed, schema-valid tool call
   can still be dangerous or unauthorized. GuardTrellis executes no tools.
 
-PII, secret, and literal checks do not decode quoted JSON escape sequences: they inspect
-the actual characters passed to them. Tool argument text scanners likewise see JSON text.
+`SecretScanner` and `PIIScanner` also read the common escapes in a text (`\u0040`, `%40`)
+since 0.3.0; `LiteralScanner` and `legacy-0.2` inspect only the actual characters passed to
+them. Tool argument text scanners likewise see JSON text.
 For semantic PII checks on structured values, decode and validate each relevant value
 before reserializing and performing the final tool/schema check. Do not assume scanning
-serialized JSON catches escaped or encoded sensitive values.
+serialized JSON catches every escaped or encoded sensitive value.
 The [decoded-query recipe](decoded_query.md) demonstrates this handoff for one bounded
 `search.query` string through the existing public APIs. It does not add recursive scanning,
 normalization, repeated escape decoding, or broader detector coverage.

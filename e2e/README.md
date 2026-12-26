@@ -197,6 +197,26 @@ for the page's interactive `/hooks` step): the page's prompt is blocked, a benig
 through. VS Code's page has no test (editor commands). `scripts/evidence/docs.py` counts the
 pages whose tests passed (Codex's only with its trust step).
 
+## An application that uses the SDK
+
+`apps/support_bot/support-bot` is a small customer-support chatbot written the way a customer
+would write one with the `guardtrellis` package: a help-document search, a model, one tool
+(an order lookup) behind `ToolGuard`, a streamed answer and a log file. It uses only the
+package's public names and the standard library, so it needs nothing the suite's environment
+lacks. `tests/test_app_support_bot.py` starts it as a server process of its own, with a home
+inside the test's sandbox and the Python behind the console script under test (this
+checkout's for a frozen binary, which has no package), and talks HTTP to it. The model and
+the order service are recording stand-ins on 127.0.0.1 (`apps/support_bot/standins.py`).
+
+A test looks at what those stand-ins received, what the customers were sent and what the app
+wrote, never at what GuardTrellis says it did. Each secret goes through the same app twice.
+With `SUPPORT_BOT_GUARD=off` it must show up in the places the case names, which shows the
+search can see it there; with the checks on it must show up nowhere. The harmless twin of
+the whole suite is an ordinary conversation that must be, byte for byte, what the app
+without checks sends, receives and answers. The app runs unconfined, also in CI: it is the
+suite's own program, not the binary under test. It has no `.py` suffix because the suite's
+modules never import the SDK (`test_canaries.py` checks each of them) and this program must.
+
 ## Real hosts
 
 The real-host tests run only when asked for (`--tier real-hosts`, `--with-real-hosts`),
@@ -307,6 +327,7 @@ From e2e review 6; each is hardening, none a known escape:
 | `harness/outside.py` | What a scenario's runs wrote outside its root (confined or best effort) |
 | `harness/safefs.py` | The only way the harness touches sandbox files (no links followed) |
 | `hosts/` | One emulator per host |
+| `apps/support_bot/` | A chatbot that uses the SDK, run as a server, and the stand-ins for its model and order service |
 | `tests/` | The suite; `test_emulators.py` and `test_judge.py` test the harness itself |
 | `evidence/` | Real-host evidence files, written by real-host runs; never committed (gitignored but for its README, which says what goes there); CI uploads them as artifacts |
 
