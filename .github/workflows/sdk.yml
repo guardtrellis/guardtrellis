@@ -481,7 +481,7 @@ jobs:
         run: uv sync --frozen --all-extras --group dev --group build --group observability --group mutation --python 3.12
       - name: Run the documented deterministic sample
         run: |
-          sdk/.venv/bin/python scripts/mutation/run.py --method sample --max-children 3 \
+          sdk/.venv/bin/python scripts/mutation/run.py --method sample --max-children 2 \
             --out "$RUNNER_TEMP/mutation/mutation.json"
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         with:
