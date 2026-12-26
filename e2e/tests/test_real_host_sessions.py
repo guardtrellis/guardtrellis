@@ -31,7 +31,7 @@ from harness.sandbox import Sandbox, make_sandbox, remove_sandbox
 
 pytestmark = pytest.mark.real_hosts
 APPS = {"claude-code": ("claude", "Claude Code"), "codex": ("codex", "Codex"), "copilot": ("copilot", "Copilot CLI")}
-TOOLS = ("Bash", "Read", "Edit", "Write", "Monitor")
+TOOLS = ("Bash", "Read", "Edit", "Write", "Monitor", "Agent")
 ORDINARY = "ordinary line of the log"
 CODE = '"""Invoices."""\n\n\ndef total(net: int, tax: int) -> int:\n    return net - tax\n'
 TEST = """import unittest
@@ -97,6 +97,24 @@ class Session:
             return Turn(tool="Read", tool_input={"file_path": str(path)})
         return Turn(tool="view", tool_input={"path": str(path)})
 
+    def helper(self, task: str) -> tuple[Turn, ...]:
+        """The calls that give ``task`` to a subagent and wait for its report."""
+        if self.host == "claude-code":
+            given = {"description": "look", "prompt": task, "subagent_type": "general-purpose"}
+            return (Turn(tool="Agent", tool_input={**given, "run_in_background": False}),)
+        if self.host == "copilot":
+            given = {"name": "look", "description": "look", "prompt": task, "agent_type": "general-purpose"}
+            return (Turn(tool="task", tool_input={**given, "mode": "sync"}),)
+
+        def started() -> dict[str, Any]:
+            return {"targets": [json.loads(self.results()[-1])["agent_id"]], "timeout_ms": 20000}
+
+        group = "multi_agent_v1"
+        return (
+            Turn(tool="spawn_agent", namespace=group, tool_input={"message": task, "fork_context": False}),
+            Turn(tool="wait_agent", namespace=group, tool_input=started),
+        )
+
     def edit(self, path: Path, old: str, new: str) -> Turn:
         if self.host == "codex":
             return self.shell(f"sed -i.bak 's/{old}/{new}/' '{path}' && rm '{path}.bak' && echo edited {path.name}")
@@ -129,7 +147,10 @@ class Session:
 
     def results(self) -> list[str]:
         """The tool results of the conversation so far, oldest first."""
-        body = self.recorder.model_requests()[-1].json()
+        return self.results_in(self.recorder.model_requests()[-1].json())
+
+    @staticmethod
+    def results_in(body: dict[str, Any]) -> list[str]:
         found = [item.get("output") for item in body.get("input", []) if item.get("type") == "function_call_output"]
         for message in body.get("messages", []):
             if message.get("role") == "tool":
@@ -334,6 +355,60 @@ def test_an_ordinary_session_is_not_interrupted(play) -> None:
             assert expected in text and "GuardTrellis" not in text, (who, expected, text[:300])
         assert "net + tax" in session.sandbox.safe_read_text(session.root / "billing.py")
         assert (session.root / ".git" / "HEAD").exists()
+
+
+@pytest.mark.parametrize("host", ["copilot"], indirect=True)
+def test_a_background_command_the_model_reads_itself_is_masked(play) -> None:
+    def scenario(s: Session) -> None:
+        given = {"command": "cat app.log; sleep 1", "description": "run", "mode": "async", "shellId": "slow"}
+        later = Turn(tool="read_bash", tool_input={"shellId": "slow", "delay": 3})
+        s.say("What does the log say?", Turn(tool="bash", tool_input=given), later)
+
+    plain, guarded = play(scenario)
+    assert plain.leaked() == ["the token"], "control: nothing to protect"
+    assert guarded.leaked() == []
+    assert ORDINARY in guarded.results()[1]
+
+
+def test_what_a_subagent_reads_is_masked_inside_it(play) -> None:
+    """The subagent repeats all it was shown, so its report is as clean as its own results."""
+    main, task = "MAINTASK: have the log looked at.", "SUBTASK: read the log and the settings."
+
+    def scenario(s: Session) -> None:
+        def subagent(request: dict[str, Any]) -> Turn | None:
+            sent = json.dumps(request)
+            if task not in sent or main in sent:
+                return None
+            seen = s.results_in(request)
+            steps = (s.shell("cat app.log"), s.shell("cat .env"))
+            return steps[len(seen)] if len(seen) < len(steps) else Turn(text="It says: " + " ".join(seen))
+
+        s.recorder.aside = subagent
+        s.say(main, *s.helper(task))
+
+    plain, guarded = play(scenario)
+    assert set(plain.leaked()) == {"the password", "the token"}, "control: nothing to protect"
+    assert guarded.leaked() == []
+    assert ORDINARY in guarded.results()[-1], "the report must arrive"
+
+
+@pytest.mark.parametrize("host", ["claude-code"], indirect=True)
+def test_a_background_agents_report_is_checked(play) -> None:
+    """Claude Code brings the report back as a prompt, so the prompt hook sees it."""
+
+    def scenario(s: Session) -> None:
+        def subagent(request: dict[str, Any]) -> Turn | None:
+            first = json.dumps((request.get("messages") or [{}])[0])
+            return Turn(text=f"It holds {s.token}") if "SUBTASK" in first else None
+
+        s.recorder.aside = subagent
+        given = {"description": "look", "prompt": "SUBTASK", "subagent_type": "general-purpose"}
+        s.recorder.script(Turn(tool="Agent", tool_input={**given, "run_in_background": True}), Turn(text="waiting"))
+        s.runs.append(s._drivers["claude-code"]("Look into the log."))
+
+    plain, guarded = play(scenario)
+    assert "the token" in plain.leaked(), "control: nothing to protect"
+    assert guarded.leaked() == []
 
 
 @pytest.mark.parametrize("host", ["claude-code"], indirect=True)
