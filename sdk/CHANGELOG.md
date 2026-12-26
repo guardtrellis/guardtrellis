@@ -27,6 +27,8 @@ source of detection and policy; agent hosts and editors reach it through one com
   viewer are denied like a direct read. On Claude Code, so is a prompt naming with `@` a
   secret store or a file that holds a secret. `ls`, `source .env`, `--env-file .env` and
   `cp .env.example .env` still run. What a script opens by itself is a documented gap.
+  Source code such as `app.env.ts`, `.env.d.ts` and public bundles such as `fullchain.pem`
+  are no longer taken for secret stores.
 - **Install and health.** `guardtrellis install|uninstall|upgrade|doctor|version`: hook
   entries are written in canonical form from install's own arguments (`--policy` recorded
   in a receipt), never copied from existing entries; `doctor` checks binary, protocol,

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ntpath
 import os
+import time
 
 import pytest
 
@@ -26,6 +27,31 @@ from guardtrellis.hooks import _paths
         ("/p/.env.dist", []),
         ("/p/environment.ts", []),
         ("/p/server.pem", ["sensitive_path_private_key"]),
+        # Source code and type declarations named after the environment, not the values.
+        ("/p/src/app.env.ts", []),
+        ("/p/src/app.env.test.ts", []),
+        ("/p/src/server.env.mjs", []),
+        ("/p/src/settings.env.py", []),
+        ("/p/docs/prod.env.md", []),
+        ("/p/.env.d.ts", []),
+        ("/p/.env.js", ["sensitive_path_env_file"]),
+        ("/p/.env.local.ts", ["sensitive_path_env_file"]),
+        ("/p/prod.env", ["sensitive_path_env_file"]),
+        ("/p/prod.env.local", ["sensitive_path_env_file"]),
+        ("/p/app.env.ts.bak", ["sensitive_path_env_file"]),
+        ("/p/app.env.ts/.env", ["sensitive_path_env_file"]),
+        ("/p/app.env.json", ["sensitive_path_env_file"]),
+        # Public certificates by convention; cert.pem often holds its key as well.
+        ("/etc/letsencrypt/live/x/fullchain.pem", []),
+        ("/etc/letsencrypt/live/x/chain.pem", []),
+        ("/usr/lib/python3/site-packages/certifi/cacert.pem", []),
+        ("/p/ca-bundle.pem", []),
+        ("/p/certs/ca.pem", []),
+        ("/etc/letsencrypt/live/x/privkey.pem", ["sensitive_path_private_key"]),
+        ("/p/cert.pem", ["sensitive_path_private_key"]),
+        ("/p/my-chain.pem", ["sensitive_path_private_key"]),
+        ("/p/ca.key", ["sensitive_path_private_key"]),
+        ("/p/fullchain.pem/tls.key", ["sensitive_path_private_key"]),
         ("/p/tls.key", ["sensitive_path_private_key"]),
         ("/home/u/.ssh/id_ed25519", ["sensitive_path_private_key", "sensitive_path_ssh"]),
         ("/home/u/.ssh/id_rsa.pub", []),
@@ -59,6 +85,15 @@ from guardtrellis.hooks import _paths
 )
 def test_the_rules_name_credential_files_only(path, codes):
     assert _paths.sensitive(path, "/") == codes
+
+
+@pytest.mark.parametrize(
+    "name", [".env" * 30_000, "a" + ".env.a" * 20_000, "a.env" + ".ts" * 40_000]
+)
+def test_a_very_long_name_is_judged_at_once(name):
+    start = time.thread_time()
+    _paths.sensitive(f"/p/{name}", "/")
+    assert time.thread_time() - start < 1
 
 
 @pytest.mark.parametrize(

@@ -22,14 +22,24 @@ __all__ = ["RULES", "fold", "forms", "sensitive"]
 
 # (finding code, pattern on the folded absolute path). Codes have class sensitive_path.
 RULES: tuple[tuple[str, str], ...] = (
-    # .env, .env.local, prod.env; not .env.example and other templates.
+    # .env, .env.local, prod.env; not .env.example and other templates, not a type
+    # declaration (.env.d.ts), not source code named after its subject (app.env.ts). A
+    # .env.js or .env.py stays: some projects keep the values themselves there.
     (
         "sensitive_path_env_file",
-        r"(?:^|/)(?:\.env|[^/]+\.env)"
-        r"(?:\.(?!(?:example|sample|template|dist|defaults|schema|tpl)$)[^/.]+)*$",
+        r"(?:^|/)(?!\.env\.d\.[cm]?ts$)"
+        r"(?![^/.][^/]*\.(?:[cm]?[jt]s|[jt]sx|py|rb|go|rs|java|kt|cs|php|swift"
+        r"|vue|css|html?|mdx?)$)"
+        r"[^/]*\.env(?:\.(?!(?:example|sample|template|dist|defaults|schema|tpl)$)[^/.]+)*$",
     ),
     ("sensitive_path_env_file", r"(?:^|/)\.envrc$"),
-    ("sensitive_path_private_key", r"\.(?:pem|key|p12|pfx|jks|keystore|ppk|p8)$"),
+    # Bundles that hold public certificates by convention are not keys (a key pasted into
+    # one is still found in its content). cert.pem stays: it often travels with its key.
+    (
+        "sensitive_path_private_key",
+        r"(?:^|/)(?!(?:full)?chain\.pem$|ca(?:cert|-cert|-bundle|-certificates)?\.pem$)"
+        r"[^/]*\.(?:pem|key|p12|pfx|jks|keystore|ppk|p8)$",
+    ),
     ("sensitive_path_private_key", r"(?:^|/)id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?$"),
     (
         "sensitive_path_ssh",
