@@ -77,7 +77,7 @@ test('native libraries take their notices from the vendored folder (review 2, N1
   assert.throws(() => run([{ name: '../x', purl: 'pkg:generic/../x' }]), /no licence/);
   // The repository's own folder has a text for every native library gt_sbom.py lists.
   const vendored = path.join(__dirname, '..', '..', '..', '..', 'packaging', 'sbom', 'licenses');
-  for (const name of ['openssl', 'libffi', 'zlib', 'expat', 'mpdecimal', 'bzip2', 'xz', 'libgcc', 'sqlite', 'msvc-runtime']) {
+  for (const name of ['openssl', 'libffi', 'zlib', 'expat', 'mpdecimal', 'bzip2', 'xz', 'zstd', 'libgcc', 'sqlite', 'msvc-runtime']) {
     assert.ok(fs.statSync(path.join(vendored, `${name}.txt`)).size > 100, name);
   }
 });

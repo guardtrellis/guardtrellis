@@ -524,6 +524,7 @@ NATIVE: tuple[Native, ...] = (
     Native("mpdecimal", "BSD-2-Clause", ("libmpdec",), True),
     Native("bzip2", "bzip2-1.0.6", ("libbz2",), True),
     Native("xz", "0BSD", ("liblzma",), True),
+    Native("zstd", "BSD-3-Clause", ("libzstd",), False),  # needed by some Linux OpenSSL builds
     Native("libgcc", "GPL-3.0-or-later WITH GCC-exception-3.1", ("libgcc_s",), False),
     Native("sqlite", "blessing", ("libsqlite3", "sqlite3.dll"), False),
     Native(

@@ -239,11 +239,12 @@ def test_native_libraries_a_build_carries_are_components_with_licences(
 ) -> None:
     """Review 2, N10: native libraries PyInstaller collects next to CPython (OpenSSL,
     libffi, libgcc_s, the MSVC runtime...) are listed, each with a licence the notices use."""
-    build = make_build(tmp_path / "build", "libgcc_s.so.1", "libcrypto.so.3", "VCRUNTIME140.dll")
+    build = make_build(tmp_path / "build", "libgcc_s.so.1", "libcrypto.so.3", "libzstd.so.1", "VCRUNTIME140.dll")
     assert gt_sbom.native_libraries(build) == {
         "libgcc": ["libgcc_s.so.1"],
         "msvc-runtime": ["VCRUNTIME140.dll"],
         "openssl": ["libcrypto.so.3"],
+        "zstd": ["libzstd.so.1"],
     }
     doc = gt_sbom.python_sbom(
         LOCK, archive, VERSION, target="linux-x64", python="3.12.8", pyinstaller=True,
