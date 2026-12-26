@@ -3,7 +3,7 @@ Messages API and the OpenAI Chat Completions and Responses APIs for an agent hos
 against it (``ANTHROPIC_BASE_URL``, ``OPENAI_BASE_URL``), and records every request, so a
 test can check what a real host sent to "the model".
 
-Replies are scripted: a queue of turns, each either text or one tool call; when the queue
+Replies are scripted: a queue of turns, each either text or tool calls; when the queue
 is empty the model answers "OK" and ends its turn. Streaming (server-sent events) and
 plain JSON replies are both supported. It listens on 127.0.0.1 only.
 """
@@ -26,6 +26,15 @@ class Turn:
     # What the tool is called with; a function where it needs an earlier result (a task id).
     tool_input: dict[str, Any] | Callable[[], dict[str, Any]] | None = None
     namespace: str | None = None  # Codex groups MCP tools by server
+    also: tuple[Turn, ...] = ()  # further tool calls the model makes in the same reply
+
+    def calls(self) -> tuple[Turn, ...]:
+        return (self, *self.also) if self.tool else ()
+
+    def settled(self) -> Turn:
+        """This turn with its inputs worked out."""
+        given = self.tool_input() if callable(self.tool_input) else self.tool_input
+        return replace(self, tool_input=given, also=tuple(turn.settled() for turn in self.also))
 
 
 @dataclass
@@ -86,7 +95,7 @@ class Recorder:
             return turn
         with self._lock:
             turn = self.turns.pop(0) if self.turns else Turn(text="OK")
-        return replace(turn, tool_input=turn.tool_input()) if callable(turn.tool_input) else turn
+        return turn.settled()
 
     def reset(self) -> None:
         """Forget recorded requests and any unused script."""
@@ -119,24 +128,24 @@ def _sse(events: Iterator[tuple[str | None, dict[str, Any]]]) -> bytes:
 
 def _anthropic(turn: Turn, model: str, stream: bool) -> tuple[bytes, str]:
     message_id = "msg_" + uuid.uuid4().hex[:20]
-    if turn.tool:
-        block: dict[str, Any] = {
+    blocks: list[dict[str, Any]] = [
+        {
             "type": "tool_use",
             "id": "toolu_" + uuid.uuid4().hex[:20],
-            "name": turn.tool,
-            "input": turn.tool_input or {},
+            "name": call.tool,
+            "input": call.tool_input or {},
         }
-        stop = "tool_use"
-    else:
-        block = {"type": "text", "text": turn.text or ""}
-        stop = "end_turn"
+        for call in turn.calls()
+    ]
+    stop = "tool_use" if blocks else "end_turn"
+    blocks = blocks or [{"type": "text", "text": turn.text or ""}]
     usage = {"input_tokens": 10, "output_tokens": 5}
     message = {
         "id": message_id,
         "type": "message",
         "role": "assistant",
         "model": model,
-        "content": [block],
+        "content": blocks,
         "stop_reason": stop,
         "stop_sequence": None,
         "usage": usage,
@@ -146,31 +155,17 @@ def _anthropic(turn: Turn, model: str, stream: bool) -> tuple[bytes, str]:
 
     def events() -> Iterator[tuple[str | None, dict[str, Any]]]:
         yield "message_start", {"type": "message_start", "message": {**message, "content": [], "stop_reason": None}}
-        if block["type"] == "text":
-            yield (
-                "content_block_start",
-                {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        for index, block in enumerate(blocks):
+            text = block["type"] == "text"
+            start = {"type": "text", "text": ""} if text else {**block, "input": {}}
+            delta = (
+                {"type": "text_delta", "text": block["text"]}
+                if text
+                else {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}
             )
-            yield (
-                "content_block_delta",
-                {
-                    "type": "content_block_delta",
-                    "index": 0,
-                    "delta": {"type": "text_delta", "text": block["text"]},
-                },
-            )
-        else:
-            start = {**block, "input": {}}
-            yield "content_block_start", {"type": "content_block_start", "index": 0, "content_block": start}
-            yield (
-                "content_block_delta",
-                {
-                    "type": "content_block_delta",
-                    "index": 0,
-                    "delta": {"type": "input_json_delta", "partial_json": json.dumps(block["input"])},
-                },
-            )
-        yield "content_block_stop", {"type": "content_block_stop", "index": 0}
+            yield "content_block_start", {"type": "content_block_start", "index": index, "content_block": start}
+            yield "content_block_delta", {"type": "content_block_delta", "index": index, "delta": delta}
+            yield "content_block_stop", {"type": "content_block_stop", "index": index}
         yield (
             "message_delta",
             {
@@ -193,10 +188,12 @@ def _openai_chat(turn: Turn, model: str, stream: bool) -> tuple[bytes, str]:
             "content": None,
             "tool_calls": [
                 {
+                    "index": index,
                     "id": "call_" + uuid.uuid4().hex[:12],
                     "type": "function",
-                    "function": {"name": turn.tool, "arguments": json.dumps(turn.tool_input or {})},
+                    "function": {"name": call.tool, "arguments": json.dumps(call.tool_input or {})},
                 }
+                for index, call in enumerate(turn.calls())
             ],
         }
         finish = "tool_calls"
@@ -219,30 +216,32 @@ def _openai_chat(turn: Turn, model: str, stream: bool) -> tuple[bytes, str]:
 
 def _openai_responses(turn: Turn, model: str, stream: bool) -> tuple[bytes, str]:
     response_id = "resp_" + uuid.uuid4().hex[:12]
-    if turn.tool:
-        item: dict[str, Any] = {
+    items: list[dict[str, Any]] = [
+        {
             "type": "function_call",
-            **({"namespace": turn.namespace} if turn.namespace else {}),
+            **({"namespace": call.namespace} if call.namespace else {}),
             "id": "fc_" + uuid.uuid4().hex[:12],
             "call_id": "call_" + uuid.uuid4().hex[:12],
-            "name": turn.tool,
-            "arguments": json.dumps(turn.tool_input or {}),
+            "name": call.tool,
+            "arguments": json.dumps(call.tool_input or {}),
             "status": "completed",
         }
-    else:
-        item = {
+        for call in turn.calls()
+    ] or [
+        {
             "type": "message",
             "id": "msg_" + uuid.uuid4().hex[:12],
             "role": "assistant",
             "status": "completed",
             "content": [{"type": "output_text", "text": turn.text or "", "annotations": []}],
         }
+    ]
     response = {
         "id": response_id,
         "object": "response",
         "model": model,
         "status": "completed",
-        "output": [item],
+        "output": items,
         "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
     }
     if not stream:
@@ -253,19 +252,13 @@ def _openai_responses(turn: Turn, model: str, stream: bool) -> tuple[bytes, str]
             "response.created",
             {"type": "response.created", "response": {**response, "status": "in_progress", "output": []}},
         )
-        yield "response.output_item.added", {"type": "response.output_item.added", "output_index": 0, "item": item}
-        if item["type"] == "message":
-            yield (
-                "response.output_text.delta",
-                {
-                    "type": "response.output_text.delta",
-                    "item_id": item["id"],
-                    "output_index": 0,
-                    "content_index": 0,
-                    "delta": turn.text or "",
-                },
-            )
-        yield "response.output_item.done", {"type": "response.output_item.done", "output_index": 0, "item": item}
+        for index, item in enumerate(items):
+            place = {"output_index": index, "item": item}
+            yield "response.output_item.added", {"type": "response.output_item.added", **place}
+            if item["type"] == "message":
+                delta = {"item_id": item["id"], "output_index": index, "content_index": 0, "delta": turn.text or ""}
+                yield "response.output_text.delta", {"type": "response.output_text.delta", **delta}
+            yield "response.output_item.done", {"type": "response.output_item.done", **place}
         yield "response.completed", {"type": "response.completed", "response": response}
 
     return _sse(events()), "text/event-stream"

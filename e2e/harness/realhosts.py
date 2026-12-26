@@ -242,6 +242,7 @@ class ClaudeCodeDriver:
         timeout: float = 240,
         via_stdin: bool = False,
         mcp_config: Path | None = None,
+        resume: bool = False,
     ) -> HostRun:
         env = self.sandbox.env({"ANTHROPIC_BASE_URL": self.recorder.url, "ANTHROPIC_API_KEY": LOOPBACK_KEY, **QUIET})
         # Large synthetic prompts exceed OS argument limits. Use the client's pipe input.
@@ -253,6 +254,7 @@ class ClaudeCodeDriver:
             argv += ["--allowedTools", ",".join(allowed_tools)]
         if mcp_config is not None:
             argv += ["--strict-mcp-config", "--mcp-config", str(mcp_config)]
+        argv += ["--continue"] if resume else []  # the last session in this directory
         return _host_run(argv, self.sandbox, env, timeout, stdin=prompt.encode() if via_stdin else b"")
 
 
@@ -271,7 +273,7 @@ class CodexDriver:
         self.recorder = recorder
         self.trust_hooks = trust_hooks
 
-    def run(self, prompt: str, *, timeout: float = 240) -> HostRun:
+    def run(self, prompt: str, *, timeout: float = 240, resume: bool = False) -> HostRun:
         env = self.sandbox.env({"OPENAI_BASE_URL": self.recorder.url + "/v1", "OPENAI_API_KEY": LOOPBACK_KEY, **QUIET})
         provider = f'model_providers.e2e={{name="e2e",base_url="{self.recorder.url}/v1",wire_api="responses"}}'
         argv = [
@@ -282,7 +284,9 @@ class CodexDriver:
         ]
         if self.trust_hooks:
             argv.append("--dangerously-bypass-hook-trust")
-        argv += ["-m", "gpt-5", "-c", "model_provider=e2e", "-c", provider, prompt]
+        argv += ["-m", "gpt-5", "-c", "model_provider=e2e", "-c", provider]
+        argv += ["resume", "--last"] if resume else []
+        argv.append(prompt)
         return _host_run(argv, self.sandbox, env, timeout)
 
 
