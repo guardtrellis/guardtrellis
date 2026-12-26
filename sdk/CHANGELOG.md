@@ -25,7 +25,8 @@ source of detection and policy; agent hosts and editors reach it through one com
   (`cat .env`, `grep KEY .env`, `base64 < id_rsa`), a search inside one and Copilot's file
   viewer are denied like a direct read. On Claude Code, so is a prompt naming with `@` a
   secret store or a file that holds a secret. `ls`, `source .env`, `--env-file .env` and
-  `cp .env.example .env` still run. What a script opens by itself is a documented gap.
+  `cp .env.example .env` still run. What a script opens by itself, and variables printed after
+  the file is loaded, are a documented gap.
   Source code such as `app.env.ts`, `.env.d.ts` and public bundles such as `fullchain.pem`
   are no longer taken for secret stores.
 - **Copilot prompts.** Copilot cannot refuse a prompt, so one holding a secret is replaced

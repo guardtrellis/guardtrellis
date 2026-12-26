@@ -46,7 +46,8 @@ as tool calls and keep the limits below.
 
 On every host, a shell command that would print a sensitive file (`cat .env`,
 `grep KEY .env`, `base64 < id_rsa`) is denied as a direct read of it is, and so is a search
-inside one where the host has a search tool. Commands that only name or use the file still
+inside one where the host has a search tool. That includes a command run in a container or on
+another machine (`docker exec`, `ssh`). Commands that only name or use the file still
 run: `ls`, `test -f .env`, `source .env`, `--env-file .env`, `cp .env.example .env`,
 `git add`. On Claude Code, a file named in a prompt with `@` is checked before the prompt
 is sent.
@@ -89,7 +90,7 @@ The decision table leaves these open, because of what each host lets a hook do:
 | Cursor | Content-only denials can fail and attachments and Tab may bypass the early path check | Only `Read` reaches the `preToolUse` path check. Cursor can ignore `beforeReadFile` denials |
 | Cursor | An agent can edit hook config with Cursor's own edit tool | No protocol-1 hook runs before it; `guardtrellis doctor` detects the change |
 | All hosts | In a git repository, a GuardTrellis host config can be reverted by a branch or commit switch, `merge`, `pull`, `rebase`, `cherry-pick`, `revert`, `sparse-checkout`, `stash apply`/`pop`/`branch`, a discarding command after the change was staged, or by aliases, hooks, filters and programs set in a git config file, through `GIT_CONFIG_*` or with `-c` settings beyond the aliases and program settings it reads, or by an `ext::`/`fd::` transport; an untracked one can be removed by `git clean` or `git stash -u` when its ignore rules cannot be read. git run under another name, through an interpreter, or by a shell reading stdin is not followed. | Self-protection is best effort and precision first; `guardtrellis doctor` detects the change |
-| All hosts | A sensitive file's contents can still be shown by a script or interpreter that opens it, a search of a whole folder or a copy under another name. Recognised secrets in the output are judged as tool output | The path checks read a call's command and arguments, not what a program opens |
+| All hosts | A sensitive file's contents can still be shown by a script or interpreter that opens it, a search of a whole folder, a copy under another name, or a command that loads it and then prints variables (`source .env; env`). Recognised secrets in the output are judged as tool output | The path checks read a call's command and arguments, not what a program opens |
 | All hosts | Text inside images is not scanned | Image pixel data is passed through unread (no OCR) |
 
 Each host can also switch hooks off or let them fail open:

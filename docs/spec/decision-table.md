@@ -62,9 +62,11 @@ the requested `warn` (`wanted`) and the audit log records the `log` that happene
 
 A shell command that would print a sensitive file (`cat .env`, `grep KEY .env`,
 `base64 < id_rsa`), or a search inside one, is decided as the host's own read of that path
-(its `file_read_pre` row). Commands that only name or use the file are left alone: `ls`,
-`test -f .env`, `source .env`, `--env-file .env`, `cp .env.example .env`, `git add`. A
-command that cannot be read within its budget is a `scan_error`.
+(its `file_read_pre` row). The same holds inside `docker exec`, `kubectl exec`, `ssh`,
+PowerShell and `cmd`. Commands that only name or use the file are left alone: `ls`,
+`test -f .env`, `source .env`, `--env-file .env`, `env $(cat .env | xargs) CMD`,
+`cp .env.example .env`, `git add`. A command that cannot be read within its budget is a
+`scan_error`.
 
 Claude Code reads a file named with `@` in a prompt itself, with no tool call, and a prompt
 cannot be masked. The prompt hook reads that file and decides its path (as `PreToolUse:Read`)
@@ -102,7 +104,7 @@ these plainly.
 | Cursor | Content-only denials can fail and attachments and Tab may bypass the early path check | Only `Read` reaches the `preToolUse` path check. Cursor can ignore `beforeReadFile` denials |
 | Cursor | An agent can edit hook config with Cursor's own edit tool | No protocol-1 hook runs before it; `guardtrellis doctor` detects the change |
 | All hosts | In a git repository, a GuardTrellis host config can be reverted by a branch or commit switch, `merge`, `pull`, `rebase`, `cherry-pick`, `revert`, `sparse-checkout`, `stash apply`/`pop`/`branch`, a discarding command after the change was staged, or by aliases, hooks, filters and programs set in a git config file, through `GIT_CONFIG_*` or with `-c` settings beyond the aliases and program settings it reads, or by an `ext::`/`fd::` transport; an untracked one can be removed by `git clean` or `git stash -u` when its ignore rules cannot be read. git run under another name, through an interpreter, or by a shell reading stdin is not followed. | Self-protection is best effort and precision first; `guardtrellis doctor` detects the change |
-| All hosts | A sensitive file's contents can still be shown by a script or interpreter that opens it, a search of a whole folder or a copy under another name. Recognised secrets in the output are judged as tool output | The path checks read a call's command and arguments, not what a program opens |
+| All hosts | A sensitive file's contents can still be shown by a script or interpreter that opens it, a search of a whole folder, a copy under another name, or a command that loads it and then prints variables (`source .env; env`). Recognised secrets in the output are judged as tool output | The path checks read a call's command and arguments, not what a program opens |
 | All hosts | Text inside images is not scanned | Image pixel data is passed through unread (no OCR) |
 
 ## Events not used yet
