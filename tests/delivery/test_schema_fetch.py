@@ -43,10 +43,10 @@ def test_transient_error_then_success_is_verified_and_cached(tmp_path, monkeypat
 
 
 def test_persistent_outage_still_fails_the_required_check(tmp_path, monkeypatch):
-    calls, waits = serve(monkeypatch, 503, 503, 503)
+    calls, waits = serve(monkeypatch, *[503] * 6)
     with pytest.raises(pytest.fail.Exception, match="cannot fetch.*503"):
         _schemas.load("test", tmp_path)
-    assert calls == [(URL, 30)] * 3 and waits == [1, 3]
+    assert calls == [(URL, 30)] * 6 and waits == [1, 3, 8, 16, 32]
     assert not list(tmp_path.iterdir())
 
 

@@ -50,6 +50,9 @@ PINNED: dict[str, tuple[str, str]] = {
 }
 
 
+RETRY_DELAYS = (1, 3, 8, 16, 32)  # seconds
+
+
 def _unavailable(reason: str) -> None:
     if require_tools():
         pytest.fail(f"GT_REQUIRE_TOOLS=1 but {reason}")
@@ -57,8 +60,8 @@ def _unavailable(reason: str) -> None:
 
 
 def _fetch(url: str) -> bytes:
-    """Allow two short retries for a transient upstream failure on a pinned GET."""
-    delays = iter((1, 3))
+    """Retry a pinned GET for about a minute while the upstream gateway is overloaded."""
+    delays = iter(RETRY_DELAYS)
     while True:
         try:
             with urllib.request.urlopen(url, timeout=30) as response:  # noqa: S310 (pinned https URL)
