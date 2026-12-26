@@ -51,8 +51,9 @@ original of a result that should have been withheld.
 An untested tool, unmatched response shape, failed replacement or missed control
 keeps the report incomplete and exits nonzero. Rerun on client changes and each
 30-day evidence cycle. `e2e/tests/test_real_hosts_claude_code_outputs.py` runs the same
-cases with the real-host tests. This report cannot lift the output cap. It never writes
-scoring evidence, records raw payloads or certifies unobserved formats.
+cases with the real-host tests, and only a whole pass there, for the build being scored,
+lets Claude Code's tool output count as verified. This report never writes scoring
+evidence, records raw payloads or certifies unobserved formats.
 
 ## Captures from 23 December 2026
 

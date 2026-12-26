@@ -280,7 +280,8 @@ judges.
   Cursor `tool_output` and Copilot `prompt` remain `none`. The Cursor `beforeReadFile`
   denial remains a documented gap. Only an observed default-policy `preToolUse`
   denial of a sensitive `Read` path can earn `contract-tested` for Cursor `file_read`.
-  This cell stays capped even after a real pass. A channel without a cap can reach
+  This cell stays capped even after a real pass. Claude Code's `tool_output` is capped until
+  `test_real_hosts_claude_code_outputs.py` passes whole on the same build. A channel without a cap can reach
   `verified` with a real-host pass and a passing positive control from the same run
   (`--with-real-hosts`) or from a fresh `e2e/evidence/` file
   for the same build: `binary_identity` is the frozen binary's sha256, or the git commit

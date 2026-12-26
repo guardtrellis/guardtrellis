@@ -15,9 +15,9 @@
       "reason": "The 0.3.0 candidate: 132 host, Git, scanner and index checks (#192, #182, #193, #198), three lifecycle scan checks, 15 for escapes inside nested JSON (#137), five for the SemVer form of a release candidate, 244 for sensitive files read through commands, searches, Copilot's viewer and prompt mentions, 26 for ordinary files the path rules must leave alone, 56 real-world cases (0.2.1 code on 0.3.0, a stuck scanner, long and streamed text, worker processes), three for the Copilot version that checks every prompt, and 86 for the format of a withheld result in every Claude Code tool. Copilot's two captures of its ignored prompt event were replaced by one of the event now used, which removes two parametrized cases."
     },
     "platform": {
-      "count": 633,
+      "count": 639,
       "skipped": 0,
-      "reason": "The 0.3.0 candidate: host, installer, release preview and native aggregation checks (#192, #187, #195, #196) and 18 platform release checks (#177)."
+      "reason": "The 0.3.0 candidate: host, installer, release preview and native aggregation checks (#192, #187, #195, #196) 18 platform release checks (#177), and six for the proof that lifts the cap on Claude Code's tool output."
     },
     "structure": {
       "count": 231,

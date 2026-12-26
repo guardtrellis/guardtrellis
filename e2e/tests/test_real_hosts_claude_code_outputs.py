@@ -16,7 +16,7 @@ import sys
 import pytest
 
 from harness import E2E_ROOT
-from harness.realhosts import version_of
+from harness.realhosts import version_of, write_evidence
 
 if str(E2E_ROOT.parent) not in sys.path:
     sys.path.append(str(E2E_ROOT.parent))
@@ -51,8 +51,36 @@ def test_a_withheld_result_never_reaches_the_model(found, host_cli, need, case, 
     )
 
 
-def test_no_tool_of_the_client_is_left_out(found, host_cli):
-    """A tool a new version adds needs a case here and a format in hooks/_shapes.py."""
+def test_no_tool_of_the_client_is_left_out(found, host_cli, binary, record):
+    """A tool a new version adds needs a case here and a format in hooks/_shapes.py. After a
+    whole run this is the proof that lifts the cap on Claude Code's tool output
+    (scripts/evidence/enforcement.py, SPEC_ROWS)."""
     host_cli("claude", "Claude Code")
     offered = {name for names, _ in found.values() for name in names}
-    assert offered == {case.split(":")[0] for case in capture.CASES}
+    complete = offered == {case.split(":")[0] for case in capture.CASES}
+    if set(found) == set(TRIALS):
+        held = all(ok for (_, mode), (_, ok) in found.items() if mode != "mismatch")
+        # An unknown tool or a control that showed no original leaves the run inconclusive.
+        control = complete and all(ok for (_, mode), (_, ok) in found.items() if mode == "mismatch")
+        entry = {
+            "name": "every built-in tool: a withheld result is not shown",
+            "channel": "tool_output",
+            "status": "pass" if held and control else "fail",
+            "protected": True,
+            "control": "pass" if control else "fail",
+            "proof": "every-tool",
+            "outside_check": "unchecked",
+            "network_check": "not covered",
+            "note": f"{len(offered)} tools, {len(found)} trials",
+        }
+        record(kind="real-host", host="claude-code", **entry)
+        write_evidence(
+            "claude-code",
+            version_of("claude"),
+            binary.label,
+            [entry],
+            binary_version=(binary.version_info or {}).get("version"),
+            binary_identity=binary.identity(),
+            route="every-tool",
+        )
+    assert complete

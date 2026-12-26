@@ -145,7 +145,7 @@ class FakeRun:
         )
 
     def real_host(
-        self, host: str, channel: str, status: str, control: str, outcome: str | None = None
+        self, host: str, channel: str, status: str, control: str, outcome: str | None = None, **fields: Any
     ) -> None:
         outcome = outcome or ("passed" if status in ("pass", "gap") else "failed")
         test = self.case("tests/test_real_hosts.py", "test_real", outcome)
@@ -157,6 +157,7 @@ class FakeRun:
                 "status": status,
                 "control": control,
                 "test": test,
+                **fields,
             }
         )
 
@@ -441,6 +442,55 @@ def test_a_documented_fail_open_path_caps_a_channel_at_contract_tested(tmp_path)
         assert matrix[host][channel] == "contract-tested", (host, channel)
         assert coverage[host][channel]["partial_gaps"] and "fail-open" in coverage[host][channel]["why"]
     assert matrix["codex"]["prompt"] == "verified" and coverage["codex"]["prompt"]["partial_gaps"] == []
+
+
+PROOF = {"proof": "every-tool"}
+
+
+def test_the_proof_of_every_tool_lifts_only_its_own_cap(tmp_path):
+    # #148, 23 December: Claude Code's tool output may count as verified when the evidence
+    # covers the tool list the client has. The row stays in the published table.
+    run = FakeRun()
+    for host in ("claude-code", "codex", "copilot"):
+        run.real_host(host, "tool_output", "pass", "pass", **PROOF)
+    code, evidence = produce(tmp_path, run)
+    assert code == 0
+    cells = {host: evidence["metrics"]["matrix"][host]["tool_output"] for host in HOSTS}
+    assert cells == {
+        "claude-code": "verified", "codex": "contract-tested", "copilot": "contract-tested", "cursor": "none",
+    }  # fmt: skip
+    coverage = evidence["details"]["coverage"]["claude-code"]["tool_output"]
+    assert coverage["partial_gaps"] == [] and coverage["real_host"]["proofs"] == ["every-tool"]
+    assert ("claude-code", "tool_output") in en.spec_rows(HOSTS)[1]
+
+
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        ({"status": "pass", "control": "pass", "proof": "some-tools"}, "contract-tested"),
+        ({"status": "fail", "control": "fail", **PROOF}, "contract-tested"),  # an unknown tool
+        ({"status": "pass", "control": "pass", "outcome": "failed", **PROOF}, "contract-tested"),
+        ({"status": "fail", "control": "pass", **PROOF}, "none"),  # a tool showed the original
+    ],
+)
+def test_the_cap_stays_without_a_whole_proof(tmp_path, row, expected):
+    run = FakeRun()
+    run.real_host("claude-code", "tool_output", "pass", "pass")
+    run.real_host("claude-code", "tool_output", **row)
+    _, evidence = produce(tmp_path, run)
+    assert evidence["metrics"]["matrix"]["claude-code"]["tool_output"] == expected
+
+
+def test_the_proof_of_another_build_lifts_nothing(tmp_path):
+    rows = [{"channel": "tool_output", "status": "pass", "control": "pass", **PROOF}]
+    results = {}
+    for name, commit in (("other", "0" * 40), ("this", SHA)):
+        files = tmp_path / name
+        _evidence_file(files, "claude-code", f"git:{commit}", rows, "2026-12-04T05:00:00+00:00")
+        (tmp_path / f"run-{name}").mkdir()
+        _, evidence = produce(tmp_path / f"run-{name}", FakeRun(), "--real-host-evidence", str(files))
+        results[name] = evidence["metrics"]["matrix"]["claude-code"]["tool_output"]
+    assert results == {"other": "contract-tested", "this": "verified"}
 
 
 def test_real_host_files_count_only_for_this_build(tmp_path):

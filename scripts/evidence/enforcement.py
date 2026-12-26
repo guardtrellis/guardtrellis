@@ -23,7 +23,9 @@ channel the score weighs, each tier:
   ``binary_identity`` is this build's) with at least one result that passed with its
   positive control, and none that leaked. A real host that leaked (its scenario failed,
   its control passed) makes the channel ``none``: shown unenforced. A failed control is
-  inconclusive and verifies nothing.
+  inconclusive and verifies nothing. Where a row documents a fail-open path (SPEC_ROWS'
+  ``fail_open``) the channel stays ``contract-tested``, unless the row names the proof that
+  closes the path (``lifted_by``) and that proof passed on this build.
 
 metrics.verified_on = {host: {channel: day}} for each ``verified`` entry: the day of its
 newest real-host pass. metrics.contract_tested_on = {host: {channel: day}} for each
@@ -99,6 +101,10 @@ class SpecRow:
     # Channels on which the row documents a fail-open path: they count at most
     # contract-tested, whatever real hosts show (wave 2 review 1, N4: integrator's decision).
     fail_open: tuple[str, ...] = ()
+    # The ``proof`` of a real-host result that shows the path closed on the client it ran
+    # (#148, 23 December). The row caps nothing while that result, passed with its control,
+    # is among this build's fresh evidence; without it the cap is back.
+    lifted_by: str = ""
 
 
 # Every gap row must match exactly one of these, and each of these exactly one row: a new,
@@ -118,6 +124,7 @@ SPEC_ROWS: tuple[SpecRow, ...] = (
         (),
         "a replacement Claude Code ignores leaves a built-in tool's output as it was",
         ("tool_output",),
+        lifted_by="every-tool",
     ),
     SpecRow(
         "codex",
@@ -424,14 +431,18 @@ class RealHost:
     inconclusive: int = 0
     sources: set[str] = field(default_factory=set)
     passed_on: dt.date | None = None  # the day of the newest pass with its control
+    proofs: set[str] = field(default_factory=set)  # what those passes prove (SpecRow.lifted_by)
 
 
-def _real_entries(rows: Iterable[Mapping[str, Any]], host: str | None) -> Iterable[tuple[str, str, str, str]]:
+def _real_entries(
+    rows: Iterable[Mapping[str, Any]], host: str | None
+) -> Iterable[tuple[str, str, str, str, str]]:
     for row in rows:
         channel = row.get("channel")
         row_host = host if host is not None else row.get("host")
         if channel in CHANNELS and isinstance(row_host, str):
-            yield row_host, str(channel), str(row.get("status")), str(row.get("control"))
+            status, control, proof = (str(row.get(key) or "") for key in ("status", "control", "proof"))
+            yield row_host, str(channel), status, control, proof
 
 
 def real_hosts(
@@ -456,14 +467,15 @@ def real_hosts(
     if run.ended < committed - CLOCK_SKEW:
         raise ev.ProtocolViolation("the E2E run ended before its commit was made")
 
-    def add(source: str, day: dt.date, entries: Iterable[tuple[str, str, str, str, bool]]) -> None:
-        for host, channel, status, control, case_passed in entries:
+    def add(source: str, day: dt.date, entries: Iterable[tuple[str, str, str, str, str, bool]]) -> None:
+        for host, channel, status, control, proof, case_passed in entries:
             cell = found[(host, channel)]
             cell.entries += 1
             cell.sources.add(source)
             if status == "pass" and control == "pass" and case_passed:
                 cell.passed += 1
                 cell.passed_on = max(day, cell.passed_on or day)
+                cell.proofs.add(proof)
             elif status == "fail" and control == "pass":
                 cell.leaked += 1
             elif status in ("fail", "pass"):
@@ -579,7 +591,12 @@ def judge(
                 )
             open_rows = gaps.get((host, channel), [])
             live = real.get((host, channel), RealHost())
-            partial = fail_open.get((host, channel), [])
+            closed = [r.phrase for r in SPEC_ROWS if r.host == host and r.lifted_by in live.proofs - {""}]
+            partial = [
+                gap
+                for gap in fail_open.get((host, channel), [])
+                if not any(phrase in gap for phrase in closed)
+            ]
             if failed:
                 failures.append(f"{host} {channel}: {failed} result(s) failed")
             if live.leaked:
@@ -626,6 +643,7 @@ def judge(
                     "passed_with_control": live.passed,
                     "leaked": live.leaked,
                     "inconclusive": live.inconclusive,
+                    "proofs": sorted(live.proofs - {""}),
                     "sources": sorted(live.sources),
                 },
             }
@@ -713,6 +731,7 @@ def build(
                 "phrase": r.phrase,
                 "unprotected": list(r.unprotected),
                 "fail_open": list(r.fail_open),
+                "lifted_by": r.lifted_by,
                 "why": r.why,
             }
             for r in SPEC_ROWS
