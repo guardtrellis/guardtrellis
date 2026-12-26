@@ -466,3 +466,123 @@ def test_native_approval_and_real_sealed_archive_layout(tmp_path, monkeypatch):
     archive = output / release.CONFIG.archive_name(VERSION, name)
     sidecar = output / release.CONFIG.sbom_name(archive.name)
     assert not release.checks.sbom_problems(sidecar, artifact=archive, version=VERSION)
+
+
+# --- the Wave 4 evidence only a signed release has ---------------------------------------------
+
+
+def fuzz_report() -> dict:
+    ready = release.readiness
+    policy = ready.ev.load_thresholds()["property_tests"]
+    ok = {"ok": True, "counts": dict(total=1, passed=1, error=0, failed=0, skipped=0, xfailed=0, xpassed=0)}
+    rows = [
+        {
+            "test": f"{file}::{func}",
+            "host": host,
+            "outcome": "passed",
+            "seed": policy["seed"],
+            "example_database": False,
+            "valid_examples": policy["min_examples"],
+            "max_examples": policy["min_examples"],
+        }
+        for file, func, host in ready.robustness.hypothesis_rows(
+            ready.robustness.FUZZ_FILE, ready.robustness.FUZZ_TARGETS
+        )
+    ]
+    return {
+        "commit": SHA,
+        "measured_on": ready.ev.today().isoformat(),
+        "metrics": {"fuzz_ok": True},
+        "details": {"fuzz": {"fuzz_targets": ok, "hostile_content": ok, "hypothesis": {"tests": rows}}},
+    }
+
+
+@pytest.fixture
+def registry(monkeypatch):
+    """PyPI and GitHub as they read once the SDK is published and main is scanned."""
+    files = [f"guardtrellis-{VERSION}-py3-none-any.whl", f"guardtrellis-{VERSION}.tar.gz"]
+    publisher = {"kind": "GitHub", "repository": REPO, "workflow": "release.yml"}
+    replies = {
+        "files": files,
+        "bundle": {"publisher": publisher, "attestations": [{}]},
+        "scans": [
+            {"commit_sha": SHA, "tool": {"name": "CodeQL"}, "error": "", "category": f"/language:{name}"}
+            for name in ("python", "actions", "javascript-typescript")
+        ],
+    }
+
+    def get(*command):
+        if command[0] == "gh":
+            return replies["scans"]
+        if command[-1].endswith("/provenance"):
+            return {"attestation_bundles": [replies["bundle"]]}
+        return replies["files"] and {"urls": [{"filename": name} for name in replies["files"]]}
+
+    monkeypatch.setattr(release, "_get", get)
+    monkeypatch.setattr(release.readiness.ev, "checkout", lambda root: SHA)
+    monkeypatch.setenv("GITHUB_SHA", SHA)
+    return replies
+
+
+def evidence(folder, report=None):
+    folder.mkdir()
+    (folder / "robustness.json").write_text(json.dumps(report or fuzz_report()))
+    release.write_evidence(folder, "f" * 64)
+    names = ("release_security", "distribution")
+    return [json.loads((folder / f"{name}.json").read_text()) for name in names]
+
+
+def test_the_signed_release_measures_its_own_security(tmp_path, registry):
+    security, channels = evidence(tmp_path / "all")
+    assert security["commit"] == channels["commit"] == SHA
+    assert all(security["metrics"].values()) and len(security["metrics"]) == 7
+    assert channels["metrics"] == {
+        "channels_planned": len(release.readiness.CHANNELS),
+        "channels_published": 1,
+    }
+    registry["files"] = None  # not on PyPI yet
+    security, channels = evidence(tmp_path / "unpublished")
+    assert [k for k, v in security["metrics"].items() if not v] == ["trusted_publishing"]
+    assert channels["metrics"]["channels_published"] == 0
+
+
+@pytest.mark.parametrize("change", ["repository", "workflow", "no attestation", "missing file"])
+def test_pypi_files_from_anywhere_else_earn_nothing(registry, change):
+    assert release.pypi_provenance()
+    if change == "missing file":
+        registry["files"].pop()
+    elif change == "no attestation":
+        registry["bundle"]["attestations"] = []
+    else:
+        registry["bundle"]["publisher"][change] = "other"
+    assert not release.pypi_provenance()
+
+
+def test_a_partial_failed_or_older_scan_earns_nothing(registry):
+    assert release.code_scanned(SHA)
+    assert not release.code_scanned("b" * 40)
+    registry["scans"][0]["error"] = "failed"
+    assert not release.code_scanned(SHA)
+    registry["scans"].pop(0)
+    assert not release.code_scanned(SHA)
+
+
+def test_evidence_of_another_commit_or_already_there_is_refused(tmp_path, registry):
+    with pytest.raises(ValueError, match="another commit"):
+        evidence(tmp_path / "other", {**fuzz_report(), "commit": "b" * 40})
+    evidence(tmp_path / "twice")
+    with pytest.raises(ValueError, match="unexpected release_security"):
+        release.write_evidence(tmp_path / "twice", "f" * 64)
+
+
+def test_the_final_gate_runs_on_signed_files_and_before_publication():
+    jobs = needs("yaml").safe_load((ROOT / WORKFLOW).read_text())["jobs"]
+    waves = {
+        name: [w for w in (3, 4) if f"gate.py --wave {w}" in str(job.get("steps"))]
+        for name, job in jobs.items()
+    }
+    # Wave 4 needs signatures: asked for in preflight, it could never pass.
+    assert {name: w for name, w in waves.items() if w} == {"preflight": [3], "verify": [4]}
+    steps = [step.get("run", "") for step in jobs["verify"]["steps"]]
+    signed = next(i for i, run in enumerate(steps) if "platform_release.py verify" in run)
+    assert signed < next(i for i, run in enumerate(steps) if "--wave 4" in run)

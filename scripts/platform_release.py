@@ -8,6 +8,7 @@ accept a manifest as an instruction about which paths to sign or upload.
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import hashlib
 import json
 import os
@@ -23,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "packaging"), str(ROOT / "sdk/src"), str(ROOT / "scripts/release")]
 
 import gt_targets as targets  # noqa: E402
+import readiness  # noqa: E402
 import release_checks as checks  # noqa: E402
 from binary import build  # noqa: E402
 from guardtrellis import delivery  # noqa: E402
@@ -418,7 +420,7 @@ def sign(path: Path, bundle: Path) -> None:
     verify(path)
 
 
-def check_release(directory: Path, manifest: Path, signed: bool) -> None:
+def check_release(directory: Path, manifest: Path, signed: bool) -> str:
     names = assets()
     if signed:
         names |= {n + ext for n in names for ext in SUFFIXES}
@@ -438,6 +440,93 @@ def check_release(directory: Path, manifest: Path, signed: bool) -> None:
         digest = hashlib.sha256(sums(directory, names).encode("ascii")).hexdigest()
         with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as stream:
             print(f"sha256={digest}", file=stream)
+        return digest
+    return ""
+
+
+def _get(*command: str) -> object:
+    """Public or repository metadata as JSON; None when it cannot be read (counts as absent)."""
+    result = subprocess.run(
+        command, check=False, stdin=subprocess.DEVNULL, capture_output=True, timeout=60
+    )
+    try:
+        return json.loads(result.stdout) if result.returncode == 0 else None
+    except ValueError:
+        return None
+
+
+def pypi_provenance() -> bool:
+    """Every PyPI file of VERSION was published by this repository's release.yml."""
+    fetch = ("curl", "-qfsS", "--proto", "=https", "--max-time", "45")
+    data = _get(*fetch, f"https://pypi.org/pypi/guardtrellis/{VERSION}/json")
+    files = [f["filename"] for f in data["urls"]] if isinstance(data, dict) else []
+    expected = {f"guardtrellis-{VERSION}-py3-none-any.whl", f"guardtrellis-{VERSION}.tar.gz"}
+    if set(files) != expected:
+        return False
+    for name in files:
+        url = f"https://pypi.org/integrity/guardtrellis/{VERSION}/{name}/provenance"
+        found = _get(*fetch, url)
+        bundles_ = found.get("attestation_bundles") if isinstance(found, dict) else None
+        if not bundles_ or not all(
+            b["publisher"].get("kind") == "GitHub"
+            and b["publisher"].get("repository") == TRUST["repo"]
+            and b["publisher"].get("workflow") == "release.yml"
+            and b.get("attestations")
+            for b in bundles_
+        ):
+            return False
+    return True
+
+
+def code_scanned(sha: str) -> bool:
+    """CodeQL finished without an error for every language on this main commit."""
+    path = f"repos/{TRUST['repo']}/code-scanning/analyses?ref=refs/heads/main&per_page=100"
+    scans = _get("gh", "api", "--method", "GET", path)
+    languages = set()
+    for scan in scans if isinstance(scans, list) else []:
+        if scan["commit_sha"] == sha and scan["tool"]["name"] == "CodeQL":
+            if scan["error"]:
+                return False
+            languages.update(re.findall(r"language:([a-z-]+)", scan["category"]))
+    return languages >= readiness.LANGUAGES
+
+
+def write_evidence(evidence: Path, digest: str) -> None:
+    """The two Wave 4 dimensions only a signed release can show. Call only after
+    check_release(signed=True): it checked every signature, provenance bundle and SBOM, and
+    the attested executables exist only because prepare() accepted their native signatures."""
+    ev = readiness.ev
+    sha = ev.checkout(ROOT)
+    require(sha == os.environ["GITHUB_SHA"], "evidence must name the release commit")
+    report, _ = readiness.read_json(evidence / "robustness.json")
+    require(report["commit"] == sha, "robustness evidence names another commit")
+    limits = ev.load_thresholds(ROOT / "gates/thresholds.toml")
+    day = dt.date.fromisoformat(report["measured_on"])
+    age = (ev.today() - day).days
+    require(0 <= age <= limits["evidence"]["max_age_days"], "invalid evidence age")
+    targets_fuzzed = readiness.fuzz_count(report, limits)
+    pypi = pypi_provenance()
+    metrics = {
+        "trusted_publishing": pypi,
+        "attestations": True,
+        "macos_signed": True,
+        "windows_signed": True,
+        "sbom": True,
+        "code_scanning": code_scanned(sha),
+        "fuzzing": True,
+    }
+    common = {"scope": "signed release candidate", "version": VERSION, "files_sha256": digest}
+    channels = {
+        "channels_planned": len(readiness.CHANNELS),
+        "channels_published": int(pypi),  # this run has published nothing yet
+    }
+    for name, values, details, measured in (
+        ("release_security", metrics, {**common, "fuzz_targets": targets_fuzzed}, day),
+        ("distribution", channels, {**common, "published": ["pypi"] if pypi else []}, ev.today()),
+    ):
+        path = evidence / f"{name}.json"
+        require(not path.exists() and not path.is_symlink(), f"unexpected {name} evidence")
+        ev.write_json(path, ev.envelope(values, details, measured_on=measured, sha=sha))
 
 
 def prepare(directory: Path, name: str, output: Path) -> None:
@@ -573,7 +662,11 @@ def main() -> None:
         assemble(temp / "inputs")
     else:
         directory = release / "assets"
-        check_release(directory, release / "release-manifest.json", signed=step == "verify")
+        digest = check_release(
+            directory, release / "release-manifest.json", signed=step == "verify"
+        )
+        if step == "verify":
+            write_evidence(temp / "evidence", digest)
         if step == "sign":
             for name in sorted(assets()):
                 sign(directory / name, Path(os.environ["BUNDLE"]))
