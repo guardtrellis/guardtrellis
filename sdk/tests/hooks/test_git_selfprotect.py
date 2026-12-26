@@ -50,6 +50,17 @@ def _env(tmp_path: Path) -> dict[str, str]:
     }
 
 
+@pytest.fixture(autouse=True)
+def no_settings_of_the_developer(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GuardTrellis reads the user's own git settings, as git does. A developer's may ignore
+    ``.claude/settings.local.json`` everywhere, and then our answer rightly differs."""
+    for name, value in _env(tmp_path_factory.mktemp("settings")).items():
+        if name == "HOME" or name.startswith(("XDG_", "GIT_CONFIG_")):
+            monkeypatch.setenv(name, value)
+
+
 def git(tmp_path: Path, repo: Path, *args: str, stdin: str | None = None) -> str:
     assert str(repo).startswith(str(tmp_path))
     done = subprocess.run(
