@@ -1,0 +1,133 @@
+name: release rehearsal
+
+# The release dry run with every target's real build instead of stand-ins: the five binaries
+# (binaries.yml), their checksums, both unsigned macOS installers and the public Sigstore
+# trusted root, then release-dry-run.yml over all of them, which also builds the five VSIX
+# files and renders the install scripts and package-manager files. Nothing is signed or
+# published, and no job can: read-only permissions, no environment, no secret.
+#
+# By hand, or on the internal draft from test/readiness-candidate, which is never merged.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-rehearsal-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  binaries:
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.head_ref == 'test/readiness-candidate' && github.event.pull_request.head.repo.full_name == github.repository) }}
+    uses: ./.github/workflows/binaries.yml
+
+  sums:
+    name: checksums and trusted root
+    needs: binaries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binary-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/builds
+      - name: Write each archive's SBOM from its unpacked build
+        run: python scripts/release/rehearsal_sboms.py "$RUNNER_TEMP/builds"
+      - name: Checksum the five archives, their manifests and SBOMs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/sums"
+          cd "$RUNNER_TEMP/builds"
+          test "$(find . -maxdepth 1 \( -name 'guardtrellis-*.tar.gz' -o -name 'guardtrellis-*.zip' \) | wc -l)" -eq 5
+          sha256sum guardtrellis-* > "$RUNNER_TEMP/sums/SHA256SUMS"
+          cat "$RUNNER_TEMP/sums/SHA256SUMS"
+          gh attestation trusted-root > "$RUNNER_TEMP/sums/trusted_root.jsonl"
+          cp ./*.cdx.json "$RUNNER_TEMP/sums/"
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: rehearsal-sums
+          path: ${{ runner.temp }}/sums/
+          if-no-files-found: error
+
+  installer:
+    name: unsigned installer (${{ matrix.target }})
+    needs: sums
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: darwin-arm64, runner: macos-26}
+          - {target: darwin-x64, runner: macos-15-intel}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binary-${{ matrix.target }}
+          path: ${{ runner.temp }}/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rehearsal-sums
+          path: ${{ runner.temp }}/release
+      - name: Build the installer package, unsigned
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          python packaging/macos/build_pkg.py --version "$(cat VERSION)" --target "$TARGET" \
+            --release-dir "$RUNNER_TEMP/release" --out "$RUNNER_TEMP/pkg"
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: rehearsal-pkg-${{ matrix.target }}
+          path: ${{ runner.temp }}/pkg/*.pkg
+          if-no-files-found: error
+
+  gather:
+    name: gather every build
+    needs: [sums, installer]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binary-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/all
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rehearsal-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/all
+      - name: Add the installers to the checksums
+        run: |
+          cd "$RUNNER_TEMP/all"
+          sha256sum --check --quiet SHA256SUMS
+          sha256sum -- *.pkg >> SHA256SUMS
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: all-builds
+          path: ${{ runner.temp }}/all/
+          if-no-files-found: error
+
+  dry-run:
+    needs: gather
+    uses: ./.github/workflows/release-dry-run.yml
+    with:
+      prebuilt-artifacts: all-builds

@@ -1,0 +1,303 @@
+name: platform release
+
+# ON HOLD. The first step after checkout and Python setup refuses every dispatch.
+# The publish job has its own unconditional stop. See docs/platform-release.md.
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_commit:
+        description: Full reviewed main commit, also the target of the protected VERSION tag
+        type: string
+        required: true
+      evidence_run:
+        description: Successful main SDK run on that commit with complete Wave 3 evidence
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-release
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Require the reviewed main tip, protected tag, evidence run and environments
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEWED_COMMIT: ${{ inputs.reviewed_commit }}
+          EVIDENCE_RUN: ${{ inputs.evidence_run }}
+        run: python scripts/platform_release.py preflight
+      # The only cross-run input. No executable or release asset is taken from this run.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: evidence-*
+          merge-multiple: true
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.evidence_run }}
+          path: ${{ runner.temp }}/evidence
+      # Wave 4 also needs signatures, which exist only at the end: the verify job checks it.
+      - name: Check the Wave 3 gate on the release commit
+        run: python scripts/evidence/gate.py --wave 3 --evidence-dir "$RUNNER_TEMP/evidence"
+
+  binaries:
+    needs: preflight
+    uses: ./.github/workflows/binaries.yml
+
+  native:
+    needs: binaries
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    environment: platform-signing
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - {target: linux-x64, runner: ubuntu-24.04}
+          - {target: linux-arm64, runner: ubuntu-24.04-arm}
+          - {target: darwin-arm64, runner: macos-26}
+          - {target: darwin-x64, runner: macos-15-intel}
+          - {target: windows-x64, runner: windows-2025}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binary-${{ matrix.target }}
+          path: ${{ runner.temp }}/binary
+      - name: Verify and unpack this run's binary
+        run: python scripts/platform_release.py unpack
+      # SIGNING SLOT: the only missing step. Insert the reviewed native provider here, before
+      # rebuilding the manifest. The Windows and macOS builds cannot pass the next step
+      # without it.
+      - name: Require native signatures and regenerate the build manifest
+        id: prepare
+        env:
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          WINDOWS_SIGNER_THUMBPRINT: ${{ vars.WINDOWS_SIGNER_THUMBPRINT }}
+        run: python scripts/platform_release.py prepare
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4 (cosign v3.1.5)
+      - name: Attest the executable and the build manifest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        id: attest
+        with:
+          create-storage-record: false
+          subject-path: |
+            ${{ steps.prepare.outputs.binary }}
+            ${{ steps.prepare.outputs.manifest }}
+      - name: Sign and verify both files, archive, make the SBOM and require notarized Mac packages
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          python scripts/platform_release.py pack
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: sealed-${{ matrix.target }}
+          path: ${{ runner.temp }}/sealed/
+          if-no-files-found: error
+
+  assemble:
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sealed-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/inputs
+      - name: Pin the trusted root and checksums of the exact five builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh attestation trusted-root > "$RUNNER_TEMP/inputs/trusted_root.jsonl"
+          python scripts/platform_release.py assemble
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: platform-inputs
+          path: ${{ runner.temp }}/inputs/
+          if-no-files-found: error
+
+  package:
+    needs: assemble
+    uses: ./.github/workflows/release-dry-run.yml
+    with:
+      release: true
+      prebuilt-artifacts: platform-inputs
+
+  sign:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: platform-signing
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4 (cosign v3.1.5)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dry-run
+          path: ${{ runner.temp }}/release
+      - name: Verify the release manifest and every VSIX against its signed CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/platform_release.py check
+      - name: Attest the checked GitHub release assets
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        id: attest
+        with:
+          create-storage-record: false
+          subject-path: ${{ runner.temp }}/release/assets/*
+      - name: Sign and verify each asset
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/platform_release.py sign
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        id: upload
+        with:
+          name: signed-platform
+          path: ${{ runner.temp }}/release/assets/
+          if-no-files-found: error
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+
+  verify:
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      attestations: read
+      contents: read
+      security-events: read
+    outputs:
+      sha256: ${{ steps.verify.outputs.sha256 }}
+      publication: blocked  # A separate reviewed change must lift this hold.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Require the reviewed main tip, protected tag, evidence run and environments
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEWED_COMMIT: ${{ inputs.reviewed_commit }}
+          EVIDENCE_RUN: ${{ inputs.evidence_run }}
+        run: python scripts/platform_release.py preflight
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4 (cosign v3.1.5)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dry-run
+          path: ${{ runner.temp }}/original
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/release/assets
+      # The only cross-run input. No executable or release asset is taken from this run.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: evidence-*
+          merge-multiple: true
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.evidence_run }}
+          path: ${{ runner.temp }}/evidence
+      - name: Independently verify signatures and the original manifest, then hash the upload
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp "$RUNNER_TEMP/original/release-manifest.json" "$RUNNER_TEMP/release/"
+          python scripts/platform_release.py verify
+      # The verify step wrote the release security and distribution evidence from these files.
+      - name: Check the Wave 4 gate on the signed release
+        run: python scripts/evidence/gate.py --wave 4 --evidence-dir "$RUNNER_TEMP/evidence"
+
+  publish:
+    if: ${{ needs.verify.outputs.publication == 'approved' }}
+    needs: [sign, verify]
+    environment: platform-publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/assets
+      # No checkout, OIDC token, store credentials, or downloaded program execution here.
+      - name: Compare the exact files before and after staging the GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EXPECTED: ${{ needs.verify.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          shopt -s dotglob
+          check_assets() {
+            local actual
+            actual="$(sha256sum -- * | sha256sum)"
+            [[ "$EXPECTED" =~ ^[a-f0-9]{64}$ && "${actual%% *}" == "$EXPECTED" ]]
+          }
+          check_refs() {
+            test "$GITHUB_REF_PROTECTED" = true
+            test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$GITHUB_SHA"
+            test "$(gh api "repos/$GH_REPO/commits/$GITHUB_REF" --jq .sha)" = "$GITHUB_SHA"
+          }
+          cd "$RUNNER_TEMP/assets"
+          check_assets
+          check_refs
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes ./*
+          gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/download"
+          cd "$RUNNER_TEMP/download"
+          check_assets
+          check_refs
+          gh release edit "$GITHUB_REF_NAME" --draft=false

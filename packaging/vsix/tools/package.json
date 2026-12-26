@@ -1,0 +1,10 @@
+{
+  "name": "guardtrellis-packaging-tools",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Pinned tools for packaging/vsix/build_platform_vsix.py; installed with npm ci from package-lock.json.",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@vscode/vsce": "4.1.1"
+  }
+}

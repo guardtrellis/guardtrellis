@@ -1,0 +1,16 @@
+{
+  "name": "guardtrellis-cursor-marketplace",
+  "owner": {
+    "name": "Sahil Mathur"
+  },
+  "metadata": {
+    "description": "Preview local checks for selected Cursor events. Installed behavior still needs verification.",
+    "version": "0.3.0"
+  },
+  "plugins": [
+    {
+      "name": "guardtrellis-cursor",
+      "source": "./plugin"
+    }
+  ]
+}

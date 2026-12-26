@@ -1,0 +1,257 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "copilot hook event payloads (stdin)",
+  "description": "Input shapes from https://docs.github.com/en/copilot/reference/hooks-reference, checked 2026-12-26. Hosts add fields over time, so extra properties are allowed.",
+  "$defs": {
+    "userPromptTransformed": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "timestamp",
+        "cwd",
+        "prompt",
+        "transformedPrompt"
+      ],
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "timestamp": {
+          "type": "number"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "transformedPrompt": {
+          "type": "string"
+        }
+      }
+    },
+    "preToolUse:view": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/preToolUse"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "toolName": {
+              "enum": [
+                "view",
+                "Read"
+              ]
+            },
+            "tool_name": {
+              "enum": [
+                "view",
+                "Read"
+              ]
+            },
+            "toolArgs": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "path"
+                  ],
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              ]
+            },
+            "tool_input": {
+              "type": "object",
+              "required": [
+                "path"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "preToolUse": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "sessionId",
+            "timestamp",
+            "cwd",
+            "toolName",
+            "toolArgs"
+          ],
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "timestamp": {
+              "type": "number"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "toolName": {
+              "type": "string"
+            },
+            "toolArgs": {
+              "type": [
+                "string",
+                "object"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "hook_event_name",
+            "session_id",
+            "timestamp",
+            "cwd",
+            "tool_name",
+            "tool_input"
+          ],
+          "properties": {
+            "hook_event_name": {
+              "const": "PreToolUse"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "timestamp": {
+              "type": "string"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "tool_name": {
+              "type": "string"
+            },
+            "tool_input": {
+              "type": [
+                "string",
+                "object"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "postToolUse": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "sessionId",
+            "timestamp",
+            "cwd",
+            "toolName",
+            "toolArgs",
+            "toolResult"
+          ],
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "timestamp": {
+              "type": "number"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "toolName": {
+              "type": "string"
+            },
+            "toolArgs": {
+              "type": [
+                "string",
+                "object"
+              ]
+            },
+            "toolResult": {
+              "type": "object",
+              "required": [
+                "resultType",
+                "textResultForLlm"
+              ],
+              "properties": {
+                "resultType": {
+                  "type": "string"
+                },
+                "textResultForLlm": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "hook_event_name",
+            "session_id",
+            "timestamp",
+            "cwd",
+            "tool_name",
+            "tool_input",
+            "tool_result"
+          ],
+          "properties": {
+            "hook_event_name": {
+              "const": "PostToolUse"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "timestamp": {
+              "type": "string"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "tool_name": {
+              "type": "string"
+            },
+            "tool_input": {
+              "type": [
+                "string",
+                "object"
+              ]
+            },
+            "tool_result": {
+              "type": "object",
+              "required": [
+                "result_type",
+                "text_result_for_llm"
+              ],
+              "properties": {
+                "result_type": {
+                  "type": "string"
+                },
+                "text_result_for_llm": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

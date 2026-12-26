@@ -1,0 +1,46 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$comment": "Transcribed by hand from Cursor's plugins reference on 2026-12-03: https://cursor.com/docs/plugins, which redirects to https://docs.grok.com/build/agents-window/reference/plugins (no published JSON Schema for .cursor-plugin/plugin.json).",
+  "title": "Cursor .cursor-plugin/plugin.json",
+  "type": "object",
+  "required": ["name"],
+  "additionalProperties": false,
+  "definitions": {
+    "paths": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      ]
+    },
+    "author": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": { "name": { "type": "string", "minLength": 1 }, "email": { "type": "string" } }
+    }
+  },
+  "properties": {
+    "name": { "type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$" },
+    "description": { "type": "string" },
+    "version": { "type": "string" },
+    "author": { "$ref": "#/definitions/author" },
+    "homepage": { "type": "string" },
+    "repository": { "type": "string" },
+    "license": { "type": "string" },
+    "keywords": { "type": "array", "items": { "type": "string" } },
+    "logo": { "type": "string" },
+    "rules": { "$ref": "#/definitions/paths" },
+    "agents": { "$ref": "#/definitions/paths" },
+    "skills": { "$ref": "#/definitions/paths" },
+    "commands": { "$ref": "#/definitions/paths" },
+    "hooks": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object" }] },
+    "mcpServers": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        { "type": "object" },
+        { "type": "array", "items": { "oneOf": [{ "type": "string" }, { "type": "object" }] } }
+      ]
+    },
+    "variables": { "type": "object" }
+  }
+}

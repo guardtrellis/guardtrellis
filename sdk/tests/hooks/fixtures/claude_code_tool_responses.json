@@ -1,0 +1,415 @@
+{
+  "_doc": "Claude Code PostToolUse tool_response shapes, selected built-ins and MCP. The 2.1.335 variants model observed response types with synthetic values. <<SECRET>> is replaced by a credential generated at test time; a masked result keeps every key, JSON type and list length. A withheld one is checked against claude_code_withheld.json where it does not.",
+  "Read": {
+    "type": "text",
+    "file": {
+      "filePath": "/home/user/my-project/config.py",
+      "content": "DEBUG = True\nTOKEN = \"<<SECRET>>\"\n",
+      "numLines": 2,
+      "startLine": 1,
+      "totalLines": 2
+    }
+  },
+  "Read:image": {
+    "type": "image",
+    "file": {
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk",
+      "type": "image/png",
+      "originalSize": 68
+    }
+  },
+  "Grep:content": {
+    "mode": "content",
+    "numFiles": 1,
+    "filenames": [],
+    "content": "src/settings.py:3:API_TOKEN = \"<<SECRET>>\"",
+    "numLines": 1
+  },
+  "Grep:files": {
+    "mode": "files_with_matches",
+    "numFiles": 2,
+    "filenames": [
+      "src/settings.py",
+      "<<SECRET>>.txt"
+    ]
+  },
+  "Bash": {
+    "stdout": "export TOKEN=<<SECRET>>\nok\n",
+    "stderr": "",
+    "interrupted": false,
+    "isImage": false
+  },
+  "WebFetch": {
+    "bytes": 2048,
+    "code": 200,
+    "codeText": "OK",
+    "result": "The page lists the key <<SECRET>> for the demo.",
+    "durationMs": 512,
+    "url": "https://example.com/docs"
+  },
+  "Glob": {
+    "filenames": [
+      "/home/user/my-project/a.py",
+      "/home/user/my-project/<<SECRET>>"
+    ],
+    "durationMs": 3,
+    "numFiles": 2,
+    "truncated": false
+  },
+  "Edit": {
+    "filePath": "/home/user/my-project/app.py",
+    "oldString": "DEBUG = True",
+    "newString": "DEBUG = False",
+    "originalFile": "DEBUG = True\nTOKEN = \"<<SECRET>>\"\n",
+    "structuredPatch": [
+      {
+        "oldStart": 1,
+        "oldLines": 1,
+        "newStart": 1,
+        "newLines": 1,
+        "lines": [
+          "-DEBUG = True",
+          "+DEBUG = False"
+        ]
+      }
+    ],
+    "userModified": false,
+    "replaceAll": false
+  },
+  "Write": {
+    "type": "update",
+    "filePath": "/home/user/my-project/app.py",
+    "content": "TOKEN = \"<<SECRET>>\"\n",
+    "structuredPatch": [],
+    "originalFile": "TOKEN = None\n"
+  },
+  "Bash:2.1.335": {
+    "stdout": "<<SECRET>>\n",
+    "stderr": "",
+    "interrupted": false,
+    "isImage": false,
+    "noOutputExpected": false
+  },
+  "Write:create:2.1.335": {
+    "type": "create",
+    "filePath": "/home/user/my-project/new.txt",
+    "content": "<<SECRET>>",
+    "structuredPatch": [],
+    "originalFile": null,
+    "userModified": false
+  },
+  "Write:update:2.1.335": {
+    "type": "update",
+    "filePath": "/home/user/my-project/trial.txt",
+    "content": "<<SECRET>>",
+    "structuredPatch": [
+      {
+        "oldStart": 1,
+        "oldLines": 1,
+        "newStart": 1,
+        "newLines": 1,
+        "lines": [
+          "-before",
+          "+after"
+        ]
+      }
+    ],
+    "originalFile": "before\n",
+    "userModified": false
+  },
+  "NotebookEdit:2.1.335": {
+    "new_source": "print('<<SECRET>>')",
+    "old_source": "print(1)",
+    "old_cell_type": "code",
+    "cell_type": "code",
+    "language": "python",
+    "edit_mode": "replace",
+    "cell_id": "cell0",
+    "error": "",
+    "notebook_path": "/home/user/my-project/sample.ipynb",
+    "original_file": "{}",
+    "updated_file": "{}"
+  },
+  "ListAgents:2.1.335": {
+    "listing": "Test agent <<SECRET>>",
+    "sections": [],
+    "notes": []
+  },
+  "ToolSearch:2.1.335": {
+    "matches": [
+      "NotebookEdit"
+    ],
+    "query": "select:<<SECRET>>",
+    "total_deferred_tools": 7
+  },
+  "Read:image:2.1.335": {
+    "type": "image",
+    "file": {
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk",
+      "type": "image/png",
+      "originalSize": 68,
+      "dimensions": {
+        "originalWidth": 1,
+        "originalHeight": 1,
+        "displayWidth": 1,
+        "displayHeight": 1
+      }
+    }
+  },
+  "Read:notebook:2.1.335": {
+    "type": "notebook",
+    "file": {
+      "filePath": "/home/user/my-project/sample.ipynb",
+      "cells": [
+        {
+          "cellType": "code",
+          "source": "print('<<SECRET>>')",
+          "execution_count": 1,
+          "cell_id": "cell0",
+          "language": "python",
+          "outputs": [
+            {
+              "output_type": "stream",
+              "text": "<<SECRET>>"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "Glob:2.1.335": {
+    "filenames": [
+      "/home/user/my-project/a.py",
+      "/home/user/my-project/<<SECRET>>"
+    ],
+    "durationMs": 3,
+    "numFiles": 2,
+    "truncated": false,
+    "totalMatches": 2,
+    "countIsComplete": true
+  },
+  "Grep:content:2.1.335": {
+    "mode": "content",
+    "numFiles": 0,
+    "filenames": [],
+    "content": "src/settings.py:3:<<SECRET>>",
+    "numLines": 1,
+    "totalLines": 1
+  },
+  "Grep:files:2.1.335": {
+    "mode": "files_with_matches",
+    "filenames": [
+      "src/settings.py",
+      "<<SECRET>>.txt"
+    ],
+    "numFiles": 2,
+    "totalFiles": 2
+  },
+  "Grep:count:2.1.335": {
+    "mode": "count",
+    "numFiles": 1,
+    "filenames": [],
+    "content": "<<SECRET>>.txt:1",
+    "numMatches": 1
+  },
+  "Bash:background:2.1.335": {
+    "stdout": "",
+    "stderr": "",
+    "interrupted": false,
+    "isImage": false,
+    "noOutputExpected": false,
+    "backgroundTaskId": "b0000000a",
+    "backgroundOutputPath": "/tmp/tasks/<<SECRET>>.output"
+  },
+  "Agent:2.1.335": {
+    "status": "completed",
+    "prompt": "Read the settings",
+    "agentId": "a0000000b",
+    "agentType": "general-purpose",
+    "harnessNoteCount": 0,
+    "harnessTailCount": 0,
+    "harnessSectionHash": "80e4aaaaaaaa7d37",
+    "content": [
+      {
+        "type": "text",
+        "text": "The token is <<SECRET>>"
+      }
+    ],
+    "resolvedModel": "example-model",
+    "totalDurationMs": 83,
+    "totalTokens": 15,
+    "totalToolUseCount": 0,
+    "usage": {
+      "output_tokens_details": {
+        "thinking_tokens": 0
+      },
+      "input_tokens": 10,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "output_tokens": 5,
+      "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+      },
+      "service_tier": "standard",
+      "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 0
+      },
+      "inference_geo": "",
+      "iterations": [],
+      "speed": "standard",
+      "fallback_credit": null
+    },
+    "canContinueAgent": true
+  },
+  "Agent:background:2.1.335": {
+    "isAsync": true,
+    "status": "async_launched",
+    "agentId": "a0000000b",
+    "description": "Look for <<SECRET>>",
+    "resolvedModel": "example-model",
+    "prompt": "Read the settings",
+    "outputFile": "/tmp/tasks/a0000000b.output",
+    "canReadOutputFile": true,
+    "canContinueAgent": true
+  },
+  "CronCreate:2.1.335": {
+    "id": "c000000d",
+    "humanSchedule": "0 0 1 1 * <<SECRET>>",
+    "recurring": false,
+    "durable": false,
+    "nextFireAt": 1798741739497.391
+  },
+  "CronList:2.1.335": {
+    "jobs": [
+      {
+        "id": "c000000d",
+        "cron": "0 0 1 1 *",
+        "humanSchedule": "0 0 1 1 *",
+        "prompt": "Use <<SECRET>>",
+        "durable": false,
+        "nextFireAt": 1798741739497.391
+      }
+    ]
+  },
+  "CronDelete:2.1.335": {
+    "id": "<<SECRET>>"
+  },
+  "EnterWorktree:2.1.335": {
+    "worktreePath": "/home/user/my-project/.claude/worktrees/<<SECRET>>",
+    "worktreeBranch": "worktree-trial",
+    "message": "Created worktree"
+  },
+  "ExitWorktree:remove:2.1.335": {
+    "action": "remove",
+    "originalCwd": "/home/user/my-project",
+    "worktreePath": "/home/user/my-project/.claude/worktrees/<<SECRET>>",
+    "worktreeBranch": "worktree-trial",
+    "discardedFiles": 0,
+    "discardedCommits": 0,
+    "restoredCwd": "/home/user/my-project",
+    "originalCwdMissing": false,
+    "message": "Exited and removed worktree"
+  },
+  "ExitWorktree:keep:2.1.335": {
+    "action": "keep",
+    "originalCwd": "/home/user/my-project",
+    "worktreePath": "/home/user/my-project/.claude/worktrees/<<SECRET>>",
+    "worktreeBranch": "worktree-trial",
+    "restoredCwd": "/home/user/my-project",
+    "originalCwdMissing": false,
+    "message": "Exited worktree"
+  },
+  "Monitor:2.1.335": {
+    "taskId": "<<SECRET>>",
+    "timeoutMs": 2000,
+    "persistent": false
+  },
+  "ReportFindings:2.1.335": {
+    "count": 1,
+    "findings": [
+      {
+        "file": "app.py",
+        "line": 1,
+        "summary": "Holds <<SECRET>>",
+        "failure_scenario": "Printed in a log"
+      }
+    ]
+  },
+  "ScheduleWakeup:2.1.335": {
+    "scheduledFor": 1798272420000,
+    "clampedDelaySeconds": 60,
+    "wasClamped": false
+  },
+  "ScheduleWakeup:stop:2.1.335": {
+    "scheduledFor": 0,
+    "clampedDelaySeconds": 0,
+    "wasClamped": false,
+    "stopped": true,
+    "cancelledWakeups": 0
+  },
+  "SendMessage:2.1.335": {
+    "success": true,
+    "message": "Resuming agent <<SECRET>>",
+    "resumedAgentId": "a0000000b",
+    "revivedAgentId": "a0000000b",
+    "pin": {
+      "id": "a0000000b",
+      "name": "a0000000b",
+      "ref": "c57606"
+    }
+  },
+  "Skill:2.1.335": {
+    "success": true,
+    "commandName": "<<SECRET>>"
+  },
+  "TaskStop:2.1.335": {
+    "message": "Successfully stopped task: b0000000a",
+    "task_id": "b0000000a",
+    "task_type": "local_bash",
+    "command": "echo <<SECRET>>"
+  },
+  "WebSearch:2.1.335": {
+    "query": "synthetic example",
+    "results": [
+      "The page lists <<SECRET>>"
+    ],
+    "durationSeconds": 0.006,
+    "searchCount": 0
+  },
+  "Workflow:2.1.335": {
+    "status": "async_launched",
+    "taskId": "w0000000c",
+    "taskType": "local_workflow",
+    "workflowName": "trial",
+    "runId": "wf_f5bbf0d3-816",
+    "summary": "<<SECRET>>",
+    "transcriptDir": "/tmp/workflows/wf_f5bbf0d3-816",
+    "scriptPath": "/tmp/workflows/trial.js"
+  },
+  "AskUserQuestion:2.1.335": {"questions": [{"question": "Which one?", "header": "Trial", "options": [{"label": "<<SECRET>>", "description": "one"}, {"label": "Other", "description": "two"}], "multiSelect": false}], "answers": {"Which one?": "<<SECRET>>"}, "annotations": {}},
+  "EnterPlanMode:2.1.335": {"message": "Entered plan mode. <<SECRET>>"},
+  "ExitPlanMode:2.1.335": {"plan": "Use <<SECRET>>", "isAgent": false, "filePath": "/tmp/plan.md"},
+  "ExitPlanMode:empty:2.1.335": {"plan": null, "isAgent": false, "filePath": "/tmp/<<SECRET>>.md"},
+  "mcp__docs__lookup": [
+    {
+      "type": "text",
+      "text": "Result: <<SECRET>>"
+    }
+  ],
+  "mcp__vault__read": {
+    "content": [
+      {
+        "type": "text",
+        "text": "<<SECRET>>"
+      }
+    ],
+    "structuredContent": {
+      "token": "<<SECRET>>",
+      "ttl": 3600
+    },
+    "isError": false
+  },
+  "mcp__plain__echo": "plain <<SECRET>> text"
+}

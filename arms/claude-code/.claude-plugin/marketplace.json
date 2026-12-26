@@ -1,0 +1,20 @@
+{
+  "name": "guardtrellis",
+  "owner": {
+    "name": "GuardTrellis",
+    "url": "https://github.com/guardtrellis"
+  },
+  "description": "Local checks for selected Claude Code prompts, tool calls and results. Requires the GuardTrellis binary.",
+  "metadata": {
+    "version": "0.3.0"
+  },
+  "plugins": [
+    {
+      "name": "guardtrellis",
+      "source": "./plugin",
+      "description": "Check prompts, Bash commands and MCP arguments locally and mask supported successful results. Failed-tool errors can reach the model. Requires the GuardTrellis binary.",
+      "category": "security",
+      "tags": ["security", "secrets", "hooks"]
+    }
+  ]
+}
