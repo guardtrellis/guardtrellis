@@ -10,11 +10,14 @@ import datetime as dt
 import json
 import os
 import re
+import select
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -64,6 +67,15 @@ SHOWS = {
     "WebFetch": ORIGINAL,
     "WebSearch": ORIGINAL,
     "Workflow": ORIGINAL,
+    "AskUserQuestion": ORIGINAL,
+    "EnterPlanMode": "Entered plan mode",
+    "ExitPlanMode": "approved exiting plan mode",
+}
+# Offered in a terminal only: what the screen shows when it waits for the user's choice.
+TERMINAL = {
+    "AskUserQuestion": "Which one?",
+    "EnterPlanMode": "Enter plan mode?",
+    "ExitPlanMode": "Exit plan mode?",
 }
 CASES = tuple(SHOWS)
 # Where no field of the result can carry the notice: what the model reads instead.
@@ -219,6 +231,15 @@ def plan(project: Path, case: str) -> list[tuple[str, Any]]:
     image = "printf 'data:image/png;base64,%s' " + PIXEL
     agent = {"description": "trial", "prompt": SUBAGENT, "subagent_type": "general-purpose"}
     finding = {"file": "trial.txt", "line": 1, "summary": "one", "failure_scenario": "two"}
+    question = {
+        "question": "Which one?",
+        "header": "Trial",
+        "multiSelect": False,
+        "options": [
+            {"label": ORIGINAL, "description": "one"},
+            {"label": "Other", "description": "two"},
+        ],
+    }
     script = f"export const meta = {{name: 'trial', description: '{ORIGINAL}', phases: []}}"
     requests: dict[str, Any] = {
         "Read": read,
@@ -261,6 +282,9 @@ def plan(project: Path, case: str) -> list[tuple[str, Any]]:
         "WebFetch": {"url": "https://example.com/", "prompt": "Say it."},
         "WebSearch": {"query": "synthetic example"},
         "Workflow": {"script": script + "\nreturn 'hi'"},
+        "AskUserQuestion": {"questions": [question]},
+        "EnterPlanMode": {},
+        "ExitPlanMode": {},
     }
     sleep = {"command": "sleep 20", "run_in_background": True}
     before: dict[str, tuple[str, Any]] = {
@@ -330,12 +354,12 @@ def exercise(
             subprocess.run([*git, *step], cwd=project, env=env, check=True, capture_output=True)
         recorder.aside = aside
         recorder.script(*(Turn(tool=t, tool_input=v) for t, v in turns), Turn(text="done"))
+        prompt = "/loop say hi" if tool == "ScheduleWakeup" else "Synthetic local test."
         args = [
             client,
-            "-p",
-            "/loop say hi" if tool == "ScheduleWakeup" else "Synthetic local test.",
-            "--output-format",
-            "json",
+            *((prompt,) if tool in TERMINAL else ("-p", prompt, "--output-format", "json")),
+            "--permission-mode",
+            "plan" if tool == "ExitPlanMode" else "default",
             "--strict-mcp-config",
             "--mcp-config",
             '{"mcpServers":{}}',
@@ -358,8 +382,17 @@ def exercise(
 
         # A scheduled wakeup or a watched command would keep the client running for minutes.
         # Stop it once the model has the result.
-        quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL}
-        run = subprocess.Popen(args, cwd=project, env=env, stderr=subprocess.DEVNULL, **quiet)
+        if tool in TERMINAL:
+            seen_before = {
+                "hasCompletedOnboarding": True,
+                "customApiKeyResponses": {"approved": [LOOPBACK_KEY[-20:]], "rejected": []},
+                "projects": {str(project): {"hasTrustDialogAccepted": True}},
+            }
+            (home / ".claude.json").write_text(json.dumps(seen_before))
+            run = terminal(args, project, env, TERMINAL[tool])
+        else:
+            quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL}
+            run = subprocess.Popen(args, cwd=project, env=env, stderr=subprocess.DEVNULL, **quiet)
         wait(lambda: bool(answered()) or run.poll() is not None, 60)
         if run.poll() is None:
             run.terminate()
@@ -375,6 +408,42 @@ def exercise(
         seen = json.loads(path.read_text())
         # The conversation is repeated in every request: judge the first with the result.
         return offered, witnessed(requests[-1:], case, seen, mode == "mismatch")
+
+
+def terminal(
+    args: list[str], cwd: Path, env: dict[str, str], shown: str
+) -> subprocess.Popen[bytes]:
+    """The client in a terminal of its own. Once ``shown`` is on the screen, Enter takes the
+    first choice, again every second until the client is stopped."""
+    import fcntl
+    import pty
+    import termios
+
+    screen, inner = pty.openpty()
+    fcntl.ioctl(inner, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 160, 0, 0))
+    ends = {"stdin": inner, "stdout": inner, "stderr": inner}
+    env = {**env, "TERM": "xterm-256color"}
+    run = subprocess.Popen(args, cwd=cwd, env=env, start_new_session=True, **ends)
+    os.close(inner)
+
+    def drive() -> None:
+        drawn, pressed = b"", 0.0
+        while run.poll() is None:
+            if select.select([screen], [], [], 0.2)[0]:
+                try:
+                    drawn += os.read(screen, 65536)
+                except OSError:
+                    break
+                continue  # until it has finished drawing
+            # The client moves the cursor instead of printing spaces.
+            text = re.sub(rb"\x1b\[[0-9;?<>=]*[a-zA-Z]|\s", b"", drawn).decode(errors="replace")
+            if shown.replace(" ", "") in text and time.monotonic() - pressed > 1:
+                os.write(screen, b"\r")
+                pressed = time.monotonic()
+        os.close(screen)
+
+    threading.Thread(target=drive, daemon=True).start()
+    return run
 
 
 def wait(done: Callable[[], bool], seconds: float) -> None:

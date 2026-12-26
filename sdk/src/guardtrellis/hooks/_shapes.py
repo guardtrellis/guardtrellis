@@ -216,6 +216,20 @@ def _fixed_notice(tool: str | None, text: str) -> dict[str, Any] | None:
         return {"success": False, "commandName": text}
     if tool == "TaskStop":
         return {"message": text, "task_id": "", "task_type": ""}
+    if tool == "AskUserQuestion":
+        # Without a question and an answer to it the model would read that the user gave none.
+        option = {"label": "", "description": ""}
+        question = {
+            "question": "Answer",
+            "header": "",
+            "options": [option, option],
+            "multiSelect": False,
+        }
+        return {"questions": [question], "answers": {"Answer": text}}
+    if tool == "EnterPlanMode":
+        return {"message": text}
+    if tool == "ExitPlanMode":
+        return {"plan": text, "isAgent": False, "filePath": ""}
     # No field of these two can carry the notice: it goes in the added context alone. The
     # model reads "1 finding reported" and "Next wakeup scheduled"; zeros would tell it that
     # nothing was reported and that its loop has ended.

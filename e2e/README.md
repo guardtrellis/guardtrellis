@@ -232,7 +232,7 @@ scenario. Scored scenarios write `e2e/evidence/<host>-<route>-<date>-<os>.json` 
 | `test_real_host_mcp.py` | Count local MCP tool calls and compare the audit to the model request for arguments, successful results and errors in Claude Code and Codex CLI |
 | `test_real_host_policies.py` | Check the audit decision against actual model requests for four Claude Code policies, original and normalised input lengths, and partial scans on Claude Code and Copilot CLI |
 | `test_real_host_sessions.py` | Whole conversations in Claude Code, Codex and Copilot, each with and without GuardTrellis: a refused file asked for again another way, a resumed session, several tools at once, huge results, a deleted project, a reinstall halfway, and an ordinary bug fix that must not be interrupted |
-| `test_real_hosts_claude_code_outputs.py` | Every built-in tool of Claude Code: a result GuardTrellis withholds is not shown to the model. `WebFetch` fetches `https://example.com/` |
+| `test_real_hosts_claude_code_outputs.py` | Every built-in tool of Claude Code, those it offers only in a terminal included: a result GuardTrellis withholds is not shown to the model. `WebFetch` fetches `https://example.com/` |
 | `test_real_hosts_claude_code_plugin.py` | Claude Code through the arm's plugin (`claude plugin marketplace add arms/claude-code`) |
 | `test_real_hosts_codex_user_scope.py` | Codex 0.173+ through `guardtrellis install codex`, hooks trusted for each run (`--dangerously-bypass-hook-trust`). Checks the tool inventory and denies a `view_image` read between two matching controls |
 | `test_real_hosts_copilot.py` | Copilot CLI through `guardtrellis install copilot` and the portable `.github/hooks` file |

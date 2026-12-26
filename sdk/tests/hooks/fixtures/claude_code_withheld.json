@@ -161,6 +161,8 @@
     "task_id": "",
     "task_type": ""
   },
+  "AskUserQuestion:2.1.335": {"questions": [{"question": "Answer", "header": "", "options": [{"label": "", "description": ""}, {"label": "", "description": ""}], "multiSelect": false}], "answers": {"Answer": "<<NOTICE>>"}},
+  "ExitPlanMode:empty:2.1.335": {"plan": "<<NOTICE>>", "isAgent": false, "filePath": ""},
   "WebSearch:2.1.335": {
     "query": "",
     "results": [

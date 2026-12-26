@@ -57,7 +57,7 @@ Both routes run the same hooks; the managed files the arms ship (below) are a th
 
 Claude Code checks the shape of replacements. The
 [output trial](../tools/capture/README.md#claude-code-output-check) covered every built-in
-tool Claude Code 2.1.335 offers. A tool or a response format added by another version can
+tool Claude Code 2.1.335 offers, in a terminal and with `-p`. A tool or a response format added by another version can
 still return the original output. A replaced result does not undo a tool's actions.
 
 The VS Code extension checks open files and lists findings in the Problems panel (it blocks

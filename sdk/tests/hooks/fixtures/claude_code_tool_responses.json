@@ -388,6 +388,10 @@
     "transcriptDir": "/tmp/workflows/wf_f5bbf0d3-816",
     "scriptPath": "/tmp/workflows/trial.js"
   },
+  "AskUserQuestion:2.1.335": {"questions": [{"question": "Which one?", "header": "Trial", "options": [{"label": "<<SECRET>>", "description": "one"}, {"label": "Other", "description": "two"}], "multiSelect": false}], "answers": {"Which one?": "<<SECRET>>"}, "annotations": {}},
+  "EnterPlanMode:2.1.335": {"message": "Entered plan mode. <<SECRET>>"},
+  "ExitPlanMode:2.1.335": {"plan": "Use <<SECRET>>", "isAgent": false, "filePath": "/tmp/plan.md"},
+  "ExitPlanMode:empty:2.1.335": {"plan": null, "isAgent": false, "filePath": "/tmp/<<SECRET>>.md"},
   "mcp__docs__lookup": [
     {
       "type": "text",

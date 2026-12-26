@@ -27,7 +27,9 @@ checkout with the locked SDK and the supported Claude Code CLI available on PATH
 This is a local diagnostic. It creates disposable homes and projects and uses the
 end-to-end suite's loopback model. It supplies no real API key or MCP servers.
 
-The test reads the normal and expanded tool lists offered to the model. It never
+The test reads the tool lists offered to the model: with `-p`, with tool search, and in a
+terminal, where Claude Code also offers `AskUserQuestion`, `EnterPlanMode` and
+`ExitPlanMode`. There the test answers the dialog by taking its first choice. It never
 executes a newly discovered name. Each scripted case keeps the live tool response
 and gives the installed SDK an invalid input type to force its whole-result
 withholding path, once with the tool's output and once without it, as when the event
@@ -40,9 +42,9 @@ of `ScheduleWakeup`. There the model reads a neutral sentence and the hook's add
 says why. `SendMessage` accepts any shape, so it has no negative control. `WebFetch` fetches
 `https://example.com/`. Nothing else leaves the machine.
 
-On 26 December 2026 the 2.1.335 client on macOS arm64 offered 24 callable tools. All 34
-cases, covering every tool, passed both ways, and all 33 negative controls showed the
-original output. Before that day's fix the SDK's answer had the wrong shape for 14 of the
+On 26 December 2026 the 2.1.335 client on macOS arm64 offered 27 callable tools. All 37
+cases, covering every tool, passed both ways, and all 36 negative controls showed the
+original output. Before that day's fix the SDK's answer had the wrong shape for 17 of the
 tools, `Agent`, `WebSearch` and `Read` on a notebook among them, and the model got the
 original of a result that should have been withheld.
 
