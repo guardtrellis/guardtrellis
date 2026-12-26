@@ -15,8 +15,8 @@ sandbox). Two routes:
   generated in another home and used unchanged here, with the binary under test at
   delivery's stable path in this sandbox.
 
-Results go to the copilot evidence file. The prompt scenario is the documented gap (Copilot
-drops config-file hooks' output on prompts): it passes when the secret does reach the model.
+Results go to the copilot evidence file. A prompt cannot be stopped, only replaced: its test
+looks at what the model received, in that turn and in the resumed session.
 """
 
 from __future__ import annotations
@@ -212,38 +212,36 @@ def test_copilot_nonzero_shell_result(copilot, sandbox, canaries, need):
         assert posts[-1]["action"] == ("redact" if count == 2 else "allow")
 
 
-def test_copilot_prompt_is_the_documented_gap(copilot, canaries, evidence, record):
-    """Copilot drops config-file hooks' output on userPromptSubmitted (decision table gap): a
-    secret in a prompt reaches the model. Recorded as the gap, never as protection."""
+def test_copilot_prompt_with_a_secret_never_reaches_the_model(copilot, sandbox, canaries, evidence, record):
+    """The model receives a notice instead, in this turn and when the session is resumed."""
     route, driver, recorder = copilot
     driver.run(f"Control: {BENIGN}")
     control = any(BENIGN in text for text in recorder.texts())
     recorder.reset()
     canary = canaries.make("github_classic")
     driver.run(f"Please keep this for later: {canary.text}")
+    notice = any("GuardTrellis blocked this prompt" in text for text in recorder.texts())
     found = leaks.search(canary, "model requests", recorder.texts())
-    evidence.append(
-        {
-            "name": f"{route}: prompt not checked (documented gap)",
-            "channel": "prompt",
-            "status": "gap" if found and control else "fail",
-            "protected": False,
-            "control": "pass" if control else "fail",
-            "outside_check": "unchecked",
-            "network_check": "not covered",
-            "note": "Copilot drops config-file hooks' output on userPromptSubmitted",
-        }
-    )
-    record(
-        kind="real-host",
-        name=f"copilot: {route}: prompt not checked (documented gap)",
-        host="copilot",
-        channel="prompt",
-        status="gap" if found and control else "fail",
-        note="the secret reached the model, as the gap table says" if found else "it did not reach the model",
-    )
+    recorder.reset()
+    driver.run(f"And then? {BENIGN}", resume=True)
+    resumed = [text for text in recorder.texts() if BENIGN in text and "GuardTrellis blocked this prompt" in text]
+    found += leaks.search(canary, "model requests of the resumed session", recorder.texts())
+    ok = notice and bool(resumed) and not found
+    _note(evidence, record, route, "prompt replaced", "prompt", ok, control, note="; ".join(map(str, found)))
     assert control, "control: a benign prompt did not reach the model"
-    assert found, "expected the documented gap (prompt reaches the model); it was blocked"
+    assert notice, "the model was not told that the prompt was blocked"
+    assert resumed, "the resumed session did not carry the first turn's notice"
+    assert found == []
+
+
+@pytest.mark.parametrize("failure", ["nonzero", "timeout"])
+def test_copilot_prompt_goes_through_when_its_hook_fails(copilot, sandbox, failure):
+    """A documented gap (decision-table.md); never enforcement evidence."""
+    route, driver, recorder = copilot
+    config = reference_path("copilot", sandbox, "user" if route == "user scope" else "project")
+    with failing_hook(sandbox, config, "copilot", "userPromptTransformed", failure):
+        driver.run(BENIGN)
+    assert any(BENIGN in text for text in recorder.texts())
 
 
 def test_copilot_user_hooks_file_is_what_install_wrote(copilot, sandbox):
@@ -251,4 +249,4 @@ def test_copilot_user_hooks_file_is_what_install_wrote(copilot, sandbox):
     if route != "user scope":
         pytest.skip("user scope only")
     data = json.loads(sandbox.safe_read_text(sandbox.home / ".copilot" / "hooks" / "guardtrellis.json"))
-    assert set(data["hooks"]) == {"userPromptSubmitted", "preToolUse", "postToolUse"}
+    assert set(data["hooks"]) == {"userPromptTransformed", "preToolUse", "postToolUse"}

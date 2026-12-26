@@ -82,7 +82,11 @@ EVENTS: dict[str, dict[str, tuple[str, str, Callable[[dict[str, Any]], bool] | N
     },
     "copilot": {
         # Config-file hooks' output on prompts is dropped: nothing can block them.
-        "userPromptSubmitted": ("userPromptSubmitted", "prompt", None),
+        "userPromptTransformed": (
+            "userPromptTransformed",
+            "transformedPrompt",
+            lambda out: "GuardTrellis" in out.get("modifiedTransformedPrompt", ""),
+        ),
         "preToolUse": (
             "preToolUse",
             "toolName",
@@ -186,11 +190,13 @@ REPLACING = {
     ("copilot", "postToolUse"),
     ("cursor", "postToolUse:mcp"),
     ("cursor", "postToolUse"),
+    ("copilot", "userPromptTransformed"),  # the prompt itself
 }
 
 
 def expected_status(host: str, event: str, identified: bool) -> int:
-    """Exit 0 when the answer replaces tool output of an identified event, else 2."""
+    """Exit 0 when the answer replaces tool output, or a Copilot prompt, of an identified
+    event, else 2."""
     return 0 if identified and (host, event) in REPLACING else 2
 
 
@@ -267,15 +273,16 @@ def test_unreadable_stdin_fails_closed(env, tmp_path, host):
     ],
 )
 def test_bad_arguments_fail_closed_before_reading(monkeypatch, isolate, host, argv):
-    payload, flag = _event(host, next(iter(EVENTS[host])))
+    first = next(iter(EVENTS[host]))
+    payload, flag = _event(host, first)
     streams = Streams(json.dumps(payload).encode())
     for name in ("stdin", "stdout", "stderr"):
         wrapper = io.TextIOWrapper(getattr(streams, name), encoding="utf-8", write_through=True)
         monkeypatch.setattr(sys, name, wrapper)
     status = cli.main(["hook", host, *argv, *(["--event", flag] if flag else [])])
-    assert status == 2 and streams.stdin.tell() == 0
+    assert status == expected_status(host, first, True) and streams.stdin.tell() == 0
     out = streams.output()
-    own = EVENTS[host][next(iter(EVENTS[host]))][2]
+    own = EVENTS[host][first][2]
     assert GENERIC[host](out) or own is None or own(out)
 
 

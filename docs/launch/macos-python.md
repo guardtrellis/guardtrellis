@@ -87,7 +87,7 @@ After restarting the client, the hook uses that interpreter even in new shells.
 | --- | --- |
 | `claude-code` | An ordinary prompt works. Under privacy, a prompt containing the example address should stop before the model. |
 | `codex` | Use `/hooks` to inspect all three commands. Only trust the expected paths and policy. An untrusted hook can let a prompt through. Repeat after any command change. |
-| `copilot` | Test CLI user hooks for selected tool calls. Prompts and failed tool output can reach the model. The portable and cloud setups use different installation paths. |
+| `copilot` | Test CLI user hooks for prompts and selected tool calls. A hook that times out, and failed tool output, can let text reach the model. The portable and cloud setups use different installation paths. |
 | `cursor` | Check configuration and removal only. Desktop enforcement remains unverified. |
 
 A healthy `doctor` result describes the configuration. It cannot confirm trust

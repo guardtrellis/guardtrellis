@@ -78,8 +78,9 @@ def test_actions_degrade_to_what_the_host_event_can_do():
         ("codex", "PostToolUse", "secret", "block"),
         # Cursor's generic postToolUse can only warn.
         ("cursor", "postToolUse", "secret", "warn"),
-        # Copilot drops prompt-hook output: block falls back to log.
-        ("copilot", "userPromptSubmitted", "secret", "log"),
+        # Copilot's prompt hook can replace the prompt, not warn about it.
+        ("copilot", "userPromptTransformed", "secret", "block"),
+        ("copilot", "userPromptTransformed", "pii", "log"),
         # Claude Code's PostToolUseFailure only adds context.
         ("claude-code", "PostToolUseFailure", "scan_error", "warn"),
         ("claude-code", "PostToolUse", "secret", "redact"),

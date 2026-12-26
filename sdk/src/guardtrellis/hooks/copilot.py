@@ -1,13 +1,15 @@
-"""GitHub Copilot (CLI and cloud agent): ``userPromptSubmitted``, ``preToolUse`` and
-``postToolUse`` (docs/spec/host-capabilities.md, "GitHub Copilot").
+"""GitHub Copilot (CLI and cloud agent): ``userPromptTransformed``, ``preToolUse``
+and ``postToolUse`` (docs/spec/host-capabilities.md, "GitHub Copilot").
 
 Both payload formats are read: camelCase (``toolName``, ``toolArgs``, ``toolResult``), which
 carries no event name, so the hook config passes ``--event``; and snake_case
 (``hook_event_name: "PreToolUse"``, ``tool_name``, ``tool_input``, ``tool_result``).
 ``toolArgs`` may be a JSON string or an object.
 
-- **Prompts** cannot be stopped: config-file hooks' output on ``userPromptSubmitted`` is
-  dropped, so findings are only recorded.
+- **Prompts** cannot be stopped, but what the model receives can be replaced
+  (``modifiedTransformedPrompt``), and the replacement is what the session keeps. A block
+  replaces the whole prompt with a notice that asks the agent to tell the user. The user's
+  own screen still shows the prompt. If the hook crashes or times out, the prompt goes.
 - **Before a tool runs**, a block is ``permissionDecision: "deny"`` with a reason. For the
   snake_case (Claude-compatible) format the same deny is also given in Claude Code's
   ``hookSpecificOutput`` form, since which one that format reads is not yet captured.
@@ -47,13 +49,14 @@ from ._base import (
 )
 
 NAME = "copilot"
-EVENTS = ("userPromptSubmitted", "preToolUse", "postToolUse")
+PROMPT_EVENT = "userPromptTransformed"
+EVENTS = (PROMPT_EVENT, "preToolUse", "postToolUse")
 VIEW_EVENT = "preToolUse:view"  # the file viewer's call, judged by its path (decision table)
-# Events whose answer can replace the tool output (``modifiedResult``), applied on exit 0.
-REPLACES_OUTPUT = frozenset({"postToolUse"})
+# Events whose answer replaces the tool output (``modifiedResult``) or the prompt
+# (``modifiedTransformedPrompt``), applied on exit 0.
+REPLACES_OUTPUT = frozenset({"postToolUse", PROMPT_EVENT})
 # snake_case payloads name their events as Claude Code does.
 SNAKE_EVENTS = {
-    "UserPromptSubmit": "userPromptSubmitted",
     "PreToolUse": "preToolUse",
     "PostToolUse": "postToolUse",
 }
@@ -155,10 +158,23 @@ def _modified(text: str) -> dict[str, Any]:
     return {"modifiedResult": {"resultType": "success", "textResultForLlm": text}}
 
 
+def _withheld_prompt(text: str) -> dict[str, Any]:
+    """The notice the model gets instead of the prompt. The user sees no hook message here,
+    so the agent is asked to pass it on."""
+    return {
+        "modifiedTransformedPrompt": f"[{text} The model received none of the prompt. Tell the "
+        "user this, and do nothing else.]"
+    }
+
+
 def handle(ctx: Context, payload: Mapping[str, Any]) -> tuple[dict[str, Any], Verdict]:
     event = ctx.event
-    if event == "userPromptSubmitted":
-        return {}, check_text(ctx, require(payload, "prompt", str))
+    if event == PROMPT_EVENT:
+        require(payload, "prompt", str)  # as typed; the model gets the other one
+        verdict = check_text(ctx, require(payload, "transformedPrompt", str))
+        if verdict.blocked:
+            return _withheld_prompt(reason(verdict, "this prompt")), verdict
+        return {}, verdict
 
     if event in ("preToolUse", VIEW_EVENT):
         tool, arguments = _tool(payload)
@@ -199,9 +215,10 @@ def handle(ctx: Context, payload: Mapping[str, Any]) -> tuple[dict[str, Any], Ve
 def fail_closed(
     event: str | None, message: str, payload: Mapping[str, Any] | None
 ) -> dict[str, Any]:
-    """Copilot's deny for an event that could not be decided; prompts cannot be stopped."""
-    if event == "userPromptSubmitted":
-        return {}
+    """Copilot's deny for an event that could not be decided, or the notice that replaces a
+    prompt or an output."""
+    if event == PROMPT_EVENT:
+        return _withheld_prompt(f"GuardTrellis blocked this prompt: {message}")
     if event == "postToolUse":
         return _modified(f"[GuardTrellis withheld this tool output: {message}]")
     return _deny(message, payload)

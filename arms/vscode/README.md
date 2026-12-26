@@ -36,7 +36,7 @@ Choose one route. Use personal setup for the local Copilot CLI. The cloud agent 
 
 **GuardTrellis: Set Up Shared GitHub Copilot Hooks for This Repository** writes `.github/hooks/guardtrellis.json`, a file you commit and that every collaborator and the Copilot cloud agent then load. Use it only when they all have GuardTrellis installed at its default location by the install script (`install.sh`, `install.ps1`) or this extension: Homebrew, the macOS package, Scoop and winget install elsewhere, and Copilot denies those users' tool calls. The shared file names the stable path as each person's shell expands it (`$XDG_DATA_HOME/...`, or `$HOME/.local/share/...` without it, and `$env:LOCALAPPDATA\...`), never your user name or a path on your computer, and refuses to run when that location is not an absolute path. Run it from the repository's root folder.
 
-What Copilot hooks cannot do: they do not check prompts; a hook that times out lets the tool call through; a failed tool's error text reaches the agent unchecked; a replaced tool result is always reported to the agent as a success, and GuardTrellis's warnings reach the agent as added context. Text inside images is not scanned.
+What Copilot hooks cannot do: they cannot stop a prompt, only replace what the model receives; a hook that times out lets the prompt or tool call through; a failed tool's error text reaches the agent unchecked; a replaced tool result is always reported to the agent as a success, and GuardTrellis's warnings reach the agent as added context. Text inside images is not scanned.
 
 **GuardTrellis: Remove Hooks** removes either set, after the same preview and confirmation.
 

@@ -72,7 +72,7 @@
       "PostToolUse": {"kind": "tool_output", "can": ["block", "warn", "log", "allow"], "redact_via": "block_with_reason"}
     },
     "copilot": {
-      "userPromptSubmitted": {"kind": "prompt", "can": ["log", "allow"]},
+      "userPromptTransformed": {"kind": "prompt", "can": ["block", "log", "allow"], "block_via": "replace_prompt"},
       "preToolUse:view": {"kind": "file_read_pre", "can": ["block", "log", "allow"]},
       "preToolUse": {"kind": "tool_args", "can": ["block", "log", "allow"]},
       "postToolUse": {"kind": "tool_output", "can": ["redact", "block", "warn", "log", "allow"], "block_via": "replace_output"}
@@ -98,7 +98,7 @@
     },
     "copilot": {
       "postToolUseFailure": "Can add recovery guidance only; cannot change the error text (listed as a gap)",
-      "userPromptTransformed": "Not documented as able to block or change a prompt for config-file hooks; evaluate with a capture",
+      "userPromptSubmitted": "Config-file hooks' output is dropped; userPromptTransformed sees the same prompt as the model will",
       "permissionRequest": "Fires only on approval prompts; preToolUse already sees every tool call"
     },
     "cursor": {

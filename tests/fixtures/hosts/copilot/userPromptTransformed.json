@@ -4,14 +4,15 @@
     "source": "https://docs.github.com/en/copilot/reference/hooks-reference",
     "host_version": null,
     "os": null,
-    "captured_on": "2026-11-29"
+    "captured_on": "2026-12-26"
   },
   "host": "copilot",
-  "event": "userPromptSubmitted",
+  "event": "userPromptTransformed",
   "payload": {
     "sessionId": "s-1",
     "timestamp": 1764400000000,
     "cwd": "/home/user/my-project",
-    "prompt": "Fix the failing test"
+    "prompt": "Fix the failing test",
+    "transformedPrompt": "Fix the failing test"
   }
 }

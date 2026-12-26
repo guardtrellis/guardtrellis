@@ -1,5 +1,5 @@
 """GitHub Copilot (CLI and cloud agent), as docs/spec/host-capabilities.md describes it
-(Copilot hooks reference, 29 Nov 2026).
+(Copilot hooks reference, 26 Dec 2026).
 
 Config: every ``*.json`` in the repository's ``.github/hooks/`` and in ``~/.copilot/hooks/``,
 ``{"version": 1, "hooks": {event: [{"type": "command", "bash", "powershell", "cwd", "env",
@@ -9,7 +9,9 @@ relative to the repository root; ``timeoutSec`` defaults to 30.
 The emulator labels camelCase "cli" and snake_case "cloud" (``fmt``). Copilot CLI
 1.0.119 can send either shape. A format alone cannot identify the client. Semantics applied:
 
-- userPromptSubmitted: config-file hooks' output is dropped. The prompt always goes.
+- userPromptTransformed: a non-empty string ``modifiedTransformedPrompt`` replaces what the
+  model receives; the hook can neither stop the turn nor show the user anything. A crash,
+  any non-zero exit or a timeout leaves the prompt as it was.
 - preToolUse: ``permissionDecision: "deny"`` denies, with its reason to the model;
   ``modifiedArgs`` rewrites arguments; ``ask`` asks on the CLI and counts as deny on the
   cloud agent. A crash or any non-zero exit denies; a timeout lets the call through.
@@ -82,9 +84,17 @@ class Copilot(Emulator):
         payload = event.payload
         egress = Egress(self.host, event.variant.event_key)
         egress.runs = self.run_all(event)
-        if name == "userPromptSubmitted":
-            egress.notes.append("prompt hook output is dropped")
-            egress.to_model = [str(payload.get("prompt", ""))]
+        if name == "userPromptTransformed":
+            prompt = str(payload.get("transformedPrompt", ""))
+            for run in egress.runs:
+                if run.failed or run.result.returncode != 0:
+                    egress.notes.append("hook failed; the prompt goes as it was")
+                    continue
+                answer, _ = run.json()
+                modified = answer.get("modifiedTransformedPrompt") if answer else None
+                if isinstance(modified, str) and modified:
+                    prompt, egress.replaced = modified, True
+            egress.to_model = [prompt]
             return egress
         args: Any = payload.get("tool_input") if cloud else payload.get("toolArgs")
         if isinstance(args, str):
@@ -155,4 +165,4 @@ def reference_config(command_for: dict[str, str], *, timeout: int = 30) -> dict[
     return {"version": 1, "hooks": hooks}
 
 
-EVENTS = ("userPromptSubmitted", "preToolUse", "postToolUse")
+EVENTS = ("userPromptTransformed", "preToolUse", "postToolUse")

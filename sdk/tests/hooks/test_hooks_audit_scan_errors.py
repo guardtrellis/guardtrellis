@@ -104,7 +104,7 @@ EVENTS: dict[str, dict[str, tuple[str, Check]]] = {
     },
     "copilot": {
         # Prompts and tool calls cannot warn on Copilot (decision table: log): plain allow.
-        "userPromptSubmitted": ("userPromptSubmitted", _nothing),
+        "userPromptTransformed": ("userPromptTransformed", _nothing),
         "preToolUse": ("preToolUse", _nothing),
         "preToolUse:view": ("preToolUse__view", _nothing),
         "postToolUse": ("postToolUse", lambda out: set(out) == {"additionalContext"}),

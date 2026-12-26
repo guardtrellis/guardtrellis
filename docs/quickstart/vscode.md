@@ -54,9 +54,9 @@ Run **GuardTrellis: Set Up GitHub Copilot Hooks**. It shows the change to
 `~/.copilot/hooks/guardtrellis.json` as a diff and writes it when you confirm.
 Check the scope and policy before applying it. Repeat setup with the same
 options to confirm there is no further change. Follow the [Copilot CLI
-guide](copilot.md) for a synthetic tool-result test. Prompts and failed tool
-errors can reach the model. A timeout may let an action run. The cloud agent
-needs separate repository setup. Editor diagnostics permit edits.
+guide](copilot.md) for a synthetic tool-result test. Failed tool errors can reach the
+model. A timeout may let a prompt or an action through. The cloud agent needs separate
+repository setup. Editor diagnostics permit edits.
 
 ## What it does not stop
 

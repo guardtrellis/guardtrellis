@@ -181,6 +181,9 @@ def test_post_tool_blocks_replace_the_output_where_hosts_cannot_block_natively()
         assert "block" in dt[host][event]["can"]
         assert dt[host][event].get("block_via") == "replace_output", (host, event)
     assert dt["codex"]["PostToolUse"].get("redact_via") == "block_with_reason"
+    # Copilot cannot stop a prompt; a block replaces what the model receives.
+    assert "block" in dt["copilot"]["userPromptTransformed"]["can"]
+    assert dt["copilot"]["userPromptTransformed"].get("block_via") == "replace_prompt"
 
 
 @pytest.mark.parametrize("host", HOSTS)

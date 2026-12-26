@@ -42,6 +42,8 @@ JSON checks the implementation on every pull request.
   GuardTrellis's closed set of output keys, at every depth, and of the original's values only
   enum values from a closed set. A post-tool `decision: "block"` is
   not used for this on Claude Code, because the model still sees the original output.
+  Copilot cannot stop a prompt, so there block replaces the whole prompt the model would
+  receive with a notice (`block_via: replace_prompt`).
 
 Codex cannot edit a tool result, so on its `PostToolUse` a redaction travels as a block whose
 reason is the redacted output (`redact_via: block_with_reason`).
@@ -51,6 +53,9 @@ that tool's output shape exactly, or Claude Code ignores it and shows the origin
 has [response examples](../../sdk/tests/hooks/fixtures/claude_code_tool_responses.json)
 for selected shapes. The [live inventory check](../../tools/capture/README.md#claude-code-output-check)
 compares those examples to the current client. Other built-ins remain unconfirmed.
+
+Copilot's and Cursor's prompt hooks have nowhere to put a warning. There the decision keeps
+the requested `warn` (`wanted`) and the audit log records the `log` that happened.
 
 ## Reads that are not a file read
 
@@ -70,8 +75,7 @@ and its content (`UserPromptSubmit:file`); either can only block the prompt.
   evidence; leave PII alone except to warn on prompts.
 - **secrets.** Secrets only; PII and invisible characters are ignored.
 - **privacy.** agent-default plus PII: blocked in prompts, file reads and tool arguments,
-  redacted coming back. Copilot's prompt hook can only log, so there the decision keeps the
-  requested block (`wanted`) and the audit log records the `log` that happened.
+  redacted coming back.
 - **audit.** Never blocks; everything is a warning. For trying GuardTrellis out.
 
 The library's `legacy-0.2` profile (the 0.2.1 detectors, kept so historical evaluations stay
@@ -89,9 +93,8 @@ these plainly.
 | Claude Code | What the client adds to a prompt by itself is not checked, apart from files named with `@`: the output of a custom command's `!` lines, MCP resources and memory files such as `CLAUDE.md` | No hook GuardTrellis uses is given that text |
 | Claude Code | A replacement that does not match a built-in tool's output shape is ignored | Claude Code validates `updatedToolOutput` against the tool's schema |
 | Codex | Hosted tools, direct MCP app calls and `write_stdin` input to a running command bypass the tool checks. Early output may reach the model before the command ends | The hooks see the command start and finish. The native file check covers `view_image` paths only |
-| Copilot | Prompts are not checked | Config-file hooks' output on `userPromptSubmitted` is dropped |
 | Copilot | A secret in a failed tool's error text reaches the model | `postToolUseFailure` can only add guidance |
-| Copilot | A hook timeout lets the tool call through | Timeouts fail open on every event |
+| Copilot | A hook that times out lets the prompt or tool call through, and a prompt hook that crashes lets the prompt through | Timeouts fail open on every event; only `preToolUse` denies when its hook crashes |
 | Cursor | Shell and other non-MCP tool output is not redacted; the model is told the finding codes (`additional_context`) | Only MCP output can be replaced |
 | Cursor | A secret in a failed tool's error text reaches the model | `postToolUseFailure` cannot change the error |
 | Cursor | Content-only denials can fail and attachments and Tab may bypass the early path check | Only `Read` reaches the `preToolUse` path check. Cursor can ignore `beforeReadFile` denials |

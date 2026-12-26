@@ -67,7 +67,7 @@ def test_claude_prompt_policy_and_delivery(binary, sandbox, need, host_cli, poli
     ("host", "client", "event", "driver_type", "expected"),
     [
         ("claude-code", "claude", "UserPromptSubmit", ClaudeCodeDriver, "warn"),
-        ("copilot", "copilot", "userPromptSubmitted", CopilotDriver, "log"),
+        ("copilot", "copilot", "userPromptTransformed", CopilotDriver, "log"),
     ],
 )
 def test_partial_prompt_scan_reaches_model(binary, sandbox, need, host_cli, host, client, event, driver_type, expected):

@@ -336,7 +336,15 @@ CASES: list[tuple[str, str | None, dict[str, Any], dict[str, Any]]] = [
         },
         {},
     ),
-    ("copilot", "userPromptSubmitted", {"prompt": f"use {TOKEN}"}, {}),
+    (
+        "copilot",
+        "userPromptTransformed",
+        {"prompt": f"use {TOKEN}", "transformedPrompt": f"use {TOKEN}"},
+        {
+            "modifiedTransformedPrompt": f"[{blocked('this prompt')} The model received none of "
+            "the prompt. Tell the user this, and do nothing else.]"
+        },
+    ),
     # --- Cursor
     (
         "cursor",

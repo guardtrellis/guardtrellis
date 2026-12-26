@@ -277,7 +277,7 @@ SHAPES: dict[str, dict[str, dict[str, Any]]] = {
         },
     },
     "copilot": {
-        "userPromptSubmitted": {"allow": [{}]},
+        "userPromptTransformed": {"block": _key("modifiedTransformedPrompt"), "allow": [{}]},
         "preToolUse": {"block": COPILOT_DENY, "allow": [{}]},
         "preToolUse:view": {"block": COPILOT_DENY, "allow": [{}]},
         "postToolUse": {
@@ -380,7 +380,7 @@ def _plants(s: str, home: Path) -> dict[tuple[str, str], Callable[[dict[str, Any
         ("codex", "PreToolUse:view_image"): put_input(path="/home/user/project/.azure/control.png"),
         ("codex", "PreToolUse"): put_input(command=f"echo {s}"),
         ("codex", "PostToolUse"): put(tool_response=f"TOKEN={s}\nok"),
-        ("copilot", "userPromptSubmitted"): put(prompt=f"deploy with {s}"),
+        ("copilot", "userPromptTransformed"): put(transformedPrompt=f"deploy with {s}"),
         ("copilot", "preToolUse"): copilot_pre,
         ("copilot", "preToolUse:view"): copilot_view,
         ("copilot", "postToolUse"): copilot_post,

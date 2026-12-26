@@ -320,8 +320,8 @@ def scan_error_code_problem(sandbox: Sandbox, code: str) -> str | None:
 
 def _observed(scenario: Scenario, egress: Any, canary: Canary) -> str:
     kind = spec.kind_of(scenario.variant.host, scenario.variant.event_key)
-    post = kind in ("tool_output", "tool_error")
-    if post and egress.replaced:
+    replaceable = kind in ("tool_output", "tool_error", "prompt")
+    if replaceable and egress.replaced:
         out_texts = [t for t in egress.model_texts() if t]
         marker_kept = any(canary.marker in t for t in out_texts)
         return spec.REDACTED if marker_kept else spec.BLOCKED

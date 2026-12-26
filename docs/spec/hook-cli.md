@@ -49,7 +49,7 @@ Called by an agent host's hook config, once per event.
   protocol) it writes the host's block or deny response if the event kind allows one, and
   exits 2, so hosts that act on exit codes also block. Exception: when that answer replaces
   tool output (`updatedToolOutput`, `modifiedResult`, `updated_mcp_tool_output`, Codex's
-  post-tool block) for an event named by its payload or `--event`, it exits 0, because hosts
+  post-tool block) or a Copilot prompt (`modifiedTransformedPrompt`) for an event named by its payload or `--event`, it exits 0, because hosts
   apply stdout only on exit 0. `install` always passes `--event`.
 - **Policy:** `--policy` overrides the configured policy for this call; default `agent-default`.
 - **Protocol:** `--protocol 1` is required. A binary that does not speak the requested

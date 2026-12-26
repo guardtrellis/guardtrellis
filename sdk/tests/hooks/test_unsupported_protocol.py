@@ -1,7 +1,7 @@
 """A hook config written for another protocol (docs/spec/hook-cli.md): the binary answers
 as for a scan error and says which version to install, on every host event, including
-those whose answer has no room for a message (e2e E4: Copilot's userPromptSubmitted
-answered `{}` and stderr named nothing)."""
+those whose answer has no room for a message (e2e E4: a hook that answered `{}` while
+stderr named nothing)."""
 
 from __future__ import annotations
 
@@ -21,6 +21,10 @@ FIXTURE_FOR = {
     (fixture.parent.name, json.loads(fixture.read_text())["event"]): fixture
     for fixture in sorted((REPO / "tests" / "fixtures" / "hosts").glob("*/*.json"))
 }
+
+
+# Answers that replace what the model sees; hosts read them only on exit 0.
+REPLACING = {"modifiedResult", "modifiedTransformedPrompt", "updated_mcp_tool_output"}
 
 
 def _run(env: dict[str, str], cwd: Path, args: list[str], payload: Any) -> Any:
@@ -50,7 +54,7 @@ def test_every_event_fails_closed_and_names_the_version_to_install(
     answer = json.loads(proc.stdout)  # one JSON object, the host's scan-error answer
     assert isinstance(answer, dict)
     # Exit 2, except an answer that replaces tool output, which hosts read only on exit 0.
-    replaces = {"modifiedResult", "updated_mcp_tool_output"} & set(answer) or (
+    replaces = REPLACING & set(answer) or (
         "updatedToolOutput" in answer.get("hookSpecificOutput", {})
     )
     assert proc.returncode == (0 if replaces else 2), args
@@ -97,7 +101,7 @@ def test_an_unsupported_protocol_is_a_cannot_decide_case_under_audit_too(
     # decision table's block (or output replacement) for this event, never an allow.
     answer = json.loads(audited.stdout)
     can = TABLE["host_events"][host][event].get("can", [])
-    replaces = {"modifiedResult", "updated_mcp_tool_output"} & set(answer) or (
+    replaces = REPLACING & set(answer) or (
         "updatedToolOutput" in answer.get("hookSpecificOutput", {})
     )
     assert audited.returncode == (0 if replaces else 2)
@@ -106,5 +110,12 @@ def test_an_unsupported_protocol_is_a_cannot_decide_case_under_audit_too(
         text = json.dumps(answer)
         assert any(
             marker in text
-            for marker in ('"deny"', '"block"', '"continue": false', "withheld", '"permission"')
+            for marker in (
+                '"deny"',
+                '"block"',
+                '"continue": false',
+                "withheld",
+                '"permission"',
+                '"modifiedTransformedPrompt": "[GuardTrellis blocked this prompt',
+            )
         ), (host, event, text)

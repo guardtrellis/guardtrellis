@@ -120,7 +120,7 @@ def test_a_verdict_that_is_not_a_warning_adds_nothing(host, event):
         ("codex", None),
         ("codex", "Stop"),
         ("copilot", None),
-        ("copilot", "userPromptSubmitted"),
+        ("copilot", "userPromptTransformed"),
         ("copilot", "preToolUse"),
         ("copilot", "preToolUse:view"),
     ],

@@ -13,8 +13,9 @@ from harness import spec
 @pytest.mark.parametrize(
     ("host", "event", "policy", "classes", "wanted", "action", "gap"),
     [
-        # Copilot drops prompt-hook output: block degrades to log, a documented gap.
-        ("copilot", "userPromptSubmitted", "agent-default", ["secret"], "block", "log", True),
+        # Copilot replaces a prompt it cannot stop; it has nowhere to put a warning.
+        ("copilot", "userPromptTransformed", "agent-default", ["secret"], "block", "block", False),
+        ("copilot", "userPromptTransformed", "agent-default", ["pii"], "warn", "log", False),
         # PostToolUseFailure can only add context: redact -> block -> warn.
         ("claude-code", "PostToolUseFailure", "agent-default", ["secret"], "redact", "warn", True),
         # Codex redacts by blocking with the redacted output as the reason.
@@ -32,9 +33,9 @@ from harness import spec
         # PII on tool arguments: allowed by agent-default, blocked by privacy.
         ("claude-code", "PreToolUse", "agent-default", ["pii"], "allow", "allow", False),
         ("claude-code", "PreToolUse", "privacy", ["pii"], "block", "block", False),
-        # PII in prompts: privacy blocks; Copilot keeps the requested block and logs.
+        # PII in prompts: privacy blocks.
         ("cursor", "beforeSubmitPrompt", "privacy", ["pii"], "block", "block", False),
-        ("copilot", "userPromptSubmitted", "privacy", ["pii"], "block", "log", True),
+        ("copilot", "userPromptTransformed", "privacy", ["pii"], "block", "block", False),
         # A class that does not apply to the event kind is skipped.
         ("claude-code", "PreToolUse", "agent-default", ["sensitive_path"], "allow", "allow", False),
         ("claude-code", "PreToolUse:Read", "agent-default", ["sensitive_path"], "block", "block", False),

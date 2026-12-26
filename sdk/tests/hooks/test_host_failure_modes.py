@@ -63,7 +63,7 @@ FIXTURES = {
     ("codex", "UserPromptSubmit"): "codex/UserPromptSubmit.json",
     ("codex", "PreToolUse"): "codex/PreToolUse.json",
     ("codex", "PostToolUse"): "codex/PostToolUse.json",
-    ("copilot", "userPromptSubmitted"): "copilot/userPromptSubmitted.json",
+    ("copilot", "userPromptTransformed"): "copilot/userPromptTransformed.json",
     ("copilot", "preToolUse"): "copilot/preToolUse.json",
     ("copilot", "postToolUse"): "copilot/postToolUse.json",
     ("cursor", "beforeSubmitPrompt"): "cursor/beforeSubmitPrompt.json",
@@ -89,6 +89,7 @@ def _blocks(response: dict) -> bool:
         or specific.get("permissionDecision") == "deny"
         or "updatedToolOutput" in specific
         or "modifiedResult" in response
+        or bool(response.get("modifiedTransformedPrompt"))
         or "updated_mcp_tool_output" in response
     )
 
@@ -158,7 +159,7 @@ EXPECTED = {
     ("codex", "UserPromptSubmit"): ("blocked", "proceeds", "proceeds"),
     ("codex", "PreToolUse"): ("blocked", "proceeds", "proceeds"),
     ("codex", "PostToolUse"): ("blocked", "proceeds", "proceeds"),
-    ("copilot", "userPromptSubmitted"): ("advisory", "proceeds", "proceeds"),
+    ("copilot", "userPromptTransformed"): ("blocked", "proceeds", "proceeds"),
     ("copilot", "preToolUse"): ("blocked", "blocked", "proceeds"),
     ("copilot", "postToolUse"): ("blocked", "proceeds", "proceeds"),
     ("cursor", "beforeSubmitPrompt"): ("blocked", "blocked", "blocked"),

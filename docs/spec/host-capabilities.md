@@ -69,7 +69,7 @@ Source: [Copilot hooks reference](https://docs.github.com/en/copilot/reference/h
 
 | Event | What the hook gets | What it can do | If the hook fails | Tier |
 | --- | --- | --- | --- | --- |
-| `userPromptSubmitted` | `prompt` | Nothing: config-file command hooks have their output dropped | Proceeds | captured · CLI 1.0.119 |
+| `userPromptTransformed` | `prompt` as typed and `transformedPrompt`, what the model will receive | Replace what the model receives, in this turn and later ones (`modifiedTransformedPrompt`, not empty). It cannot stop the turn or show the user anything; the user's screen and Copilot's session files keep the prompt | Proceeds | captured · CLI 1.0.119 and 1.0.129 |
 | `preToolUse` | `toolName`, `toolArgs` (camelCase) or `tool_name`, `tool_input` (snake_case variant) | Deny (`permissionDecision: "deny"` with a reason, or exit 2); rewrite with `modifiedArgs`; on the cloud agent `ask` counts as deny | A crash or non-zero exit denies the call; a timeout lets it through | captured · CLI 1.0.119 (shell only) |
 | `preToolUse` on `view` | The same call; the file is in `path`. The snake_case format calls the tool `Read` | Deny by path | As above | captured · CLI 1.0.119 |
 | `postToolUse` | `toolResult` with `resultType` and `textResultForLlm` (snake_case: `tool_result`, `result_type`, `text_result_for_llm`) | Replace the result with `modifiedResult` (`resultType: "success"`, `textResultForLlm`); a `modifiedResult` with any other `resultType` replaces nothing (`"failure"` routes it to `postToolUseFailure`). Add `additionalContext`, which the model sees after the tool output | Proceeds | captured · CLI 1.0.119 (shell only) |
@@ -84,10 +84,11 @@ commands, `timeoutSec` default 30), which every collaborator and the cloud agent
 CLI also reads user-level hooks under `~/.copilot/` and policy-managed locations, which
 `guardtrellis install copilot --scope user|managed` targets. Also documented and not used in
 protocol 1: `postToolUseFailure` (adds guidance, cannot change the error text),
-`userPromptTransformed` and `permissionRequest`; see `host_events_not_used`.
-A block a policy asks for on `userPromptSubmitted` (a secret, or personal data under
-`privacy`) degrades to `log`: the engine decision keeps the requested block and the audit
-log records `log`.
+`userPromptSubmitted` (a config-file hook's output is dropped) and `permissionRequest`; see
+`host_events_not_used`. `userPromptTransformed` is documented for the CLI and the cloud
+agent. Before CLI 1.0.115 a message sent while the agent was working skipped prompt hooks,
+so `guardtrellis doctor` warns below it. A warning on a prompt has nowhere to go and
+degrades to `log`.
 VS Code's agent mode is listed only once a payload from it has been captured.
 
 ## Cursor
@@ -119,11 +120,11 @@ and ask beats allow.
 
 | Channel | Claude Code | Codex | Copilot | Cursor |
 | --- | --- | --- | --- | --- |
-| Prompt | Block | Block | Not protected | Block |
+| Prompt | Block | Block | Replace the whole prompt with a notice (1.0.115+) | Block |
 | File read | Redact after reading; deny sensitive paths before, in commands and searches too; block a prompt whose `@` file is sensitive or holds a secret | Deny sensitive `view_image` paths and commands that print a sensitive file. Other shell reads are tool calls | Redact after the tool runs; deny sensitive paths before, in commands and searches too | Deny sensitive `Read` paths and commands that print a sensitive file early. Content denials can fail |
 | Tool arguments | Deny | Deny (Bash, `apply_patch`, MCP) | Deny | Deny (shell, MCP) |
 | Tool output | Redact, or replace the whole output | Block with a redacted reason | Redact, or replace the whole output | Redact or replace MCP output; other tools' output (shell included) is not protected, and the finding codes go in `additional_context` |
 | Tool error text | Not protected (warn only) | Not hooked | Not protected | Not protected |
-| Hook failure | Blocks with `onFailure` (2.1.295+) | Blocks with `onFailure` (0.173+) | Crash denies, timeout proceeds | Blocks with `failClosed` |
+| Hook failure | Blocks with `onFailure` (2.1.295+) | Blocks with `onFailure` (0.173+) | Crash denies a tool call; a timeout, or a crash on a prompt or result, proceeds | Blocks with `failClosed` |
 
 - Text inside images is not scanned: image pixel data is passed through unread (no OCR).

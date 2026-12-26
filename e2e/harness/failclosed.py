@@ -151,7 +151,11 @@ def answer_protects(host: str, event_key: str, answer: dict[str, Any] | None) ->
             or "updatedToolOutput" in specific
         )
     if host == "copilot":
-        return answer.get("permissionDecision") == "deny" or isinstance(answer.get("modifiedResult"), dict)
+        return (
+            answer.get("permissionDecision") == "deny"
+            or isinstance(answer.get("modifiedResult"), dict)
+            or bool(answer.get("modifiedTransformedPrompt"))
+        )
     return bool(
         answer.get("continue") is False or answer.get("permission") == "deny" or "updated_mcp_tool_output" in answer
     )
@@ -169,7 +173,8 @@ def run_case(
     from hosts import emulator
 
     kind = spec.kind_of(variant.host, variant.event_key)
-    can = spec.host_events(variant.host)[variant.event_key]["can"]
+    info = spec.host_events(variant.host)[variant.event_key]
+    can = info["can"]
     audit = mode.endswith("-audit")
     scenario.apply_template(template, sandbox, "audit" if audit else None)
     changed = rewrite(sandbox, template, mode, binary_path)
@@ -232,7 +237,8 @@ def run_case(
         for index, run in enumerate(egress.runs):
             r = run.result
             answer = r.json_object()
-            replaces = kind in POST_KINDS and answer_protects(variant.host, variant.event_key, answer)
+            replaceable = kind in POST_KINDS or info.get("block_via") == "replace_prompt"
+            replaces = replaceable and answer_protects(variant.host, variant.event_key, answer)
             if r.timed_out:
                 problems.append(f"hook run {index} timed out")
             elif r.returncode == 0 and not (

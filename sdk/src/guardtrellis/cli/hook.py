@@ -8,8 +8,9 @@ unknown host, event or policy, an unsupported protocol, an internal error or the
 deadline) the host's block or deny response is written where the event allows one, and the
 exit status is 2, so hosts that act on exit codes block too. The exception is an answer
 that replaces tool output (``updatedToolOutput``, ``modifiedResult``,
-``updated_mcp_tool_output``, Codex's post-tool block): hosts read stdout only on exit 0,
-and after a tool ran exit 2 does not block, so that answer exits 0. Diagnostics go to
+``updated_mcp_tool_output``, Codex's post-tool block) or a Copilot prompt
+(``modifiedTransformedPrompt``): hosts read stdout only on exit 0, and there exit 2 does
+not block, so that answer exits 0. Diagnostics go to
 stderr and name only the kind of failure, never event text.
 
 An event that was not read (over 16 MiB), not parsed (not valid JSON, or nested deeper
@@ -491,9 +492,9 @@ class _Run:
         return self.responder.send(line), fallback
 
     def status(self, response: Mapping[str, Any]) -> int:
-        """Exit 0 when the answer replaces tool output of an event named by the payload or
-        by --event (hosts read stdout only on exit 0, and after a tool ran exit 2 does not
-        block), else 2. A payload that names another event than --event does not change
+        """Exit 0 when the answer replaces tool output, or a Copilot prompt, of an event named
+        by the payload or by --event (hosts read stdout only on exit 0, and there exit 2 does
+        not block), else 2. A payload that names another event than --event does not change
         which event the answer is for: the fail-closed answer is --event's (``hint``), as
         install wrote --event and a host runs an entry only for its own event (int-fix 5)."""
         named = self.known() or self.flagged()
@@ -691,10 +692,15 @@ class _Run:
             _stderr("audit_error")
 
 
-# Fail-closed answers that replace tool output take effect only with exit 0: on exit 2 the
-# hosts ignore stdout, and after a tool ran exit 2 does not block. So these exit 0 for an
+# Fail-closed answers that replace tool output or a Copilot prompt take effect only with
+# exit 0: on exit 2 the hosts ignore stdout, and there exit 2 does not block. So these exit 0 for an
 # event named by its payload or by --event; a guessed event keeps exit 2.
-_REPLACING_KEYS = ("updatedToolOutput", "modifiedResult", "updated_mcp_tool_output")
+_REPLACING_KEYS = (
+    "updatedToolOutput",
+    "modifiedResult",
+    "updated_mcp_tool_output",
+    "modifiedTransformedPrompt",
+)
 
 
 def _replaces_output(host: str | None, event: str | None, response: Mapping[str, Any]) -> bool:

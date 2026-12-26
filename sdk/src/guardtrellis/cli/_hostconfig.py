@@ -36,14 +36,16 @@ from typing import Any
 HOSTS = ("claude-code", "codex", "copilot", "cursor")
 SCOPES = ("user", "project", "managed")
 TIMEOUT_SECONDS = 30  # Above the hook's own 20 s deadline (cli/hook.py).
-# The versions that honour `onFailure: "block"`: before them a failed hook lets the action
-# through (Codex 0.173: WS2 review 1, B1).
-MIN_VERSIONS = {"claude-code": (2, 1, 295), "codex": (0, 173, 0)}
+# Claude Code and Codex: the versions that honour `onFailure: "block"`; before them a failed
+# hook lets the action through (Codex 0.173: WS2 review 1, B1). Copilot: before 1.0.115 a
+# message sent while the agent works skips the prompt hook (Copilot CLI changelog).
+MIN_VERSIONS = {"claude-code": (2, 1, 295), "codex": (0, 173, 0), "copilot": (1, 0, 115)}
+BEFORE_MINIMUM = {"copilot": "prompts sent while the agent works are not checked"}
 
 EVENTS = {
     "claude-code": ("UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure"),
     "codex": ("UserPromptSubmit", "PreToolUse", "PostToolUse"),
-    "copilot": ("userPromptSubmitted", "preToolUse", "postToolUse"),
+    "copilot": ("userPromptTransformed", "preToolUse", "postToolUse"),
     "cursor": (
         "beforeSubmitPrompt",
         "preToolUse",

@@ -32,12 +32,12 @@ What that means for each channel:
 
 | Channel | Claude Code | Codex | Copilot | Cursor |
 | --- | --- | --- | --- | --- |
-| Prompt | Block | Block | Not protected | Block |
+| Prompt | Block | Block | Replace the whole prompt with a notice (1.0.115+) | Block |
 | File read | Redact after reading; deny sensitive paths before, in commands and searches too; block a prompt whose `@` file is sensitive or holds a secret | Deny sensitive `view_image` paths and commands that print a sensitive file. Other shell reads are tool calls | Redact after the tool runs; deny sensitive paths before, in commands and searches too | Deny sensitive `Read` paths and commands that print a sensitive file early. Content denials can fail |
 | Tool arguments | Deny | Deny (Bash, `apply_patch`, MCP) | Deny | Deny (shell, MCP) |
 | Tool output | Redact, or replace the whole output | Block with a redacted reason | Redact, or replace the whole output | Redact or replace MCP output; other tools' output (shell included) is not protected, and the finding codes go in `additional_context` |
 | Tool error text | Not protected (warn only) | Not hooked | Not protected | Not protected |
-| Hook failure | Blocks with `onFailure` (2.1.295+) | Blocks with `onFailure` (0.173+) | Crash denies, timeout proceeds | Blocks with `failClosed` |
+| Hook failure | Blocks with `onFailure` (2.1.295+) | Blocks with `onFailure` (0.173+) | Crash denies a tool call; a timeout, or a crash on a prompt or result, proceeds | Blocks with `failClosed` |
 
 Codex's native file-read result is **path-only**. On the tested CLI, `view_image`
 was the only direct local file reader offered. The check does not cover pixels,
@@ -82,9 +82,8 @@ The decision table leaves these open, because of what each host lets a hook do:
 | Claude Code | What the client adds to a prompt by itself is not checked, apart from files named with `@`: the output of a custom command's `!` lines, MCP resources and memory files such as `CLAUDE.md` | No hook GuardTrellis uses is given that text |
 | Claude Code | A replacement that does not match a built-in tool's output shape is ignored | Claude Code validates `updatedToolOutput` against the tool's schema |
 | Codex | Hosted tools, direct MCP app calls and `write_stdin` input to a running command bypass the tool checks. Early output may reach the model before the command ends | The hooks see the command start and finish. The native file check covers `view_image` paths only |
-| Copilot | Prompts are not checked | Config-file hooks' output on `userPromptSubmitted` is dropped |
 | Copilot | A secret in a failed tool's error text reaches the model | `postToolUseFailure` can only add guidance |
-| Copilot | A hook timeout lets the tool call through | Timeouts fail open on every event |
+| Copilot | A hook that times out lets the prompt or tool call through, and a prompt hook that crashes lets the prompt through | Timeouts fail open on every event; only `preToolUse` denies when its hook crashes |
 | Cursor | Shell and other non-MCP tool output is not redacted; the model is told the finding codes (`additional_context`) | Only MCP output can be replaced |
 | Cursor | A secret in a failed tool's error text reaches the model | `postToolUseFailure` cannot change the error |
 | Cursor | Content-only denials can fail and attachments and Tab may bypass the early path check | Only `Read` reaches the `preToolUse` path check. Cursor can ignore `beforeReadFile` denials |
@@ -108,8 +107,10 @@ Each host can also switch hooks off or let them fail open:
   hook that fails blocks. Before 0.173 it lets the action through, and `guardtrellis doctor`
   warns.
 - **Copilot.** `disableAllHooks` turns hooks off, and every collaborator and the cloud agent
-  load the hook files a repository holds under `.github/hooks/`. A post-tool hook that
-  cannot run shows the tool's output unchecked.
+  load the hook files a repository holds under `.github/hooks/`. A prompt or post-tool hook
+  that cannot run lets the prompt or the tool's output through unchecked. Before 1.0.115 a
+  message sent while the agent is working skips the prompt hook, and `guardtrellis doctor`
+  warns.
 - **Cursor.** A hook proceeds when it fails unless it sets `failClosed: true`, which
   GuardTrellis's entries do. The early `Read` check only compares paths to sensitive
   path rules. It cannot protect an ordinary file by content, attachments, or reads
@@ -139,7 +140,7 @@ rows for its host.
 | Limit | Hosts | What happens | What to do |
 | --- | --- | --- | --- |
 | <a id="limit-runtime-commands"></a>Commands built when they run | All | Self-protection reads a command's text before it runs. It cannot see a command that is put together only when it runs: text built by `printf` and piped to a shell, base64 decoded and then run, or a script fetched with `curl … \| sh`. Such a command can change or remove GuardTrellis's hooks and config. | Run `guardtrellis doctor` after a session you did not watch: it reports hook entries that were changed or removed. Use managed settings and the host's approval for shell commands. |
-| <a id="limit-copilot-prompts"></a>Copilot prompts are only logged | Copilot | A secret in a prompt reaches the model. The audit log records `log`. | Never paste a secret into a Copilot prompt. |
+| <a id="limit-copilot-prompts"></a>Copilot prompts are replaced, not stopped | Copilot | The model receives a notice instead of a prompt with a secret. Your screen and Copilot's session files under `~/.copilot` keep what you typed. If the hook crashes or times out, or Copilot CLI is older than 1.0.115 and the agent is already working, the prompt goes through. | Keep Copilot CLI current. If you pasted a real secret, treat it as exposed on that machine. |
 | <a id="limit-cursor-shell-output"></a>Cursor shell output is not masked | Cursor | The output of shell commands and Cursor's own tools reaches the model unmasked. The model is told the finding codes. Only MCP output is masked. | Keep secrets out of what the agent's commands print. |
 | <a id="limit-weak-findings"></a>Weak findings only warn | All | Under `agent-default`, `secrets` and `privacy`, JWTs, Google API keys, AWS secret keys, Datadog keys, generated values of names such as `DB_PASSWORD`, and `Authorization: Bearer` tokens warn in prompts, file reads and tool arguments. A warning lets the text through. | Set `secret_weak = "block"` under `[policy.classes]` in your config. In Python, use `SecretScanner(weak_action=Action.BLOCK)`. |
 | <a id="limit-encoded-budget"></a>Encoded text has a budget | All | The base64 pass decodes at most 256 encoded runs, or 1 MB of decoded text, per scan. Past that it stops and reports `coverage_partial_encoded`, which every policy treats as a warning. Harmless encoded text placed before an encoded secret can use up the budget, so the secret is not found and the text goes through with a warning. | Set `coverage_partial = "block"` under `[policy.classes]` in your config, if you accept more blocked calls. |
@@ -187,7 +188,7 @@ rows for its host.
 - **Closed, where the host can block.** Every policy but `audit` answers block when
   GuardTrellis cannot decide: a scan error is a finding of its own (`scan_error`), and the
   policy blocks on it. That stops the action only where the host event can block. Where it
-  cannot (Copilot's prompts, every host's tool error text, Cursor's output from tools other
+  cannot (every host's tool error text, Cursor's output from tools other
   than MCP), the channel table above says what is left. `audit` never blocks, not even at
   the deadline. A deny or block reason names finding codes and counts, never the matched
   text.
@@ -222,7 +223,7 @@ event by event, from [host capabilities](spec/host-capabilities.md):
 | Codex | `UserPromptSubmit` | Proceeds, unless the handler sets `onFailure: "block"` (0.173+) |
 | Codex | `PreToolUse` | Proceeds, unless the handler sets `onFailure: "block"` (0.173+) |
 | Codex | `PostToolUse` | Proceeds, unless the handler sets `onFailure: "block"` (0.173+) |
-| GitHub Copilot | `userPromptSubmitted` | Proceeds |
+| GitHub Copilot | `userPromptTransformed` | Proceeds |
 | GitHub Copilot | `preToolUse` | A crash or non-zero exit denies the call; a timeout lets it through |
 | GitHub Copilot | `preToolUse` on `view` | As above |
 | GitHub Copilot | `postToolUse` | Proceeds |

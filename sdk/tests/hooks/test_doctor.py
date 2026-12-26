@@ -95,6 +95,23 @@ def test_codex_needs_0_173_for_on_failure(loc, output, ok):
         assert check.fix is not None and "0.173.0" in check.fix
 
 
+@pytest.mark.parametrize(
+    "output,ok",
+    [
+        ("GitHub Copilot CLI 1.0.115.", True),
+        ("GitHub Copilot CLI 1.0.129.", True),
+        ("GitHub Copilot CLI 1.0.114.", False),
+    ],
+)
+def test_copilot_needs_1_0_115_to_check_every_prompt(loc, output, ok):
+    """Before 1.0.115 a message sent while the agent works skips the prompt hook."""
+    check = checks(loc, ["copilot"], runner=versions(copilot=output))["copilot version"]
+    assert check.ok is ok
+    if not ok:
+        assert "prompts sent while the agent works are not checked" in check.message
+        assert check.fix is not None and "1.0.115" in check.fix
+
+
 @pytest.mark.parametrize("host,variable", [("codex", "CODEX_HOME"), ("copilot", "COPILOT_HOME")])
 def test_a_relocated_host_home_warns_when_the_user_scope_is_installed(
     loc, monkeypatch, tmp_path, host, variable

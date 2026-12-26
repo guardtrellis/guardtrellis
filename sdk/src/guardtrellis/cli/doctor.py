@@ -121,7 +121,8 @@ def _version_check(host: str, runner: Runner) -> Check:
         return Check(
             name,
             False,
-            f"{text} is older than {needed}: a failed hook lets the action through",
+            f"{text} is older than {needed}: "
+            f"{hc.BEFORE_MINIMUM.get(host, 'a failed hook lets the action through')}",
             f"update {host} to {needed} or later",
         )
     return Check(name, True, text)

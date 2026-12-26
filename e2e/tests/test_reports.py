@@ -129,8 +129,7 @@ def test_evidence_without_a_build_identity_verifies_nothing(tmp_path: Path) -> N
 
 def test_a_channel_with_an_unprotected_or_unenforced_gap_is_none(tmp_path: Path) -> None:
     holes = reports.hard_gaps()
-    assert {("cursor", "tool_output"), ("copilot", "prompt")} <= set(holes)
-    assert ("cursor", "file_read") not in holes
+    assert set(holes) == {("cursor", "tool_output")}
     rows = [_row(h, c, "pass") for h in ("claude-code", "codex", "copilot", "cursor") for c in reports.CHANNELS]
     cells = reports.coverage(rows, dt.date(2026, 12, 2), tmp_path)
     for (host, channel), texts in holes.items():

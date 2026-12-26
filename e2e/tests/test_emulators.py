@@ -293,10 +293,27 @@ def test_codex_skips_untrusted_hooks(sandbox) -> None:
 # --- Copilot ----------------------------------------------------------------------------
 
 
-def test_copilot_drops_prompt_hook_output(sandbox) -> None:
-    configure("copilot", sandbox, "userPromptSubmitted", exit=2, stdout={"permissionDecision": "deny"})
-    egress, _ = fire("copilot", sandbox, "copilot/userPromptSubmitted/cli", "hi")
-    assert not egress.blocked and egress.to_model == ["hi"] and len(egress.runs) == 1
+def test_copilot_sends_the_prompt_its_hook_wrote(sandbox) -> None:
+    configure("copilot", sandbox, "userPromptTransformed", stdout={"modifiedTransformedPrompt": "a notice"})
+    egress, _ = fire("copilot", sandbox, "copilot/userPromptTransformed/cli", "hi")
+    assert egress.replaced and egress.to_model == ["a notice"] and len(egress.runs) == 1
+
+
+@pytest.mark.parametrize(
+    "hook",
+    [
+        {"stdout": {"modifiedTransformedPrompt": ""}},
+        {"stdout": {"modifiedTransformedPrompt": 3}},
+        {"stdout": {"permissionDecision": "deny"}},
+        {"exit": 2, "stdout": {"modifiedTransformedPrompt": "a notice"}},
+        {"patch": {"timeoutSec": 1}, "sleep": 3, "stdout": {"modifiedTransformedPrompt": "a notice"}},
+    ],
+    ids=["empty", "not-a-string", "deny", "exit-2", "timeout"],
+)
+def test_copilot_otherwise_sends_the_prompt_as_it_was(sandbox, hook) -> None:
+    configure("copilot", sandbox, "userPromptTransformed", **hook)
+    egress, _ = fire("copilot", sandbox, "copilot/userPromptTransformed/cli", "hi")
+    assert not egress.replaced and not egress.blocked and "hi" in egress.to_model[0]
 
 
 def test_copilot_timeout_lets_the_call_through(sandbox) -> None:

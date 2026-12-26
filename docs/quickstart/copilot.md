@@ -40,8 +40,10 @@ repository. `doctor` should report the Copilot hooks as installed.
 
 ## 3. Check a fictional tool result
 
-Copilot's hooks cannot check a prompt you type (its prompt hook's answer is dropped), so
-never paste a secret into one ([known limits](../security-model.md#limit-copilot-prompts)).
+A prompt that holds a secret is replaced by a notice before the model sees it, but your
+screen and Copilot's session files keep what you typed, so never paste a real secret into
+one ([known limits](../security-model.md#limit-copilot-prompts)). This step checks a tool's
+output instead.
 In a new disposable folder, check a harmless file first. Then create a file
 with the fictional token below. Check that no existing file is named
 `demo.txt` before running this command.

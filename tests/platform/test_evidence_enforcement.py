@@ -56,7 +56,7 @@ PLANTED = "ghp_" + "".join(
     random.SystemRandom().choice(string.ascii_letters + string.digits) for _ in range(36)
 )
 # What the spec leaves open (decision-table.md).
-OPEN = {("copilot", "prompt"), ("cursor", "tool_output")}
+OPEN = {("cursor", "tool_output")}
 
 
 @pytest.fixture(autouse=True)
@@ -279,7 +279,7 @@ def test_a_clean_run_is_contract_tested_wherever_the_spec_protects(tmp_path):
             assert matrix[host][channel] == expected, (host, channel)
     assert evidence["details"]["coverage"]["codex"]["file_read"]["results"] == 2
     assert evidence["details"]["coverage"]["cursor"]["tool_output"]["spec_gaps"]
-    assert score(evidence) == 5.25  # 14 contract-tested cells, including both path checks
+    assert score(evidence) == 5.62  # 15 contract-tested cells (5.625), both path checks included
 
 
 def test_the_channels_are_the_ones_the_score_weighs():
@@ -296,6 +296,7 @@ def test_the_spec_rows_match_the_decision_table_exactly():
         ("claude-code", "tool_output"),
         ("codex", "tool_args"),
         ("codex", "tool_output"),
+        ("copilot", "prompt"),
         ("copilot", "tool_args"),
         ("copilot", "tool_output"),
         ("copilot", "file_read"),
@@ -306,13 +307,13 @@ def test_a_real_host_that_passed_with_its_control_verifies_its_channel(tmp_path)
     run = FakeRun()
     run.real_host("claude-code", "prompt", "pass", "pass")
     run.real_host("codex", "tool_args", "fail", "fail")  # control failed: inconclusive
-    run.real_host("copilot", "prompt", "gap", "n/a")  # the documented gap: verifies nothing
+    run.real_host("cursor", "tool_output", "gap", "n/a")  # a documented gap: verifies nothing
     code, evidence = produce(tmp_path, run)
     assert code == 1, "a failed real-host test is a failure"
     matrix = evidence["metrics"]["matrix"]
     assert matrix["claude-code"]["prompt"] == "verified"
     assert matrix["codex"]["tool_args"] == "contract-tested"
-    assert matrix["copilot"]["prompt"] == "none"
+    assert matrix["cursor"]["tool_output"] == "none"
     assert "inconclusive" in evidence["details"]["coverage"]["codex"]["tool_args"]["why"]
 
 
@@ -427,14 +428,16 @@ def test_codex_native_read_can_verify_without_promoting_other_tool_paths(tmp_pat
 def test_a_documented_fail_open_path_caps_a_channel_at_contract_tested(tmp_path):
     # Review 1, N4 (integrator): Copilot hook timeouts fail open, Codex's hosted tools are
     # not gated, Claude Code ignores a replacement of the wrong shape.
+    capped = [("copilot", "prompt"), ("copilot", "tool_args"), ("codex", "tool_output")]
+    capped.append(("claude-code", "tool_output"))
     run = FakeRun()
-    for host, channel in (("copilot", "tool_args"), ("codex", "tool_output"), ("claude-code", "tool_output")):
+    for host, channel in capped:
         run.real_host(host, channel, "pass", "pass")
     run.real_host("codex", "prompt", "pass", "pass")
     code, evidence = produce(tmp_path, run)
     assert code == 0
     matrix, coverage = evidence["metrics"]["matrix"], evidence["details"]["coverage"]
-    for host, channel in (("copilot", "tool_args"), ("codex", "tool_output"), ("claude-code", "tool_output")):
+    for host, channel in capped:
         assert matrix[host][channel] == "contract-tested", (host, channel)
         assert coverage[host][channel]["partial_gaps"] and "fail-open" in coverage[host][channel]["why"]
     assert matrix["codex"]["prompt"] == "verified" and coverage["codex"]["prompt"]["partial_gaps"] == []
@@ -719,7 +722,7 @@ def test_a_new_gap_row_is_a_definition_error(tmp_path):
 def test_a_removed_gap_row_is_a_definition_error(tmp_path):
     table = _table(
         tmp_path,
-        lambda t: "\n".join(line for line in t.splitlines() if "Prompts are not checked" not in line),
+        lambda t: "\n".join(line for line in t.splitlines() if "non-MCP tool output is not redacted" not in line),
     )
     with pytest.raises(ev.EvidenceDefinitionError, match="match no gap row"):
         en.spec_gaps(HOSTS, table)
@@ -759,7 +762,7 @@ def test_the_written_evidence_scores_as_the_readiness_script_reads_it(tmp_path):
     assert code == 0
     tiers = [t for channels in evidence["metrics"]["matrix"].values() for t in channels.values()]
     expected = sum(rs.ENFORCEMENT_TIERS[t] for t in tiers) * 0.25 * 10 / len(HOSTS)
-    assert score(evidence) == pytest.approx(round(expected, 2))
+    assert abs(score(evidence) - expected) <= 0.005 + 1e-9  # rounded to two places, half either way
     report = rs.compute(
         THRESHOLDS, rs.load_toml(ROOT / "gates" / "baseline.toml"), ev.EVIDENCE_DIR, NOW.date()
     )

@@ -126,16 +126,14 @@ def test_the_page_carries_every_gap_row_once_in_order(page, decision_table):
     assert differences(gap_rows(decision_table), page_gaps(page)) == []
 
 
-DUPLICATE = (
-    "| Copilot | A hook timeout lets the tool call through | Timeouts fail open on every event |\n"
-)
+DUPLICATE = "| Cursor | A secret in a failed tool's error text reaches the model | `postToolUseFailure` cannot change the error |\n"
 
 
 @pytest.mark.parametrize(
     "plant",
     [
         lambda t: t.replace(
-            "| Copilot | Prompts are not checked |", "| Copilot | Prompts are checked |"
+            "| Codex | Hosted tools, direct MCP app calls", "| Codex | Hosted tools"
         ),
         lambda t: t.replace(DUPLICATE, DUPLICATE + DUPLICATE),
         lambda t: re.sub(r"^\| All hosts \| Text inside images.*\n", "", t, flags=re.M),
@@ -165,8 +163,8 @@ def test_the_page_carries_the_host_capabilities_channel_table(page, capabilities
 
 def test_a_changed_capability_is_caught(page, capabilities):
     planted = capabilities.replace(
-        "| Prompt | Block | Block | Not protected | Block |",
-        "| Prompt | Block | Block | Block | Block |",
+        "| Tool error text | Not protected (warn only) | Not hooked |",
+        "| Tool error text | Not protected (warn only) | Block |",
     )
     assert differences(channel_rows(planted), page_channels(page))
 

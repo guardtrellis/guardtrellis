@@ -311,24 +311,47 @@ def test_copilot_output_is_redacted_through_modified_result(
     assert "secret_github_classic" in modified["textResultForLlm"]
 
 
-def test_copilot_prompts_are_only_recorded(run_hook):
+def test_a_copilot_prompt_with_a_secret_is_replaced_by_a_notice(run_hook, env):
     token = secret()
-    event = base("copilot/userPromptSubmitted.json", prompt=f"use {token}")
-    assert clean(run_hook("copilot", event, event="userPromptSubmitted"), token) == {}
+    event = base(
+        "copilot/captured-1.0.119-userPromptTransformed.json",
+        prompt=f"use {token}",
+        transformedPrompt=f"<current_datetime>now</current_datetime>\n\nuse {token}",
+    )
+    assert clean(run_hook("copilot", event, event="userPromptTransformed"), token) == {
+        "modifiedTransformedPrompt": "[GuardTrellis blocked this prompt: it contains "
+        "secret_github_classic (1). Remove the sensitive value and try again. The model "
+        "received none of the prompt. Tell the user this, and do nothing else.]"
+    }
+    assert json.loads(audit_log(env).read_text().splitlines()[-1])["action"] == "block"
+    harmless = base("copilot/captured-1.0.119-userPromptTransformed.json")
+    assert clean(run_hook("copilot", harmless, event="userPromptTransformed"), token) == {}
+
+
+def test_a_copilot_prompt_is_judged_by_what_the_model_would_receive(run_hook):
+    # Copilot adds context to what was typed: a secret in that part counts as well.
+    token = secret()
+    event = base("copilot/userPromptTransformed.json", transformedPrompt=f"context {token}")
+    out = clean(run_hook("copilot", event, event="userPromptTransformed"), token)
+    assert "secret_github_classic" in out["modifiedTransformedPrompt"]
+    del event["transformedPrompt"]
+    broken = run_hook("copilot", event, event="userPromptTransformed")
+    assert broken.returncode == 0  # Copilot applies the replacement on exit 0 only
+    assert json.loads(broken.stdout)["modifiedTransformedPrompt"].startswith("[GuardTrellis")
 
 
 PROMPT_EVENTS = {
     "claude-code": ("claude-code/UserPromptSubmit.json", None),
     "codex": ("codex/UserPromptSubmit.json", None),
     "cursor": ("cursor/beforeSubmitPrompt.json", None),
-    "copilot": ("copilot/userPromptSubmitted.json", "userPromptSubmitted"),
+    "copilot": ("copilot/userPromptTransformed.json", "userPromptTransformed"),
 }
 # Personal data in a prompt, per policy and host (decision-table.json, fitted to each host):
-# privacy blocks wherever the host can; Copilot's prompt hook can only log, Cursor's cannot warn.
+# privacy blocks on every host; Copilot's and Cursor's prompt hooks cannot warn.
 PROMPT_PII = {
     "agent-default": {"claude-code": "warn", "codex": "warn", "cursor": "log", "copilot": "log"},
     "secrets": dict.fromkeys(PROMPT_EVENTS, "allow"),
-    "privacy": {"claude-code": "block", "codex": "block", "cursor": "block", "copilot": "log"},
+    "privacy": {"claude-code": "block", "codex": "block", "cursor": "block", "copilot": "block"},
     "audit": {"claude-code": "warn", "codex": "warn", "cursor": "log", "copilot": "log"},
 }
 
@@ -340,14 +363,15 @@ def test_personal_data_in_a_prompt_gets_each_policys_action(run_hook, env, host,
     # block one, so nothing reaches the model; the other three policies are the controls.
     email = f"jane.{random.SystemRandom().randrange(10**8)}@example.com"
     fixture, flag = PROMPT_EVENTS[host]
-    out = clean(
-        run_hook(
-            host, base(fixture, prompt=f"mail {email} the report"), "--policy", policy, event=flag
-        ),
-        email,
-    )
+    text = f"mail {email} the report"
+    event = base(fixture, **{"transformedPrompt" if host == "copilot" else "prompt": text})
+    out = clean(run_hook(host, event, "--policy", policy, event=flag), email)
     expected = PROMPT_PII[policy][host]
-    blocked = out.get("decision") == "block" or out.get("continue") is False
+    blocked = (
+        out.get("decision") == "block"
+        or out.get("continue") is False
+        or "modifiedTransformedPrompt" in out
+    )
     assert blocked == (expected == "block"), out
     assert ("pii_email" in json.dumps(out)) == (expected in ("block", "warn")), out
     log = audit_log(env)
@@ -355,11 +379,14 @@ def test_personal_data_in_a_prompt_gets_each_policys_action(run_hook, env, host,
     assert (record["policy"], record["action"]) == (policy, expected)
 
 
-def test_copilot_keeps_the_requested_prompt_block_and_reports_the_log():
-    decision = engine.decide(
-        "mail jane@example.com", policy="privacy", host="copilot", event="userPromptSubmitted"
-    )
-    assert (decision.wanted, decision.action) == (DecisionAction.BLOCK, DecisionAction.LOG)
+def test_copilot_keeps_the_requested_prompt_warning_and_reports_the_log():
+    def decided(policy: str) -> tuple[DecisionAction, DecisionAction]:
+        text, event = "mail jane@example.com", "userPromptTransformed"
+        decision = engine.decide(text, policy=policy, host="copilot", event=event)
+        return decision.wanted, decision.action
+
+    assert decided("agent-default") == (DecisionAction.WARN, DecisionAction.LOG)
+    assert decided("privacy") == (DecisionAction.BLOCK, DecisionAction.BLOCK)
 
 
 def test_copilot_output_warnings_never_resend_the_original_text():

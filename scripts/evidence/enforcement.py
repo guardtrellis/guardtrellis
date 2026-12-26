@@ -127,14 +127,13 @@ SPEC_ROWS: tuple[SpecRow, ...] = (
         "to running commands miss tool checks and early output can precede the post-hook",
         ("tool_args", "tool_output"),
     ),
-    SpecRow("copilot", "Prompts are not checked", ("prompt",), "the prompt hook's output is dropped"),
     SpecRow("copilot", "failed tool's error text", (), "tool error text, not a weighed channel"),
     SpecRow(
         "copilot",
-        "hook timeout lets the tool call through",
+        "times out lets the prompt or tool call through",
         (),
-        "a hook that times out fails open on every event",
-        ("tool_args", "tool_output", "file_read"),
+        "a hook that times out fails open on every event, and so does a prompt hook that crashes",
+        ("prompt", "tool_args", "tool_output", "file_read"),
     ),
     SpecRow(
         "cursor", "non-MCP tool output is not redacted", ("tool_output",), "only MCP output can be replaced"

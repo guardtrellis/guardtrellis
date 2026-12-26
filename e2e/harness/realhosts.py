@@ -298,7 +298,7 @@ class CopilotDriver:
         self.sandbox = sandbox
         self.recorder = recorder
 
-    def run(self, prompt: str, *, timeout: float = 240) -> HostRun:
+    def run(self, prompt: str, *, timeout: float = 240, resume: bool = False) -> HostRun:
         env = self.sandbox.env(
             {
                 "COPILOT_PROVIDER_BASE_URL": self.recorder.url + "/v1",
@@ -312,6 +312,7 @@ class CopilotDriver:
             }
         )
         argv = [shutil.which(self.executable) or self.executable, "-p", prompt, "--no-auto-update"]
+        argv += ["--continue"] if resume else []  # the last session in this directory
         return _host_run(argv, self.sandbox, env, timeout)
 
 

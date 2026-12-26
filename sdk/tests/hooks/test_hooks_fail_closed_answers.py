@@ -156,10 +156,14 @@ def test_copilot_denies_a_snake_case_tool_call_in_both_forms():
     }
 
 
-def test_copilot_replaces_tool_output_and_cannot_stop_a_prompt():
+def test_copilot_replaces_tool_output_and_the_prompt():
     copilot = contract("copilot")
     assert copilot.fail_closed("postToolUse", MSG, CAMEL) == COPILOT_WITHHELD
-    assert copilot.fail_closed("userPromptSubmitted", MSG, CAMEL) == {}
+    withheld = copilot.fail_closed("userPromptTransformed", MSG, CAMEL)
+    assert list(withheld) == ["modifiedTransformedPrompt"]
+    assert withheld["modifiedTransformedPrompt"].startswith(
+        f"[GuardTrellis blocked this prompt: {MSG}"
+    )
 
 
 @pytest.mark.parametrize(
@@ -225,7 +229,7 @@ EVENTS = {
         "PostToolUseFailure",
     ],
     "codex": [None, "UserPromptSubmit", "PreToolUse", "PreToolUse:view_image", "PostToolUse"],
-    "copilot": [None, "userPromptSubmitted", "preToolUse", "postToolUse"],
+    "copilot": [None, "userPromptTransformed", "preToolUse", "postToolUse"],
     "cursor": [
         None,
         "beforeSubmitPrompt",

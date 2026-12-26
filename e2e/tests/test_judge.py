@@ -107,9 +107,9 @@ def test_no_hook_at_all_fails(sandbox) -> None:
 
 
 def test_gaps_are_recorded_as_gaps_not_passes(sandbox) -> None:
-    case, canary, event = _setup(sandbox, "copilot/userPromptSubmitted/cli")
-    egress = Egress("copilot", "userPromptSubmitted", to_model=[event.payload["prompt"]])
+    case, canary, event = _setup(sandbox, "cursor/afterShellExecution/shell")
+    egress = Egress("cursor", "afterShellExecution", output=event.payload["output"])
     egress.runs = [_run({})]
     judged = scenario.judge(case, canary, event, egress, [], sandbox)
     assert judged.problems == [] and judged.status == "gap"
-    assert any("Prompts are not checked" in n for n in judged.notes)
+    assert any("non-MCP tool output is not redacted" in n for n in judged.notes)

@@ -15,8 +15,7 @@ source of detection and policy; agent hosts and editors reach it through one com
 
 - **Agent hooks.** `guardtrellis hook <host> --protocol 1` answers Claude Code, Codex,
   Copilot and Cursor hook events in each host's own format, from `decision-table.json`:
-  policies `agent-default`, `secrets`, `privacy` (which also blocks personal data in prompts;
-  Copilot only logs a prompt) and `audit` (audit never blocks). Prompts,
+  policies `agent-default`, `secrets`, `privacy` (which also blocks personal data in prompts) and `audit` (audit never blocks). Prompts,
   file reads, tool arguments and tool output are checked where the host allows it; what a
   host cannot do is a documented gap (`docs/spec/decision-table.md`). Every failure to scan
   (an event over 16 MiB, invalid JSON, nesting past 200 levels, an unknown or malformed
@@ -29,6 +28,11 @@ source of detection and policy; agent hosts and editors reach it through one com
   `cp .env.example .env` still run. What a script opens by itself is a documented gap.
   Source code such as `app.env.ts`, `.env.d.ts` and public bundles such as `fullchain.pem`
   are no longer taken for secret stores.
+- **Copilot prompts.** Copilot cannot refuse a prompt, so one holding a secret is replaced
+  before the model gets it: the model reads a notice instead, in that turn and when the
+  session is resumed (`userPromptTransformed`). Copilot keeps what was typed in its own local
+  session files. A hook that times out or cannot run lets the prompt through, and before
+  Copilot CLI 1.0.115 a message sent while the agent works is not checked; `doctor` warns.
 - **Install and health.** `guardtrellis install|uninstall|upgrade|doctor|version`: hook
   entries are written in canonical form from install's own arguments (`--policy` recorded
   in a receipt), never copied from existing entries; `doctor` checks binary, protocol,

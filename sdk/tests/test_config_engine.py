@@ -53,7 +53,7 @@ TARGETS = [
     {"host": "claude-code", "event": "PostToolUse"},
     {"host": "codex", "event": "PostToolUse"},
     {"host": "cursor", "event": "beforeReadFile"},
-    {"host": "copilot", "event": "userPromptSubmitted"},
+    {"host": "copilot", "event": "userPromptTransformed"},
 ]
 
 

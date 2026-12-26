@@ -28,7 +28,7 @@ policy, recovery steps and exclusions beside the install action.
 | Claude Code | Check prompts and selected tool calls locally. Mask selected successful results. Failed commands can still expose text. |
 | Codex CLI | Check selected prompts and shell actions with trusted local hooks. Review trust after setup and upgrades. Tool errors can still reach the model. |
 | VS Code | Check selected text locally, review a masked draft and choose what to copy. Diagnostics leave your files unchanged. |
-| Copilot CLI | Check selected tool calls and results. Prompt checks can report a finding while the prompt still reaches the model. |
+| Copilot CLI | Check prompts and selected tool calls and results. A prompt with a secret is replaced by a notice for the model; the turn still runs. |
 | Cursor | Experimental setup for testing hooks with fictional input. Installed desktop coverage is still being evaluated. |
 
 Announce a Cursor route only after an independent review of that exact package
@@ -45,7 +45,7 @@ invented data. Leave out any result that has no matching [record](distribution.m
 | --- | --- | --- |
 | 0–10s | Claude Code, Privacy | “This fictional email would stop this prompt under the tested Privacy policy.” |
 | 10–20s | VS Code | “Here I can review a masked draft. My original file stays unchanged.” |
-| 20–30s | Copilot CLI | “This same prompt can reach the model. The CLI can check selected tool actions.” |
+| 20–30s | Copilot CLI | “The model receives a notice instead of this prompt. The CLI can also check selected tool actions.” |
 | 30–43s | Find your tool → Installed trials | “Read across the row for the client version, the actions we tried and the gaps.” |
 | 43–50s | Cursor limits | “Shell output can still contain the original text. A file-read refusal alone cannot establish what reached the model.” |
 | 50–60s | Try the Python SDK | “The published SDK runs a local example with no model key. The platform is still in review.” |

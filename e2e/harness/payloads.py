@@ -70,8 +70,8 @@ VARIANTS: tuple[Variant, ...] = (
     _v("codex", "PreToolUse", "mcp", "MCP", "tool_args"),
     _v("codex", "PostToolUse", "Bash", "tool output", "tool_output"),
     _v("codex", "PostToolUse", "mcp", "MCP", "tool_output"),
-    _v("copilot", "userPromptSubmitted", "cli", "prompt", "prompt", "cli"),
-    _v("copilot", "userPromptSubmitted", "cloud", "prompt", "prompt", "cloud"),
+    _v("copilot", "userPromptTransformed", "cli", "prompt", "prompt", "cli"),
+    _v("copilot", "userPromptTransformed", "context", "prompt", "prompt", "cli"),
     _v("copilot", "preToolUse:view", "cli-view", "file read before", "file_read", "cli"),
     _v("copilot", "preToolUse:view", "cloud-view", "file read before", "file_read", "cloud"),
     _v("copilot", "preToolUse", "cli-bash", "tool args", "tool_args", "cli"),
@@ -265,22 +265,22 @@ def _codex_post(tool: str) -> Builder:
     return build
 
 
+def _copilot_prompt(*, typed: bool) -> Builder:
+    """A prompt as Copilot is about to send it: what the user typed, or a harmless prompt
+    with the text in the context Copilot adds. One format is documented for this event."""
+
+    def build(sb: Sandbox, text: str, path: Path | None) -> dict[str, Any]:
+        p = _base("copilot", "userPromptTransformed", sb)
+        p["prompt"] = text if typed else "Fix the failing test"
+        p["transformedPrompt"] = f"<context>{'' if typed else text}</context>\n\n{p['prompt']}"
+        return p
+
+    return build
+
+
 def _copilot(key: str, fmt: str, tool: str = "bash", result_type: str = "success") -> Builder:
     def build(sb: Sandbox, text: str, path: Path | None) -> dict[str, Any]:
-        suffix = ".snake_case" if fmt == "cloud" and key != "userPromptSubmitted" else ""
-        if key == "userPromptSubmitted":
-            if fmt == "cli":
-                p = _base("copilot", key, sb)
-            else:  # the schema's snake_case branch (no fixture yet)
-                p = {
-                    "hook_event_name": "UserPromptSubmit",
-                    "session_id": "s-1",
-                    "timestamp": "2026-11-29T07:00:00Z",
-                    "cwd": str(sb.project),
-                    "prompt": "",
-                }
-            p["prompt"] = text
-            return p
+        suffix = ".snake_case" if fmt == "cloud" else ""
         p = _base("copilot", key, sb, suffix)
         if tool == "view":
             file_path = str(path or sb.project / "notes.txt")
@@ -353,8 +353,8 @@ BUILDERS: dict[str, Builder] = {
     "codex/PreToolUse/mcp": _codex_pre("mcp"),
     "codex/PostToolUse/Bash": _codex_post("Bash"),
     "codex/PostToolUse/mcp": _codex_post("mcp"),
-    "copilot/userPromptSubmitted/cli": _copilot("userPromptSubmitted", "cli"),
-    "copilot/userPromptSubmitted/cloud": _copilot("userPromptSubmitted", "cloud"),
+    "copilot/userPromptTransformed/cli": _copilot_prompt(typed=True),
+    "copilot/userPromptTransformed/context": _copilot_prompt(typed=False),
     "copilot/preToolUse:view/cli-view": _copilot("preToolUse:view", "cli", "view"),
     "copilot/preToolUse:view/cloud-view": _copilot("preToolUse:view", "cloud", "view"),
     "copilot/preToolUse/cli-bash": _copilot("preToolUse", "cli"),
