@@ -35,13 +35,14 @@ its protocol (no report). Linux and macOS only (mutmut forks its workers).
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -170,6 +171,30 @@ def _environment(work: Path) -> dict[str, str]:
     return env
 
 
+def worker_memory(total: int, workers: int) -> int:
+    """The bytes one mutant may use: an equal share of most of the machine's memory. A mutant
+    can loop for ever and keep storing what it reads. mutmut ends it by CPU time, and two of
+    them had filled a 16 GB runner before that, which ended the whole run."""
+    return max(3 << 30, total * 4 // 5 // max(1, workers))
+
+
+def _limit_memory(size: int) -> None:
+    """Runs in the mutmut process before it starts; its workers inherit the limit. Past it a
+    mutant gets a MemoryError, fails its test and is killed."""
+    import resource
+
+    hard = resource.getrlimit(resource.RLIMIT_AS)[1]
+    size = size if hard == resource.RLIM_INFINITY else min(size, hard)
+    resource.setrlimit(resource.RLIMIT_AS, (size, size))
+
+
+def _memory_limit(workers: int) -> Callable[[], None] | None:
+    if sys.platform != "linux":  # macOS refuses an address-space limit (EINVAL)
+        return None
+    total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    return functools.partial(_limit_memory, worker_memory(total, workers))
+
+
 def helper(python: str, workspace: Workspace, env: dict[str, str], *args: str) -> dict[str, Any]:
     done = subprocess.run(
         [python, "-I", "-B", str(HELPER), *args],
@@ -277,7 +302,12 @@ def measure(args: argparse.Namespace) -> int:
     started = time.monotonic()
     with log.open("wb") as handle:
         status = subprocess.run(
-            argv, cwd=workspace.sdk, env=env, stdout=handle, stderr=subprocess.STDOUT
+            argv,
+            cwd=workspace.sdk,
+            env=env,
+            stdout=handle,
+            stderr=subprocess.STDOUT,
+            preexec_fn=_memory_limit(args.max_children),
         ).returncode
     seconds = round(time.monotonic() - started, 1)
     if status != 0:

@@ -6,8 +6,10 @@ checked-out commit, and each guard fails on a planted violation."""
 from __future__ import annotations
 
 import copy
+import functools
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -326,6 +328,26 @@ def test_a_configuration_that_could_mutate_something_else_is_refused(tmp_path, t
     with pytest.raises(ev.ProtocolViolation):
         workspace.configure(targets)
     assert not (workspace.sdk / "setup.cfg").exists()
+
+
+def test_a_mutants_share_of_the_memory():
+    gib = 1 << 30
+    assert run.worker_memory(16 * gib, 2) == 16 * gib * 4 // 5 // 2
+    assert 4 * run.worker_memory(16 * gib, 4) < 16 * gib
+    assert run.worker_memory(4 * gib, 8) == 3 * gib  # the unmutated suite needs about 2
+
+
+def test_a_mutant_that_keeps_allocating_fails_instead_of_filling_the_machine():
+    if sys.platform != "linux":  # no other system limits a process's address space
+        assert run._memory_limit(2) is None
+        return
+    script = "kept = []\nwhile True: kept.append(bytearray(64 << 20))"
+    limit = functools.partial(run._limit_memory, 1 << 30)
+    done = subprocess.run(
+        [sys.executable, "-c", script], preexec_fn=limit, capture_output=True, text=True, timeout=60
+    )
+    assert done.returncode == 1 and "MemoryError" in done.stderr
+    assert run._memory_limit(2) is not None
 
 
 def test_every_deselected_test_has_a_reason():

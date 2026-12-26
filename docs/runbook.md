@@ -161,7 +161,9 @@ report must hold) is in `scripts/evidence/gt_mutation.py`.
   Surviving mutants' diffs go to `survivors.txt` in the run's work directory. The sample
   (about 1,025 mutants of 10,881) took 1 h 45 min with `--max-children 2` on two shared
   cores: about 20 minutes to run the suite twice (which tests reach which function, then
-  unmutated), the rest for the mutants.
+  unmutated), the rest for the mutants. On Linux each worker may use an equal share of the
+  machine's memory; a mutant that loops for ever and passes it counts as killed. macOS has no
+  such limit, so watch the memory there.
 - **Raising the score:** kill survivors with tests that assert behaviour. Never delete or
   weaken code to kill a mutant, never exclude code from the targets, and never use mutmut's
   `pragma: no mutate`.
