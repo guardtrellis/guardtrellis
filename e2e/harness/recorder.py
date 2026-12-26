@@ -13,8 +13,8 @@ from __future__ import annotations
 import json
 import threading
 import uuid
-from collections.abc import Iterator
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -23,7 +23,8 @@ from typing import Any
 class Turn:
     text: str | None = None
     tool: str | None = None  # tool name for a tool call
-    tool_input: dict[str, Any] | None = None
+    # What the tool is called with; a function where it needs an earlier result (a task id).
+    tool_input: dict[str, Any] | Callable[[], dict[str, Any]] | None = None
     namespace: str | None = None  # Codex groups MCP tools by server
 
 
@@ -46,6 +47,9 @@ class Recorder:
         self.requests: list[Recorded] = []
         self.turns: list[Turn] = []
         self.mcp_result: dict[str, Any] | None = None
+        # Answers a request that is not the main conversation's (a subagent's, a tool's own),
+        # so that it does not take the next scripted turn.
+        self.aside: Callable[[dict[str, Any]], Turn | None] | None = None
         self._lock = threading.Lock()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -77,9 +81,12 @@ class Recorder:
         with self._lock:
             self.turns.extend(turns)
 
-    def next_turn(self) -> Turn:
+    def next_turn(self, request: dict[str, Any] | None = None) -> Turn:
+        if self.aside is not None and (turn := self.aside(request or {})) is not None:
+            return turn
         with self._lock:
-            return self.turns.pop(0) if self.turns else Turn(text="OK")
+            turn = self.turns.pop(0) if self.turns else Turn(text="OK")
+        return replace(turn, tool_input=turn.tool_input()) if callable(turn.tool_input) else turn
 
     def reset(self) -> None:
         """Forget recorded requests and any unused script."""
@@ -313,11 +320,11 @@ def _make_handler(recorder: Recorder) -> type[BaseHTTPRequestHandler]:
                 self._reply(200, b'{"input_tokens": 10}')
                 return
             if path.endswith("/messages"):
-                body, kind = _anthropic(recorder.next_turn(), model, stream)
+                body, kind = _anthropic(recorder.next_turn(request), model, stream)
             elif path.endswith("/chat/completions"):
-                body, kind = _openai_chat(recorder.next_turn(), model, stream)
+                body, kind = _openai_chat(recorder.next_turn(request), model, stream)
             elif path.endswith("/responses"):
-                body, kind = _openai_responses(recorder.next_turn(), model, stream)
+                body, kind = _openai_responses(recorder.next_turn(request), model, stream)
             else:
                 body, kind = b"{}", "application/json"
             self._reply(200, body, kind)

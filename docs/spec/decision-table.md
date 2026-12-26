@@ -50,9 +50,10 @@ reason is the redacted output (`redact_via: block_with_reason`).
 
 On Claude Code, a replacement for a built-in tool's output (`updatedToolOutput`) must match
 that tool's output shape exactly, or Claude Code ignores it and shows the original. The SDK
-has [response examples](../../sdk/tests/hooks/fixtures/claude_code_tool_responses.json)
-for selected shapes. The [live inventory check](../../tools/capture/README.md#claude-code-output-check)
-compares those examples to the current client. Other built-ins remain unconfirmed.
+has [response examples](../../sdk/tests/hooks/fixtures/claude_code_tool_responses.json) for
+every built-in tool of 2.1.335, and the [live check](../../tools/capture/README.md#claude-code-output-check)
+tries each one in the client. A tool or a format that a later version adds stays unconfirmed
+until that check has run on it.
 
 Copilot's and Cursor's prompt hooks have nowhere to put a warning. There the decision keeps
 the requested `warn` (`wanted`) and the audit log records the `log` that happened.

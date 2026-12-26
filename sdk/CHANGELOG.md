@@ -33,6 +33,10 @@ source of detection and policy; agent hosts and editors reach it through one com
   session is resumed (`userPromptTransformed`). Copilot keeps what was typed in its own local
   session files. A hook that times out or cannot run lets the prompt through, and before
   Copilot CLI 1.0.115 a message sent while the agent works is not checked; `doctor` warns.
+- **Withheld results on Claude Code.** Claude Code shows a tool's original output when the
+  replacement has the wrong format. Every built-in tool of 2.1.335 now gets one it accepts,
+  so a result GuardTrellis could not check or mask stays away from the model for subagents,
+  notebooks, images and web searches too.
 - **Install and health.** `guardtrellis install|uninstall|upgrade|doctor|version`: hook
   entries are written in canonical form from install's own arguments (`--policy` recorded
   in a receipt), never copied from existing entries; `doctor` checks binary, protocol,

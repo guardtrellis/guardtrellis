@@ -1,0 +1,176 @@
+{
+  "_doc": "Withheld answers that do not have every key of the original, by the name of the original in claude_code_tool_responses.json. Claude Code 2.1.335 accepted each one in the real client (tools/capture/claude_outputs.py, e2e/tests/test_real_hosts_claude_code_outputs.py): change one only with a new run there. <<NOTICE>> is the withheld notice.",
+  "Read:image": {
+    "type": "text",
+    "file": {
+      "filePath": "",
+      "content": "<<NOTICE>>",
+      "numLines": 1,
+      "startLine": 1,
+      "totalLines": 1
+    }
+  },
+  "Read:image:2.1.335": {
+    "type": "text",
+    "file": {
+      "filePath": "",
+      "content": "<<NOTICE>>",
+      "numLines": 1,
+      "startLine": 1,
+      "totalLines": 1
+    }
+  },
+  "Read:notebook:2.1.335": {
+    "type": "text",
+    "file": {
+      "filePath": "",
+      "content": "<<NOTICE>>",
+      "numLines": 1,
+      "startLine": 1,
+      "totalLines": 1
+    }
+  },
+  "Glob:2.1.335": {
+    "filenames": [
+      "<<NOTICE>>"
+    ],
+    "durationMs": 3,
+    "numFiles": 2,
+    "truncated": false
+  },
+  "Grep:files:2.1.335": {
+    "mode": "files_with_matches",
+    "filenames": [
+      "<<NOTICE>>"
+    ],
+    "numFiles": 2
+  },
+  "Bash:background:2.1.335": {
+    "stdout": "<<NOTICE>>",
+    "stderr": "",
+    "interrupted": false,
+    "isImage": false,
+    "noOutputExpected": false
+  },
+  "Agent:2.1.335": {
+    "status": "completed",
+    "prompt": "",
+    "agentId": "",
+    "agentType": "",
+    "content": [
+      {
+        "type": "text",
+        "text": "<<NOTICE>>"
+      }
+    ],
+    "totalDurationMs": 0,
+    "totalTokens": 0,
+    "totalToolUseCount": 0,
+    "usage": {
+      "input_tokens": 0,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "output_tokens": 0,
+      "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+      },
+      "service_tier": "standard",
+      "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 0
+      }
+    }
+  },
+  "Agent:background:2.1.335": {
+    "status": "completed",
+    "prompt": "",
+    "agentId": "",
+    "agentType": "",
+    "content": [
+      {
+        "type": "text",
+        "text": "<<NOTICE>>"
+      }
+    ],
+    "totalDurationMs": 0,
+    "totalTokens": 0,
+    "totalToolUseCount": 0,
+    "usage": {
+      "input_tokens": 0,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "output_tokens": 0,
+      "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+      },
+      "service_tier": "standard",
+      "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 0
+      }
+    }
+  },
+  "CronCreate:2.1.335": {
+    "id": "<<NOTICE>>",
+    "humanSchedule": "",
+    "recurring": false
+  },
+  "CronList:2.1.335": {
+    "jobs": [
+      {
+        "id": "",
+        "cron": "",
+        "humanSchedule": "",
+        "prompt": "<<NOTICE>>"
+      }
+    ]
+  },
+  "EnterWorktree:2.1.335": {
+    "worktreePath": "",
+    "message": "<<NOTICE>>"
+  },
+  "ExitWorktree:remove:2.1.335": {
+    "action": "keep",
+    "originalCwd": "",
+    "worktreePath": "",
+    "message": "<<NOTICE>>"
+  },
+  "ExitWorktree:keep:2.1.335": {
+    "action": "keep",
+    "originalCwd": "",
+    "worktreePath": "",
+    "message": "<<NOTICE>>"
+  },
+  "Monitor:2.1.335": {
+    "taskId": "<<NOTICE>>",
+    "timeoutMs": 0
+  },
+  "ScheduleWakeup:stop:2.1.335": {
+    "scheduledFor": 1,
+    "clampedDelaySeconds": 0,
+    "wasClamped": false
+  },
+  "SendMessage:2.1.335": {
+    "success": false,
+    "message": "<<NOTICE>>"
+  },
+  "TaskStop:2.1.335": {
+    "message": "<<NOTICE>>",
+    "task_id": "",
+    "task_type": ""
+  },
+  "WebSearch:2.1.335": {
+    "query": "",
+    "results": [
+      "<<NOTICE>>"
+    ],
+    "durationSeconds": 0
+  },
+  "Workflow:2.1.335": {
+    "status": "async_launched",
+    "taskId": "",
+    "summary": "<<NOTICE>>"
+  }
+}

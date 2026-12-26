@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import string
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,13 @@ SHAPES = json.loads(
     (Path(__file__).with_name("fixtures") / "claude_code_tool_responses.json").read_text()
 )
 SHAPES.pop("_doc")
+# Withheld answers with fewer keys than the original, each accepted by the real client.
+WITHHELD = json.loads(
+    (Path(__file__).with_name("fixtures") / "claude_code_withheld.json").read_text()
+)
+WITHHELD.pop("_doc")
+# Results with no text field: the notice goes in the added context alone.
+NO_TEXT = {"ReportFindings", "ScheduleWakeup"}
 
 
 def secret() -> str:
@@ -200,13 +208,33 @@ def test_a_blocked_output_is_replaced_in_the_same_shape(tool):
     ctx = _base.Context("claude-code", "PostToolUse", "agent-default", _block_decision, str)
     verdict = _base.check_output(ctx, original, tool_name=tool.split(":")[0])
     assert verdict.action == "block" and verdict.replaced
-    if isinstance(original, dict | list) and not tool.startswith("mcp__"):
+    text = json.dumps(verdict.replacement)
+    if tool in WITHHELD:
+        found = re.search(r"\[GuardTrellis withheld this tool output[^]]*\]", text)
+        assert found or tool.split(":")[0] in NO_TEXT
+        expected = json.dumps(WITHHELD[tool]).replace("<<NOTICE>>", found[0] if found else "")
+        assert text == expected
+    elif isinstance(original, dict | list) and not tool.startswith("mcp__"):
         assert fits(verdict.replacement, original)
     elif isinstance(original, dict):
         # MCP output is not schema-checked: keys outside the closed set are dropped.
         assert set(verdict.replacement) <= set(original) & _shapes.KNOWN_KEYS
-    assert token not in json.dumps(verdict.replacement)
-    assert "GuardTrellis withheld this tool output" in json.dumps(verdict.replacement)
+    assert token not in text
+    if tool.split(":")[0] not in NO_TEXT:
+        assert "GuardTrellis withheld this tool output" in text
+
+
+@pytest.mark.parametrize("tool", sorted({name.split(":")[0] for name in SHAPES}))
+def test_an_unread_event_still_names_the_reason_in_every_tools_format(tool):
+    """The tool is known and its output is not: the answer must not read as an ordinary
+    result, such as "No files found"."""
+    answer = claude_code.fail_closed("PostToolUse", "reason", {"tool_name": tool})
+    specific = answer["hookSpecificOutput"]
+    assert specific["additionalContext"] == "reason"
+    if tool not in NO_TEXT:
+        assert "GuardTrellis withheld" in json.dumps(specific["updatedToolOutput"])
+        if not tool.startswith("mcp__"):
+            assert isinstance(specific["updatedToolOutput"], dict)
 
 
 def test_blocked_read_keeps_its_enum_and_puts_the_notice_in_the_content():

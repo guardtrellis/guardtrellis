@@ -95,7 +95,8 @@ def test_a_long_number_has_seven_or_more_digits(value, long):
         ),
         ("Bash", {"stdout": N, "stderr": "", "interrupted": False, "isImage": False}),
         ("Grep", {"mode": "content", "numFiles": 0, "filenames": [], "content": N, "numLines": 0}),
-        ("Glob", {"filenames": [], "durationMs": 0, "numFiles": 0, "truncated": False}),
+        # The model must see the notice, not "No files found" or "updated successfully".
+        ("Glob", {"filenames": [N], "durationMs": 0, "numFiles": 1, "truncated": False}),
         (
             "WebFetch",
             {"bytes": 0, "code": 200, "codeText": "OK", "result": N, "durationMs": 0, "url": ""},
@@ -116,8 +117,8 @@ def test_a_long_number_has_seven_or_more_digits(value, long):
             "Write",
             {
                 "type": "update",
-                "filePath": "",
-                "content": N,
+                "filePath": N,
+                "content": "",
                 "structuredPatch": [],
                 "originalFile": "",
             },

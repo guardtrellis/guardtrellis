@@ -30,20 +30,26 @@ end-to-end suite's loopback model. It supplies no real API key or MCP servers.
 The test reads the normal and expanded tool lists offered to the model. It never
 executes a newly discovered name. Each scripted case keeps the live tool response
 and gives the installed SDK an invalid input type to force its whole-result
-withholding path. The observer relays the replacement alone. The recorder checks
+withholding path, once with the tool's output and once without it, as when the event
+cannot be read. The observer relays the replacement alone. The recorder checks
 the corresponding tool result by call ID. The original coming back after a
-deliberately wrong replacement is the negative control. `ToolSearch` returns
-a tool reference under the wrong shape and an empty match result under the valid one.
+deliberately wrong replacement is the negative control.
 
-On 25 December 2026 the 2.1.335 client on macOS arm64 offered 22 callable tools.
-Eight cases covering seven tools passed, including both create and update for
-`Write` and replacing a single code cell with `NotebookEdit`. Both negative controls
-detected original output. Fifteen tools lacked live checks, including `WebFetch`
-which has a response example. Fourteen also lacked examples.
+Four results have no field for the notice: `ToolSearch`, `ReportFindings` and the two
+of `ScheduleWakeup`. There the model reads a neutral sentence and the hook's added context
+says why. `SendMessage` accepts any shape, so it has no negative control. `WebFetch` fetches
+`https://example.com/`. Nothing else leaves the machine.
+
+On 26 December 2026 the 2.1.335 client on macOS arm64 offered 24 callable tools. All 34
+cases, covering every tool, passed both ways, and all 33 negative controls showed the
+original output. Before that day's fix the SDK's answer had the wrong shape for 14 of the
+tools, `Agent`, `WebSearch` and `Read` on a notebook among them, and the model got the
+original of a result that should have been withheld.
 
 An untested tool, unmatched response shape, failed replacement or missed control
 keeps the report incomplete and exits nonzero. Rerun on client changes and each
-30-day evidence cycle. This report cannot lift the output cap. It never writes
+30-day evidence cycle. `e2e/tests/test_real_hosts_claude_code_outputs.py` runs the same
+cases with the real-host tests. This report cannot lift the output cap. It never writes
 scoring evidence, records raw payloads or certifies unobserved formats.
 
 ## Captures from 23 December 2026

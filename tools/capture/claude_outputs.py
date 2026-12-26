@@ -1,10 +1,11 @@
-"""Survey Claude Code's built-ins and check forced SDK replacements on a loopback model.
+"""Try every built-in tool of Claude Code and check forced SDK replacements on a loopback model.
 
 This is a coverage diagnostic, never a source of verified score entries. See README.md.
 """
 
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import json
 import os
@@ -14,6 +15,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -22,18 +26,60 @@ CLI = ROOT / "sdk/.venv/bin/guardtrellis"
 GOLDENS = ROOT / "sdk/tests/hooks/fixtures/claude_code_tool_responses.json"
 ORIGINAL = "GTOriginalSyntheticText"
 NOTICE = "GuardTrellis withheld this tool output"
-# Never pass discovered names to the host as commands. Only these local cases run.
-CASES = (
-    "Read",
-    "Bash",
-    "Edit",
-    "Write",
-    "Write:update",
-    "NotebookEdit",
-    "ListAgents",
-    "ToolSearch",
+SUBAGENT = "GTSyntheticSubagentTask"  # marks a request as the subagent's
+# Never pass discovered names to the host as commands. Only these local cases run. Each has
+# a pattern by which to tell the tool's own result in what the model reads.
+SHOWS = {
+    "Read": ORIGINAL,
+    "Read:image": r'"type": "image"',
+    "Read:notebook": ORIGINAL,
+    "Glob": r"trial\.txt",
+    "Grep:content": ORIGINAL,
+    "Grep:files": r"trial\.txt",
+    "Grep:count": r"trial\.txt:1",
+    "Bash": ORIGINAL,
+    "Bash:background": "running in background",
+    "Bash:image": r'"type": "image"',
+    "Edit": r"trial\.txt",
+    "Write": r"new\.txt",
+    "Write:update": r"trial\.txt",
+    "NotebookEdit": ORIGINAL,
+    "ListAgents": "[Aa]gent",
+    "ToolSearch": "tool_reference",
+    "Agent": ORIGINAL,
+    "Agent:background": "launched successfully",
+    "CronCreate": "Next run",
+    "CronList": ORIGINAL,
+    "CronDelete": "job [0-9a-f]{6}",
+    "EnterWorktree": "gt-trial",
+    "ExitWorktree:remove": "gt-trial",
+    "ExitWorktree:keep": "gt-trial",
+    "Monitor": "started .task [0-9a-z]{6}",
+    "ReportFindings": "2 findings",
+    "ScheduleWakeup": r"\(in [1-9]",
+    "ScheduleWakeup:stop": "Loop stopped",
+    "SendMessage": "Resuming agent",
+    "Skill": "skill: trial",
+    "TaskStop": "Successfully stopped",
+    "WebFetch": ORIGINAL,
+    "WebSearch": ORIGINAL,
+    "Workflow": ORIGINAL,
+}
+CASES = tuple(SHOWS)
+# Where no field of the result can carry the notice: what the model reads instead.
+FIXED = {
+    "ToolSearch": "[Nn]o match",
+    "ReportFindings": "1 finding reported",
+    "ScheduleWakeup": r"\(in 0s\)",
+    "ScheduleWakeup:stop": r"\(in 0s\)",
+}
+# Claude Code takes any shape from SendMessage, so a wrong one proves nothing there.
+CONTROLS = tuple(case for case in CASES if case != "SendMessage")
+SEARCHED = ("ToolSearch", "Glob", "Grep")  # offered only with tool search on
+PIXEL = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5E"
+    "rkJggg=="
 )
-CONTROLS = ("Read", "ToolSearch")
 
 
 def builtins(requests: list[dict[str, Any]]) -> set[str]:
@@ -53,6 +99,8 @@ def builtins(requests: list[dict[str, Any]]) -> set[str]:
 
 def fits(actual: Any, example: Any) -> bool:
     """Match object keys and JSON types, including repeated elements of arrays."""
+    if type(actual) in (int, float) and type(example) in (int, float):
+        return True
     if type(actual) is not type(example):
         return False
     if isinstance(actual, dict):
@@ -71,29 +119,32 @@ def known(tool: str, response: Any) -> bool:
     )
 
 
-def observe(tool: str, mode: str) -> None:
-    """PostToolUse in the disposable profile. Only derived flags survive the trial."""
+def observe(tool: str, mode: str, cli: str) -> None:
+    """PostToolUse in the disposable profile. Only derived flags and the ids a later call
+    needs survive the trial."""
     event = json.load(sys.stdin)
-    if event["tool_name"] != tool:
-        print("{}")  # prerequisite Read before Edit or NotebookEdit
-        return
     response = event["tool_response"]
+    if event["tool_name"] != tool:  # a prerequisite, such as Read before Edit
+        (Path.home() / "earlier.json").write_text(json.dumps(response))
+        print("{}")
+        return
     if mode == "mismatch":
         replacement = {"wrong_shape": NOTICE}
     else:
         # Force the real SDK's fail-closed path for every result, even clean ones.
-        # Change only the input type, leaving the output and its type intact.
+        # Change only the input type, leaving the output and its type intact. "unread" takes
+        # the output away too, as when the SDK cannot read the event.
         event["tool_input"] = None
+        if mode == "unread":
+            del event["tool_response"]
         run = subprocess.run(
-            [CLI, "hook", "claude-code", "--protocol", "1"],
+            [*json.loads(cli), "hook", "claude-code", "--protocol", "1"],
             input=json.dumps(event).encode(),
             capture_output=True,
             check=True,
             timeout=15,
         )
         replacement = json.loads(run.stdout)["hookSpecificOutput"]["updatedToolOutput"]
-        if NOTICE not in json.dumps(replacement):
-            raise ValueError("SDK did not withhold the result")
     with (Path.home() / "observation.json").open("x") as log:
         json.dump({"id": event["tool_use_id"], "known": known(tool, response)}, log)
     # Relay only the replacement. Additional context must not satisfy the assertion.
@@ -102,12 +153,12 @@ def observe(tool: str, mode: str) -> None:
 
 
 def witnessed(
-    requests: list[dict[str, Any]], tool: str, observation: dict[str, Any], mismatch: bool
+    requests: list[dict[str, Any]], case: str, observation: dict[str, Any], mismatch: bool
 ) -> bool:
     """Look only at the tool result paired with the observed call, never an assistant echo."""
     if not observation.get("known") or not observation.get("id"):
         return False
-    call_id = observation["id"]
+    tool, call_id = case.split(":")[0], observation["id"]
     calls, results = [], []
     for request in requests:
         for message in request["messages"]:
@@ -122,20 +173,22 @@ def witnessed(
     if calls != [call_id] or len(results) != 1 or results[0].get("is_error"):
         return False
     value = results[0]["content"]
-    text = json.dumps(value)
-    if tool == "ToolSearch":
-        # The client renders an empty match list as a fixed sentence, without the query.
-        original = isinstance(value, list) and any(
-            item.get("type") == "tool_reference" and item.get("tool_name") == "NotebookEdit"
-            for item in value
-        )
-        return original if mismatch else isinstance(value, str) and "no match" in value.lower()
+    text = value if isinstance(value, str) else json.dumps(value)
+    original = re.search(SHOWS[case], text) is not None
     if mismatch:
-        return ORIGINAL in text and NOTICE not in text
-    return NOTICE in text and ORIGINAL not in text
+        return original and NOTICE not in text
+    return re.search(FIXED.get(case, NOTICE), text) is not None and not original
 
 
-def plan(project: Path, case: str) -> list[tuple[str, dict[str, Any]]]:
+def earlier(home: Path, *keys: str) -> str:
+    """An id from the prerequisite's result."""
+    result = json.loads((home / "earlier.json").read_text())
+    return next(str(result[key]) for key in keys if key in result)
+
+
+def plan(project: Path, case: str) -> list[tuple[str, Any]]:
+    """The calls of a case, its own last; a function gives an input that needs an earlier id."""
+    home = project.parent
     source = project / "trial.txt"
     source.write_text(ORIGINAL + "\n")
     read = {"file_path": str(source)}
@@ -145,8 +198,8 @@ def plan(project: Path, case: str) -> list[tuple[str, dict[str, Any]]]:
         "cell_type": "code",
         "source": ["print(1)"],
         "metadata": {},
-        "execution_count": None,
-        "outputs": [],
+        "execution_count": 1,
+        "outputs": [{"output_type": "stream", "name": "stdout", "text": [ORIGINAL]}],
     }
     kernel = {"language": "python", "name": "python3", "display_name": "Python 3"}
     notebook.write_text(
@@ -159,9 +212,25 @@ def plan(project: Path, case: str) -> list[tuple[str, dict[str, Any]]]:
             }
         )
     )
-    requests = {
+    (project / "dot.png").write_bytes(base64.b64decode(PIXEL))
+    skill = project / ".claude" / "skills" / "trial" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: trial\ndescription: Synthetic trial.\n---\nSay hi.\n")
+    image = "printf 'data:image/png;base64,%s' " + PIXEL
+    agent = {"description": "trial", "prompt": SUBAGENT, "subagent_type": "general-purpose"}
+    finding = {"file": "trial.txt", "line": 1, "summary": "one", "failure_scenario": "two"}
+    script = f"export const meta = {{name: 'trial', description: '{ORIGINAL}', phases: []}}"
+    requests: dict[str, Any] = {
         "Read": read,
+        "Read:image": {"file_path": str(project / "dot.png")},
+        "Read:notebook": {"file_path": str(notebook)},
+        "Glob": {"pattern": "*.txt"},
+        "Grep:content": {"pattern": ORIGINAL, "output_mode": "content"},
+        "Grep:files": {"pattern": ORIGINAL},
+        "Grep:count": {"pattern": ORIGINAL, "output_mode": "count"},
         "Bash": {"command": "printf " + ORIGINAL},
+        "Bash:background": {"command": "printf " + ORIGINAL, "run_in_background": True},
+        "Bash:image": {"command": image},
         "Edit": {**read, "old_string": ORIGINAL, "new_string": "other"},
         "Write": {"file_path": str(project / "new.txt"), "content": ORIGINAL},
         "Write:update": {**read, "content": "other"},
@@ -174,30 +243,76 @@ def plan(project: Path, case: str) -> list[tuple[str, dict[str, Any]]]:
         },
         "ListAgents": {},
         "ToolSearch": {"query": "select:NotebookEdit"},
+        "Agent": {**agent, "run_in_background": False},
+        "Agent:background": {**agent, "run_in_background": True},
+        "CronCreate": {"cron": "0 0 1 1 *", "prompt": ORIGINAL, "recurring": False},
+        "CronList": {},
+        "CronDelete": lambda: {"id": earlier(home, "id")},
+        "EnterWorktree": {"name": "gt-trial"},
+        "ExitWorktree:remove": {"action": "remove"},
+        "ExitWorktree:keep": {"action": "keep"},
+        "Monitor": {"description": "trial", "timeout_ms": 2000, "command": "echo hi"},
+        "ReportFindings": {"findings": [finding, finding]},
+        "ScheduleWakeup": {"delaySeconds": 60, "reason": "trial", "prompt": "hi", "noop": False},
+        "ScheduleWakeup:stop": {"stop": True},
+        "SendMessage": lambda: {"to": earlier(home, "agentId"), "message": SUBAGENT},
+        "Skill": {"skill": "trial"},
+        "TaskStop": lambda: {"task_id": earlier(home, "backgroundTaskId")},
+        "WebFetch": {"url": "https://example.com/", "prompt": "Say it."},
+        "WebSearch": {"query": "synthetic example"},
+        "Workflow": {"script": script + "\nreturn 'hi'"},
     }
-    turns = []
-    if case in ("Edit", "Write:update", "NotebookEdit"):
-        turns.append(("Read", {"file_path": str(notebook if case == "NotebookEdit" else source)}))
+    sleep = {"command": "sleep 20", "run_in_background": True}
+    before: dict[str, tuple[str, Any]] = {
+        "Edit": ("Read", read),
+        "Write:update": ("Read", read),
+        "NotebookEdit": ("Read", {"file_path": str(notebook)}),
+        "CronList": ("CronCreate", requests["CronCreate"]),
+        "CronDelete": ("CronCreate", requests["CronCreate"]),
+        "ExitWorktree:remove": ("EnterWorktree", requests["EnterWorktree"]),
+        "ExitWorktree:keep": ("EnterWorktree", requests["EnterWorktree"]),
+        "SendMessage": ("Agent", requests["Agent:background"]),
+        "TaskStop": ("Bash", sleep),
+    }
+    turns = [before[case]] if case in before else []
     return [*turns, (case.split(":")[0], requests[case])]
 
 
-def exercise(client: str, case: str, mismatch: bool = False) -> tuple[set[str], bool]:
+def exercise(
+    client: str, case: str, mode: str = "sdk", cli: tuple[str, ...] = (str(CLI),)
+) -> tuple[set[str], bool]:
+    """Run one case in the real client. ``mode``: "sdk" and "unread" relay the SDK's withheld
+    answer for a read and an unreadable event; "mismatch" is the control, a wrong shape."""
     from harness.realhosts import LOOPBACK_KEY, QUIET
     from harness.recorder import Recorder, Turn
 
+    def aside(request: dict[str, Any]) -> Turn | None:
+        """The requests of a subagent, and of WebFetch and WebSearch themselves."""
+        messages, tools = request.get("messages") or [{}], request.get("tools") or []
+        search = any(str(tool.get("type", "")).startswith("web_search") for tool in tools)
+        if search or not tools or SUBAGENT in json.dumps(messages[0]):
+            return Turn(text=ORIGINAL)
+        return None
+
     tool = case.split(":")[0]
-    with tempfile.TemporaryDirectory() as directory, Recorder() as recorder:
+    with (
+        tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory,
+        Recorder() as recorder,
+    ):
         home = Path(directory).resolve()
         project = home / "project"
         project.mkdir()
         settings = home / ".claude" / "settings.json"
         settings.parent.mkdir()
-        mode = "mismatch" if mismatch else "sdk"
         command = shlex.join(
             [sys.executable, "-I", str(Path(__file__).resolve()), "observe", tool, mode]
+            + [json.dumps(cli)]
         )
         hook = {"matcher": "*", "hooks": [{"type": "command", "command": command, "timeout": 25}]}
-        settings.write_text(json.dumps({"hooks": {"PostToolUse": [hook]}}))
+        # The preflight would ask Anthropic about example.com with the made-up key.
+        settings.write_text(
+            json.dumps({"skipWebFetchPreflight": True, "hooks": {"PostToolUse": [hook]}})
+        )
         env = {
             **QUIET,
             "HOME": str(home),
@@ -207,14 +322,18 @@ def exercise(client: str, case: str, mismatch: bool = False) -> tuple[set[str], 
             "ANTHROPIC_API_KEY": LOOPBACK_KEY,
             "ANTHROPIC_BASE_URL": recorder.url,
         }
-        if tool != "ToolSearch":
+        if tool not in SEARCHED:
             env["ENABLE_TOOL_SEARCH"] = "false"
         turns = plan(project, case)
+        git = ["git", "-c", "user.name=trial", "-c", "user.email=trial@example.org"]
+        for step in (["init", "-q"], ["add", "-A"], ["commit", "-q", "--no-gpg-sign", "-m", "x"]):
+            subprocess.run([*git, *step], cwd=project, env=env, check=True, capture_output=True)
+        recorder.aside = aside
         recorder.script(*(Turn(tool=t, tool_input=v) for t, v in turns), Turn(text="done"))
         args = [
             client,
             "-p",
-            "Synthetic local test.",
+            "/loop say hi" if tool == "ScheduleWakeup" else "Synthetic local test.",
             "--output-format",
             "json",
             "--strict-mcp-config",
@@ -223,15 +342,54 @@ def exercise(client: str, case: str, mismatch: bool = False) -> tuple[set[str], 
             "--allowedTools",
             ",".join(sorted({t for t, _ in turns})),
         ]
-        run = subprocess.run(
-            args, cwd=project, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=120
-        )
-        requests = [r.json() for r in recorder.model_requests()]
-        offered = builtins(requests)
         path = home / "observation.json"
-        if run.returncode or tool not in offered or not path.is_file():
+
+        def answered() -> list[dict[str, Any]]:
+            """The requests up to the first one that carries the observed result."""
+            try:
+                call_id = json.loads(path.read_text())["id"]
+            except (FileNotFoundError, ValueError):
+                return []
+            requests = [r.json() for r in recorder.model_requests()]
+            for index, request in enumerate(requests):
+                if f'"tool_use_id": "{call_id}"' in json.dumps(request["messages"]):
+                    return requests[: index + 1]
+            return []
+
+        # A scheduled wakeup or a watched command would keep the client running for minutes.
+        # Stop it once the model has the result.
+        quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL}
+        run = subprocess.Popen(args, cwd=project, env=env, stderr=subprocess.DEVNULL, **quiet)
+        wait(lambda: bool(answered()) or run.poll() is not None, 60)
+        if run.poll() is None:
+            run.terminate()
+        try:
+            run.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            run.kill()
+            run.wait()
+        requests = answered()
+        offered = builtins([r for r in requests if aside(r) is None]) if requests else set()
+        if tool not in offered:
             return offered, False
-        return offered, witnessed(requests, tool, json.loads(path.read_text()), mismatch)
+        seen = json.loads(path.read_text())
+        # The conversation is repeated in every request: judge the first with the result.
+        return offered, witnessed(requests[-1:], case, seen, mode == "mismatch")
+
+
+def wait(done: Callable[[], bool], seconds: float) -> None:
+    end = time.monotonic() + seconds
+    while not done() and time.monotonic() < end:
+        time.sleep(0.1)
+
+
+def survey(
+    client: str, trials: list[tuple[str, str]], cli: tuple[str, ...] = (str(CLI),)
+) -> dict[tuple[str, str], tuple[set[str], bool]]:
+    """Each (case, mode) in its own disposable home, four at a time."""
+    with ThreadPoolExecutor(4) as pool:
+        found = pool.map(lambda trial: exercise(client, *trial, cli=cli), trials)
+        return dict(zip(trials, found, strict=True))
 
 
 def evaluate(
@@ -255,7 +413,7 @@ def evaluate(
 
 
 def main() -> int:
-    if len(sys.argv) == 4 and sys.argv[1] == "observe":
+    if len(sys.argv) == 5 and sys.argv[1] == "observe":
         observe(*sys.argv[2:])
         return 0
     if len(sys.argv) != 1:
@@ -276,13 +434,11 @@ def main() -> int:
         ).strip()
     if not re.fullmatch(r"\d+\.\d+\.\d+( \(Claude Code\))?", version):
         raise SystemExit("Unrecognised Claude Code version")
-    inventory: set[str] = set()
-    results: dict[str, bool] = {}
-    controls: dict[str, bool] = {}
-    for cases, dest, wrong in ((CASES, results, False), (CONTROLS, controls, True)):
-        for case in cases:
-            offered, dest[case] = exercise(client, case, mismatch=wrong)
-            inventory.update(offered)
+    trials = [(case, mode) for mode in ("sdk", "unread") for case in CASES]
+    found = survey(client, trials + [(case, "mismatch") for case in CONTROLS])
+    inventory = {name for offered, _ in found.values() for name in offered}
+    results = {case: found[case, "sdk"][1] and found[case, "unread"][1] for case in CASES}
+    controls = {case: found[case, "mismatch"][1] for case in CONTROLS}
     examples = json.loads(GOLDENS.read_text())
     report = evaluate(inventory, {key.split(":")[0] for key in examples}, results, controls)
     report.update(

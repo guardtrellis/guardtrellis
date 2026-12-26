@@ -252,8 +252,8 @@ def test_plugin_fails_closed_without_the_binary(plugin, binary, sandbox, monkeyp
         # before removing the sandbox wrapper and returning the Bash call.
         next_turn = recorder.next_turn
 
-        def request_without_binary() -> Turn:
-            turn = next_turn()
+        def request_without_binary(*args: Any) -> Turn:
+            turn = next_turn(*args)
             if turn.tool == "Bash":
                 sandbox.remove(path)
             return turn

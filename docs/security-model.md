@@ -55,11 +55,10 @@ On Claude Code and Cursor, GuardTrellis can also run as a marketplace plugin ins
 installed hooks: one route per host, so `guardtrellis install` stops while the plugin runs.
 Both routes run the same hooks; the managed files the arms ship (below) are a third.
 
-Claude Code checks the shape of replacements. On 2.1.335 the
-[output trial](../tools/capture/README.md#claude-code-output-check) covered selected
-responses from `Read`, `Bash`, `Edit`, `Write`, `NotebookEdit`, `ListAgents` and
-`ToolSearch`. Other tools or response variants can still return the original output.
-A replaced result does not undo a tool's actions.
+Claude Code checks the shape of replacements. The
+[output trial](../tools/capture/README.md#claude-code-output-check) covered every built-in
+tool Claude Code 2.1.335 offers. A tool or a response format added by another version can
+still return the original output. A replaced result does not undo a tool's actions.
 
 The VS Code extension checks open files and lists findings in the Problems panel (it blocks
 nothing there), masks drafts you prepare before you copy them, and sets up Copilot's hooks.

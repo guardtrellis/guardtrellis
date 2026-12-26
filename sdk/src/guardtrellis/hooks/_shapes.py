@@ -8,8 +8,9 @@ and booleans, nulls, small numbers and known enum values (``type: "text"``, ``mo
 kept; numbers of seven or more digits become 0, and every key outside a closed set
 (``KNOWN_KEYS``) is dropped with its value, at any depth, scanned clean or not. Nothing the
 event chose comes back: a key or an enum value is kept only from a closed set.
-Some tools need a fixed response with no data from the original. The supported examples
-are in ``sdk/tests/hooks/fixtures/claude_code_tool_responses.json``. Coverage is partial.
+Some tools need a fixed response with no data from the original. Every built-in tool of
+Claude Code 2.1.335 was tried in the real client (``tools/capture/claude_outputs.py``); the
+examples are in ``sdk/tests/hooks/fixtures``. A tool a later version adds may be missing.
 """
 
 from __future__ import annotations
@@ -169,6 +170,59 @@ def _fixed_notice(tool: str | None, text: str) -> dict[str, Any] | None:
         return {"listing": text, "sections": [], "notes": []}
     if tool == "ToolSearch":
         return {"matches": [], "query": text, "total_deferred_tools": 0}
+    if tool == "Agent":
+        # The finished form also answers for one started in the background: it has a text.
+        return {
+            "status": "completed",
+            "prompt": "",
+            "agentId": "",
+            "agentType": "",
+            "content": [{"type": "text", "text": text}],
+            "totalDurationMs": 0,
+            "totalTokens": 0,
+            "totalToolUseCount": 0,
+            "usage": {
+                "input_tokens": 0,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "output_tokens": 0,
+                "server_tool_use": {"web_search_requests": 0, "web_fetch_requests": 0},
+                "service_tier": "standard",
+                "cache_creation": {
+                    "ephemeral_1h_input_tokens": 0,
+                    "ephemeral_5m_input_tokens": 0,
+                },
+            },
+        }
+    if tool == "WebSearch":
+        return {"query": "", "results": [text], "durationSeconds": 0}
+    if tool == "Workflow":
+        return {"status": "async_launched", "taskId": "", "summary": text}
+    if tool == "CronCreate":
+        return {"id": text, "humanSchedule": "", "recurring": False}
+    if tool == "CronDelete":
+        return {"id": text}
+    if tool == "CronList":
+        return {"jobs": [{"id": "", "cron": "", "humanSchedule": "", "prompt": text}]}
+    if tool == "EnterWorktree":
+        return {"worktreePath": "", "message": text}
+    if tool == "ExitWorktree":
+        return {"action": "keep", "originalCwd": "", "worktreePath": "", "message": text}
+    if tool == "Monitor":
+        return {"taskId": text, "timeoutMs": 0}
+    if tool == "SendMessage":
+        return {"success": False, "message": text}
+    if tool == "Skill":
+        return {"success": False, "commandName": text}
+    if tool == "TaskStop":
+        return {"message": text, "task_id": "", "task_type": ""}
+    # No field of these two can carry the notice: it goes in the added context alone. The
+    # model reads "1 finding reported" and "Next wakeup scheduled"; zeros would tell it that
+    # nothing was reported and that its loop has ended.
+    if tool == "ReportFindings":
+        return {"count": 1, "findings": []}
+    if tool == "ScheduleWakeup":
+        return {"scheduledFor": 1, "clampedDelaySeconds": 0, "wasClamped": False}
     return None
 
 
@@ -184,9 +238,12 @@ def blocked(value: Any, tool_name: str | None, text: str) -> Any:
         fixed = _fixed_notice(tool_name, text)
         if fixed is not None:
             return fixed
+        # A notebook, image or PDF has no place for a notice; the text form of Read has.
+        if tool_name == "Read" and value.get("type") != "text":
+            value = _TEMPLATES["Read"]
         # On successful writes Claude renders the path alone, so a notice put in
         # content is invisible. Do not echo the actual path, even on this branch.
-        if tool_name == "Write" and isinstance(value.get("filePath"), str) and value["filePath"]:
+        if tool_name == "Write" and isinstance(value.get("filePath"), str):
             return _blank(value, None, (), ("filePath",), text, safe_key)
     return _blank(value, None, (), _first_text_path(value, safe_key), text, safe_key)
 
@@ -200,7 +257,7 @@ _TEMPLATES: dict[str, Any] = {
     },
     "Bash": {"stdout": "", "stderr": "", "interrupted": False, "isImage": False},
     "Grep": {"mode": "content", "numFiles": 0, "filenames": [], "content": "", "numLines": 0},
-    "Glob": {"filenames": [], "durationMs": 0, "numFiles": 0, "truncated": False},
+    "Glob": {"filenames": [""], "durationMs": 0, "numFiles": 1, "truncated": False},
     "WebFetch": {
         "bytes": 0,
         "code": 200,
