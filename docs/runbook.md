@@ -84,8 +84,15 @@ public, spending money) always waits for a person.
 ## CI and its cost
 
 This repo is public, so standard GitHub-hosted runners cost nothing, macOS and Windows
-included. Pull requests stay on one fast cell; everything that reaches the trunk gets the full
-three-OS, four-Python matrix.
+included. Ordinary pull requests stay on one fast cell. Everything that reaches the trunk
+gets the full three-OS, four-Python matrix.
+
+**Temporary readiness rehearsal.** The internal `test/readiness-candidate` pull request
+into `feat/ws1-int` also runs the full SDK matrix. Only that repository and branch pair
+enable the three native [installer checks](native-install-evidence.md) and the documented
+mutation sample with a fresh Linux quality run. The `rehearsal-` artifacts are separate
+from Wave 1. Keep the test merge ID with the evidence. Never import a result from another
+revision. Leave this workflow change out of integration. It grants no release approval.
 
 | When | What runs |
 | --- | --- |
