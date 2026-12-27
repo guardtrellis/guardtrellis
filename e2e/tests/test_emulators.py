@@ -322,6 +322,38 @@ def test_copilot_timeout_lets_the_call_through(sandbox) -> None:
     assert not egress.blocked and egress.executed is not None
 
 
+COPILOT_EVENTS = {
+    "userPromptTransformed": "copilot/userPromptTransformed/cli",
+    "preToolUse": "copilot/preToolUse/cli-bash",
+    "postToolUse": "copilot/postToolUse/cli-bash",
+}
+
+
+@pytest.mark.parametrize("event", COPILOT_EVENTS)
+@pytest.mark.parametrize("broken", ["exit", "half", "missing", "hang"])
+def test_copilot_gets_an_answer_from_the_installed_guard(sandbox, event: str, broken: str) -> None:
+    """The guard of the shipped template (arms/copilot) around a hook that breaks. The same
+    hook without the guard is the control: Copilot's own rule for it applies."""
+    template = Path(__file__).resolve().parents[2] / "arms/copilot/templates/.github/hooks/guardtrellis.json"
+    shipped = json.loads(template.read_text(encoding="utf-8"))["hooks"][event][0]["bash"]  # fs-ok: checkout, read only
+    guard, end, _ = shipped.partition("exit 0; }; ")
+    assert end and "sleep 25 " in guard
+    guard = guard.replace("sleep 25 ", "sleep 1 ") + end + "g "
+    spec: dict[str, Any] = {"exit": {"exit": 1}, "half": {"stdout": '{"modi', "exit": 1}, "hang": {"sleep": 4}}.get(
+        broken, {}
+    )
+    command = "/nowhere/guardtrellis" if broken == "missing" else hook(sandbox, event, **spec)
+    for text in (guard + command, command):
+        configure("copilot", sandbox, event, patch={"bash": text, "timeoutSec": 3})
+        egress, _ = fire("copilot", sandbox, COPILOT_EVENTS[event], "hi")
+        kept = egress.blocked if event == "preToolUse" else egress.replaced
+        shown = " ".join([*egress.to_model, egress.output or ""])
+        if text != command:
+            assert kept and "GuardTrellis" in shown and egress.runs[0].result.returncode == 0
+        else:
+            assert kept is (event == "preToolUse" and broken != "hang") and "GuardTrellis" not in shown
+
+
 @pytest.mark.parametrize("code", [1, 2, 127])
 def test_copilot_crash_or_nonzero_exit_denies(sandbox, code: int) -> None:
     configure("copilot", sandbox, "preToolUse", exit=code)

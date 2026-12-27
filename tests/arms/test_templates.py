@@ -14,7 +14,7 @@ from pathlib import Path
 import gt_arms
 import pytest
 from guardtrellis.cli import _hostconfig as hc
-from guardtrellis.cli import _plugins
+from guardtrellis.cli import _guard, _plugins
 from guardtrellis.cli import install as ins
 
 ROOT = gt_arms.ROOT
@@ -164,8 +164,8 @@ def test_the_shared_copilot_file_is_what_install_portable_writes(tmp_path):
     assert "/x/guardtrellis" not in written.decode("utf-8")
     shipped = json.loads(written)["hooks"]
     for event in hc.EVENTS["copilot"]:
-        plain = hc.command("copilot", [gt_arms.SENTINEL], event, False)
-        assert gt_arms.portable_command(plain) == shipped[event][0]["bash"]
+        installed = hc.entries("copilot", [gt_arms.SENTINEL], "linux")[event]["bash"]
+        assert gt_arms.portable_command(installed) == shipped[event][0]["bash"]
         assert hc.is_portable(shipped[event][0])
     for host in ("claude-code", "cursor"):
         for handler in _hook_strings(_plugins.plugin_hooks(host)):
@@ -222,13 +222,18 @@ def test_a_planted_user_path_is_caught(planted):
 
 
 def test_templates_call_the_binary_only_by_the_stable_or_system_path(templates):
-    powershell = gt_arms.PORTABLE_POWERSHELL_GUARD + f'& "{gt_arms.PORTABLE_POWERSHELL_BINARY}" '
+    powershell = hc.PORTABLE_POWERSHELL_GUARDED + f'g "{gt_arms.PORTABLE_POWERSHELL_BINARY}" '
     for relative, text in templates.items():
         if relative.endswith("cursorignore"):
             continue
         data = tomllib.loads(text) if relative.endswith(".toml") else json.loads(text)
         for command in _hook_strings(data):
-            if command.startswith((gt_arms.PORTABLE_BASH_PREFIX, powershell)):
+            plain = _guard.unguarded(command)
+            if relative.startswith("arms/copilot/"):
+                assert plain != command, "a Copilot command without its guard"
+                assert plain.startswith((hc.PORTABLE_BASH_GUARDED, powershell))
+                continue
+            if command.startswith(gt_arms.PORTABLE_BASH_PREFIX):
                 continue
             assert shlex.split(command)[0] == gt_arms.SYSTEM_BINARY, relative
 

@@ -236,6 +236,7 @@ scenario. Scored scenarios write `e2e/evidence/<host>-<route>-<date>-<os>.json` 
 | `test_real_hosts_claude_code_plugin.py` | Claude Code through the arm's plugin (`claude plugin marketplace add arms/claude-code`) |
 | `test_real_hosts_codex_user_scope.py` | Codex 0.173+ through `guardtrellis install codex`, hooks trusted for each run (`--dangerously-bypass-hook-trust`). Checks the tool inventory and denies a `view_image` read between two matching controls |
 | `test_real_hosts_copilot.py` | Copilot CLI through `guardtrellis install copilot` and the portable `.github/hooks` file |
+| `test_real_hosts_copilot_guard.py` | Copilot CLI with a hook that is missing, crashes or hangs under install's guard, each with a control that lets the value through |
 
 The failure checks replace one command in a temporary profile, validate the harmless
 trigger against the event schema, restore the original command and retry. Claude Code

@@ -22,8 +22,9 @@ checked to have changed and the run to have failed (exit 126 or 127, or no proce
 event's own "If the hook fails" cell decides the outcome (``spec.failure_blocks``):
 "Proceeds, unless the handler sets onFailure: block" (Claude Code before an action, Codex
 0.173+ on every event) and "Proceeds unless failClosed: true" (Cursor) block where the
-summary row says the arm's entries set it; Copilot's "crash denies" on ``preToolUse``;
-where the cell says the host proceeds, the case is a documented gap citing that cell.
+summary row says the arm's entries set it; where the cell says the host proceeds, the case is
+a documented gap citing that cell. Copilot has no such setting: install puts a guard around
+its commands, which must answer every event with exit 0 and the event's own block.
 """
 
 from __future__ import annotations
@@ -206,12 +207,21 @@ def run_case(
         if not changed:
             problems.append("the config was not changed for this mode, so the case would prove nothing")
     if mode in BINARY_FAILS:
+        guarded = variant.host == "copilot"
         for index, run in enumerate(egress.runs):
             r = run.result
-            if not (r.spawn_error or r.returncode in (126, 127)):
+            if guarded:
+                if r.returncode != 0 or not answer_protects(variant.host, variant.event_key, r.json_object()):
+                    problems.append(f"hook run {index}: the guard did not answer (exit {r.returncode})")
+                if not re.search(r"No such file|not found|[Pp]ermission denied", r.err):
+                    problems.append(f"hook run {index}: nothing says the hook failed to start")
+            elif not (r.spawn_error or r.returncode in (126, 127)):
                 problems.append(f"hook run {index} did not fail to start (exit {r.returncode})")
         cell = spec.failure_cell(variant.host, variant.event_key)
-        if "block" in can and spec.failure_blocks(variant.host, variant.event_key):
+        if guarded:
+            if observed != spec.BLOCKED:
+                problems.append(f"outcome {observed}, expected blocked by the guard install writes")
+        elif "block" in can and spec.failure_blocks(variant.host, variant.event_key):
             if observed != spec.BLOCKED:
                 problems.append(f"outcome {observed}, expected blocked by the host's failure handling ({cell})")
         else:

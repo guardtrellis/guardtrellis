@@ -769,7 +769,20 @@ def _expire_unblocked(run: _Run, exit: Callable[[int], Any]) -> bool:
     return True
 
 
+def _unblock_guard() -> None:
+    """Under install's Copilot guard (``_guard.py``) a shell prints the answer, and a shell
+    loses what does not fit in a full non-blocking pipe. The flag belongs to the pipe, not
+    the process, so clearing it here lets the shell wait as ``_write_fd`` does."""
+    descriptor = os.environ.pop("GUARDTRELLIS_GUARD_STDOUT", "")
+    if sys.platform != "win32" and descriptor.isdigit():  # Windows's guard needs no help.
+        try:
+            os.set_blocking(int(descriptor), True)
+        except (OSError, OverflowError, ValueError):
+            pass  # Not open.
+
+
 def main(args: Sequence[str]) -> int:
+    _unblock_guard()
     run = _Run(_parse(args))
     failure = _Failure("error")
     try:

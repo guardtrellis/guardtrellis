@@ -103,7 +103,7 @@ test('a project change must stay inside the folder the user picked', () => {
 });
 
 test('the coverage gaps are stated, as the decision table states them', () => {
-  for (const gap of ['do not check prompts', 'times out lets the tool call through', 'error text', 'always reported as a success']) {
+  for (const gap of ['do not check prompts', 'stalls for 30 seconds, lets the tool call through', 'error text', 'always reported as a success']) {
     assert.ok(hooks.COPILOT_GAPS.includes(gap), gap);
   }
 });

@@ -39,6 +39,14 @@ Called by an agent host's hook config, once per event.
   broken install) is: the hook fails closed under every policy, `audit` included, since a
   managed config it cannot read might forbid what it would allow; `check --protocol 1`
   answers `error` with `runtime_error`; `doctor` warns, with reinstalling as the fix.
+- **Copilot's guard.** Copilot proceeds when a hook times out, and on a prompt or result when
+  it crashes. So the command install writes for Copilot, unless it carries `--policy audit`,
+  runs the hook under a guard in the same shell command. The guard prints the hook's answer
+  only when the hook exits 0 (or 2 before a tool call) with one whole JSON object. When the hook
+  is missing, crashes, answers anything else or runs past 25 s, the guard stops it and prints
+  the event's own block. It fails closed even where a config file sets `audit`, since the
+  policy in force is not known. It passes the host's stdout to the hook as the descriptor in
+  `GUARDTRELLIS_GUARD_STDOUT`, which the hook only makes blocking.
 - **Invisible characters.** When the only findings in a window are invisible characters, they
   are removed exactly; `mask_limit_exceeded` never applies to them.
 - **Output:** one JSON object on stdout in the host's own response format, and nothing

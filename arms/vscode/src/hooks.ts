@@ -29,8 +29,9 @@ const MESSAGE_LIMIT = 600;
 /** What Copilot hooks cannot do (docs/spec/decision-table.md, host-capabilities.md). */
 export const COPILOT_GAPS = 'VS Code agent mode is outside this setup. '
   + 'These hooks check tool calls and tool output. They do not check prompts. '
-  + 'A hook that times out lets the tool call through. A failed tool\'s error text reaches the agent '
-  + 'unchecked. A replaced tool result is always reported as a success. Warnings add context.';
+  + 'A machine that stops the hook\'s shell, or stalls for 30 seconds, lets the tool call through. '
+  + 'A failed tool\'s error text reaches the agent unchecked. '
+  + 'A replaced tool result is always reported as a success. Warnings add context.';
 
 export type Runner = (args: readonly string[], cwd: string, signal: AbortSignal) => Promise<ProcessResult>;
 

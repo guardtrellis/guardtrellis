@@ -90,6 +90,9 @@ def test_install_uninstall_round_trip(binary, sandbox, need, record, host: str, 
     config = json.loads(sandbox.safe_read_text(config_path))
     ours = [c for c in _commands(config) if f"hook {host}" in c]
     assert ours, "install wrote no GuardTrellis hook command"
+    if host == "copilot":  # its commands start with the guard, which ends in "; g COMMAND"
+        assert all("; g " in c for c in ours)
+        ours = [c.rpartition("; g ")[2] for c in ours]
     assert all(os.path.isabs(c.split()[0].strip("'\"")) for c in ours), "commands call the binary by absolute path"
     if existing:
         kept = sandbox.safe_read_text(_existing_path(host, sandbox, scope))

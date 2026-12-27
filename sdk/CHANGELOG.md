@@ -32,8 +32,16 @@ source of detection and policy; agent hosts and editors reach it through one com
 - **Copilot prompts.** Copilot cannot refuse a prompt, so one holding a secret is replaced
   before the model gets it: the model reads a notice instead, in that turn and when the
   session is resumed (`userPromptTransformed`). Copilot keeps what was typed in its own local
-  session files. A hook that times out or cannot run lets the prompt through, and before
-  Copilot CLI 1.0.115 a message sent while the agent works is not checked; `doctor` warns.
+  session files. Before Copilot CLI 1.0.115 a message sent while the agent works is not
+  checked; `doctor` warns.
+- **A broken hook on Copilot.** Copilot lets everything through when a hook hangs, and prompts
+  and tool output when it crashes or is missing. The commands install writes now answer for
+  the hook: the prompt is replaced with a notice, the tool call denied and the output
+  withheld. So after removing the binary, uninstall the hooks too (`guardtrellis uninstall
+  copilot`). `guardtrellis upgrade copilot` adds this to hooks installed earlier, and `doctor`
+  says when it is missing. Hooks installed with `--policy audit` stay as they were. If the
+  shell itself is stopped, or the machine stalls for 30 seconds, Copilot still lets the event
+  through.
 - **Withheld results on Claude Code.** Claude Code shows a tool's original output when the
   replacement has the wrong format. Every built-in tool of 2.1.335 now gets one it accepts,
   so a result GuardTrellis could not check or mask stays away from the model for subagents,

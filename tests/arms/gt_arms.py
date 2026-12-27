@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from guardtrellis.cli import _hostconfig as hc
-from guardtrellis.cli import _plugins
+from guardtrellis.cli import _guard, _plugins
 from guardtrellis.cli import install as ins
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -78,11 +78,16 @@ def fresh_install(host: str, binary: str = SENTINEL, policy: str | None = None) 
 
 def portable_command(command: str) -> str:
     """A command install wrote for ``SENTINEL`` with the binary replaced by delivery's stable
-    path as the shell expands it (the form of WS2.5's portable Copilot ``bash`` entries)."""
+    path as the shell expands it (the form of WS2.5's portable Copilot ``bash`` entries).
+    A Copilot command keeps its guard, and its refusals go to the guard."""
     prefix = SENTINEL + " "
-    if not command.startswith(prefix):
+    plain = _guard.unguarded(command)
+    if not plain.startswith(prefix):
         raise ValueError("not a command generated for the sentinel binary")
-    return PORTABLE_BASH_PREFIX + command[len(prefix) :]
+    if plain == command:
+        return PORTABLE_BASH_PREFIX + plain[len(prefix) :]
+    guard = command.removesuffix("g " + plain)
+    return guard + hc.PORTABLE_BASH_GUARDED + plain[len(prefix) :]
 
 
 def copilot_portable(policy: str | None = None) -> str:

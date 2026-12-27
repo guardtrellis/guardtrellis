@@ -9,7 +9,7 @@ carries no event name, so the hook config passes ``--event``; and snake_case
 - **Prompts** cannot be stopped, but what the model receives can be replaced
   (``modifiedTransformedPrompt``), and the replacement is what the session keeps. A block
   replaces the whole prompt with a notice that asks the agent to tell the user. The user's
-  own screen still shows the prompt. If the hook crashes or times out, the prompt goes.
+  own screen still shows the prompt.
 - **Before a tool runs**, a block is ``permissionDecision: "deny"`` with a reason. For the
   snake_case (Claude-compatible) format the same deny is also given in Claude Code's
   ``hookSpecificOutput`` form, since which one that format reads is not yet captured.
@@ -19,8 +19,10 @@ carries no event name, so the hook config passes ``--event``; and snake_case
   event's own value is never echoed. A warning goes in ``additionalContext``, which Copilot
   appends after the tool output (GitHub's Copilot CLI hooks reference, "postToolUse").
 
-A crash or non-zero exit on ``preToolUse`` denies the call, but a timeout lets it through:
-the hook's internal deadline answers before the ``timeoutSec`` that install writes.
+On its own, Copilot denies a call when its ``preToolUse`` hook crashes or exits non-zero, and
+lets everything else through when a hook fails or times out. The hook's internal deadline
+answers before the ``timeoutSec`` that install writes, and the guard install puts around the
+command (``cli/_guard.py``) answers with ``hook_failed`` when the hook cannot.
 """
 
 from __future__ import annotations
@@ -222,6 +224,19 @@ def fail_closed(
     if event == "postToolUse":
         return _modified(f"[GuardTrellis withheld this tool output: {message}]")
     return _deny(message, payload)
+
+
+def hook_failed(event: str) -> dict[str, Any]:
+    """What install's guard answers when the hook did not run, crashed or hung. The event was
+    never read, so the deny is given in both formats."""
+    failed = (
+        "its hook did not run or did not finish. If GuardTrellis is not installed on this "
+        "computer, install it. Otherwise run `guardtrellis doctor --host copilot`."
+    )
+    if event == "preToolUse":
+        message = f"GuardTrellis blocked this tool call: {failed}"
+        return _deny(message, {"hook_event_name": "PreToolUse"})
+    return fail_closed(event, failed, None)
 
 
 def fail_closed_either(message: str, payload: Mapping[str, Any] | None) -> dict[str, Any]:

@@ -11,7 +11,8 @@ One route per host:
   between upgrades of a binary at the same path, because Codex trusts hooks by their hash.
 - **Copilot**: a file of its own, ``guardtrellis.json``, in ``~/.copilot/hooks`` or the
   project's ``.github/hooks``, with ``bash`` and ``powershell`` commands, ``--event`` and an
-  explicit ``timeoutSec``. No managed location is documented, so ``managed`` is refused.
+  explicit ``timeoutSec``, each under a guard that answers when the hook cannot
+  (``_guard.py``). No managed location is documented, so ``managed`` is refused.
 - **Cursor**: ``hooks.json`` (``~/.cursor``, the project's ``.cursor``, or the enterprise
   location), each entry with ``failClosed: true``; for a project, sensitive files are also
   listed in ``.cursorignore``, because Cursor's file-read deny is not reliably enforced.
@@ -32,6 +33,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from . import _guard
 
 HOSTS = ("claude-code", "codex", "copilot", "cursor")
 SCOPES = ("user", "project", "managed")
@@ -355,10 +358,14 @@ PORTABLE_BASH_PREFIX = (
     "/*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac; "
     f'exec "{PORTABLE_BASH_BINARY}" '
 )
+# The same under Copilot's guard (_guard.py), where a refusal is a hook that did not run:
+# ``g`` without a command answers for it.
+PORTABLE_BASH_GUARDED = PORTABLE_BASH_PREFIX.replace("exit 2", "g").replace("exec ", "g ")
 PORTABLE_POWERSHELL_BINARY = "$env:LOCALAPPDATA\\Programs\\GuardTrellis\\current\\guardtrellis.exe"
 PORTABLE_POWERSHELL_GUARD = (
     "if ($env:LOCALAPPDATA -notmatch '^([A-Za-z]:\\\\|\\\\\\\\[^\\\\])') { exit 2 }; "
 )
+PORTABLE_POWERSHELL_GUARDED = PORTABLE_POWERSHELL_GUARD.replace("exit 2", "g")
 
 
 def delivery_prefix(environ: Any, home: Path, windows: bool) -> Path:
@@ -400,7 +407,9 @@ def portable_binary(environ: Any, home: Path, platform: str) -> Path:
 def is_portable(handler: object) -> bool:
     """Whether a Copilot hook entry runs the portable command."""
     text = handler.get("bash") if isinstance(handler, dict) else None
-    return isinstance(text, str) and text.startswith(PORTABLE_BASH_PREFIX)
+    return isinstance(text, str) and _guard.unguarded(text).startswith(
+        (PORTABLE_BASH_PREFIX, PORTABLE_BASH_GUARDED)
+    )
 
 
 def hook_argv(
@@ -446,16 +455,9 @@ def entries(
             group["hooks"] = [handler]
             out[event] = group
         elif host == "copilot":
-            argv = hook_argv(host, binary, event, policy)
-            bash, powershell = shlex.join(argv), _powershell(argv)
-            if portable:
-                rest = hook_argv(host, [], event, policy)
-                bash = PORTABLE_BASH_PREFIX + shlex.join(rest)
-                powershell = (
-                    PORTABLE_POWERSHELL_GUARD
-                    + f'& "{PORTABLE_POWERSHELL_BINARY}" '
-                    + _powershell(rest)[2:]
-                )
+            # Audit never blocks, so nothing answers for its hook.
+            guarded = policy != "audit"
+            bash, powershell = _copilot_commands(binary, event, policy, portable, guarded)
             out[event] = {
                 "type": "command",
                 "bash": bash,
@@ -470,6 +472,26 @@ def entries(
             if event == "preToolUse":
                 out[event]["matcher"] = "Read"
     return out
+
+
+def _copilot_commands(
+    binary: Sequence[str], event: str, policy: str | None, portable: bool, guarded: bool
+) -> tuple[str, str]:
+    """The ``bash`` and ``powershell`` commands of one Copilot entry."""
+    argv = hook_argv("copilot", [] if portable else binary, event, policy)
+    bash, powershell = shlex.join(argv), _powershell(argv)[2:]
+    call = "g " if guarded else "& "
+    if portable:
+        prefix = PORTABLE_BASH_GUARDED if guarded else PORTABLE_BASH_PREFIX
+        check = PORTABLE_POWERSHELL_GUARDED if guarded else PORTABLE_POWERSHELL_GUARD
+        bash = prefix + bash
+        powershell = f'{check}{call}"{PORTABLE_POWERSHELL_BINARY}" {powershell}'
+    else:
+        bash = ("g " if guarded else "") + bash
+        powershell = call + powershell
+    if guarded:
+        return _guard.sh(event) + bash, _guard.powershell(event) + powershell
+    return bash, powershell
 
 
 def copilot_document(

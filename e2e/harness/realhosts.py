@@ -61,8 +61,11 @@ LOOPBACK_KEY = "e2e-loopback-key"
 
 
 @contextmanager
-def failing_hook(sandbox: Sandbox, config: Path, host: str, event: str, failure: str) -> Iterator[None]:
-    """Replace one sandbox command. Confirm the client invoked it, then restore the original bytes."""
+def failing_hook(
+    sandbox: Sandbox, config: Path, host: str, event: str, failure: str, guarded: bool = False
+) -> Iterator[None]:
+    """Replace one sandbox command. Confirm the client invoked it, then restore the original bytes.
+    ``guarded`` (Copilot): only the command under install's guard breaks, and the guard stays."""
     original = sandbox.safe_read_bytes(config)
     settings = json.loads(original)
     entry = settings["hooks"][event][0]
@@ -77,6 +80,11 @@ def failing_hook(sandbox: Sandbox, config: Path, host: str, event: str, failure:
     fake = E2E_ROOT / "selftest" / "fake_hook.py"
     capture = sandbox.root / "trigger.json"
     options: dict[str, Any] = {"record": str(capture)}
+    guard = ""
+    if guarded:
+        guard, end, command = handler[field].rpartition("; g ")
+        assert guard and "hook copilot" in command, "install's guard is not around the command"
+        guard += end
     if failure == "timeout":
         # If the host waits for normal completion it gets the opposite of its
         # documented timeout behaviour. A slow successful call cannot pass.
@@ -84,19 +92,24 @@ def failing_hook(sandbox: Sandbox, config: Path, host: str, event: str, failure:
     elif failure == "exception":
         options["crash"] = True
     else:
-        assert failure == "nonzero"
+        assert failure in ("nonzero", "missing")
         options["exit"] = 17
     args = sandbox.write(sandbox.root / "failure.json", json.dumps(options))
-    handler[field] = shlex.join([sys.executable, str(fake), str(args)])
+    argv = [str(sandbox.root / "gone" / "guardtrellis")] if failure == "missing" else [sys.executable, str(fake)]
+    handler[field] = guard + shlex.join([*argv, str(args)])
     sandbox.write(config, json.dumps(settings))
     try:
         start = time.monotonic()
         yield
         elapsed = time.monotonic() - start
+        if failure == "missing":
+            assert not capture.exists()
+            return
         payload = json.loads(json.loads(sandbox.safe_read_text(capture))["stdin"])
         jsonschema_lite.validate(payload, spec.payload_schema(host, event))
         if failure == "timeout":
-            assert elapsed >= timeout - 1, "the hook did not reach its configured timeout"
+            waits = 24 if guarded else timeout - 1  # the guard stops the hook after 25 s
+            assert elapsed >= waits, "the hook did not reach its configured timeout"
     finally:
         sandbox.write(config, original)
         if capture.exists():

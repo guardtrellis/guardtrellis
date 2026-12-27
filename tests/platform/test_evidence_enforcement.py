@@ -464,6 +464,34 @@ def test_the_proof_of_every_tool_lifts_only_its_own_cap(tmp_path):
     assert ("claude-code", "tool_output") in en.spec_rows(HOSTS)[1]
 
 
+def test_the_hook_guard_lifts_copilots_timeout_cap_and_no_other(tmp_path):
+    # #148, 27 December: install's guard answers for a Copilot hook that hangs, crashes or is
+    # missing. Output of background work has no hook at all, so that cap stays.
+    channels = ("prompt", "file_read", "tool_args", "tool_output")
+    cells = {}
+    for proof in ({}, {"proof": "hook-guard"}, PROOF):
+        run = FakeRun()
+        for channel in channels:
+            run.real_host("copilot", channel, "pass", "pass", **proof)
+        (tmp_path / str(len(cells))).mkdir()
+        _, evidence = produce(tmp_path / str(len(cells)), run)
+        found = evidence["metrics"]["matrix"]["copilot"]
+        cells[proof.get("proof")] = [found[channel] for channel in channels]
+    assert cells[None] == cells["every-tool"] == ["contract-tested"] * 4
+    assert cells["hook-guard"] == ["verified"] * 3 + ["contract-tested"]
+
+
+def test_the_hook_guard_lifts_only_the_channel_it_was_shown_on(tmp_path):
+    run = FakeRun()
+    run.real_host("copilot", "prompt", "pass", "pass", proof="hook-guard")
+    run.real_host("copilot", "tool_args", "pass", "pass")
+    run.real_host("copilot", "file_read", "fail", "fail", proof="hook-guard")  # no control
+    _, evidence = produce(tmp_path, run)
+    found = evidence["metrics"]["matrix"]["copilot"]
+    assert found["prompt"] == "verified"
+    assert found["tool_args"] == found["file_read"] == "contract-tested"
+
+
 @pytest.mark.parametrize(
     ("row", "expected"),
     [

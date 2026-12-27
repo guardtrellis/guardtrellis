@@ -122,8 +122,8 @@ jobs:
               | jq -e --arg v "$GT_VERSION" '.version == $v and (.protocols | index(1)) != null' > /dev/null
             printf '%s' "$event" | "$@" hook copilot --protocol 1 --event preToolUse > /dev/null
           }
-          # Where the hooks find it, by their own guarded form: it refuses (exit 2) where
-          # XDG_DATA_HOME or HOME is not an absolute path, and so does this step.
+          # Where the hooks find it, by their own rule: they refuse where XDG_DATA_HOME or
+          # HOME is not an absolute path, and so does this step (exit 2).
           # Bash 3.2 cannot parse the nested case patterns inside command substitution.
           case "${XDG_DATA_HOME-}" in /*) d=$XDG_DATA_HOME ;; "") case "${HOME-}" in /*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac
           check "$d/guardtrellis/bin/guardtrellis"

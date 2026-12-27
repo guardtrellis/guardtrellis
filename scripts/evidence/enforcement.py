@@ -137,10 +137,12 @@ SPEC_ROWS: tuple[SpecRow, ...] = (
     SpecRow("copilot", "failed tool's error text", (), "tool error text, not a weighed channel"),
     SpecRow(
         "copilot",
-        "times out lets the prompt or tool call through",
+        "stops the shell that runs the hook",
         (),
-        "a hook that times out fails open on every event, and so does a prompt hook that crashes",
+        "Copilot fails open when a hook times out, and on a prompt or result when it crashes; the "
+        "guard install puts around the command answers first, unless its own shell cannot",
         ("prompt", "tool_args", "tool_output", "file_read"),
+        lifted_by="hook-guard",
     ),
     SpecRow(
         "copilot",

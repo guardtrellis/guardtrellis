@@ -19,8 +19,8 @@ from typing import Any
 
 import pytest
 
+from guardtrellis.cli import _guard, doctor
 from guardtrellis.cli import _hostconfig as hc
-from guardtrellis.cli import doctor
 from guardtrellis.cli import install as ins
 from guardtrellis.cli._hostconfig import Locations, Refused
 
@@ -74,22 +74,22 @@ def test_portable_commands_name_no_user_or_machine_path(loc, state):
     for leaked in (BINARY[0], str(loc.home), str(loc.project), os.path.basename(str(loc.home))):
         assert leaked not in text
     for event, (bash, powershell) in zip(hc.EVENTS["copilot"], commands(loc), strict=True):
-        assert bash == (
+        assert bash == _guard.sh(event) + (
             'case "${XDG_DATA_HOME-}" in /*) d=$XDG_DATA_HOME ;; "") case "${HOME-}" in '
-            "/*) d=$HOME/.local/share ;; *) exit 2 ;; esac ;; *) exit 2 ;; esac; "
-            'exec "$d/guardtrellis/bin/guardtrellis" '
+            "/*) d=$HOME/.local/share ;; *) g ;; esac ;; *) g ;; esac; "
+            'g "$d/guardtrellis/bin/guardtrellis" '
             f"hook copilot --protocol 1 --event {event}"
         )
-        assert powershell == (
-            "if ($env:LOCALAPPDATA -notmatch '^([A-Za-z]:\\\\|\\\\\\\\[^\\\\])') { exit 2 }; "
-            '& "$env:LOCALAPPDATA\\Programs\\GuardTrellis\\current\\guardtrellis.exe" '
+        assert powershell == _guard.powershell(event) + (
+            "if ($env:LOCALAPPDATA -notmatch '^([A-Za-z]:\\\\|\\\\\\\\[^\\\\])') { g }; "
+            'g "$env:LOCALAPPDATA\\Programs\\GuardTrellis\\current\\guardtrellis.exe" '
             f"'hook' 'copilot' '--protocol' '1' '--event' '{event}'"
         )
 
 
 def test_without_portable_the_project_file_names_this_binary(loc, state):
     put(loc, state)
-    assert all(bash.startswith(BINARY[0]) for bash, _ in commands(loc))
+    assert all(_guard.unguarded(bash).startswith(BINARY[0]) for bash, _ in commands(loc))
 
 
 @pytest.mark.parametrize(("host", "scope"), [("copilot", "user"), ("cursor", "project")])
@@ -108,7 +108,7 @@ def test_bash_expands_the_portable_command_to_this_users_stable_path(loc, state,
     data = tmp_path / "data" if xdg else home / ".local" / "share"
     stable = data / "guardtrellis" / "bin" / "guardtrellis"
     stable.parent.mkdir(parents=True)
-    stable.write_text("#!/bin/sh\nprintf '%s ' \"$@\"\n", encoding="utf-8")
+    stable.write_text('#!/bin/sh\nprintf \'{"argv": "%s"}\' "$*"\n', encoding="utf-8")
     stable.chmod(0o755)
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home)}
     if xdg:
@@ -116,7 +116,8 @@ def test_bash_expands_the_portable_command_to_this_users_stable_path(loc, state,
     bash, _ = commands(loc)[0]
     proc = subprocess.run(["bash", "-c", bash], env=env, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
-    assert proc.stdout.startswith("hook copilot --protocol 1 --event ")
+    argv = json.loads(proc.stdout)["argv"]
+    assert argv == "hook copilot --protocol 1 --event userPromptTransformed"
 
 
 @pytest.mark.skipif(shutil.which("bash") is None or sys.platform == "win32", reason="needs bash")
@@ -147,14 +148,17 @@ def test_the_portable_bash_command_fails_closed_in_an_odd_environment(loc, state
     proc = subprocess.run(
         ["bash", "-c", bash], env=run_env, cwd=repo, capture_output=True, text=True
     )
-    assert proc.returncode == 2 and "PLANTED" not in proc.stdout
+    assert proc.returncode == 0 and "PLANTED" not in proc.stdout
+    assert (
+        "GuardTrellis blocked this prompt" in json.loads(proc.stdout)["modifiedTransformedPrompt"]
+    )
 
 
 def test_the_portable_powershell_command_refuses_without_an_absolute_localappdata(loc, state):
     put(loc, state, portable=True)
     _, powershell = commands(loc)[0]
-    guard = "if ($env:LOCALAPPDATA -notmatch '^([A-Za-z]:\\\\|\\\\\\\\[^\\\\])') { exit 2 }; "
-    assert powershell.startswith(guard)
+    guard = "if ($env:LOCALAPPDATA -notmatch '^([A-Za-z]:\\\\|\\\\\\\\[^\\\\])') { g }; "
+    assert _guard.unguarded(powershell).startswith(guard)
     # The pattern PowerShell applies: a drive root or a UNC share, nothing relative.
     import re
 

@@ -67,8 +67,14 @@ denies every tool call.
 The policy decides each action ([docs/spec/decision-table.md](../../docs/spec/decision-table.md));
 `privacy` also blocks and masks personal data, `secrets` ignores it, `audit` only warns. A
 deny names finding codes and counts, never the matched text. When GuardTrellis cannot check,
-it denies under every policy but `audit`, and a `preToolUse` hook that crashes or exits
-non-zero denies the call.
+it denies under every policy but `audit`.
+
+Copilot itself lets a prompt, a tool call or a result through when a hook hangs, and a prompt
+or a result when it crashes. So the command install writes answers for the hook: when
+`guardtrellis` is missing, crashes or takes longer than 25 seconds, the prompt is replaced
+with a notice, the tool call is denied and the output is withheld, each naming `guardtrellis
+doctor --host copilot`. A hook installed with `--policy audit` has no such guard, since
+`audit` never blocks.
 
 ## What is not protected
 
@@ -77,7 +83,7 @@ From the decision table's "What the table leaves unprotected", for Copilot and a
 | Gap | Because |
 | --- | --- |
 | A secret in a failed tool's error text reaches the model | `postToolUseFailure` can only add guidance |
-| A hook that times out lets the prompt or tool call through, and a prompt hook that crashes lets the prompt through | Timeouts fail open on every event; only `preToolUse` denies when its hook crashes |
+| A machine that stops the shell that runs the hook, or stalls for 30 seconds, lets the prompt, tool call or tool output through | Copilot lets everything through when a hook times out. The installed command answers for a hook that crashes, hangs or cannot start, but not for its own shell. On Windows this is tested in PowerShell, not in Copilot itself |
 | Output of a command still running after 30 seconds, or of a command or agent in the background, reaches the model unchecked when it finishes | Copilot reads it into the conversation by itself and runs no hook |
 | In a git repository, a GuardTrellis host config can be reverted by a branch or commit switch, `merge`, `pull`, `rebase`, `cherry-pick`, `revert`, `sparse-checkout`, `stash apply`/`pop`/`branch`, a discarding command after the change was staged, or by aliases, hooks, filters and programs set in a git config file, through `GIT_CONFIG_*` or with `-c` settings beyond the aliases and program settings it reads, or by an `ext::`/`fd::` transport; an untracked one can be removed by `git clean` or `git stash -u` when its ignore rules cannot be read. git run under another name, through an interpreter, or by a shell reading stdin is not followed. | Self-protection is best effort and precision first; `guardtrellis doctor` detects the change |
 | A sensitive file's contents can still be shown by a script or interpreter that opens it, a search of a whole folder, a copy under another name, or a command that loads it and then prints variables (`source .env; env`). Recognised secrets in the output are judged as tool output | The path checks read a call's command and arguments, not what a program opens |
@@ -85,10 +91,9 @@ From the decision table's "What the table leaves unprotected", for Copilot and a
 
 Also, from the host's capabilities:
 
-- **`postToolUse` fails open.** If the hook cannot run, crashes or times out after a tool
-  ran, Copilot shows the output unchanged.
 - **The repository file needs the binary at the default location** for everyone who uses
-  it. Where it is missing, the CLI denies every tool call and shows tool output unchecked.
+  it. Where it is missing, every prompt is replaced with a notice, every tool call is denied
+  and all tool output is withheld until it is installed.
 - `disableAllHooks`, Copilot's switch that turns hooks off (honoured by the CLI and the cloud
   agent), turns GuardTrellis's off too; policy-deployed hooks keep running.
 - Self-protection is best effort: commands that would change GuardTrellis's hook file are
@@ -130,10 +135,10 @@ last, as [install/README.md](../../install/README.md) describes.
 
 | Symptom | Cause and fix |
 | --- | --- |
-| Every tool call is denied | The hooks cannot run the binary: install it at the default location (repository file), or run doctor. In the cloud agent, read the setup steps' log |
+| Every prompt is replaced, every tool call denied, and the notice says the hook did not run or did not finish | The hooks cannot run the binary: install it at the default location (repository file), or run doctor. In the cloud agent, read the setup steps' log |
 | The setup steps fail at "Refuse to run unpinned" | Fill the three pins from one release, or use that release's copy of the file |
 | The setup steps fail the SHA-256 or attestation check | The download is not the pinned release's: do not work around it; re-pin from the release page |
-| A secret in a prompt was not stopped | Copilot CLI is older than 1.0.115 (`guardtrellis doctor` warns), or the hook timed out or crashed (gap table) |
+| A secret in a prompt was not stopped | Copilot CLI is older than 1.0.115 (`guardtrellis doctor` warns), the hooks were written before 0.3.0rc1 (`guardtrellis upgrade copilot`), or the policy is `audit` |
 | The agent answers that your prompt was blocked | GuardTrellis replaced a prompt that carried a secret: remove the value and send it again |
 | `install` refuses to overwrite `guardtrellis.json` | The file is not GuardTrellis's: move it, then install |
 

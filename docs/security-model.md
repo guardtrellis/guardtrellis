@@ -83,7 +83,7 @@ The decision table leaves these open, because of what each host lets a hook do:
 | Claude Code | A replacement that does not match a built-in tool's output shape is ignored | Claude Code validates `updatedToolOutput` against the tool's schema |
 | Codex | Hosted tools, direct MCP app calls and `write_stdin` input to a running command bypass the tool checks. Early output may reach the model before the command ends | The hooks see the command start and finish. The native file check covers `view_image` paths only |
 | Copilot | A secret in a failed tool's error text reaches the model | `postToolUseFailure` can only add guidance |
-| Copilot | A hook that times out lets the prompt or tool call through, and a prompt hook that crashes lets the prompt through | Timeouts fail open on every event; only `preToolUse` denies when its hook crashes |
+| Copilot | A machine that stops the shell that runs the hook, or stalls for 30 seconds, lets the prompt, tool call or tool output through | Copilot lets everything through when a hook times out. The installed command answers for a hook that crashes, hangs or cannot start, but not for its own shell. On Windows this is tested in PowerShell, not in Copilot itself |
 | Copilot | Output of a command still running after 30 seconds, or of a command or agent in the background, reaches the model unchecked when it finishes | Copilot reads it into the conversation by itself and runs no hook |
 | Cursor | Shell and other non-MCP tool output is not redacted; the model is told the finding codes (`additional_context`) | Only MCP output can be replaced |
 | Cursor | A secret in a failed tool's error text reaches the model | `postToolUseFailure` cannot change the error |
@@ -141,7 +141,7 @@ rows for its host.
 | Limit | Hosts | What happens | What to do |
 | --- | --- | --- | --- |
 | <a id="limit-runtime-commands"></a>Commands built when they run | All | Self-protection reads a command's text before it runs. It cannot see a command that is put together only when it runs: text built by `printf` and piped to a shell, base64 decoded and then run, or a script fetched with `curl … \| sh`. Such a command can change or remove GuardTrellis's hooks and config. | Run `guardtrellis doctor` after a session you did not watch: it reports hook entries that were changed or removed. Use managed settings and the host's approval for shell commands. |
-| <a id="limit-copilot-prompts"></a>Copilot prompts are replaced, not stopped | Copilot | The model receives a notice instead of a prompt with a secret. Your screen and Copilot's session files under `~/.copilot` keep what you typed. If the hook crashes or times out, or Copilot CLI is older than 1.0.115 and the agent is already working, the prompt goes through. | Keep Copilot CLI current. If you pasted a real secret, treat it as exposed on that machine. |
+| <a id="limit-copilot-prompts"></a>Copilot prompts are replaced, not stopped | Copilot | The model receives a notice instead of a prompt with a secret. Your screen and Copilot's session files under `~/.copilot` keep what you typed. If the hook crashes, hangs or is missing, the prompt is replaced too. If the shell that runs the hook is stopped, or Copilot CLI is older than 1.0.115 and the agent is already working, the prompt goes through. | Keep Copilot CLI current. If you pasted a real secret, treat it as exposed on that machine. |
 | <a id="limit-background-output"></a>Slow and background commands | Copilot, Codex | Copilot moves a command that runs over 30 seconds to the background, as it does one the agent starts there. When it finishes, Copilot adds the output to the conversation with no hook. A background agent's report arrives the same way in both apps. What the agent read was checked, but the report is not checked again. Codex shows what a command has printed so far after about 10 seconds, before the hook that checks its output. A secret in that output reaches the model. | Have long commands write to a file. Reading the file is checked. |
 | <a id="limit-cursor-shell-output"></a>Cursor shell output is not masked | Cursor | The output of shell commands and Cursor's own tools reaches the model unmasked. The model is told the finding codes. Only MCP output is masked. | Keep secrets out of what the agent's commands print. |
 | <a id="limit-weak-findings"></a>Weak findings only warn | All | Under `agent-default`, `secrets` and `privacy`, JWTs, Google API keys, AWS secret keys, Datadog keys, generated values of names such as `DB_PASSWORD`, and `Authorization: Bearer` tokens warn in prompts, file reads and tool arguments. A warning lets the text through. | Set `secret_weak = "block"` under `[policy.classes]` in your config. In Python, use `SecretScanner(weak_action=Action.BLOCK)`. |
@@ -198,6 +198,11 @@ rows for its host.
   policy decides like any scan error. That is shorter than every timeout
   `guardtrellis install` writes, so a slow check is decided by GuardTrellis instead of
   reaching a host timeout that would let the call through (Copilot).
+- **Copilot's guard.** Copilot has no setting that blocks when a hook fails, so the command
+  install writes answers for the hook. When `guardtrellis` is missing, crashes or takes longer
+  than 25 seconds, the prompt is replaced, the call denied or the output withheld. Copilot
+  still lets the event through if that shell itself is stopped or the machine stalls past
+  Copilot's 30 seconds. A hook installed with `--policy audit` has no guard.
 - **The latency budget.** A hook round trip for a 10 KB event must stay within 150 ms (p95)
   on Linux and macOS and 300 ms on Windows (`gates/thresholds.toml`). Every binary build is
   timed against it; the measurements are in [latency](spec/latency.md).
@@ -211,8 +216,9 @@ rows for its host.
 
 ### When a hook cannot run
 
-A missing, crashing or timed-out `guardtrellis` is up to the host. What each host does,
-event by event, from [host capabilities](spec/host-capabilities.md):
+A missing, crashing or timed-out `guardtrellis` is up to the host. What each host does with a
+hook that fails, event by event, from [host capabilities](spec/host-capabilities.md). Install
+sets the blocking options named here, and on Copilot, which has none, its guard answers first:
 
 | Host | Event | If the hook fails |
 | --- | --- | --- |

@@ -32,6 +32,7 @@ from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 from typing import Any
 
+from . import _guard
 from . import _hostconfig as hc
 from ._delivery import Check
 from ._hostconfig import Locations, Refused
@@ -155,7 +156,7 @@ def _binary_of(entry: Any, windows: bool = False) -> list[str] | None:
         text = handler.get("bash", handler.get("command"))
         if isinstance(text, str):
             try:
-                words = hc.split_command(text, windows and not shell)
+                words = hc.split_command(_guard.unguarded(text), windows and not shell)
             except ValueError:
                 continue
             if "hook" in words:

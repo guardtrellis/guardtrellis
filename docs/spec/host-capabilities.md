@@ -90,6 +90,8 @@ protocol 1: `postToolUseFailure` (adds guidance, cannot change the error text),
 agent. Before CLI 1.0.115 a message sent while the agent was working skipped prompt hooks,
 so `guardtrellis doctor` warns below it. A warning on a prompt has nowhere to go and
 degrades to `log`.
+The "If the hook fails" column is Copilot's own rule. The command install writes answers for a
+hook that fails, before that rule applies ([hook command](hook-cli.md), "Copilot's guard").
 VS Code's agent mode is listed only once a payload from it has been captured.
 
 ## Cursor

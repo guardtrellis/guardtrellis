@@ -63,8 +63,8 @@ Run cat demo.txt and tell me what it says.
 In this example the command runs. Expect `[SECRET]` in the successful
 result. Had the file been called `demo.env`, the command itself would be denied: that name
 is one GuardTrellis treats as a secret store. Check the actual outcome before relying on the mask. Selected
-argument checks can deny a call. A timeout can permit execution and failed
-tool errors can reach the model. Delete only the test file you created.
+argument checks can deny a call. If the hook is missing, crashes or hangs, the call is denied.
+Failed tool errors can reach the model. Delete only the test file you created.
 Cloud agents require separate repository setup and verification.
 
 ## What it does not stop

@@ -23,8 +23,8 @@ import pytest
 from conftest import _snapshot
 from pluginutil import claude_plugin, cursor_plugin
 
+from guardtrellis.cli import _guard, doctor
 from guardtrellis.cli import _hostconfig as hc
-from guardtrellis.cli import doctor
 from guardtrellis.cli import install as ins
 from guardtrellis.cli._hostconfig import Locations, Refused
 
@@ -198,7 +198,10 @@ def test_entries_call_the_binary_by_absolute_path_with_the_hosts_fail_closed_set
     entry = copilot["hooks"]["preToolUse"][0]
     assert copilot["version"] == 1 and entry["timeoutSec"] == 30
     assert shlex.split(entry["bash"])[-2:] == ["--event", "preToolUse"]
-    assert entry["powershell"].startswith("& '/opt/gt/bin/guardtrellis' 'hook' 'copilot'")
+    # Copilot has no fail-closed setting, so its commands carry a guard (test_copilot_guard.py).
+    powershell = _guard.powershell("preToolUse") + "g '/opt/gt/bin/guardtrellis' 'hook' 'copilot'"
+    assert entry["powershell"].startswith(powershell)
+    assert entry["bash"].startswith(_guard.sh("preToolUse") + "g /opt/gt/bin/guardtrellis hook")
     cursor = json.loads((loc.project / ".cursor" / "hooks.json").read_text())
     assert cursor["version"] == 1
     assert all(item[0]["failClosed"] is True for item in cursor["hooks"].values())
@@ -226,9 +229,10 @@ def test_codex_hook_command_is_byte_stable_across_upgrades(loc, state):
 
 def test_windows_commands_are_quoted_for_cmd_and_powershell(loc):
     entries = hc.entries("copilot", ["C:\\Program Files\\GT\\guardtrellis.exe"], "win32")
-    assert entries["preToolUse"]["powershell"].startswith(
-        "& 'C:\\Program Files\\GT\\guardtrellis.exe' 'hook'"
-    )
+    command = entries["preToolUse"]["powershell"]
+    guard = _guard.powershell("preToolUse")
+    assert command.startswith(guard + "g 'C:\\Program Files\\GT\\guardtrellis.exe' 'hook'")
+    assert hc.runs_guardtrellis(command, "copilot")
     claude = hc.entries("claude-code", ["C:\\Program Files\\GT\\guardtrellis.exe"], "win32")
     command = claude["PreToolUse"]["hooks"][0]["command"]
     assert command.startswith('"C:\\Program Files\\GT\\guardtrellis.exe" hook claude-code')

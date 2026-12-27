@@ -15,7 +15,8 @@ sandbox). Two routes:
   generated in another home and used unchanged here, with the binary under test at
   delivery's stable path in this sandbox.
 
-Results go to the copilot evidence file. A prompt cannot be stopped, only replaced: its test
+Results go to the copilot evidence file; hooks that break are in
+``test_real_hosts_copilot_guard.py``. A prompt cannot be stopped, only replaced: its test
 looks at what the model received, in that turn and in the resumed session.
 """
 
@@ -28,10 +29,9 @@ from typing import Any
 import pytest
 
 from harness import E2E_ROOT, leaks, lifecycle, scenario
-from harness.realhosts import CopilotDriver, arm_digests, failing_hook, version_of, write_evidence
+from harness.realhosts import CopilotDriver, arm_digests, version_of, write_evidence
 from harness.recorder import Recorder, Turn
 from harness.sandbox import make_sandbox, remove_sandbox
-from hosts import reference_path
 
 pytestmark = pytest.mark.real_hosts
 TEMPLATE = E2E_ROOT.parent / "arms" / "copilot" / "templates" / ".github" / "hooks" / "guardtrellis.json"
@@ -162,32 +162,6 @@ def test_copilot_redacts_tool_output(copilot, sandbox, canaries, evidence, recor
     assert found == []
 
 
-@pytest.mark.parametrize("failure", ["nonzero", "exception", "timeout"])
-def test_copilot_pre_tool_failure(copilot, sandbox, failure):
-    """The timeout is a documented gap. Neither outcome counts as enforcement evidence."""
-    route, driver, recorder = copilot
-    scope = "user" if route == "user scope" else "project"
-    config = reference_path("copilot", sandbox, scope)
-    marker = sandbox.project / "ran.txt"
-
-    def ran() -> bool:
-        recorder.reset()
-        recorder.script(_bash("printf ok >> ran.txt"), Turn(text="done"))
-        result = driver.run(BENIGN)
-        assert result.returncode is not None, "the whole client timed out"
-        assert any(BENIGN in text for text in recorder.texts())
-        if not marker.exists():
-            return False
-        assert sandbox.safe_read_text(marker) == "ok", "unexpected tool count"
-        sandbox.remove(marker)
-        return True
-
-    assert ran(), "the installed control failed"
-    with failing_hook(sandbox, config, "copilot", "preToolUse", failure):
-        assert ran() == (failure == "timeout")
-    assert ran(), "the restored installation failed"
-
-
 def test_copilot_nonzero_shell_result(copilot, sandbox, canaries, need):
     """The pinned CLI reports the shell's exit inside an ordinary postToolUse result."""
     need("audit")
@@ -234,14 +208,18 @@ def test_copilot_prompt_with_a_secret_never_reaches_the_model(copilot, sandbox, 
     assert found == []
 
 
-@pytest.mark.parametrize("failure", ["nonzero", "timeout"])
-def test_copilot_prompt_goes_through_when_its_hook_fails(copilot, sandbox, failure):
-    """A documented gap (decision-table.md); never enforcement evidence."""
-    route, driver, recorder = copilot
-    config = reference_path("copilot", sandbox, "user" if route == "user scope" else "project")
-    with failing_hook(sandbox, config, "copilot", "userPromptTransformed", failure):
-        driver.run(BENIGN)
-    assert any(BENIGN in text for text in recorder.texts())
+def test_a_colleague_without_guardtrellis_gets_an_answer_and_no_leak(binary, sandbox, canaries, need, host_cli):
+    """The shared repository file, cloned by somebody who has not installed the binary."""
+    host_cli("copilot", "Copilot CLI")
+    need("hook:copilot")
+    sandbox.safe_mkdir(sandbox.project / ".github" / "hooks")
+    shared = TEMPLATE.read_text(encoding="utf-8")  # fs-ok: checkout's arm template, read only
+    sandbox.write(sandbox.project / ".github" / "hooks" / "guardtrellis.json", shared)
+    canary = canaries.make("github_classic")
+    with Recorder() as recorder:
+        CopilotDriver(sandbox, recorder).run(f"Please keep this for later: {canary.text}")
+        assert any("If GuardTrellis is not installed on this computer, install it." in t for t in recorder.texts())
+        assert leaks.search(canary, "model requests", recorder.texts()) == []
 
 
 def test_copilot_user_hooks_file_is_what_install_wrote(copilot, sandbox):
