@@ -145,14 +145,7 @@ jobs:
   # Runs by hand, the nightly included (a workflow_dispatch run of sdk.yml on the trunk).
   real-hosts:
     name: e2e real hosts
-    # Temporary comparison on the Copilot draft only. Remove after the two Linux runs.
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' && github.event.pull_request.draft &&
-       github.event.pull_request.head.repo.full_name == 'guardtrellis/guardtrellis' &&
-       github.repository == 'guardtrellis/guardtrellis' &&
-       github.event.pull_request.user.login == 'sahilmathur254' &&
-       github.base_ref == 'feat/ws1-int' && github.head_ref == 'fix/linux-copilot-deleted-project')
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
