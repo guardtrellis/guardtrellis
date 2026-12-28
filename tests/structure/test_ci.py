@@ -169,6 +169,114 @@ def test_the_weekly_mutation_run_starts_on_the_trunk(tmp_path):
     assert code == 0 and calls == [f"workflow run mutation.yml --ref {TRUNK}"]
 
 
+# --- reviews -----------------------------------------------------------------------------
+
+
+def review_step(tmp_path, job, *, listing=None, api_exit=0, run_id="123", status="completed"):
+    """Run the workflow's shell with no credentials and a recording stand-in for gh."""
+    (step,) = load("protected-paths-rerun.yml")["jobs"][job]["steps"]
+    gh = tmp_path / "gh"
+    gh.write_text(
+        """#!/usr/bin/env bash
+echo "$*" >> calls
+case "$*" in
+    "api repos/o/r/contents/.github/workflows") echo "$LISTING"; exit "$API_EXIT" ;;
+    "api repos/o/r/actions/workflows/protected-paths.yml/runs?"*) echo "$RUN_ID" ;;
+    "api repos/o/r/actions/runs/123 --jq .status") echo "$STATUS" ;;
+    "run rerun 123 --repo o/r") exit 0 ;;
+    *) exit 99 ;;
+esac
+"""
+    )
+    gh.chmod(0o755)
+    env = {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "REPO": "o/r",
+        "HEAD_SHA": "a" * 40,
+        "GITHUB_OUTPUT": str(tmp_path / "output"),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        "LISTING": json.dumps(listing),
+        "API_EXIT": str(api_exit),
+        "RUN_ID": run_id,
+        "STATUS": status,
+    }
+    result = subprocess.run(
+        ["bash", "-e", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True, text=True, check=False
+    )
+    return result, (tmp_path / "calls").read_text().splitlines()
+
+
+def workflow_files(*names):
+    return [{"name": name, "type": "file"} for name in names]
+
+
+def test_review_only_reruns_an_installed_check():
+    data = load("protected-paths-rerun.yml")
+    assert data["on"] == {"pull_request_review": {"types": ["submitted", "dismissed"]}}
+    locate, rerun = data["jobs"]["locate"], data["jobs"]["rerun"]
+    assert locate["permissions"] == {"contents": "read"}
+    assert locate["outputs"]["installed"] == "${{ steps.probe.outputs.installed }}"
+    assert locate["steps"][0]["id"] == "probe"
+    assert rerun["needs"] == "locate" and rerun["if"] == "needs.locate.outputs.installed == 'true'"
+    assert rerun["name"] == "re-run protected paths"
+    for job in (locate, rerun):
+        assert job["name"] != "protected paths"
+        assert all("uses" not in step for step in job["steps"])
+
+
+SDK_WORKFLOWS = ["ci.yml", "codeql.yml", "release.yml"]
+DIRECTORY = "api repos/o/r/contents/.github/workflows"
+
+
+def test_review_before_the_platform_lands_only_reports_the_missing_check(tmp_path):
+    result, calls = review_step(tmp_path, "locate", listing=workflow_files(*reversed(SDK_WORKFLOWS)))
+    assert result.returncode == 0 and calls == [DIRECTORY]
+    assert (tmp_path / "output").read_text().strip() == "installed=false"
+    assert "::notice::" in result.stdout
+    assert "no approval" in (tmp_path / "summary").read_text().lower()
+
+
+def test_review_after_installation_enables_the_rerun(tmp_path):
+    files = workflow_files("platform.yml", "protected-paths.yml", "protected-paths-rerun.yml")
+    result, calls = review_step(tmp_path, "locate", listing=files)
+    assert result.returncode == 0 and calls == [DIRECTORY]
+    assert (tmp_path / "output").read_text().strip() == "installed=true"
+
+
+@pytest.mark.parametrize(
+    ("listing", "api_exit"),
+    [
+        (workflow_files(*SDK_WORKFLOWS), 1),
+        ({"message": "Not Found"}, 1),
+        ({"message": "Bad credentials"}, 0),
+        ([], 0),
+        (workflow_files("ci.yml"), 0),
+        (workflow_files("platform.yml", "protected-paths-rerun.yml"), 0),
+        (workflow_files(*SDK_WORKFLOWS, "other.yml"), 0),
+        ([{"name": "protected-paths.yml", "type": "dir"}], 0),
+    ],
+)
+def test_review_cannot_infer_the_sdk_layout_from_an_error_or_unknown_listing(tmp_path, listing, api_exit):
+    result, calls = review_step(tmp_path, "locate", listing=listing, api_exit=api_exit)
+    assert result.returncode != 0 and calls == [DIRECTORY]
+    assert not (tmp_path / "output").exists()
+
+
+@pytest.mark.parametrize("run_id,status", [("", "completed"), ("123", "in_progress")])
+def test_installed_check_without_a_completed_run_still_fails(tmp_path, run_id, status):
+    result, calls = review_step(tmp_path, "rerun", run_id=run_id, status=status)
+    assert result.returncode != 0
+    assert ("still in_progress" if run_id else "event policy") in result.stdout
+    assert all(call.startswith("api ") for call in calls)
+
+
+def test_installed_check_reruns_the_completed_target_on_the_reviewed_head(tmp_path):
+    result, calls = review_step(tmp_path, "rerun")
+    assert result.returncode == 0
+    assert "head_sha=" + "a" * 40 + "&event=pull_request_target" in calls[0]
+    assert calls[1:] == ["api repos/o/r/actions/runs/123 --jq .status", "run rerun 123 --repo o/r"]
+
+
 def test_the_sdk_jobs_run_the_repos_scripts(sdk):
     # Review 1, S5: the workflow only checks out and calls scripts.
     plan_steps = sdk["jobs"]["plan"]["steps"]

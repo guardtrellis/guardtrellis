@@ -44,16 +44,23 @@ practice means Sahil or GhagSagar23, or the owner merging as an admin.
   protected path, whatever the check says; the owner merges those. This also covers a gap no
   check can close: required checks match by name, so a pull request could add its own job
   called `protected paths`.
-- **When the check does not turn green after an approval:** an approval re-runs it through
-  `protected-paths-rerun.yml`, except when the first run is still going, the run is older
-  than 30 days, or the pull request comes from Dependabot (read-only token). In those cases,
-  re-run `protected-paths` by hand from the pull request's Checks tab.
+- **After a review:** `protected-paths-rerun.yml` checks the default branch's workflow
+  directory first. While it contains only the SDK workflows (`ci.yml`, `codeql.yml` and
+  `release.yml`), the helper posts a notice in the run summary and skips the rerun.
+  There is no `protected paths` result in this case. The code owner review still applies.
+  A failed lookup or an unexpected layout without the check needs investigation.
+- **Once installed:** the helper requests a rerun of the completed `protected-paths`
+  run for the reviewed head. If no run exists, check the default branch and the Actions
+  event policy. If a run is still active, wait for it to finish. Check the original run
+  and reviewer permissions before any manual rerun. Dependabot has a read-only token
+  and GitHub limits reruns to 30 days from the initial run.
 
 ## A pull request is done when
 
 1. It closes one workstream issue item (`Closes #<n>` or `Part of #<n>`).
 2. Required checks are green. Branch protection matches these names exactly:
    `test (ubuntu-latest, 3.12)` (sdk), `scripts` (platform) and `protected paths`.
+   Only the installed check can report `protected paths`. Neither helper job can satisfy it.
 3. A reviewer agent has posted `Review verdict: approve` and every comment it raised is answered.
 4. If it touches a protected path, a code owner approved its head commit.
 5. Its description says what changed, how it was tested, and anything a later workstream must know.
