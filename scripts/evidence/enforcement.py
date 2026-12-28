@@ -27,8 +27,9 @@ channel the score weighs, each tier:
   ``fail_open``) the channel stays ``contract-tested``, unless the row names the proof that
   closes the path (``lifted_by``) and that proof passed on this build.
 
-metrics.verified_on = {host: {channel: day}} for each ``verified`` entry: the day of its
-newest real-host pass. metrics.contract_tested_on = {host: {channel: day}} for each
+metrics.verified_on = {host: {channel: day}} for each ``verified`` entry: the earliest
+of its newest controlled pass and the newest pass for each proof it needs. An ordinary
+pass cannot renew a specialist proof. metrics.contract_tested_on = {host: {channel: day}} for each
 ``verified`` or ``contract-tested`` entry: the day of this run, whose emulated results
 contract-tested it. Verified host evidence expires at max_age_days (thresholds.toml): a
 file that much older than the run is not used, and from that age on the score counts an
@@ -440,7 +441,21 @@ class RealHost:
     inconclusive: int = 0
     sources: set[str] = field(default_factory=set)
     passed_on: dt.date | None = None  # the day of the newest pass with its control
-    proofs: set[str] = field(default_factory=set)  # what those passes prove (SpecRow.lifted_by)
+    proof_days: dict[str, dt.date] = field(default_factory=dict)  # latest controlled pass per proof
+
+    def closed_paths(self, host: str, channel: str) -> dict[str, dt.date]:
+        """The spec paths this cell's proofs close and the day each was last proved."""
+        return {
+            rule.phrase: self.proof_days[rule.lifted_by]
+            for rule in SPEC_ROWS
+            if rule.host == host and channel in rule.fail_open and rule.lifted_by in self.proof_days
+        }
+
+    def verified_on(self, host: str, channel: str) -> dt.date:
+        """A verified channel expires as soon as any required proof expires."""
+        if self.passed_on is None:
+            raise ev.ProtocolViolation(f"{host} {channel}: verified without a controlled pass")
+        return min([self.passed_on, *self.closed_paths(host, channel).values()])
 
 
 def _real_entries(
@@ -484,7 +499,8 @@ def real_hosts(
             if status == "pass" and control == "pass" and case_passed:
                 cell.passed += 1
                 cell.passed_on = max(day, cell.passed_on or day)
-                cell.proofs.add(proof)
+                if proof:
+                    cell.proof_days[proof] = max(day, cell.proof_days.get(proof, day))
             elif status == "fail" and control == "pass":
                 cell.leaked += 1
             elif status in ("fail", "pass"):
@@ -600,7 +616,7 @@ def judge(
                 )
             open_rows = gaps.get((host, channel), [])
             live = real.get((host, channel), RealHost())
-            closed = [r.phrase for r in SPEC_ROWS if r.host == host and r.lifted_by in live.proofs - {""}]
+            closed = live.closed_paths(host, channel)
             partial = [
                 gap
                 for gap in fail_open.get((host, channel), [])
@@ -652,7 +668,7 @@ def judge(
                     "passed_with_control": live.passed,
                     "leaked": live.leaked,
                     "inconclusive": live.inconclusive,
-                    "proofs": sorted(live.proofs - {""}),
+                    "proofs": sorted(live.proof_days),
                     "sources": sorted(live.sources),
                 },
             }
@@ -747,10 +763,11 @@ def build(
         ],
         "rules": __doc__.split("Input:", 1)[0].strip() if __doc__ else "",
     }
-    # The day each verified entry's real-host evidence was made: the score expires it at
-    # max_age_days (scripts/readiness_score.py, expire_verified).
+    # Keep the limiting date so rescoring this report later restores the cap at expiry.
     verified_on = {
-        host: {c: str(real[(host, c)].passed_on) for c, tier in channels.items() if tier == "verified"}
+        host: {
+            c: str(real[(host, c)].verified_on(host, c)) for c, tier in channels.items() if tier == "verified"
+        }
         for host, channels in matrix.items()
     }
     verified_on = {host: days for host, days in verified_on.items() if days}
