@@ -17,6 +17,7 @@ import json
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +64,43 @@ def read_json(path: Path) -> tuple[dict[str, Any], str]:
     return json.loads(raw), hashlib.sha256(raw).hexdigest()
 
 
+def code_scanning_analyses(pr: int, github: Callable[..., Any]) -> list[dict[str, Any]]:
+    """Read complete pages without counting an analysis twice."""
+    page_size = 100
+    path = f"code-scanning/analyses?ref=refs/pull/{pr}/merge&per_page={page_size}"
+    # Follow GitHub's pagination in one bounded subprocess. A full last page
+    # needs a separate empty-page check in case the next link went missing.
+    pages = github(path, "--paginate", "--slurp")
+    require(isinstance(pages, list) and bool(pages), "missing code-scanning results")
+    scans: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for number, page in enumerate(pages, 1):
+        require(
+            isinstance(page, list)
+            and len(page) <= page_size
+            and (number == len(pages) or len(page) == page_size),
+            "incomplete code-scanning results",
+        )
+        for scan in page:
+            key = scan["id"]
+            require(
+                type(key) is int and key > 0 and key not in seen,
+                "invalid or repeated code-scanning result",
+            )
+            seen.add(key)
+            scans.append(scan)
+    if len(pages[-1]) == page_size:
+        require(
+            github(f"{path}&page={len(pages) + 1}") == [], "missing code-scanning page"
+        )
+    # New analyses can shift the offset of every later page during a read.
+    if len(pages[0]) == page_size:
+        require(
+            github(path) == pages[0], "code-scanning results moved during pagination"
+        )
+    return scans
+
+
 def read_publication_state(pr: int, version: str) -> dict[str, Any]:
     """GET only. No tokens, alerts, response bodies or tool stderr in the output."""
     require(
@@ -77,7 +115,7 @@ def read_publication_state(pr: int, version: str) -> dict[str, Any]:
         require(result.returncode == 0, "cannot read registry or repository metadata")
         return json.loads(result.stdout)
 
-    def github(path: str) -> Any:
+    def github(path: str, *options: str) -> Any:
         return get(
             "gh",
             "api",
@@ -85,6 +123,7 @@ def read_publication_state(pr: int, version: str) -> dict[str, Any]:
             "github.com",
             "--method",
             "GET",
+            *options,
             f"repos/{REPO}/{path}",
         )
 
@@ -112,8 +151,7 @@ def read_publication_state(pr: int, version: str) -> dict[str, Any]:
         "incomplete PyPI history",
     )
     require(version not in releases, "version found on PyPI, verify the actual deliveries")
-    scans = github(f"code-scanning/analyses?ref=refs/pull/{pr}/merge&per_page=100")
-    require(isinstance(scans, list) and len(scans) < 100, "incomplete code-scanning results")
+    scans = code_scanning_analyses(pr, github)
     languages = set()
     for scan in scans:
         if scan["commit_sha"] == pull["merge_commit_sha"] and scan["tool"]["name"] == "CodeQL":
