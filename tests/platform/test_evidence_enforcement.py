@@ -447,6 +447,74 @@ def test_a_documented_fail_open_path_caps_a_channel_at_contract_tested(tmp_path)
 PROOF = {"proof": "every-tool"}
 
 
+def _proof_file(directory, host, channel, proof, age):
+    stamp = (NOW - dt.timedelta(days=age)).isoformat()
+    path = directory / f"{host}-{proof}-{stamp[:10]}-linux-x86_64.json"
+    row = {"channel": channel, "status": "pass", "control": "pass", "proof": proof}
+    payload = {"host": host, "route": proof, "binary_identity": f"git:{SHA}", "date": stamp}
+    path.write_text(json.dumps({**payload, "results": [row]}))
+    return path
+
+
+@pytest.mark.parametrize(
+    ("host", "channel", "proof"),
+    [("claude-code", "tool_output", "every-tool"), ("copilot", "prompt", "hook-guard")],
+)
+@pytest.mark.parametrize("age", [29, 30, 31])
+@pytest.mark.parametrize("ordinary_pass", [False, True])
+def test_rescoring_uses_the_required_proof_day(tmp_path, host, channel, proof, age, ordinary_pass):
+    # The specialist proof is still fresh when CI produces the report. Score it again two days later.
+    later = NOW.date() + dt.timedelta(days=2)
+    files = [_proof_file(tmp_path, host, channel, proof, age - 2)]
+    if ordinary_pass:
+        row = {"channel": channel, "status": "pass", "control": "pass"}
+        files.append(_evidence_file(tmp_path, host, f"git:{SHA}", [row], NOW.isoformat()))
+    report = en.read_run(FakeRun().write(tmp_path / "run"))
+    metrics, details, failures, day = en.build(
+        report, SHA, THRESHOLDS, files, NOW, committed=COMMITTED - dt.timedelta(days=40)
+    )
+    assert not failures and not details["real_hosts"]["ignored"]
+    assert metrics["matrix"][host][channel] == "verified"
+    aged = rs.expire_verified(metrics, str(day), later, THRESHOLDS["evidence"]["max_age_days"])
+    assert aged["matrix"][host][channel] == ("verified" if age < 30 else "contract-tested")
+    assert metrics["verified_on"][host][channel] == str(later - dt.timedelta(days=age))
+    assert metrics["contract_tested_on"][host][channel] == str(day)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_only_a_newer_matching_proof_renews_a_channel(tmp_path, reverse):
+    files = [
+        _proof_file(tmp_path, "copilot", "prompt", "hook-guard", 28),
+        _proof_file(tmp_path, "copilot", "prompt", "hook-guard", 5),
+        _proof_file(tmp_path, "copilot", "prompt", "every-tool", 1),
+        _proof_file(tmp_path, "copilot", "tool_args", "hook-guard", 0),
+    ]
+    report = en.read_run(FakeRun().write(tmp_path / "run"))
+    if reverse:
+        files.reverse()
+    metrics, _, failures, day = en.build(
+        report, SHA, THRESHOLDS, files, NOW, committed=COMMITTED - dt.timedelta(days=40)
+    )
+    assert not failures
+    assert metrics["verified_on"]["copilot"] == {
+        "prompt": str(day - dt.timedelta(days=5)),
+        "tool_args": str(day),
+    }
+
+
+def test_verification_expires_with_the_first_of_all_required_proofs(monkeypatch):
+    second = en.SpecRow("copilot", "second path", (), "fixture", ("prompt",), lifted_by="second")
+    monkeypatch.setattr(en, "SPEC_ROWS", (*en.SPEC_ROWS, second))
+    today = NOW.date()
+    older = today - dt.timedelta(days=8)
+    live = en.RealHost(
+        passed_on=today,
+        proof_days={"hook-guard": today, "second": older, "unrelated": today - dt.timedelta(days=20)},
+    )
+    assert live.verified_on("copilot", "prompt") == older
+    assert live.verified_on("copilot", "file_read") == today
+
+
 def test_the_proof_of_every_tool_lifts_only_its_own_cap(tmp_path):
     # #148, 23 December: Claude Code's tool output may count as verified when the evidence
     # covers the tool list the client has. The row stays in the published table.
