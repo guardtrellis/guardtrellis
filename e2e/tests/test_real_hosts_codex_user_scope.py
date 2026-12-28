@@ -77,6 +77,7 @@ def _note(evidence, record, name, channel, ok, control_ok, protected=True, note=
     evidence.append(entry)
     record(
         kind="real-host",
+        evidence_row=entry,
         name=f"codex: user scope: {name}",
         host="codex",
         channel=channel,

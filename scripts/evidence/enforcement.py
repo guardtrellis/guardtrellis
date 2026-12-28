@@ -443,17 +443,6 @@ class RealHost:
     proofs: set[str] = field(default_factory=set)  # what those passes prove (SpecRow.lifted_by)
 
 
-def _real_entries(
-    rows: Iterable[Mapping[str, Any]], host: str | None
-) -> Iterable[tuple[str, str, str, str, str]]:
-    for row in rows:
-        channel = row.get("channel")
-        row_host = host if host is not None else row.get("host")
-        if channel in CHANNELS and isinstance(row_host, str):
-            status, control, proof = (str(row.get(key) or "") for key in ("status", "control", "proof"))
-            yield row_host, str(channel), status, control, proof
-
-
 def real_hosts(
     run: Run,
     files: Sequence[Path],
@@ -466,18 +455,39 @@ def real_hosts(
     """Real-host results for this build, by host and channel: the run's own, and evidence
     files whose binary_identity is this build's (others are listed, never used).
 
-    A run's own row counts as passed only when its JUnit case passed too (review 1, N1); a
-    file has no case to check, so a cell the run's own rows cover reads only those (the
-    run's own files hold the same results). A run or a file of this build dated before the
-    commit was made is a protocol breach (N2)."""
+    A run's own row counts as passed only when its JUnit case passed too (review 1, N1).
+    Read the run first. Its route file can repeat that exact observation, but another
+    scenario on the same host and channel still counts. A run or a file of this build
+    dated before the commit was made is a protocol breach (N2)."""
     found: dict[tuple[str, str], RealHost] = defaultdict(RealHost)
     used: list[str] = []
     ignored: dict[str, str] = {}
     if run.ended < committed - CLOCK_SKEW:
         raise ev.ProtocolViolation("the E2E run ended before its commit was made")
 
-    def add(source: str, day: dt.date, entries: Iterable[tuple[str, str, str, str, str, bool]]) -> None:
-        for host, channel, status, control, proof, case_passed in entries:
+    seen: set[tuple[str, ...]] = set()
+
+    def add(
+        source: str, day: dt.date, rows: Iterable[Mapping[str, Any]], file_host: str | None = None
+    ) -> bool:
+        added = False
+        for row in rows:
+            host = file_host if file_host is not None else row.get("host")
+            channel = row.get("channel")
+            if not isinstance(host, str) or not isinstance(channel, str) or channel not in CHANNELS:
+                continue
+            status, control, proof = (str(row.get(key) or "") for key in ("status", "control", "proof"))
+            tag = row.get("observation_id")
+            if isinstance(tag, str) and tag:
+                # A matching ID alone must never discard a disagreement or hide a failure.
+                key = (tag, host, channel, status, control, proof)
+                if file_host is not None and key in seen:
+                    continue
+                seen.add(key)
+            added = True
+            case_passed = (
+                file_host is not None or passed_tests is None or str(row.get("test")) in passed_tests
+            )
             cell = found[(host, channel)]
             cell.entries += 1
             cell.sources.add(source)
@@ -490,21 +500,13 @@ def real_hosts(
             elif status in ("fail", "pass"):
                 cell.inconclusive += 1  # a failed control, or a case that failed after its verdict
             # "gap" and "documented": a documented condition, which verifies nothing
+        return added
 
     live = [r for r in run.results if r.get("kind") == "real-host"]
-    covered = {(str(r.get("host")), str(r.get("channel"))) for r in live}
     if live:
         used.append("this run")
-        add(
-            "this run",
-            measured,
-            (
-                (*entry, passed_tests is None or str(row.get("test")) in passed_tests)
-                for row in live
-                for entry in _real_entries([row], None)
-            ),
-        )
-    for path in files:
+        add("this run", measured, live)
+    for path in dict.fromkeys(files):
         name = path.name
         if path.is_symlink() or not path.is_file():
             raise ev.IncompleteResult(f"{name}: not a regular file")
@@ -536,9 +538,13 @@ def real_hosts(
         host = data.get("host")
         if not isinstance(host, str) or not ev.SAFE_HOST.fullmatch(host):
             raise ev.IncompleteResult(f"{name}: no host")
-        used.append(name)
-        rows = [r for r in data["results"] if isinstance(r, dict)]
-        add(name, day, ((*e, True) for e in _real_entries(rows, host) if (e[0], e[1]) not in covered))
+        rows = [r for r in data["results"] if isinstance(r, dict) and r.get("channel") in CHANNELS]
+        if not rows:
+            ignored[name] = "no scored channel"
+        elif add(name, day, rows, host):
+            used.append(name)
+        else:
+            ignored[name] = "duplicate"
     return dict(found), {"used": used, "ignored": dict(sorted(ignored.items()))}
 
 

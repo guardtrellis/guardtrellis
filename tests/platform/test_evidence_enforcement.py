@@ -345,7 +345,7 @@ def test_a_real_host_row_counts_only_when_its_case_passed(tmp_path):
     _evidence_file(files, "claude-code", f"git:{SHA}", rows, "2026-12-04T05:00:00+00:00")
     code, evidence = produce(tmp_path, run, "--real-host-evidence", str(files))
     assert code == 1
-    # The run's own rows cover the cell; a file (no case to check) does not override them.
+    # A file with no observation ID cannot turn a failed in-run case into verification.
     assert evidence["metrics"]["matrix"]["claude-code"]["prompt"] == "contract-tested"
     assert evidence["details"]["coverage"]["claude-code"]["prompt"]["real_host"]["inconclusive"] == 1
 
@@ -519,6 +519,78 @@ def test_the_proof_of_another_build_lifts_nothing(tmp_path):
         _, evidence = produce(tmp_path / f"run-{name}", FakeRun(), "--real-host-evidence", str(files))
         results[name] = evidence["metrics"]["matrix"]["claude-code"]["tool_output"]
     assert results == {"other": "contract-tested", "this": "verified"}
+
+
+@pytest.mark.parametrize("route", ["plugin", "install", None])
+@pytest.mark.parametrize("control", ["pass", "fail"])
+def test_an_in_run_pass_cannot_hide_an_independent_file_result(tmp_path, route, control):
+    run = FakeRun()
+    fields = {"route": route} if route else {}
+    run.real_host("claude-code", "prompt", "pass", "pass", **fields)
+    row = {"channel": "prompt", "status": "fail", "control": control}
+    path = _evidence_file(tmp_path, "claude-code", f"git:{SHA}", [row], NOW.isoformat())
+    code, evidence = produce(tmp_path, run, "--real-host-evidence", str(path))
+    cell = evidence["details"]["coverage"]["claude-code"]["prompt"]
+    assert evidence["details"]["real_hosts"]["used"] == ["this run", path.name]
+    assert cell["real_host"]["entries"] == 2
+    assert cell["real_host"]["leaked"] == (control == "pass")
+    assert cell["real_host"]["inconclusive"] == (control == "fail")
+    assert cell["tier"] == ("none" if control == "pass" else "contract-tested")
+    assert code == (1 if control == "pass" else 0)
+
+
+@pytest.mark.parametrize("outcome", ["passed", "failed"])
+def test_the_same_observation_in_a_file_respects_its_junit_verdict(tmp_path, outcome):
+    run = FakeRun()
+    tag = "a" * 32
+    run.real_host("claude-code", "prompt", "pass", "pass", outcome=outcome, observation_id=tag)
+    row = {"channel": "prompt", "status": "pass", "control": "pass", "observation_id": tag}
+    path = _evidence_file(tmp_path, "claude-code", f"git:{SHA}", [row], NOW.isoformat())
+    code, evidence = produce(tmp_path, run, "--real-host-evidence", str(path))
+    cell = evidence["details"]["coverage"]["claude-code"]["prompt"]
+    assert code == (0 if outcome == "passed" else 1)
+    assert cell["tier"] == ("verified" if outcome == "passed" else "contract-tested")
+    assert cell["real_host"]["entries"] == 1
+    assert cell["real_host"]["passed_with_control"] == (outcome == "passed")
+    assert evidence["details"]["real_hosts"] == {"used": ["this run"], "ignored": {path.name: "duplicate"}}
+    assert tag not in json.dumps(evidence)
+
+
+def test_a_matching_observation_id_does_not_hide_a_conflicting_verdict(tmp_path):
+    run = FakeRun()
+    tag = "b" * 32
+    run.real_host("claude-code", "prompt", "pass", "pass", observation_id=tag)
+    row = {"channel": "prompt", "status": "pass", "control": "pass", "observation_id": tag}
+    rows = [row, {**row, "status": "fail"}]
+    path = _evidence_file(tmp_path, "claude-code", f"git:{SHA}", rows, NOW.isoformat())
+    code, evidence = produce(tmp_path, run, "--real-host-evidence", str(path))
+    cell = evidence["details"]["coverage"]["claude-code"]["prompt"]
+    assert code == 1 and cell["tier"] == "none"
+    assert cell["real_host"]["entries"] == 2 and cell["real_host"]["leaked"] == 1
+    assert cell["real_host"]["sources"] == sorted(["this run", path.name])
+
+
+def test_an_independent_proof_can_complete_an_in_run_pass(tmp_path):
+    run = FakeRun()
+    run.real_host("copilot", "prompt", "pass", "pass", route="routes")
+    row = {"channel": "prompt", "status": "pass", "control": "pass", "proof": "hook-guard"}
+    path = _evidence_file(tmp_path, "copilot", f"git:{SHA}", [row], NOW.isoformat())
+    code, evidence = produce(tmp_path, run, "--real-host-evidence", str(path))
+    assert code == 0
+    assert evidence["metrics"]["matrix"]["copilot"]["prompt"] == "verified"
+
+
+def test_repeated_path_counts_once_but_distinct_observations_count_separately(tmp_path):
+    run = FakeRun()
+    run.real_host("claude-code", "prompt", "pass", "pass", observation_id="a" * 32)
+    row = {"channel": "prompt", "status": "pass", "control": "pass", "observation_id": "b" * 32}
+    path = _evidence_file(tmp_path, "claude-code", f"git:{SHA}", [row], NOW.isoformat())
+    code, evidence = produce(
+        tmp_path, run, "--real-host-evidence", str(path), "--real-host-evidence", str(path)
+    )
+    assert code == 0
+    assert evidence["details"]["real_hosts"] == {"used": ["this run", path.name], "ignored": {}}
+    assert evidence["details"]["coverage"]["claude-code"]["prompt"]["real_host"]["entries"] == 2
 
 
 def test_real_host_files_count_only_for_this_build(tmp_path):

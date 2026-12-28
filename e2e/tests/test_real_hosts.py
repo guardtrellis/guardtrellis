@@ -66,6 +66,7 @@ def _note(evidence, record, host, name, channel, ok, control_ok, note="", protec
     evidence.setdefault(host, []).append(entry)
     record(
         kind="real-host",
+        evidence_row=entry,
         name=f"{host}: {name}",
         host=host,
         channel=channel,
