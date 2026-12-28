@@ -107,6 +107,7 @@ def _note(evidence, record, route, name, channel, ok, control_ok, protected=True
     evidence.append(entry)
     record(
         kind="real-host",
+        evidence_row=entry,
         name=f"copilot: {route}: {name}",
         host="copilot",
         channel=channel,

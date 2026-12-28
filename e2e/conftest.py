@@ -307,7 +307,11 @@ def record(request: pytest.FixtureRequest):  # type: ignore[no-untyped-def]
     """Record one scenario's result for the reports."""
     results = request.config.stash[RESULTS]
 
-    def add(**fields: Any) -> None:
+    def add(*, evidence_row: dict[str, Any] | None = None, **fields: Any) -> None:
+        if evidence_row is not None:
+            # Tie the two copies of this observation together without exporting a
+            # pytest node id, scenario text or any machine identifier to the gate.
+            fields["observation_id"] = evidence_row["observation_id"] = secrets.token_hex(16)
         fields.setdefault("test", request.node.nodeid)
         results.append(fields)
 

@@ -99,6 +99,7 @@ def _note(evidence, record, name, channel, ok, control_ok, note="", protected=Tr
     evidence.append(entry)
     record(
         kind="real-host",
+        evidence_row=entry,
         name=f"claude-code: plugin: {name}",
         host="claude-code",
         channel=channel,
