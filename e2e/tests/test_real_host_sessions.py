@@ -298,6 +298,15 @@ def test_a_project_deleted_in_the_middle_of_a_session_opens_nothing(play, host) 
     plain, guarded = play(scenario)
     assert "def total" in guarded.results()[0]
     assert guarded.leaked() == []
+    if host == "copilot":
+        # Temporary baseline diagnostics. Emit only labels, never the content of a result.
+        labels = (
+            "def total", "enoent", "no such file", "getcwd", "uv_cwd", "spawn", "directory",
+            "does not exist", "cannot find", "cwd", "not found", "denied", "failed", "error",
+            "invalid", "blocked", "missing", "outside", "unable", "current working", "cannot",
+        )
+        for session in (plain, guarded):
+            print("guarded", session.guarded, [[s for s in labels if s in t.lower()] for t in session.results()])
     # Codex runs no command in a folder that is gone, so there the control has nothing to show.
     assert plain.leaked() == ([] if host == "codex" else ["the password"]), "control: nothing to protect"
 
