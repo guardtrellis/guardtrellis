@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import importlib.util
+import itertools
 import json
 import subprocess
 import sys
@@ -68,8 +69,12 @@ def sources(manifest_text):
     return manifest, report
 
 
+_SCAN_IDS = itertools.count(1)
+
+
 def scan(language, sha=SHA):
     return {
+        "id": next(_SCAN_IDS),
         "tool": {"name": "CodeQL"},
         "commit_sha": sha,
         "category": f"/language:{language}",
@@ -102,6 +107,15 @@ def services(monkeypatch):
             assert command[0] == "curl" and command[-1] == "https://pypi.org/pypi/guardtrellis/json"
             key = "pypi"
         reply = replies[key]
+        if key == "code-scanning":
+            if command[6:-1] == ("--paginate", "--slurp"):
+                reply = replies.get("pages", [reply])
+            elif "&page=" in command[-1]:
+                assert "next" in replies
+                assert command[-1].endswith(f"&page={len(replies['pages']) + 1}")
+                reply = replies["next"]
+            else:
+                reply = replies.get("first", reply)
         if reply is None:
             return subprocess.CompletedProcess(command, 1, b"", b"PRIVATE_MARKER")
         return subprocess.CompletedProcess(command, 0, json.dumps(reply).encode(), b"")
@@ -156,6 +170,82 @@ def test_scanning_requires_all_languages_on_this_commit(tmp_path, sources, servi
     assert run(tmp_path, sources) == 0
     data = json.loads((tmp_path / "preview" / "release_security.json").read_text())
     assert data["metrics"]["code_scanning"] is True
+
+
+@pytest.mark.parametrize("same_revision", [True, False])
+def test_last_language_on_a_later_page_must_match_the_revision(
+    tmp_path, sources, services, same_revision
+):
+    first = services["code-scanning"]
+    first.extend(scan("python") for _ in range(100 - len(first)))
+    services["pages"] = [
+        first,
+        [scan("javascript-typescript", SHA if same_revision else "de" * 20)],
+    ]
+    assert run(tmp_path, sources) == 0
+    data = json.loads((tmp_path / "preview" / "release_security.json").read_text())
+    assert data["metrics"]["code_scanning"] is same_revision
+
+
+@pytest.mark.parametrize("page_count", [1, 2])
+def test_full_last_page_requires_empty_next_page(
+    tmp_path, sources, services, page_count
+):
+    services["pages"] = [
+        [scan("python") for _ in range(100)] for _ in range(page_count)
+    ]
+    services["code-scanning"] = services["pages"][0]
+    services["next"] = []
+    assert run(tmp_path, sources) == 0
+    data = json.loads((tmp_path / "preview" / "release_security.json").read_text())
+    assert data["metrics"]["code_scanning"] is False
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "truncated",
+        "overlap",
+        "changed first",
+        "short middle",
+        "late error",
+        "missing pages",
+        "page request failed",
+        "invalid ID",
+        "oversized page",
+    ],
+)
+def test_inconsistent_paginated_scans_cannot_give_credit(
+    tmp_path, sources, services, problem, capsys
+):
+    first = [scan("actions") for _ in range(100)]
+    last = [scan("python"), scan("javascript-typescript")]
+    services["code-scanning"] = first
+    services["pages"] = [first, last]
+    if problem == "truncated":
+        services["pages"] = [first]
+        services["next"] = last
+    elif problem == "overlap":
+        last.append(first[-1])
+    elif problem == "changed first":
+        services["first"] = [scan("actions"), *first[:-1]]
+    elif problem == "short middle":
+        services["pages"] = [first, last, [scan("python")]]
+    elif problem == "late error":
+        last[-1]["error"] = "PRIVATE_MARKER"
+    elif problem == "missing pages":
+        services["pages"] = []
+    elif problem == "page request failed":
+        services["pages"] = None
+    elif problem == "invalid ID":
+        last[0]["id"] = True
+    elif problem == "oversized page":
+        last.extend(scan("actions") for _ in range(99))
+    else:
+        pytest.fail(problem)
+    assert run(tmp_path, sources) == 2
+    assert not (tmp_path / "preview").exists()
+    assert "PRIVATE_MARKER" not in str(capsys.readouterr())
 
 
 @pytest.mark.parametrize(

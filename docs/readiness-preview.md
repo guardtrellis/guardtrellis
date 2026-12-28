@@ -10,6 +10,10 @@ release or establish that an account is configured incorrectly.
 Use the authorised maintainer environment, Python 3.11 or later, `curl` and a GitHub CLI
 session that can read the repository and code scanning analyses. Run a reviewed copy of
 the checker locally. It uses GET requests only. Never pass publishing credentials.
+The GitHub CLI must support `gh api --paginate --slurp`. The checker follows all
+analysis pages for the PR, checks for duplicate records and verifies the first page
+again when it is full. If the results move during collection, wait for scanning to
+finish and rerun the preview against the current test merge.
 
 1. Identify the current GitHub test merge for an open, same-repository pull request.
    Keep a clean detached checkout of that commit. The PR head and the test merge usually
