@@ -264,10 +264,65 @@ The README installation command must already match the candidate **before buildi
 PyPI displays the README embedded in the uploaded package, so editing GitHub afterward
 does not repair a published description. Keep availability wording neutral until upload.
 Index verification checks the public name, version, Markdown content type, and description
-against the reviewed source, as well as both artifact hashes. After verification, announce
-the release and close any release issue with the verified package URL. An explicit
-prerelease version or `--pre` opts users into a prerelease; see
-[pip's documented behavior](https://pip.pypa.io/en/stable/cli/pip_install/#pre-release-versions).
+against the reviewed source, as well as both artifact hashes. For a prerelease, also
+[check pip's version selection](#check-what-pip-selects-after-a-prerelease) below.
+After verification, announce the release and close any release issue with the verified
+package URL.
+
+## Check what pip selects after a prerelease
+
+The release workflow tests the exact files it downloads. Before announcing a prerelease,
+also check which versions pip selects from public PyPI by name. Use separate, empty
+environments so a previous installation cannot satisfy either request.
+
+Run the following in a POSIX shell on a clean machine with Python 3.12. Replace the two
+example versions with the expected stable release and the verified candidate. Use public
+PyPI alone. An explicit version pin opts into the prerelease. Adding TestPyPI or passing
+[`--pre`](https://pip.pypa.io/en/stable/cli/pip_install/#pre-release-versions) changes
+what the default install measures.
+
+```sh
+python3.12 -I - 0.2.1 0.3.0rc1 <<'PY'
+import os
+import platform
+import subprocess
+import sys
+import tempfile
+import venv
+from datetime import datetime, timezone
+from pathlib import Path
+
+stable, candidate = sys.argv[1:]
+os.environ["PIP_CONFIG_FILE"] = os.devnull
+print(datetime.now(timezone.utc).isoformat(), platform.system(), platform.machine())
+print("Python", platform.python_version())
+for spec, expected in [("guardtrellis", stable), (f"guardtrellis=={candidate}", candidate)]:
+    with tempfile.TemporaryDirectory() as directory:
+        venv.create(directory, with_pip=True)
+        python = Path(directory) / "bin" / "python"
+        pip = [python, "-I", "-m", "pip", "--isolated", "--no-input",
+               "--disable-pip-version-check", "--no-cache-dir"]
+        subprocess.run(
+            [*pip, "install", "--index-url", "https://pypi.org/simple", spec],
+            cwd=directory, check=True,
+        )
+        subprocess.run([*pip, "check"], cwd=directory, check=True)
+        probe = """
+from importlib.metadata import version
+import guardtrellis
+print(version('pip'), version('guardtrellis'), guardtrellis.__version__)
+"""
+        result = subprocess.check_output([python, "-I", "-c", probe], cwd=directory, text=True)
+        pip_version, installed, imported = result.split()
+        print("pip", pip_version, spec, installed, imported)
+        if installed != expected or imported != expected:
+            raise SystemExit(f"Expected {expected} for {spec}")
+PY
+```
+
+Record the two selected versions, Python and pip versions, platform and time alongside
+the release checks. If a selection or import fails, pause the announcement and inspect
+the public index and the verified upload. Do not repeat the upload.
 
 ## Failure and recovery
 
