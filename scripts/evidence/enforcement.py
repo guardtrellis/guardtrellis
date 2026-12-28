@@ -31,8 +31,8 @@ metrics.verified_on = {host: {channel: day}} for each ``verified`` entry: the da
 newest real-host pass. metrics.contract_tested_on = {host: {channel: day}} for each
 ``verified`` or ``contract-tested`` entry: the day of this run, whose emulated results
 contract-tested it. Verified host evidence expires at max_age_days (thresholds.toml): a
-file that much older than the run is not used, and from that age on the score counts an
-entry as contract-tested only with its contract test recorded, otherwise as none.
+file that old on the UTC evaluation day is not used, even when the E2E run was earlier.
+At expiry the score keeps only the credit supported by a recorded contract test.
 
 The measurement's protocol; a breach writes nothing and exits 2 (3 when the spec has
 changed under SPEC_ROWS):
@@ -361,7 +361,7 @@ def check_build(run: Run, sha: str, now: dt.datetime) -> None:
     features = meta.get("features")
     if not isinstance(features, dict) or not features or not all(v is True for v in features.values()):
         raise ev.ProtocolViolation("the binary under test lacked a command the suite requires")
-    if run.ended > now + dt.timedelta(minutes=5):
+    if run.ended - now > CLOCK_SKEW:
         raise ev.ProtocolViolation("the E2E run ended in the future")
 
 
@@ -462,6 +462,8 @@ def real_hosts(
     max_age: int,
     committed: dt.datetime,
     passed_tests: set[str] | None = None,
+    *,
+    now: dt.datetime,
 ) -> tuple[dict[tuple[str, str], RealHost], dict[str, Any]]:
     """Real-host results for this build, by host and channel: the run's own, and evidence
     files whose binary_identity is this build's (others are listed, never used).
@@ -473,7 +475,7 @@ def real_hosts(
     found: dict[tuple[str, str], RealHost] = defaultdict(RealHost)
     used: list[str] = []
     ignored: dict[str, str] = {}
-    if run.ended < committed - CLOCK_SKEW:
+    if committed - run.ended > CLOCK_SKEW:
         raise ev.ProtocolViolation("the E2E run ended before its commit was made")
 
     def add(source: str, day: dt.date, entries: Iterable[tuple[str, str, str, str, str, bool]]) -> None:
@@ -519,18 +521,20 @@ def real_hosts(
             ignored[name] = "another build"
             continue
         try:
-            day = dt.datetime.fromisoformat(str(data["date"])).date()
-        except (KeyError, ValueError):
-            raise ev.IncompleteResult(f"{name}: no date") from None
-        try:
             stamped = dt.datetime.fromisoformat(str(data["date"]))
-        except ValueError:
-            raise ev.IncompleteResult(f"{name}: no date") from None
-        if stamped.tzinfo is None:
-            raise ev.IncompleteResult(f"{name}: its date has no time zone")
-        if stamped < committed - CLOCK_SKEW:
+            if stamped.tzinfo is None:
+                raise ev.IncompleteResult(f"{name}: its date has no time zone")
+            stamped = stamped.astimezone(dt.UTC)
+        except (ValueError, OverflowError):
+            raise ev.IncompleteResult(f"{name}: invalid date") from None
+        if committed - stamped > CLOCK_SKEW:
             raise ev.ProtocolViolation(f"{name} names this build but is dated before its commit")
-        if day > measured + dt.timedelta(days=1) or (measured - day).days >= max_age:
+        if stamped - now > CLOCK_SKEW:
+            raise ev.ProtocolViolation(f"{name}: capture is in the future")
+        # Host trials can follow CI by days. Tolerate clock skew across midnight
+        # without awarding a verification date in the future.
+        day = min(stamped.date(), now.date())
+        if (now.date() - day).days >= max_age:
             ignored[name] = "not fresh"
             continue
         host = data.get("host")
@@ -693,6 +697,9 @@ def build(
     if the run broke the protocol. ``committed``: when HEAD was committed (its run and
     real-host files cannot be older)."""
     hosts = list(thresholds["enforcement"]["hosts"])
+    if now.tzinfo is None:
+        raise ev.ProtocolViolation("the evaluation time has no time zone")
+    now = now.astimezone(dt.UTC)
     check_build(run, sha, now)
     measured = run.ended.astimezone(dt.UTC).date()
     max_age = int(thresholds["evidence"]["max_age_days"])
@@ -703,7 +710,7 @@ def build(
     cross_check(run.suite, gaps, hosts)
     committed = committed or dt.datetime.min.replace(tzinfo=dt.UTC)
     real, sources = real_hosts(
-        run, real_files, f"git:{sha}", measured, max_age, committed, consistency.passed_tests
+        run, real_files, f"git:{sha}", measured, max_age, committed, consistency.passed_tests, now=now
     )
     matrix, coverage, failures = judge(run, consistency, hosts, gaps, real, fail_open)
     failures += [

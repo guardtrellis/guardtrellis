@@ -377,6 +377,59 @@ def test_a_real_host_file_expires_at_30_days_and_dates_what_it_verifies(tmp_path
     assert evidence["metrics"]["contract_tested_on"]["claude-code"]["prompt"] == day
 
 
+@pytest.mark.parametrize("delay", [1, 2])
+def test_a_fresh_failure_after_ci_still_stops_the_gate(tmp_path, delay):
+    now = NOW + dt.timedelta(days=delay)
+    row = {"channel": "prompt", "status": "fail", "control": "pass"}
+    path = _evidence_file(tmp_path, "claude-code", f"git:{SHA}", [row], now.isoformat())
+    run = en.read_run(FakeRun().write(tmp_path / "run"))
+    metrics, details, failures, measured = en.build(run, SHA, THRESHOLDS, [path], now, committed=COMMITTED)
+    assert failures and details["product_failures"]
+    assert details["real_hosts"] == {"used": [path.name], "ignored": {}}
+    assert metrics["matrix"]["claude-code"]["prompt"] == "none"
+    assert measured == NOW.date()
+
+
+@pytest.mark.parametrize("age", [29, 30, 31])
+def test_host_files_age_from_the_evaluation_day_in_utc(tmp_path, age):
+    # Local dates differ on both clocks. The report is two days old when scored.
+    now = NOW + dt.timedelta(days=2)
+    capture = (now - dt.timedelta(days=age)).astimezone(dt.timezone(dt.timedelta(hours=-8)))
+    row = {"channel": "prompt", "status": "pass", "control": "pass"}
+    path = _evidence_file(tmp_path, "codex", f"git:{SHA}", [row], capture.isoformat())
+    run = en.read_run(FakeRun().write(tmp_path / "run"))
+    local_now = now.astimezone(dt.timezone(dt.timedelta(hours=-7)))
+    metrics, details, failures, _ = en.build(
+        run, SHA, THRESHOLDS, [path], local_now, committed=COMMITTED - dt.timedelta(days=40)
+    )
+    assert not failures
+    assert metrics["matrix"]["codex"]["prompt"] == ("verified" if age < 30 else "contract-tested")
+    if age < 30:
+        assert metrics["verified_on"]["codex"]["prompt"] == str(capture.astimezone(dt.UTC).date())
+    else:
+        assert details["real_hosts"]["ignored"] == {path.name: "not fresh"}
+
+
+@pytest.mark.parametrize(
+    "stamp", ["invalid", "2026-12-04T06:00:00", "2026-12-04T06:05:01Z", "9999-12-31T23:59:59-01:00"]
+)
+def test_a_bad_or_future_capture_cannot_disappear_from_the_verdict(tmp_path, stamp):
+    row = {"channel": "prompt", "status": "fail", "control": "pass"}
+    path = _evidence_file(tmp_path, "codex", f"git:{SHA}", [row], stamp)
+    _breach(tmp_path, FakeRun(), "--real-host-evidence", str(path))
+
+
+def test_allowed_clock_skew_across_midnight_cannot_grant_a_future_day(tmp_path):
+    now = NOW.replace(hour=23, minute=59)
+    stamp = (now + en.CLOCK_SKEW).isoformat()
+    row = {"channel": "prompt", "status": "pass", "control": "pass"}
+    path = _evidence_file(tmp_path, "codex", f"git:{SHA}", [row], stamp)
+    run = en.read_run(FakeRun().write(tmp_path / "run"))
+    metrics, _, failures, _ = en.build(run, SHA, THRESHOLDS, [path], now, committed=COMMITTED)
+    assert not failures
+    assert metrics["verified_on"]["codex"]["prompt"] == str(now.date())
+
+
 @pytest.mark.parametrize("where", ["file", "run"])
 def test_a_run_or_file_of_this_build_dated_before_its_commit_writes_nothing(tmp_path, where):
     # Review 1, N2: only a hand-edited or relabelled file (or run) can look like this.
