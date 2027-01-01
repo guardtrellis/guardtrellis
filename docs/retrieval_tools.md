@@ -1,6 +1,6 @@
 # Retrieval and tool-call recipe
 
-Run the credential-free [example](../examples/retrieval_tools.py) with core dependencies:
+Run the credential-free [example](https://github.com/guardtrellis/guardtrellis/blob/main/examples/retrieval_tools.py) with core dependencies:
 
 ```sh
 uv sync --frozen --group dev

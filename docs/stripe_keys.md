@@ -104,14 +104,14 @@ Sync execution has no new hard deadline; caller-owned isolation remains separate
 ## Evidence and status
 
 The [accepted contract](stripe_keys_design.md), [implementation plan](stripe_keys_implementation_plan.md)
-and [versioned evaluation](../evaluation/stripe_keys/README.md) distinguish desired protection,
+and [versioned evaluation](https://github.com/guardtrellis/guardtrellis/blob/main/evaluation/stripe_keys/README.md) distinguish desired protection,
 format-contract conformance, incidental findings and checked delivery. Original frozen
 cases/expectations and SDK 0.2.0 baseline remain unchanged. Default/enabled comparisons
 identify the actual source/runtime and retain expected errors, unsupported
 misses, partial redactions and contextual false positives. Public AI-assisted synthetic
 development cases do not establish population accuracy or production safety.
 
-The retained [source comparison](../evaluation/stripe_keys/comparison_source_v1/REPORT.md)
+The retained [source comparison](https://github.com/guardtrellis/guardtrellis/blob/main/evaluation/stripe_keys/comparison_source_v1/REPORT.md)
 matched all 1,152 main, 32 resource and four control contracts, including 39 expected main
 limit ERROR outcomes. Known false positives, unsupported misses and partial protection
 remain visible. Its recorded local validation passed 2,563 strict checks; the comparison

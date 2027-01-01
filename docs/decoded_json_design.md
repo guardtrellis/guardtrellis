@@ -6,7 +6,7 @@ This records the design decision for
 [#11](https://github.com/sahilmathur254/guardtrellis/issues/11).
 The `0.1.x` text scanners, `JSONScanner`, and `ToolGuard` keep their current behavior.
 The bounded recipe is scoped in [#41](https://github.com/sahilmathur254/guardtrellis/issues/41).
-Its [runnable guide](decoded_query.md) and [example](../examples/decoded_query.py) are included
+Its [runnable guide](decoded_query.md) and [example](https://github.com/guardtrellis/guardtrellis/blob/main/examples/decoded_query.py) are included
 in the [published `0.1.3` release](https://github.com/sahilmathur254/guardtrellis/releases/tag/v0.1.3).
 The general core contract below remains a proposal and requires a separate decision.
 The accepted [#50](https://github.com/sahilmathur254/guardtrellis/issues/50) follow-up
@@ -29,7 +29,7 @@ Today's `ToolGuard` validates JSON and the schema, but its argument scanners ins
 serialized characters. A text email scanner can redact the first representation and miss
 the second. The desired outcome for both is a callback argument of
 `{"query": "Contact [PII]"}`. Neither the original argument text nor the original decoded
-dictionary should reach dispatch. The existing [Unicode/PII challenge set](../evaluation/challenges/README.md)
+dictionary should reach dispatch. The existing [Unicode/PII challenge set](https://github.com/guardtrellis/guardtrellis/blob/main/evaluation/challenges/README.md)
 retains observed plain/escaped differences; this proposal does not change that evidence.
 
 This is a concrete, synthetic caller scenario derived from the existing search recipe,
@@ -91,7 +91,7 @@ deadlines. Existing historical evaluation corpora and baselines remain unchanged
 ## Accepted contact comparison (#50)
 
 **Maintainer decision: accepted on 2026-10-18.** After reviewing the versioned
-[escaped-JSON and phone baseline](../evaluation/policy_combinations/DETECTION_COVERAGE.md),
+[escaped-JSON and phone baseline](https://github.com/guardtrellis/guardtrellis/blob/main/evaluation/policy_combinations/DETECTION_COVERAGE.md),
 the maintainer approved a second application-owned recipe before any SDK changes.
 The 12 raw serialized JSON cases retained six detection misses and six exact-outcome
 mismatches; the 12 configured decoded-query cases retained two of each. Those remaining
@@ -100,7 +100,7 @@ misses are formatted-phone cases tracked separately in
 set supports a bounded comparison, not a general detection-accuracy claim.
 
 The selected helper is synchronous `check_contact` in
-[`examples/decoded_contact.py`](../examples/decoded_contact.py), using current public SDK
+[`examples/decoded_contact.py`](https://github.com/guardtrellis/guardtrellis/blob/main/examples/decoded_contact.py), using current public SDK
 APIs. Its exact tool name is `contact`; its object has only required nonempty `email`
 and `phone` strings, at most 254 and 64 Python characters respectively. These constraints
 validate shape and size, not email-address or phone-number validity. No adopter demand

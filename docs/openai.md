@@ -6,7 +6,7 @@ explicitly opted-in live smoke. The GuardTrellis core has no provider dependency
 
 The example and `openai` extra were introduced in `0.1.0a2`.
 Clone the repository as described in the
-[README](../README.md#examples-and-development), then run:
+[README](https://github.com/guardtrellis/guardtrellis/blob/main/README.md#examples-and-development), then run:
 
 ```sh
 uv sync --frozen --extra openai --group dev

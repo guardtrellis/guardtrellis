@@ -8,7 +8,7 @@ characters. For example, these fabricated proposals decode to the same query:
 {"query":"Contact casey\u0040example.org"}
 ```
 
-The [offline example](../examples/decoded_query.py) checks that one decoded field through
+The [offline example](https://github.com/guardtrellis/guardtrellis/blob/main/examples/decoded_query.py) checks that one decoded field through
 existing public GuardTrellis APIs. Both proposals produce the final checked call
 `("search", {"query": "Contact [PII]"})`. This is an application-owned recipe: it adds no
 SDK runtime API, scanner behavior, or recursive structured-data traversal.

@@ -3,7 +3,7 @@
 Validating a tool call's name and arguments does not check the data returned by that tool.
 Treat a tool result as untrusted retrieval text: check it **before** inserting it into an
 agent's state, composing the next prompt, calling another model, or handing it to another
-consumer. The [offline recipe](../examples/tool_result_handoff.py) makes that ordering explicit
+consumer. The [offline recipe](https://github.com/guardtrellis/guardtrellis/blob/main/examples/tool_result_handoff.py) makes that ordering explicit
 with the existing public APIs available in GuardTrellis 0.1.3. It adds no SDK method,
 `Stage` member, automatic interception, or provider dependency.
 

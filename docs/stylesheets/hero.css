@@ -1,0 +1,186 @@
+/* Home-page hero. Colours follow the site's light/dark switch. */
+.gt-hero {
+  --gt-bg: #f7faf9;
+  --gt-ink: #0a2e35;
+  --gt-text: #4a6468;
+  --gt-line-o: #016568;
+  --gt-line-u: #0a2e35;
+  --gt-lane: #d3e2df;
+  --gt-chip: #fff;
+  --gt-green: #00a85a;
+  --gt-red: #d64545;
+  --gt-dot: rgb(10 46 53 / 9%);
+}
+
+[data-md-color-scheme="slate"] .gt-hero {
+  --gt-bg: #061417;
+  --gt-ink: #e8f3f1;
+  --gt-text: #9fbab6;
+  --gt-line-o: #3fb8b3;
+  --gt-line-u: #2a6b70;
+  --gt-lane: #163a3f;
+  --gt-chip: #0c2226;
+  --gt-green: #00c86c;
+  --gt-red: #ff6b6b;
+  --gt-dot: rgb(232 243 241 / 6%);
+}
+
+.gt-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 1.5rem;
+  align-items: center;
+  min-height: 60vh;
+  margin: 0 0 2rem;
+  padding: 2.5rem;
+  border: 1px solid var(--gt-lane);
+  border-radius: 0.8rem;
+  background: var(--gt-bg) radial-gradient(var(--gt-dot) 1px, transparent 1px) 0 0 / 18px 18px;
+  color: var(--gt-ink);
+}
+
+.gt-hero__copy h1 { margin: 0 0 1rem; color: inherit; font-weight: 700; font-size: 2.4rem; line-height: 1.12; letter-spacing: -0.02em; }
+.gt-hero__copy p { color: var(--gt-text); }
+.gt-hero .headerlink { display: none; }
+.gt-hero .md-button { margin: 0.4rem 0.4rem 0 0; color: var(--gt-ink); border: 1px solid var(--gt-lane); border-radius: 0.4rem; }
+.gt-hero .md-button--primary { background: var(--gt-green); border-color: var(--gt-green); color: #04140c; }
+.gt-hero .md-button:hover { background: var(--gt-line-o); border-color: var(--gt-line-o); color: #fff; }
+
+/* Stage: a lane through the mark that the chips travel along */
+.gt-stage { position: relative; align-self: stretch; min-height: 340px; overflow: hidden; }
+.gt-stage::before {
+  content: "";
+  position: absolute;
+  inset: 50% 0 auto;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--gt-lane) 15%, var(--gt-lane) 85%, transparent);
+}
+.gt-stage__mark { position: absolute; inset: 0; pointer-events: none; }
+.gt-stage.is-still .gt-stage__mark { opacity: 0.35; }
+.gt-stage__mark svg {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  height: min(78%, 300px);
+  width: auto;
+  max-width: none;
+  overflow: visible;
+  transform: translate(-50%, -50%);
+}
+
+/* The mark as hairlines; the wide gap strokes in the surface colour keep the over-under weave */
+.gt-mark .gt-gap { stroke: var(--gt-bg); stroke-width: 7; }
+.gt-mark .gt-o { stroke: var(--gt-line-o); stroke-width: 1.8; }
+.gt-mark .gt-u { stroke: var(--gt-line-u); stroke-width: 1.4; }
+.gt-mark .gt-shield { stroke: var(--gt-line-u); stroke-width: 1.8; }
+.gt-mark .gt-check { stroke: var(--gt-green); stroke-width: 5; }
+
+/* Intro: strands draw in once, then the check */
+.gt-mark .gt-o, .gt-mark .gt-u, .gt-mark .gt-shield, .gt-mark .gt-check {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: gt-draw 0.7s cubic-bezier(0.2, 0.7, 0.2, 1) forwards;
+  animation-delay: calc(var(--i, 0) * 35ms);
+}
+.gt-mark .gt-gap { opacity: 0; animation: gt-fade 0.4s forwards; animation-delay: calc(var(--i, 0) * 35ms); }
+.gt-mark .gt-check { animation-delay: 1s; }
+@keyframes gt-draw { to { stroke-dashoffset: 0; } }
+@keyframes gt-fade { to { opacity: 1; } }
+
+/* Verdict flash on the whole mark */
+.gt-stage__mark.hit-redact svg, .gt-stage__mark.hit-allow svg { animation: gt-hit-ok 0.6s ease-out; }
+.gt-stage__mark.hit-block svg { animation: gt-hit-block 0.6s ease-out; }
+@keyframes gt-hit-ok { 30% { filter: drop-shadow(0 0 10px color-mix(in srgb, var(--gt-green) 45%, transparent)); } }
+@keyframes gt-hit-block { 30% { filter: drop-shadow(0 0 10px color-mix(in srgb, var(--gt-red) 45%, transparent)); } }
+
+/* Chips (.md-typeset prefix beats the theme's link styles) */
+.md-typeset .gt-chip {
+  position: absolute;
+  top: calc(50% - 15px);
+  left: 0;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 0.7rem;
+  border: 1px solid var(--gt-lane);
+  border-radius: 6px;
+  background: var(--gt-chip);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 6%);
+  color: var(--gt-ink);
+  font: 500 0.68rem/1 var(--md-code-font-family, ui-monospace, monospace);
+  white-space: nowrap;
+  text-decoration: none;
+  will-change: transform, opacity;
+}
+.md-typeset .gt-chip:hover { z-index: 3; color: var(--gt-ink); }
+.md-typeset .gt-chip.is-block, .md-typeset .gt-chip.is-block:hover { color: var(--gt-red); }
+.gt-chip.is-scanning::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--gt-green) 35%, transparent), transparent) -100% 0 / 60% 100% no-repeat;
+  animation: gt-scan 0.32s linear forwards;
+}
+@keyframes gt-scan { to { background-position: 200% 0; } }
+.gt-chip.is-redact { border-color: var(--gt-green); }
+.gt-chip.is-block { border-color: var(--gt-red); }
+
+.gt-chip__verdict {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--gt-bg); /* keeps the label legible over lattice lines */
+  font-size: 0.55rem;
+  letter-spacing: 0.02em;
+  color: var(--gt-text);
+}
+.is-redact .gt-chip__verdict { color: var(--gt-green); }
+.is-block .gt-chip__verdict { color: var(--gt-red); }
+
+/* Hover tooltip: finding code, scanner configuration, docs link */
+.gt-tip {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--gt-lane);
+  border-radius: 6px;
+  background: var(--gt-chip);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 12%);
+  color: var(--gt-ink);
+  font-size: 0.6rem;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 0.15s, transform 0.15s;
+  pointer-events: none;
+}
+.gt-tip code { padding: 0; background: none; color: var(--gt-text); font-size: inherit; }
+.gt-tip em { color: var(--gt-line-o); font-style: normal; }
+.gt-chip:hover .gt-tip { opacity: 1; transform: none; }
+
+.gt-counter {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  color: var(--gt-text);
+  font: 0.6rem/1 var(--md-code-font-family, ui-monospace, monospace);
+}
+.gt-counter b { color: var(--gt-ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 60em) {
+  .gt-hero { grid-template-columns: 1fr; padding: 2rem 1.25rem; }
+  .gt-hero__copy h1 { font-size: 1.8rem; }
+  .gt-hero { gap: 0.5rem; }
+  .gt-stage { min-height: 240px; }
+  .gt-stage__mark svg { height: 88%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gt-mark *, .gt-stage__mark svg { animation: none !important; stroke-dashoffset: 0 !important; opacity: 1 !important; }
+}

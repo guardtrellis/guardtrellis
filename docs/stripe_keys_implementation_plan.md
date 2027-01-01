@@ -208,7 +208,7 @@ The local evidence includes 2,563 strict tests, the fourteen prior evaluation co
 unchanged default Stripe replay and the retained 1,152-main/32-resource/four-control
 comparison. Its [pre-observation receipt](https://github.com/guardtrellis/guardtrellis/issues/110#issuecomment-7159776116)
 precedes all formal enabled observations; original frozen bytes and baseline were preserved.
-See the [comparison record](../evaluation/stripe_keys/README.md#110-implementation-comparison)
+See the [comparison record](https://github.com/guardtrellis/guardtrellis/blob/main/evaluation/stripe_keys/README.md#110-implementation-comparison)
 for retained limitations, expected errors and source/runtime provenance. That dated local
 source evidence is separate from native CI and publication acceptance.
 

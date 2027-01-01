@@ -10,10 +10,10 @@ Availability is recorded on [PyPI](https://pypi.org/project/guardtrellis/).
 
 [`0.2.0`](https://github.com/sahilmathur254/guardtrellis/releases/tag/v0.2.0) was published
 on 2026-11-09. The `0.2.1` source additions are described in the
-[changelog](../CHANGELOG.md#021); check [PyPI](https://pypi.org/project/guardtrellis/) for
+[changelog](https://github.com/guardtrellis/guardtrellis/blob/main/CHANGELOG.md#021); check [PyPI](https://pypi.org/project/guardtrellis/) for
 the current published version. Source merges and candidate CI do not establish an index
 upload. Maintenance follows `main` and the latest published release under the
-existing [security maintenance decision](../SECURITY.md#supported-versions). Older patches
+existing [security maintenance decision](https://github.com/guardtrellis/guardtrellis/blob/main/SECURITY.md#supported-versions). Older patches
 or series have no promised parallel backport line, support lifetime or response deadline;
 continued maintenance would require a separate announcement.
 
@@ -84,7 +84,7 @@ unsupported forms. This does not extend the historical `0.1.x` compatibility pro
 Detection results are not frozen. A correction to a supported pattern, a false-positive
 fix, or a privacy/security fix can change findings, redacted spans, or whether a particular
 input is accepted. A privacy/security correction can reject input that an earlier patch
-accepted. Such changes must be called out in [CHANGELOG.md](../CHANGELOG.md), with affected
+accepted. Such changes must be called out in [CHANGELOG.md](https://github.com/guardtrellis/guardtrellis/blob/main/CHANGELOG.md), with affected
 formats and an upgrade note. The API compatibility promise does not preserve a bug or
 expand the [documented detection coverage](limitations.md#detector-coverage).
 
@@ -98,14 +98,14 @@ The CLI added in `0.1.9` is an additive core interface. Its
 [`report_version=1` envelope and exit statuses](cli.md) have their own explicit contract;
 configuration errors precede structured reporting. Existing Python API defaults and
 detector rules were unchanged by that addition. The published `0.1.10` release adds the
-schema-work rejection described in the [upgrade note](../CHANGELOG.md#0110);
+schema-work rejection described in the [upgrade note](https://github.com/guardtrellis/guardtrellis/blob/main/CHANGELOG.md#0110);
 the [release record](https://github.com/sahilmathur254/guardtrellis/releases/tag/v0.1.10)
 links publication verification. The `0.1.11` release added the benchmark/control-mapping
 batch while preserving SDK behavior and dependency requirements. The `0.1.12` release
 adds accepted retrieval/tool research and locked optional/development dependency
 maintenance, including the optional Gemini chain's pyasn1 security update. It preserves
 SDK behavior, defaults and declared dependency ranges; applications manage their own
-resolved dependency locks. See the [0.1.12 upgrade note](../CHANGELOG.md#0112).
+resolved dependency locks. See the [0.1.12 upgrade note](https://github.com/guardtrellis/guardtrellis/blob/main/CHANGELOG.md#0112).
 Version preparation changes the version constant and package metadata; historical
 measurements retain their actual SDK version. Check
 [package availability](https://pypi.org/project/guardtrellis/) separately.
@@ -126,7 +126,7 @@ Any wider promise for `1.0.0` will be stated explicitly when that release is pre
 ## Python, dependencies, and maintenance
 
 - Python 3.11–3.14 remains supported throughout `0.1.x`. The CI matrix covers those
-  versions on Linux and Python 3.12 on macOS and Windows; see [CONTRIBUTING.md](../CONTRIBUTING.md).
+  versions on Linux and Python 3.12 on macOS and Windows; see [CONTRIBUTING.md](https://github.com/guardtrellis/guardtrellis/blob/main/CONTRIBUTING.md).
   This is the tested matrix, not a claim about every operating-system/Python combination.
 - Core dependencies remain provider-independent. The package metadata declares allowed
   dependency ranges; CI checks the locked environment and fresh distribution installs,
@@ -143,7 +143,7 @@ Any wider promise for `1.0.0` will be stated explicitly when that release is pre
 Provider services, models, endpoint availability, and copied application adapters remain
 outside the core API guarantee. Shipped examples retain their stated verification scope;
 OpenAI and Azure are currently mock-verified. Report vulnerabilities through the existing
-[security reporting process](../SECURITY.md).
+[security reporting process](https://github.com/guardtrellis/guardtrellis/blob/main/SECURITY.md).
 
 The bounded [OpenAI/Azure profiles](openai.md#isolated-compatibility-profiles) check the
 declared direct minimum pair and the selected lock in separate consumer environments.
@@ -170,7 +170,7 @@ restriction. See the [migration steps](gemini.md#sdk-3-migration-for-020). No SD
 or automatic HTTPX fallback is supported by that example.
 
 Since the `0.2.0` publication, maintenance follows `main` and the latest published release
-under the existing [security maintenance policy](../SECURITY.md#supported-versions).
+under the existing [security maintenance policy](https://github.com/guardtrellis/guardtrellis/blob/main/SECURITY.md#supported-versions).
 Existing `0.1.x` packages
 remain available; applications retaining SDK 2 can pin `guardtrellis[gemini]<0.2` and their
 own provider dependencies. A pin is not a promise of upstream service availability or fixes.

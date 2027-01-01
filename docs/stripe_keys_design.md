@@ -117,11 +117,11 @@ coverage and requires separately reviewed cases and documentation.
 Finding/edit coordinates are half-open Python-character intervals `[start, end)` in the
 **current SecretScanner input revision**, including the complete prefix and suffix.
 They are not byte offsets or necessarily offsets in the original Guard ingress string.
-[Guard's pipeline](../src/guardtrellis/guard.py) stamps the revision that existed before
+[Guard's pipeline](https://github.com/guardtrellis/guardtrellis/blob/main/src/guardtrellis/guard.py) stamps the revision that existed before
 applying that scanner's edits; an earlier redactor can change both text length and revision.
 Do not invent a reverse map to the original input or serialized JSON.
 
-Retain [existing aggregation](../src/guardtrellis/scanners.py): individual overlapping
+Retain [existing aggregation](https://github.com/guardtrellis/guardtrellis/blob/main/src/guardtrellis/scanners.py): individual overlapping
 findings count separately; findings are sorted by start/end/code; only overlapping REDACT
 edits are merged. Replacement remains `[SECRET]`, with surrounding text preserved.
 

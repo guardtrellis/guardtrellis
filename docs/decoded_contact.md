@@ -1,6 +1,6 @@
 # Checking two decoded contact fields
 
-The [offline contact example](../examples/decoded_contact.py) handles one proposed tool
+The [offline contact example](https://github.com/guardtrellis/guardtrellis/blob/main/examples/decoded_contact.py) handles one proposed tool
 call through current public GuardTrellis APIs. It is an application-owned synchronous
 helper, not a new SDK entry point or an automatic change to `ToolGuard`.
 The maintainer accepted this bounded [#50](https://github.com/sahilmathur254/guardtrellis/issues/50)
@@ -115,7 +115,7 @@ and fixed messages are logging boundaries, not memory erasure.
 
 ## Reproduce the comparison and retain the limits
 
-The [contact comparison](../evaluation/decoded_contact/README.md) runs the same two-field
+The [contact comparison](https://github.com/guardtrellis/guardtrellis/blob/main/evaluation/decoded_contact/README.md) runs the same two-field
 meanings through raw serialized scanning, separate uses of the existing single-field query
 recipe, and the fixed contact helper. Run a fresh report outside the checkout:
 
@@ -126,7 +126,7 @@ uv run --frozen python evaluation/decoded_contact/run.py \
 
 Each profile has its documented policy and handoff behavior. The comparison is authored
 development evidence, not an independent benchmark or a scanner performance comparison.
-The [0.1.4 baseline](../evaluation/policy_combinations/coverage_baseline_0.1.4/REPORT.md)
+The [0.1.4 baseline](https://github.com/guardtrellis/guardtrellis/blob/main/evaluation/policy_combinations/coverage_baseline_0.1.4/REPORT.md)
 and earlier corpora remain unchanged.
 
 The helper decodes one JSON layer and does not normalize Unicode, scan keys, traverse nested

@@ -92,7 +92,7 @@ IDs anchor publication.
 The [recorded Gemini smoke](gemini.md#recorded-live-smoke-2026-09-26) supplies approved live
 evidence for one provider in [#8](https://github.com/sahilmathur254/guardtrellis/issues/8).
 OpenAI and Azure remain mock-verified only; keep those paths explicitly labelled. Review the
-[candidate changelog](../CHANGELOG.md), exact-commit CI, and
+[candidate changelog](https://github.com/guardtrellis/guardtrellis/blob/main/CHANGELOG.md), exact-commit CI, and
 publication-free candidate artifacts, then follow the separate approvals below.
 
 For `0.1.0`, review the [compatibility and support policy](compatibility.md), alpha migration
@@ -116,7 +116,7 @@ uv lock
 
 The sync command generates `__version__` and the marked README release/install block,
 including optional-extra pins. Write the matching first entry in `CHANGELOG.md` using the
-[changelog maintenance rules](../CONTRIBUTING.md#maintain-the-changelog), then run the checks
+[changelog maintenance rules](https://github.com/guardtrellis/guardtrellis/blob/main/CONTRIBUTING.md#maintain-the-changelog), then run the checks
 below. Do not edit the generated block by hand. Historical changelog entries and evaluation/live-smoke reports retain the versions they actually describe.
 
 ```sh
@@ -135,7 +135,7 @@ uv run --frozen python scripts/smoke_dist.py
 Use a clean checkout and a build directory containing only this candidate's wheel/sdist.
 The source check compares the module, generated README, exact installation pins, lockfile,
 and first changelog entry with `pyproject.toml`. It runs in CI and the release workflow.
-Inspect the packaged README, URLs, license, and [changelog](../CHANGELOG.md). The manifest
+Inspect the packaged README, URLs, license, and [changelog](https://github.com/guardtrellis/guardtrellis/blob/main/CHANGELOG.md). The manifest
 validator also checks package versions, the exact Markdown description in both distributions,
 and the source archive's README, project metadata, and lockfile version. Review passing
 Python 3.11–3.14 CI on the exact commit; a local pass alone does not establish that.
