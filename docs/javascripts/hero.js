@@ -59,10 +59,11 @@
 
     if (still) {
       // one settled chip per verdict, stacked over the mark
+      stage.classList.add("is-still");
       ["allow", "redact", "block"].forEach((v, i) => {
         const t = TOKENS.find(x => x.verdict === v), chip = chipFor(t);
         resolve(chip, t);
-        chip.style.transform = `translate(${stage.clientWidth / 2 - chip.offsetWidth / 2}px, ${(i - 1) * 56}px)`;
+        chip.style.transform = `translate(${stage.clientWidth / 2 - chip.offsetWidth / 2}px, ${(i - 1) * 64}px)`;
       });
       Object.assign(counts, { checked: 3, redacted: 1, blocked: 1 });
       show();

@@ -56,6 +56,7 @@
   background: linear-gradient(90deg, transparent, var(--gt-lane) 15%, var(--gt-lane) 85%, transparent);
 }
 .gt-stage__mark { position: absolute; inset: 0; pointer-events: none; }
+.gt-stage.is-still .gt-stage__mark { opacity: 0.35; }
 .gt-stage__mark svg {
   position: absolute;
   top: 50%;
@@ -130,6 +131,9 @@
   position: absolute;
   top: calc(100% + 5px);
   left: 0;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--gt-bg); /* keeps the label legible over lattice lines */
   font-size: 0.55rem;
   letter-spacing: 0.02em;
   color: var(--gt-text);
@@ -172,7 +176,9 @@
 @media (max-width: 60em) {
   .gt-hero { grid-template-columns: 1fr; padding: 2rem 1.25rem; }
   .gt-hero__copy h1 { font-size: 1.8rem; }
-  .gt-stage { min-height: 280px; }
+  .gt-hero { gap: 0.5rem; }
+  .gt-stage { min-height: 240px; }
+  .gt-stage__mark svg { height: 88%; }
 }
 
 @media (prefers-reduced-motion: reduce) {
