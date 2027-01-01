@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-130 -132 260 264" class="gt-mark" role="img" aria-label="GuardTrellis mark">
+<title>GuardTrellis mark</title>
+<defs><clipPath id="gt-clip"><path d="M0 -119Q-50 -88 -98 -72L-98 0C-95 60 -50 95 0 117C50 95 95 60 98 0L98 -72Q50 -88 0 -119Z"/></clipPath></defs>
+<g fill="none" stroke-linecap="round" stroke-linejoin="round">
+<g clip-path="url(#gt-clip)">
+<path class="gt-gap" d="M52.5 -90.9L105 0" stroke="#fff" stroke-width="22" style="--i:0"/>
+<path class="gt-u" d="M52.5 -90.9L105 0" stroke="#0a2e35" stroke-width="14" pathLength="1" style="--i:0"/>
+<path class="gt-gap" d="M105 0L52.5 90.9" stroke="#fff" stroke-width="22" style="--i:1"/>
+<path class="gt-u" d="M105 0L52.5 90.9" stroke="#0a2e35" stroke-width="14" pathLength="1" style="--i:1"/>
+<path class="gt-gap" d="M52.5 90.9L-52.5 90.9" stroke="#fff" stroke-width="22" style="--i:2"/>
+<path class="gt-u" d="M52.5 90.9L-52.5 90.9" stroke="#0a2e35" stroke-width="14" pathLength="1" style="--i:2"/>
+<path class="gt-gap" d="M-52.5 90.9L-105 0" stroke="#fff" stroke-width="22" style="--i:3"/>
+<path class="gt-u" d="M-52.5 90.9L-105 0" stroke="#0a2e35" stroke-width="14" pathLength="1" style="--i:3"/>
+<path class="gt-gap" d="M-105 0L-52.5 -90.9" stroke="#fff" stroke-width="22" style="--i:4"/>
+<path class="gt-u" d="M-105 0L-52.5 -90.9" stroke="#0a2e35" stroke-width="14" pathLength="1" style="--i:4"/>
+<path class="gt-gap" d="M-52.5 -90.9L52.5 -90.9" stroke="#fff" stroke-width="22" style="--i:5"/>
+<path class="gt-u" d="M-52.5 -90.9L52.5 -90.9" stroke="#0a2e35" stroke-width="14" pathLength="1" style="--i:5"/>
+<path class="gt-gap" d="M0 -60L0 -144" stroke="#fff" stroke-width="22" style="--i:6"/>
+<path class="gt-o" d="M0 -60L0 -144" stroke="#016568" stroke-width="14" pathLength="1" style="--i:6"/>
+<path class="gt-gap" d="M52 -30L124.7 -72" stroke="#fff" stroke-width="22" style="--i:7"/>
+<path class="gt-o" d="M52 -30L124.7 -72" stroke="#016568" stroke-width="14" pathLength="1" style="--i:7"/>
+<path class="gt-gap" d="M52 30L124.7 72" stroke="#fff" stroke-width="22" style="--i:8"/>
+<path class="gt-o" d="M52 30L124.7 72" stroke="#016568" stroke-width="14" pathLength="1" style="--i:8"/>
+<path class="gt-gap" d="M0 60L0 144" stroke="#fff" stroke-width="22" style="--i:9"/>
+<path class="gt-o" d="M0 60L0 144" stroke="#016568" stroke-width="14" pathLength="1" style="--i:9"/>
+<path class="gt-gap" d="M-52 30L-124.7 72" stroke="#fff" stroke-width="22" style="--i:10"/>
+<path class="gt-o" d="M-52 30L-124.7 72" stroke="#016568" stroke-width="14" pathLength="1" style="--i:10"/>
+<path class="gt-gap" d="M-52 -30L-124.7 -72" stroke="#fff" stroke-width="22" style="--i:11"/>
+<path class="gt-o" d="M-52 -30L-124.7 -72" stroke="#016568" stroke-width="14" pathLength="1" style="--i:11"/>
+<path class="gt-gap" d="M0 -60L52 -30" stroke="#fff" stroke-width="22" style="--i:12"/>
+<path class="gt-o" d="M0 -60L52 -30" stroke="#016568" stroke-width="14" pathLength="1" style="--i:12"/>
+<path class="gt-gap" d="M52 -30L52 30" stroke="#fff" stroke-width="22" style="--i:13"/>
+<path class="gt-u" d="M52 -30L52 30" stroke="#0a2e35" stroke-width="14" pathLength="1" style="--i:13"/>
+<path class="gt-gap" d="M52 30L0 60" stroke="#fff" stroke-width="22" style="--i:14"/>
+<path class="gt-o" d="M52 30L0 60" stroke="#016568" stroke-width="14" pathLength="1" style="--i:14"/>
+<path class="gt-gap" d="M0 60L-52 30" stroke="#fff" stroke-width="22" style="--i:15"/>
+<path class="gt-u" d="M0 60L-52 30" stroke="#0a2e35" stroke-width="14" pathLength="1" style="--i:15"/>
+<path class="gt-gap" d="M-52 30L-52 -30" stroke="#fff" stroke-width="22" style="--i:16"/>
+<path class="gt-o" d="M-52 30L-52 -30" stroke="#016568" stroke-width="14" pathLength="1" style="--i:16"/>
+<path class="gt-gap" d="M-52 -30L0 -60" stroke="#fff" stroke-width="22" style="--i:17"/>
+<path class="gt-u" d="M-52 -30L0 -60" stroke="#0a2e35" stroke-width="14" pathLength="1" style="--i:17"/>
+</g>
+<path class="gt-shield" d="M0 -119Q-50 -88 -98 -72L-98 0C-95 60 -50 95 0 117C50 95 95 60 98 0L98 -72Q50 -88 0 -119Z" stroke="#0a2e35" stroke-width="13" pathLength="1"/>
+<path class="gt-check" d="M-19 -4L-5 11L26 -21" stroke="#00c86c" stroke-width="11" pathLength="1"/>
+</g></svg>

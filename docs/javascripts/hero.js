@@ -1,122 +1,115 @@
-// Home-page hero: draws the GuardTrellis mark (shield, woven hexagon lattice,
-// green check) strand by strand, then idles with green pulses running along
-// the strands over a faint hexagon lattice. Plain 2D canvas, no dependencies.
+// Home-page hero: synthetic strings cross the GuardTrellis mark and leave
+// allowed, redacted to [PII], or blocked, mirroring the PIIScanner (redact) and
+// SecretScanner (block) defaults. Every string is fake and every verdict is
+// scripted here, not computed by the SDK.
 (() => {
-  const canvas = document.getElementById("gt-field");
-  if (!canvas) return;
-  const ctx = canvas.getContext("2d");
-  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  // logo teal/deep, lifted so both tones read on the dark hero
-  const COLOR = { over: "#119596", under: "#1d5961", gap: "#061417", check: "#00c86c", grid: "#0d3c42" };
-  const rad = d => (d * Math.PI) / 180;
-  const hex = (r, rot) => Array.from({ length: 6 }, (_, i) => [r * Math.cos(rad(rot + 60 * i)), r * Math.sin(rad(rot + 60 * i))]);
-  const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-
-  // Mark geometry in logo units: 0,0 is the check's hexagon, the shield spans about ±1.2.
-  const inner = hex(0.6, -90), ring = hex(1.05, -60);
-  const strands = [
-    ...ring.map((p, i) => [p, ring[(i + 1) % 6], COLOR.under]),
-    ...inner.map(p => [p, [p[0] * 2.4, p[1] * 2.4], COLOR.over]),
-    ...inner.map((p, i) => [p, inner[(i + 1) % 6], i % 2 ? COLOR.under : COLOR.over]),
+  const TOKENS = [
+    { text: "Summarise the Q3 notes", verdict: "allow", code: "no findings", scanner: "Guard(...)", doc: "quickstart/" },
+    { text: "Translate this to French", verdict: "allow", code: "no findings", scanner: "Guard(...)", doc: "quickstart/" },
+    { text: "What is the refund policy?", verdict: "allow", code: "no findings", scanner: "Guard(...)", doc: "quickstart/" },
+    { text: "Contact ada@example.com", out: "Contact [PII]", verdict: "redact", code: "pii_email", scanner: "PIIScanner()", doc: "quickstart/" },
+    { text: "Call +447700900123", out: "Call [PII]", verdict: "redact", code: "pii_phone", scanner: "PIIScanner()", doc: "api/#pii-phone-modes" },
+    { text: "Call +44 7700 900123", out: "Call [PII]", verdict: "redact", code: "pii_phone", scanner: 'PIIScanner(phone_mode="formatted")', doc: "formatted_phone/" },
+    { text: "SSN 123-45-6789", out: "SSN [PII]", verdict: "redact", code: "pii_ssn", scanner: "PIIScanner()", doc: "quickstart/" },
+    { text: "sk_test_4eC39HqLyjWD…", verdict: "block", code: "secret_stripe_secret_test", scanner: "SecretScanner(stripe_keys=True)", doc: "stripe_keys/" },
+    { text: "postgresql://app:•••@db/prod", verdict: "block", code: "secret_postgresql_uri", scanner: "SecretScanner(connection_strings=True)", doc: "connection_strings/" },
+    { text: "AKIAIOSFODNN7EXAMPLE", verdict: "block", code: "secret_aws_access_key_id", scanner: "SecretScanner()", doc: "quickstart/" },
+    { text: "-----BEGIN PRIVATE KEY-----", verdict: "block", code: "secret_private_key", scanner: "SecretScanner()", doc: "quickstart/" },
   ];
-  const check = [[-0.19, -0.04], [-0.05, 0.11], [0.26, -0.21]];
-  const shield = () => {
-    ctx.beginPath();
-    ctx.moveTo(0, -1.19);
-    ctx.quadraticCurveTo(-0.5, -0.88, -0.98, -0.72);
-    ctx.lineTo(-0.98, 0);
-    ctx.bezierCurveTo(-0.95, 0.6, -0.5, 0.95, 0, 1.17);
-    ctx.bezierCurveTo(0.5, 0.95, 0.95, 0.6, 0.98, 0);
-    ctx.lineTo(0.98, -0.72);
-    ctx.quadraticCurveTo(0.5, -0.88, 0, -1.19);
-    ctx.closePath();
-  };
-  const line = (a, b, color, width) => {
-    ctx.strokeStyle = color; ctx.lineWidth = width;
-    ctx.beginPath(); ctx.moveTo(...a); ctx.lineTo(...b); ctx.stroke();
-  };
+  const LABEL = { allow: "allowed", redact: "redacted", block: "blocked" };
+  const EASE = "cubic-bezier(.2,.7,.2,1)";
+  let teardown = null;
 
-  let w = 0, h = 0, grid = null, start = 0, sparks = [];
-  const spark = () => ({ i: (Math.random() * strands.length) | 0, t: 0, v: 0.004 + Math.random() * 0.006 });
+  function mount() {
+    teardown?.();
+    teardown = null;
+    const stage = document.querySelector(".gt-stage");
+    if (!stage) return;
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const mark = stage.querySelector(".gt-stage__mark");
+    const counts = { checked: 0, redacted: 0, blocked: 0 };
+    const show = () => Object.entries(counts).forEach(([k, v]) => (stage.querySelector(`[data-k="${k}"]`).textContent = v));
+    let deck = [], timer = 0;
 
-  function resize() {
-    const dpr = Math.min(devicePixelRatio || 1, 2);
-    w = canvas.clientWidth; h = canvas.clientHeight;
-    canvas.width = w * dpr; canvas.height = h * dpr;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    // one seamless tile of the pointy-top hexagon lattice, reused as a pattern
-    const r = 26, tw = Math.sqrt(3) * r, th = 3 * r, tile = document.createElement("canvas");
-    tile.width = tw; tile.height = th;
-    const g = tile.getContext("2d");
-    g.strokeStyle = COLOR.grid; g.lineWidth = 1;
-    for (const [x, y] of [[0, 0], [tw, 0], [tw / 2, th / 2], [0, th], [tw, th]]) {
-      g.beginPath(); hex(r, -90).forEach(([a, b]) => g.lineTo(x + a, y + b)); g.closePath(); g.stroke();
+    fetch(new URL("assets/guardtrellis-mark.svg", location.href))
+      .then(r => r.text())
+      .then(svg => (mark.innerHTML = svg)); // same-origin asset from this repo
+
+    const chipFor = t => {
+      const chip = document.createElement("a");
+      chip.className = "gt-chip";
+      chip.href = t.doc;
+      chip.tabIndex = -1;
+      chip.innerHTML = '<span class="gt-chip__text"></span><span class="gt-chip__verdict"></span>' +
+        '<span class="gt-tip"><b></b><code></code><em>docs →</em></span>';
+      chip.querySelector(".gt-chip__text").textContent = t.text;
+      chip.querySelector(".gt-tip b").textContent = t.code;
+      chip.querySelector(".gt-tip code").textContent = t.scanner;
+      // hover pauses this chip so the tooltip can be read and clicked
+      chip.addEventListener("mouseenter", () => chip.getAnimations().forEach(a => a.pause()));
+      chip.addEventListener("mouseleave", () => chip.getAnimations().forEach(a => a.play()));
+      stage.append(chip);
+      return chip;
+    };
+    const resolve = (chip, t) => {
+      chip.classList.add(`is-${t.verdict}`);
+      chip.querySelector(".gt-chip__verdict").textContent = t.verdict === "allow" ? "allowed" : `${LABEL[t.verdict]} · ${t.code}`;
+      if (t.out) chip.querySelector(".gt-chip__text").textContent = t.out;
+    };
+
+    if (still) {
+      // one settled chip per verdict, stacked over the mark
+      ["allow", "redact", "block"].forEach((v, i) => {
+        const t = TOKENS.find(x => x.verdict === v), chip = chipFor(t);
+        resolve(chip, t);
+        chip.style.transform = `translate(${stage.clientWidth / 2 - chip.offsetWidth / 2}px, ${(i - 1) * 56}px)`;
+      });
+      Object.assign(counts, { checked: 3, redacted: 1, blocked: 1 });
+      show();
+      return;
     }
-    grid = ctx.createPattern(tile, "repeat");
-  }
 
-  function frame(now) {
-    if (!start) start = now;
-    const t = still ? 99 : (now - start) / 1000;
-    ctx.setTransform(Math.min(devicePixelRatio || 1, 2), 0, 0, Math.min(devicePixelRatio || 1, 2), 0, 0);
-    ctx.clearRect(0, 0, w, h);
-
-    // background lattice, drifting slowly
-    grid.setTransform(new DOMMatrix().translate((t * 6) % 45, (t * 3) % 78));
-    ctx.globalAlpha = 0.5; ctx.fillStyle = grid; ctx.fillRect(0, 0, w, h);
-
-    // the mark: right side on wide heroes, faint and centred behind the copy on narrow ones
-    const wide = w > 960, S = wide ? Math.min(h * 0.34, w * 0.16) : h * 0.34;
-    ctx.save();
-    ctx.translate(wide ? w * 0.78 : w / 2, h / 2); ctx.scale(S, S);
-    ctx.globalAlpha = wide ? 1 : 0.22;
-    ctx.lineCap = ctx.lineJoin = "round";
-
-    ctx.save(); shield(); ctx.clip();
-    strands.forEach(([a, b, color], i) => {
-      const p = Math.min(1, Math.max(0, (t - 0.2 - i * 0.07) / 0.6));
-      if (!p) return;
-      const end = lerp(a, b, p);
-      line(a, end, COLOR.gap, 0.22);   // dark gap makes later strands pass over earlier ones
-      line(a, end, color, 0.14);
-    });
-    ctx.fillStyle = COLOR.check;
-    for (const s of sparks) {
-      const [a, b] = strands[s.i];
-      for (let k = 0; k < 6; k++) {
-        ctx.globalAlpha = (wide ? 0.9 : 0.3) * (1 - k / 6);
-        ctx.beginPath(); ctx.arc(...lerp(a, b, s.t - k * 0.025), 0.035, 0, 7); ctx.fill();
+    async function run(t) {
+      const chip = chipFor(t);
+      const mid = stage.clientWidth / 2 - chip.offsetWidth / 2;
+      const at = x => `translateX(${x}px)`;
+      const go = (frames, ms) => chip.animate(frames, { duration: ms, easing: EASE, fill: "forwards" }).finished;
+      try {
+        await go([{ transform: at(-chip.offsetWidth), opacity: 0 }, { opacity: 1, offset: 0.35 }, { transform: at(mid), opacity: 1 }], 1400);
+        chip.classList.add("is-scanning");
+        await go([{ transform: at(mid) }, { transform: at(mid) }], 320); // an animation, so hover pauses it too
+        chip.classList.remove("is-scanning");
+        resolve(chip, t);
+        counts.checked++;
+        if (t.verdict !== "allow") counts[LABEL[t.verdict]]++;
+        show();
+        mark.classList.remove("hit-allow", "hit-redact", "hit-block");
+        void mark.offsetWidth; // restart the flash
+        mark.classList.add(`hit-${t.verdict}`);
+        if (t.verdict === "block") {
+          await go([{ transform: at(mid), opacity: 1 }, { transform: at(mid), opacity: 1, offset: 0.7 }, { transform: at(mid), opacity: 0 }], 1300);
+        } else {
+          await go([{ transform: at(mid), opacity: 1 }, { transform: at(mid), opacity: 1, offset: 0.3 }, { transform: at(stage.clientWidth), opacity: 0 }], 2000);
+        }
+      } catch {
+        // cancelled by teardown
       }
-      if (!still && (s.t += s.v) > 1.15) Object.assign(s, spark());
+      chip.remove();
     }
-    ctx.restore();
-    ctx.globalAlpha = wide ? 1 : 0.22;
-
-    const shieldP = Math.min(1, t / 1.6);
-    shield(); ctx.setLineDash([7.2 * shieldP, 99]);
-    ctx.strokeStyle = COLOR.gap; ctx.lineWidth = 0.2; ctx.stroke();
-    ctx.strokeStyle = COLOR.under; ctx.lineWidth = 0.13; ctx.stroke();
-    ctx.setLineDash([]);
-
-    const c = Math.min(1, Math.max(0, (t - 2.2) / 0.5));
-    if (c) {
-      ctx.shadowColor = COLOR.check; ctx.shadowBlur = S * (0.12 + 0.06 * Math.sin(t * 2));
-      ctx.strokeStyle = COLOR.check; ctx.lineWidth = 0.11;
-      ctx.beginPath(); ctx.moveTo(...check[0]);
-      ctx.lineTo(...lerp(check[0], check[1], Math.min(1, c * 2)));
-      if (c > 0.5) ctx.lineTo(...lerp(check[1], check[2], (c - 0.5) * 2));
-      ctx.stroke();
-    }
-    ctx.restore();
-
-    if (t > 2.7 && sparks.length < 10) sparks.push(spark());
-    // rAF already pauses in background tabs
-    // ponytail: keeps animating when scrolled past; add an IntersectionObserver if it costs anything
-    if (!still) requestAnimationFrame(frame);
-    else if (!sparks.length) { sparks = Array.from({ length: 8 }, () => ({ ...spark(), t: Math.random() })); requestAnimationFrame(frame); }
+    const next = () => {
+      if (!deck.length) deck = TOKENS.slice().sort(() => Math.random() - 0.5);
+      return deck.pop();
+    };
+    const tick = () => document.hidden || run(next());
+    const start = setTimeout(() => { tick(); timer = setInterval(tick, 2300); }, 1300);
+    teardown = () => {
+      clearTimeout(start);
+      clearInterval(timer);
+      stage.getAnimations({ subtree: true }).forEach(a => a.cancel());
+    };
   }
 
-  addEventListener("resize", () => { resize(); if (still) requestAnimationFrame(frame); });
-  resize();
-  requestAnimationFrame(frame);
+  // Zensical swaps pages without reloading (navigation.instant); document$ fires on each page.
+  if (window.document$) window.document$.subscribe(mount);
+  else mount();
 })();

@@ -10,6 +10,7 @@ extra_javascript = ["javascripts/hero.js"]
 nav = [
   { "Home" = "index.md" },
   { "Guides" = [
+    "quickstart.md",
     "cli.md",
     "cli_validation.md",
     "policy_operations.md",
