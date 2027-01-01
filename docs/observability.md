@@ -1,6 +1,6 @@
 # Optional metrics for a checked tool-result handoff
 
-The [source recipe](../examples/tool_result_metrics.py) observes the count, outcome and
+The [source recipe](https://github.com/guardtrellis/guardtrellis/blob/main/examples/tool_result_metrics.py) observes the count, outcome and
 elapsed scan time of the synchronous `Stage.RETRIEVAL` check after a tool returns. It
 preserves `scan -> require_text -> consume`: only the checked text reaches the next
 consumer. Tool execution, authorization, `require_text()`, consumption and telemetry
@@ -212,8 +212,8 @@ Envelope privacy checks cover every Resource/scope/metric/data-point/exemplar fi
 synthetic canaries, captured logs, active trace context and well-formed/malformed Resource
 environment settings in isolated processes. They forbid network access in the runtime
 probe. Existing handoff regressions keep the original policy and checked-delivery path
-in scope. See [focused regressions](../tests/test_tool_result_metrics.py) and the
-[profile checker](../scripts/check_observability_profile.py).
+in scope. See [focused regressions](https://github.com/guardtrellis/guardtrellis/blob/main/tests/test_tool_result_metrics.py) and the
+[profile checker](https://github.com/guardtrellis/guardtrellis/blob/main/scripts/check_observability_profile.py).
 
 #101 is complete through merged PR #103. The local validation record and the later
 exact-merge native evidence below retain their separate source/platform scopes. An

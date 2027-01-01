@@ -94,14 +94,14 @@ destination, then check the status. The CLI cannot restore prior shell truncatio
 
 There is no built-in hard I/O or whole-command deadline. A stalled pipe, output consumer,
 or changing filesystem can block. The host owns a process timeout, termination and reaping;
-the [CI example](../examples/cli_ci.py) uses `subprocess.run(..., timeout=15)` for this boundary.
+the [CI example](https://github.com/guardtrellis/guardtrellis/blob/main/examples/cli_ci.py) uses `subprocess.run(..., timeout=15)` for this boundary.
 External termination retains platform-specific status. It is separate from handled Ctrl-C.
 
 ## Strict PII CI and limitations
 
 REDACT exits zero because the transformed value is accepted. For a zero-findings gate,
 retain `privacy` and inspect the report; changing to `secrets` removes PII coverage.
-The bounded [Python CI example](../examples/cli_ci.py) requires exit 0, empty stderr, a
+The bounded [Python CI example](https://github.com/guardtrellis/guardtrellis/blob/main/examples/cli_ci.py) requires exit 0, empty stderr, a
 complete version-1 report matching the selected stage/policy/options, ALLOW and no findings.
 It rejects malformed/duplicate/mismatched/error reports and prints no captured content:
 

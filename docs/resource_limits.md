@@ -82,8 +82,8 @@ discarded; a nonzero byte count fails measurement checks.
 
 ## Interpreting evidence
 
-The [reviewed local report](../evaluation/resource_limits/REPORT.md) and
-[individual samples](../evaluation/resource_limits/results.json) retain all results.
+The [reviewed local report](https://github.com/guardtrellis/guardtrellis/blob/main/evaluation/resource_limits/REPORT.md) and
+[individual samples](https://github.com/guardtrellis/guardtrellis/blob/main/evaluation/resource_limits/results.json) retain all results.
 The original 72-case detector corpus and its historical baseline are unchanged.
 
 The 2026-09-26 local run used Python 3.12.0 on macOS ARM64, with three repetitions of all
@@ -161,7 +161,7 @@ minimal reproduction and issue; undisclosed security defects follow [the securit
 
 ## Separate concurrency evidence
 
-The [concurrency evaluation](../evaluation/concurrency/README.md) supplements these fixed
+The [concurrency evaluation](https://github.com/guardtrellis/guardtrellis/blob/main/evaluation/concurrency/README.md) supplements these fixed
 resource probes with bounded 1/4-call admission, a fixed executor and exact checked-delivery
 assertions. It reuses this harness's environment filtering, OS limits and child cleanup.
 Admission wait and `Guard.arun` duration are separate measurements; neither establishes

@@ -122,7 +122,7 @@ or any existing caller into formatted detection.
 
 ## Evaluation and compatibility
 
-The separate [formatted-phone comparison](../evaluation/formatted_phone/README.md)
+The separate [formatted-phone comparison](https://github.com/guardtrellis/guardtrellis/blob/main/evaluation/formatted_phone/README.md)
 compares default and opt-in outcomes against versioned synthetic development cases.
 Historical fixtures and reports remain unchanged. The comparison includes supported
 formats, benign lookalikes, explicit exclusions, exact delivered text and spans, and

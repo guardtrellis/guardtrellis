@@ -4,7 +4,7 @@ For an application that retrieves a document and proposes a lookup call, redacti
 initial prompt alone leaves retrieval, tool arguments, and final delivery unchecked. This
 recipe shows where to place each check and how to diagnose failures without logging those values.
 
-Run the credential-free [recipe](../examples/policy_operations.py) with core dependencies:
+Run the credential-free [recipe](https://github.com/guardtrellis/guardtrellis/blob/main/examples/policy_operations.py) with core dependencies:
 
 ```sh
 uv sync --frozen --group dev
@@ -14,7 +14,7 @@ uv run --frozen python examples/policy_operations.py
 All data is fabricated. The callbacks use fixed local values and an in-memory public
 document; no provider, framework, network call, or credential is needed. The script shows
 redaction, a warning that continues, secret rejection, and a size-limit error. The
-[focused tests](../tests/test_policy_operations_example.py) also exercise every rejected
+[focused tests](https://github.com/guardtrellis/guardtrellis/blob/main/tests/test_policy_operations_example.py) also exercise every rejected
 boundary, a failing output scanner, callback failures, and the content of operation logs.
 
 ## Choose a policy for each boundary

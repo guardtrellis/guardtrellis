@@ -135,17 +135,17 @@ still apply.
 
 ## Verification and retained evidence
 
-The [scanner and delivery regressions](../tests/test_connection_strings.py) exercise
+The [scanner and delivery regressions](https://github.com/guardtrellis/guardtrellis/blob/main/tests/test_connection_strings.py) exercise
 the supported grammar, default compatibility, complete spans, overlapping token findings,
 configuration changes, static errors, and checked delivery. The separately versioned
-[opt-in comparison](../evaluation/connection_strings/OPT_IN.md) and
-[runner](../evaluation/connection_strings/opt_in.py) compare all three frozen case sets
+[opt-in comparison](https://github.com/guardtrellis/guardtrellis/blob/main/evaluation/connection_strings/OPT_IN.md) and
+[runner](https://github.com/guardtrellis/guardtrellis/blob/main/evaluation/connection_strings/opt_in.py) compare all three frozen case sets
 without rewriting their historical reports. Supported-format acceptance is separate from
 broader desired outcomes, unsupported raw escaped-JSON cases, incidental PII and resource
 limits. Synthetic development examples are not a general accuracy benchmark.
 
-The [resource probes](../evaluation/connection_strings/resources.py) and
-[protocol/cleanup tests](../tests/test_connection_string_resources.py) run 18 fixed
+The [resource probes](https://github.com/guardtrellis/guardtrellis/blob/main/evaluation/connection_strings/resources.py) and
+[protocol/cleanup tests](https://github.com/guardtrellis/guardtrellis/blob/main/tests/test_connection_string_resources.py) run 18 fixed
 scenarios for both direct scanning and Guard in disposable child processes. They cover
 input/candidate/finding limits, long keys, malformed candidates, repeated near-matches,
 and cleanup after interruption. Parent wall deadlines apply on all supported platforms;

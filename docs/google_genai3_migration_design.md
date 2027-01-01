@@ -14,7 +14,7 @@ and the release gates below.
 ## Operational need and pre-migration gap
 
 #95 broadens `google-genai>=2.25,<3` to `>=2.25,<4` and locks SDK 3.0.0 while retaining
-the HTTPX-based [Gemini example](../examples/gemini_app.py), tests and documentation.
+the HTTPX-based [Gemini example](https://github.com/guardtrellis/guardtrellis/blob/main/examples/gemini_app.py), tests and documentation.
 Google 3 changes the default HTTP backend to HTTPX2 and the Developer API default to
 `v1`. The example explicitly selects `v1beta`, so that API default change is already
 isolated; its production client still needs a deliberate HTTP-backend contract.
@@ -53,7 +53,7 @@ Select one supported major/backend for the existing optional `gemini` extra:
 
 - Accepted implementation requirements: `google-genai>=3.0.0,<4` and `httpx2>=2.12,<3`.
   Select `2.12` as a project support floor aligned with the existing
-  [OpenAI extra](../pyproject.toml), rather than claiming SDK 3 requires that minimum.
+  [OpenAI extra](https://github.com/guardtrellis/guardtrellis/blob/main/pyproject.toml), rather than claiming SDK 3 requires that minimum.
   Core dependency requirements and provider-independent imports stay intact.
 - Use HTTPX2 consistently for the example's client transport annotation, fixtures,
   request/response objects, timeout/connection exceptions and package-version report.
@@ -87,7 +87,7 @@ migration steps promised by the [compatibility policy](compatibility.md#diagnost
 
 Until a separately authorized `0.2.0` publication, the current `0.1.x` maintenance policy
 continues. The accepted position for a future `0.2.0` publication follows the existing
-[security maintenance policy](../SECURITY.md#supported-versions): target `main` and the
+[security maintenance policy](https://github.com/guardtrellis/guardtrellis/blob/main/SECURITY.md#supported-versions): target `main` and the
 latest published release, then in `0.2.x`. Existing `0.1.x` releases remain available;
 applications retaining the SDK 2 extra can pin `guardtrellis[gemini]<0.2` and their own
 provider dependencies. Pinning is not a promise of continuing upstream service or fixes.
@@ -205,12 +205,12 @@ is a separate explicitly approved action with synthetic data and current account
 
 ## Implementation surface and review gates
 
-The scoped implementation plan covers [pyproject.toml](../pyproject.toml),
-[uv.lock](../uv.lock), [the example](../examples/gemini_app.py),
-[its regressions](../tests/test_gemini_example.py),
-[installed smokes](../scripts/smoke_dist.py), [Gemini guidance](gemini.md),
+The scoped implementation plan covers [pyproject.toml](https://github.com/guardtrellis/guardtrellis/blob/main/pyproject.toml),
+[uv.lock](https://github.com/guardtrellis/guardtrellis/blob/main/uv.lock), [the example](https://github.com/guardtrellis/guardtrellis/blob/main/examples/gemini_app.py),
+[its regressions](https://github.com/guardtrellis/guardtrellis/blob/main/tests/test_gemini_example.py),
+[installed smokes](https://github.com/guardtrellis/guardtrellis/blob/main/scripts/smoke_dist.py), [Gemini guidance](gemini.md),
 [compatibility guidance](compatibility.md), [coverage](coverage.md),
-[changelog](../CHANGELOG.md) and [roadmap](../ROADMAP.md) as needed. A CI adjustment
+[changelog](https://github.com/guardtrellis/guardtrellis/blob/main/CHANGELOG.md) and [roadmap](https://github.com/guardtrellis/guardtrellis/blob/main/ROADMAP.md) as needed. A CI adjustment
 must serve an identified missing check. Work from a dedicated `0.2.0` migration branch
 based on current main, including #94. After functional validation, review version metadata,
 changelog and generated release pins separately on that branch. The reviewed `0.2.0`

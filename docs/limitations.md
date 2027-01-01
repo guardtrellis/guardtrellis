@@ -134,6 +134,6 @@ OpenAI and Azure remain mock-verified only. Evidence for one API/model does not 
 
 See [async execution limitations](api.md#limits-and-asynchronous-work), the
 [bounded resource measurements and host controls](resource_limits.md), and the retained
-failures in the [synthetic evaluation](../evaluation/REPORT.md). Local tests and synthetic
+failures in the [synthetic evaluation](https://github.com/guardtrellis/guardtrellis/blob/main/evaluation/REPORT.md). Local tests and synthetic
 measurements establish observed behavior only. Independent evaluation, production workload
 testing, broader format coverage, and additional live integrations remain future work.

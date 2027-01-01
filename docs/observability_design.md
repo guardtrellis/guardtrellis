@@ -25,9 +25,9 @@ logging example unchanged. A separately packaged adapter adds a public compatibi
 without a demonstrated caller gap; defer it. No new installed GuardTrellis API, core import,
 scanner, default, exporter or network call is proposed.
 
-Source placement: the [retrieval scan and checked consumption](../examples/tool_result_handoff.py)
+Source placement: the [retrieval scan and checked consumption](https://github.com/guardtrellis/guardtrellis/blob/main/examples/tool_result_handoff.py)
 at lines 117-123. Do not copy its request-ID/diagnostics logger into this recipe.
-[`Result.diagnostics()`](../src/guardtrellis/models.py) includes offsets and scanner
+[`Result.diagnostics()`](https://github.com/guardtrellis/guardtrellis/blob/main/src/guardtrellis/models.py) includes offsets and scanner
 metadata; it is not the telemetry attribute schema.
 
 ## Compatibility references and deliberate scope choice
