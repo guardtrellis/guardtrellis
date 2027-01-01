@@ -5,6 +5,8 @@ site_url = "https://guardtrellis.github.io/guardtrellis/"
 repo_url = "https://github.com/guardtrellis/guardtrellis"
 repo_name = "guardtrellis/guardtrellis"
 copyright = "Apache-2.0 licensed"
+extra_css = ["stylesheets/hero.css"]
+extra_javascript = ["javascripts/hero.js"]
 nav = [
   { "Home" = "index.md" },
   { "Guides" = [
@@ -74,12 +76,16 @@ toggle.name = "Switch to light mode"
 [[project.theme.palette]]
 media = "(prefers-color-scheme: light)"
 scheme = "default"
+primary = "teal"
+accent = "green"
 toggle.icon = "lucide/sun"
 toggle.name = "Switch to dark mode"
 
 [[project.theme.palette]]
 media = "(prefers-color-scheme: dark)"
 scheme = "slate"
+primary = "teal"
+accent = "green"
 toggle.icon = "lucide/moon"
 toggle.name = "Switch to system preference"
 

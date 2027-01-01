@@ -1,9 +1,23 @@
-# GuardTrellis
+---
+hide:
+  - navigation
+  - toc
+---
 
-![GuardTrellis logo: a woven shield with a green check mark](assets/guardtrellis-logo.png){ width="300" }
+<div class="gt-hero" markdown>
+<canvas id="gt-field" aria-hidden="true"></canvas>
+<div class="gt-hero__copy" markdown>
+
+# Local guardrails for model I/O
 
 A small Python SDK for local checks around model inputs, complete outputs, retrieved text,
 and proposed tool calls. Policies are explicit, composable, and independent of model providers.
+
+[Get started](cli.md){ .md-button .md-button--primary }
+[GitHub](https://github.com/guardtrellis/guardtrellis){ .md-button }
+
+</div>
+</div>
 
 ```sh
 python -m pip install guardtrellis

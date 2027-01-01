@@ -1,0 +1,43 @@
+:root {
+  --gt-green: #00c86c;
+  --gt-teal: #016568;
+  --gt-deep: #0a2e35;
+}
+
+.gt-hero {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  min-height: 60vh;
+  display: flex;
+  align-items: center;
+  margin: 0 0 2rem;
+  padding: 3rem 2.5rem;
+  border-radius: 0.8rem;
+  background: radial-gradient(120% 90% at 85% 20%, var(--gt-deep), #040d0f 70%);
+  color: #e8f3f1;
+}
+
+.gt-hero canvas {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  color: var(--gt-green);
+  /* keep the copy on the left readable */
+  mask-image: linear-gradient(100deg, transparent 15%, #000 65%);
+}
+
+.gt-hero__copy { max-width: 34rem; }
+.gt-hero__copy h1 { margin: 0 0 1rem; color: inherit; font-weight: 700; font-size: 2.4rem; line-height: 1.15; }
+.gt-hero__copy p { color: #b8cfcb; }
+.gt-hero .headerlink { display: none; }
+.gt-hero .md-button { margin: 0.4rem 0.4rem 0 0; color: #e8f3f1; border-color: #e8f3f1; }
+.gt-hero .md-button--primary { background: var(--gt-green); border-color: var(--gt-green); color: #04140c; }
+.gt-hero .md-button:hover { background: var(--gt-teal); border-color: var(--gt-teal); color: #fff; }
+
+@media (max-width: 44.9375em) {
+  .gt-hero { padding: 2rem 1.25rem; min-height: 50vh; }
+  .gt-hero__copy h1 { font-size: 1.8rem; }
+}
