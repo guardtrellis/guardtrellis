@@ -73,7 +73,7 @@ def test_no_tool_of_the_client_is_left_out(found, host_cli, binary, record):
             "network_check": "not covered",
             "note": f"{len(offered)} tools, {len(found)} trials",
         }
-        record(kind="real-host", host="claude-code", **entry)
+        record(kind="real-host", host="claude-code", evidence_row=entry, **entry)
         write_evidence(
             "claude-code",
             version_of("claude"),

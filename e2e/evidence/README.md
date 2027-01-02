@@ -6,6 +6,12 @@ The E2E suite's real-host drivers (`python e2e/run.py --tier real-hosts`, or any
 it checked (`binary_identity`: the git commit of the SDK the binary runs, or a frozen
 binary's SHA-256) and each scenario's result beside its positive control.
 
+When a scenario writes both a matrix result and a route file, its two rows share a
+random `observation_id`. The gate counts that result once, with the matrix case's
+JUnit outcome. Independent results still count, including a failure on another route
+or a different verdict using the same ID. Older evidence without an ID cannot be
+matched to a matrix case and is evaluated separately. IDs stay out of the gate report.
+
 These files are never committed (this directory is gitignored but for this README): a
 same-day run would rewrite them, and a checkout with changed files cannot produce gate
 evidence. CI uploads them as an artifact of the run that wrote them (`e2e-real-hosts` in

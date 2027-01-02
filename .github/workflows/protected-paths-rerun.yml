@@ -1,9 +1,7 @@
 name: protected-paths-rerun
 
-# A review (approval, change request or dismissal) changes the protected-paths verdict, but
-# pull_request_target does not fire on reviews. This re-runs the latest protected-paths run
-# for the pull request's head commit. It runs from the pull request's own files, which is
-# harmless: it can only trigger a re-run of the base-branch check, never produce a result.
+# Reviews can trigger this helper before the default branch has the pull_request_target
+# workflow. Only the latter evaluates protected paths. Neither job checks out the PR.
 
 on:
   pull_request_review:
@@ -14,8 +12,47 @@ permissions:
   contents: read
 
 jobs:
+  locate:
+    name: locate protected-paths workflow
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      installed: ${{ steps.probe.outputs.installed }}
+    steps:
+      - id: probe
+        name: Check the default branch for the workflow
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Without a ref, the Contents API reads the repository's default branch.
+          # Before the platform lands, only the docs workflow is optional.
+          # Match complete listings so duplicates, missing files and API errors still fail.
+          installed=$(gh api "repos/$REPO/contents/.github/workflows" | jq -ers '
+            if length != 1 or (.[0] | type) != "array" then error("Expected a workflow directory")
+            else .[0] end
+            | if any(.[]; .name == "protected-paths.yml" and .type == "file") then "true"
+              elif all(.[]; .type == "file") and
+                   (map(.name) | sort |
+                    . == ["ci.yml", "codeql.yml", "release.yml"] or
+                    . == ["ci.yml", "codeql.yml", "docs.yml", "release.yml"]) then "false"
+              else error("Cannot confirm the protected-paths workflow on the default branch")
+              end')
+          echo "installed=$installed" >> "$GITHUB_OUTPUT"
+          if [ "$installed" = false ]; then
+            message="The default branch has no protected-paths workflow. No approval was granted. Code owner review still applies."
+            echo "::notice::$message"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   rerun:
     name: re-run protected paths
+    needs: locate
+    if: needs.locate.outputs.installed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -29,7 +66,7 @@ jobs:
           set -euo pipefail
           run_id=$(gh api "repos/$REPO/actions/workflows/protected-paths.yml/runs?head_sha=$HEAD_SHA&event=pull_request_target&per_page=1" --jq '.workflow_runs[0].id // empty')
           if [ -z "$run_id" ]; then
-            echo "::error::No protected-paths run found for $HEAD_SHA. Re-run 'protected-paths' by hand from the pull request's Checks tab."
+            echo "::error::No protected-paths run found for $HEAD_SHA. Check workflow registration and the pull_request_target event policy."
             exit 1
           fi
           status=$(gh api "repos/$REPO/actions/runs/$run_id" --jq '.status')

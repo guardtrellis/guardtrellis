@@ -27,12 +27,13 @@ channel the score weighs, each tier:
   ``fail_open``) the channel stays ``contract-tested``, unless the row names the proof that
   closes the path (``lifted_by``) and that proof passed on this build.
 
-metrics.verified_on = {host: {channel: day}} for each ``verified`` entry: the day of its
-newest real-host pass. metrics.contract_tested_on = {host: {channel: day}} for each
+metrics.verified_on = {host: {channel: day}} for each ``verified`` entry: the earliest
+of its newest controlled pass and the newest pass for each proof it needs. An ordinary
+pass cannot renew a specialist proof. metrics.contract_tested_on = {host: {channel: day}} for each
 ``verified`` or ``contract-tested`` entry: the day of this run, whose emulated results
 contract-tested it. Verified host evidence expires at max_age_days (thresholds.toml): a
-file that much older than the run is not used, and from that age on the score counts an
-entry as contract-tested only with its contract test recorded, otherwise as none.
+file that old on the UTC evaluation day is not used, even when the E2E run was earlier.
+At expiry the score keeps only the credit supported by a recorded contract test.
 
 The measurement's protocol; a breach writes nothing and exits 2 (3 when the spec has
 changed under SPEC_ROWS):
@@ -361,7 +362,7 @@ def check_build(run: Run, sha: str, now: dt.datetime) -> None:
     features = meta.get("features")
     if not isinstance(features, dict) or not features or not all(v is True for v in features.values()):
         raise ev.ProtocolViolation("the binary under test lacked a command the suite requires")
-    if run.ended > now + dt.timedelta(minutes=5):
+    if run.ended - now > CLOCK_SKEW:
         raise ev.ProtocolViolation("the E2E run ended in the future")
 
 
@@ -440,18 +441,21 @@ class RealHost:
     inconclusive: int = 0
     sources: set[str] = field(default_factory=set)
     passed_on: dt.date | None = None  # the day of the newest pass with its control
-    proofs: set[str] = field(default_factory=set)  # what those passes prove (SpecRow.lifted_by)
+    proof_days: dict[str, dt.date] = field(default_factory=dict)  # latest controlled pass per proof
 
+    def closed_paths(self, host: str, channel: str) -> dict[str, dt.date]:
+        """The spec paths this cell's proofs close and the day each was last proved."""
+        return {
+            rule.phrase: self.proof_days[rule.lifted_by]
+            for rule in SPEC_ROWS
+            if rule.host == host and channel in rule.fail_open and rule.lifted_by in self.proof_days
+        }
 
-def _real_entries(
-    rows: Iterable[Mapping[str, Any]], host: str | None
-) -> Iterable[tuple[str, str, str, str, str]]:
-    for row in rows:
-        channel = row.get("channel")
-        row_host = host if host is not None else row.get("host")
-        if channel in CHANNELS and isinstance(row_host, str):
-            status, control, proof = (str(row.get(key) or "") for key in ("status", "control", "proof"))
-            yield row_host, str(channel), status, control, proof
+    def verified_on(self, host: str, channel: str) -> dt.date:
+        """A verified channel expires as soon as any required proof expires."""
+        if self.passed_on is None:
+            raise ev.ProtocolViolation(f"{host} {channel}: verified without a controlled pass")
+        return min([self.passed_on, *self.closed_paths(host, channel).values()])
 
 
 def real_hosts(
@@ -462,49 +466,65 @@ def real_hosts(
     max_age: int,
     committed: dt.datetime,
     passed_tests: set[str] | None = None,
+    *,
+    now: dt.datetime,
 ) -> tuple[dict[tuple[str, str], RealHost], dict[str, Any]]:
     """Real-host results for this build, by host and channel: the run's own, and evidence
     files whose binary_identity is this build's (others are listed, never used).
 
-    A run's own row counts as passed only when its JUnit case passed too (review 1, N1); a
-    file has no case to check, so a cell the run's own rows cover reads only those (the
-    run's own files hold the same results). A run or a file of this build dated before the
-    commit was made is a protocol breach (N2)."""
+    A run's own row counts as passed only when its JUnit case passed too (review 1, N1).
+    Read the run first. Its route file can repeat that exact observation, but another
+    scenario on the same host and channel still counts. A run or a file of this build
+    dated before the commit was made is a protocol breach (N2)."""
     found: dict[tuple[str, str], RealHost] = defaultdict(RealHost)
     used: list[str] = []
     ignored: dict[str, str] = {}
-    if run.ended < committed - CLOCK_SKEW:
+    if committed - run.ended > CLOCK_SKEW:
         raise ev.ProtocolViolation("the E2E run ended before its commit was made")
 
-    def add(source: str, day: dt.date, entries: Iterable[tuple[str, str, str, str, str, bool]]) -> None:
-        for host, channel, status, control, proof, case_passed in entries:
+    seen: set[tuple[str, ...]] = set()
+
+    def add(
+        source: str, day: dt.date, rows: Iterable[Mapping[str, Any]], file_host: str | None = None
+    ) -> bool:
+        added = False
+        for row in rows:
+            host = file_host if file_host is not None else row.get("host")
+            channel = row.get("channel")
+            if not isinstance(host, str) or not isinstance(channel, str) or channel not in CHANNELS:
+                continue
+            status, control, proof = (str(row.get(key) or "") for key in ("status", "control", "proof"))
+            tag = row.get("observation_id")
+            if isinstance(tag, str) and tag:
+                # A matching ID alone must never discard a disagreement or hide a failure.
+                key = (tag, host, channel, status, control, proof)
+                if file_host is not None and key in seen:
+                    continue
+                seen.add(key)
+            added = True
+            case_passed = (
+                file_host is not None or passed_tests is None or str(row.get("test")) in passed_tests
+            )
             cell = found[(host, channel)]
             cell.entries += 1
             cell.sources.add(source)
             if status == "pass" and control == "pass" and case_passed:
                 cell.passed += 1
                 cell.passed_on = max(day, cell.passed_on or day)
-                cell.proofs.add(proof)
+                if proof:
+                    cell.proof_days[proof] = max(day, cell.proof_days.get(proof, day))
             elif status == "fail" and control == "pass":
                 cell.leaked += 1
             elif status in ("fail", "pass"):
                 cell.inconclusive += 1  # a failed control, or a case that failed after its verdict
             # "gap" and "documented": a documented condition, which verifies nothing
+        return added
 
     live = [r for r in run.results if r.get("kind") == "real-host"]
-    covered = {(str(r.get("host")), str(r.get("channel"))) for r in live}
     if live:
         used.append("this run")
-        add(
-            "this run",
-            measured,
-            (
-                (*entry, passed_tests is None or str(row.get("test")) in passed_tests)
-                for row in live
-                for entry in _real_entries([row], None)
-            ),
-        )
-    for path in files:
+        add("this run", measured, live)
+    for path in dict.fromkeys(files):
         name = path.name
         if path.is_symlink() or not path.is_file():
             raise ev.IncompleteResult(f"{name}: not a regular file")
@@ -519,26 +539,32 @@ def real_hosts(
             ignored[name] = "another build"
             continue
         try:
-            day = dt.datetime.fromisoformat(str(data["date"])).date()
-        except (KeyError, ValueError):
-            raise ev.IncompleteResult(f"{name}: no date") from None
-        try:
             stamped = dt.datetime.fromisoformat(str(data["date"]))
-        except ValueError:
-            raise ev.IncompleteResult(f"{name}: no date") from None
-        if stamped.tzinfo is None:
-            raise ev.IncompleteResult(f"{name}: its date has no time zone")
-        if stamped < committed - CLOCK_SKEW:
+            if stamped.tzinfo is None:
+                raise ev.IncompleteResult(f"{name}: its date has no time zone")
+            stamped = stamped.astimezone(dt.UTC)
+        except (ValueError, OverflowError):
+            raise ev.IncompleteResult(f"{name}: invalid date") from None
+        if committed - stamped > CLOCK_SKEW:
             raise ev.ProtocolViolation(f"{name} names this build but is dated before its commit")
-        if day > measured + dt.timedelta(days=1) or (measured - day).days >= max_age:
+        if stamped - now > CLOCK_SKEW:
+            raise ev.ProtocolViolation(f"{name}: capture is in the future")
+        # Host trials can follow CI by days. Tolerate clock skew across midnight
+        # without awarding a verification date in the future.
+        day = min(stamped.date(), now.date())
+        if (now.date() - day).days >= max_age:
             ignored[name] = "not fresh"
             continue
         host = data.get("host")
         if not isinstance(host, str) or not ev.SAFE_HOST.fullmatch(host):
             raise ev.IncompleteResult(f"{name}: no host")
-        used.append(name)
-        rows = [r for r in data["results"] if isinstance(r, dict)]
-        add(name, day, ((*e, True) for e in _real_entries(rows, host) if (e[0], e[1]) not in covered))
+        rows = [r for r in data["results"] if isinstance(r, dict) and r.get("channel") in CHANNELS]
+        if not rows:
+            ignored[name] = "no scored channel"
+        elif add(name, day, rows, host):
+            used.append(name)
+        else:
+            ignored[name] = "duplicate"
     return dict(found), {"used": used, "ignored": dict(sorted(ignored.items()))}
 
 
@@ -600,7 +626,7 @@ def judge(
                 )
             open_rows = gaps.get((host, channel), [])
             live = real.get((host, channel), RealHost())
-            closed = [r.phrase for r in SPEC_ROWS if r.host == host and r.lifted_by in live.proofs - {""}]
+            closed = live.closed_paths(host, channel)
             partial = [
                 gap
                 for gap in fail_open.get((host, channel), [])
@@ -652,7 +678,7 @@ def judge(
                     "passed_with_control": live.passed,
                     "leaked": live.leaked,
                     "inconclusive": live.inconclusive,
-                    "proofs": sorted(live.proofs - {""}),
+                    "proofs": sorted(live.proof_days),
                     "sources": sorted(live.sources),
                 },
             }
@@ -693,6 +719,9 @@ def build(
     if the run broke the protocol. ``committed``: when HEAD was committed (its run and
     real-host files cannot be older)."""
     hosts = list(thresholds["enforcement"]["hosts"])
+    if now.tzinfo is None:
+        raise ev.ProtocolViolation("the evaluation time has no time zone")
+    now = now.astimezone(dt.UTC)
     check_build(run, sha, now)
     measured = run.ended.astimezone(dt.UTC).date()
     max_age = int(thresholds["evidence"]["max_age_days"])
@@ -703,7 +732,7 @@ def build(
     cross_check(run.suite, gaps, hosts)
     committed = committed or dt.datetime.min.replace(tzinfo=dt.UTC)
     real, sources = real_hosts(
-        run, real_files, f"git:{sha}", measured, max_age, committed, consistency.passed_tests
+        run, real_files, f"git:{sha}", measured, max_age, committed, consistency.passed_tests, now=now
     )
     matrix, coverage, failures = judge(run, consistency, hosts, gaps, real, fail_open)
     failures += [
@@ -747,10 +776,11 @@ def build(
         ],
         "rules": __doc__.split("Input:", 1)[0].strip() if __doc__ else "",
     }
-    # The day each verified entry's real-host evidence was made: the score expires it at
-    # max_age_days (scripts/readiness_score.py, expire_verified).
+    # Keep the limiting date so rescoring this report later restores the cap at expiry.
     verified_on = {
-        host: {c: str(real[(host, c)].passed_on) for c, tier in channels.items() if tier == "verified"}
+        host: {
+            c: str(real[(host, c)].verified_on(host, c)) for c, tier in channels.items() if tier == "verified"
+        }
         for host, channels in matrix.items()
     }
     verified_on = {host: days for host, days in verified_on.items() if days}

@@ -131,7 +131,7 @@ def test_the_guard_holds_on_every_channel(found, host_cli, binary, record):
             "note": json.dumps({mode: found[channel, mode] for mode in MODES}),
         }
         entries.append(entry)
-        record(kind="real-host", host="copilot", **entry)
+        record(kind="real-host", host="copilot", evidence_row=entry, **entry)
     write_evidence(
         "copilot",
         version_of("copilot"),

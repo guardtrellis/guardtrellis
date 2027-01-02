@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import time
 import urllib.error
 import urllib.request
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
@@ -59,9 +61,26 @@ def _unavailable(reason: str) -> None:
     pytest.skip(reason)
 
 
+def _retry_after(value: str | None) -> int | None:
+    """Return the minimum delay in seconds, or stop on an ambiguous header."""
+    if value is None:
+        return 0
+    value = value.strip()
+    try:
+        if value.isascii() and value.isdecimal():
+            return int(value)
+        until = parsedate_to_datetime(value)
+        if until.tzinfo is None:
+            return None
+        return max(0, math.ceil(until.timestamp() - time.time()))
+    except (ValueError, OverflowError, OSError, TypeError):
+        return None
+
+
 def _fetch(url: str) -> bytes:
-    """Retry a pinned GET for about a minute while the upstream gateway is overloaded."""
+    """Allow at most one minute of backoff across all gateway retries."""
     delays = iter(RETRY_DELAYS)
+    remaining = sum(RETRY_DELAYS)
     while True:
         try:
             with urllib.request.urlopen(url, timeout=30) as response:  # noqa: S310 (pinned https URL)
@@ -69,12 +88,17 @@ def _fetch(url: str) -> bytes:
         except urllib.error.HTTPError as error:
             error.close()
             delay = next(delays, None)
-            if (
-                error.code not in {502, 503, 504}
-                or delay is None
-                or (error.headers and error.headers.get("Retry-After"))
-            ):
+            if error.code not in {502, 503, 504} or delay is None:
                 raise
+            requested = _retry_after(
+                error.headers.get("Retry-After") if error.headers else None
+            )
+            if requested is None:
+                raise
+            delay = max(delay, requested)
+            if delay > remaining:
+                raise
+            remaining -= delay
             time.sleep(delay)
 
 

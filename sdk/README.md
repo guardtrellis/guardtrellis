@@ -325,11 +325,12 @@ by default; the source-checkout `observability` group enables an in-memory demon
 with a complete exported-metadata allowlist. Host telemetry configuration and lifecycle
 remain application responsibilities.
 
-FastAPI is an optional extra (`.[fastapi]`). LangGraph has no extra in 0.3.0: install
-`langgraph` yourself to use it with GuardTrellis, and see the
-[migration guide](docs/migrating-0.2-to-0.3.md#langgraph) for why. LangGraph input
-checks run **before** text enters graph state. The example also checks model output before
-returning it to graph state. Instrumentation around callbacks may still capture raw data.
+FastAPI is an optional extra (`.[fastapi]`). GuardTrellis 0.3.0 has no `langgraph` extra.
+Before installing LangGraph separately, read the
+[LangGraph migration guide](https://github.com/guardtrellis/guardtrellis/blob/main/sdk/docs/migrating-0.2-to-0.3.md#langgraph).
+LangGraph input checks run **before** text enters graph state. The example also checks
+model output before returning it to graph state. Instrumentation around callbacks may
+still capture raw data.
 
 The optional provider examples (`.[openai]`) use direct OpenAI Responses or Azure OpenAI
 Chat Completions through guarded callbacks. Their default modes and ordinary tests make

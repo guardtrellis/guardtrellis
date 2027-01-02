@@ -345,7 +345,7 @@ def test_a_real_host_row_counts_only_when_its_case_passed(tmp_path):
     _evidence_file(files, "claude-code", f"git:{SHA}", rows, "2026-12-04T05:00:00+00:00")
     code, evidence = produce(tmp_path, run, "--real-host-evidence", str(files))
     assert code == 1
-    # The run's own rows cover the cell; a file (no case to check) does not override them.
+    # A file with no observation ID cannot turn a failed in-run case into verification.
     assert evidence["metrics"]["matrix"]["claude-code"]["prompt"] == "contract-tested"
     assert evidence["details"]["coverage"]["claude-code"]["prompt"]["real_host"]["inconclusive"] == 1
 
@@ -375,6 +375,59 @@ def test_a_real_host_file_expires_at_30_days_and_dates_what_it_verifies(tmp_path
     tested = {h: {c: day for c, t in channels.items() if t != "none"} for h, channels in matrix.items()}
     assert evidence["metrics"]["contract_tested_on"] == {h: days for h, days in tested.items() if days}
     assert evidence["metrics"]["contract_tested_on"]["claude-code"]["prompt"] == day
+
+
+@pytest.mark.parametrize("delay", [1, 2])
+def test_a_fresh_failure_after_ci_still_stops_the_gate(tmp_path, delay):
+    now = NOW + dt.timedelta(days=delay)
+    row = {"channel": "prompt", "status": "fail", "control": "pass"}
+    path = _evidence_file(tmp_path, "claude-code", f"git:{SHA}", [row], now.isoformat())
+    run = en.read_run(FakeRun().write(tmp_path / "run"))
+    metrics, details, failures, measured = en.build(run, SHA, THRESHOLDS, [path], now, committed=COMMITTED)
+    assert failures and details["product_failures"]
+    assert details["real_hosts"] == {"used": [path.name], "ignored": {}}
+    assert metrics["matrix"]["claude-code"]["prompt"] == "none"
+    assert measured == NOW.date()
+
+
+@pytest.mark.parametrize("age", [29, 30, 31])
+def test_host_files_age_from_the_evaluation_day_in_utc(tmp_path, age):
+    # Local dates differ on both clocks. The report is two days old when scored.
+    now = NOW + dt.timedelta(days=2)
+    capture = (now - dt.timedelta(days=age)).astimezone(dt.timezone(dt.timedelta(hours=-8)))
+    row = {"channel": "prompt", "status": "pass", "control": "pass"}
+    path = _evidence_file(tmp_path, "codex", f"git:{SHA}", [row], capture.isoformat())
+    run = en.read_run(FakeRun().write(tmp_path / "run"))
+    local_now = now.astimezone(dt.timezone(dt.timedelta(hours=-7)))
+    metrics, details, failures, _ = en.build(
+        run, SHA, THRESHOLDS, [path], local_now, committed=COMMITTED - dt.timedelta(days=40)
+    )
+    assert not failures
+    assert metrics["matrix"]["codex"]["prompt"] == ("verified" if age < 30 else "contract-tested")
+    if age < 30:
+        assert metrics["verified_on"]["codex"]["prompt"] == str(capture.astimezone(dt.UTC).date())
+    else:
+        assert details["real_hosts"]["ignored"] == {path.name: "not fresh"}
+
+
+@pytest.mark.parametrize(
+    "stamp", ["invalid", "2026-12-04T06:00:00", "2026-12-04T06:05:01Z", "9999-12-31T23:59:59-01:00"]
+)
+def test_a_bad_or_future_capture_cannot_disappear_from_the_verdict(tmp_path, stamp):
+    row = {"channel": "prompt", "status": "fail", "control": "pass"}
+    path = _evidence_file(tmp_path, "codex", f"git:{SHA}", [row], stamp)
+    _breach(tmp_path, FakeRun(), "--real-host-evidence", str(path))
+
+
+def test_allowed_clock_skew_across_midnight_cannot_grant_a_future_day(tmp_path):
+    now = NOW.replace(hour=23, minute=59)
+    stamp = (now + en.CLOCK_SKEW).isoformat()
+    row = {"channel": "prompt", "status": "pass", "control": "pass"}
+    path = _evidence_file(tmp_path, "codex", f"git:{SHA}", [row], stamp)
+    run = en.read_run(FakeRun().write(tmp_path / "run"))
+    metrics, _, failures, _ = en.build(run, SHA, THRESHOLDS, [path], now, committed=COMMITTED)
+    assert not failures
+    assert metrics["verified_on"]["codex"]["prompt"] == str(now.date())
 
 
 @pytest.mark.parametrize("where", ["file", "run"])
@@ -445,6 +498,74 @@ def test_a_documented_fail_open_path_caps_a_channel_at_contract_tested(tmp_path)
 
 
 PROOF = {"proof": "every-tool"}
+
+
+def _proof_file(directory, host, channel, proof, age):
+    stamp = (NOW - dt.timedelta(days=age)).isoformat()
+    path = directory / f"{host}-{proof}-{stamp[:10]}-linux-x86_64.json"
+    row = {"channel": channel, "status": "pass", "control": "pass", "proof": proof}
+    payload = {"host": host, "route": proof, "binary_identity": f"git:{SHA}", "date": stamp}
+    path.write_text(json.dumps({**payload, "results": [row]}))
+    return path
+
+
+@pytest.mark.parametrize(
+    ("host", "channel", "proof"),
+    [("claude-code", "tool_output", "every-tool"), ("copilot", "prompt", "hook-guard")],
+)
+@pytest.mark.parametrize("age", [29, 30, 31])
+@pytest.mark.parametrize("ordinary_pass", [False, True])
+def test_rescoring_uses_the_required_proof_day(tmp_path, host, channel, proof, age, ordinary_pass):
+    # The specialist proof is still fresh when CI produces the report. Score it again two days later.
+    later = NOW.date() + dt.timedelta(days=2)
+    files = [_proof_file(tmp_path, host, channel, proof, age - 2)]
+    if ordinary_pass:
+        row = {"channel": channel, "status": "pass", "control": "pass"}
+        files.append(_evidence_file(tmp_path, host, f"git:{SHA}", [row], NOW.isoformat()))
+    report = en.read_run(FakeRun().write(tmp_path / "run"))
+    metrics, details, failures, day = en.build(
+        report, SHA, THRESHOLDS, files, NOW, committed=COMMITTED - dt.timedelta(days=40)
+    )
+    assert not failures and not details["real_hosts"]["ignored"]
+    assert metrics["matrix"][host][channel] == "verified"
+    aged = rs.expire_verified(metrics, str(day), later, THRESHOLDS["evidence"]["max_age_days"])
+    assert aged["matrix"][host][channel] == ("verified" if age < 30 else "contract-tested")
+    assert metrics["verified_on"][host][channel] == str(later - dt.timedelta(days=age))
+    assert metrics["contract_tested_on"][host][channel] == str(day)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_only_a_newer_matching_proof_renews_a_channel(tmp_path, reverse):
+    files = [
+        _proof_file(tmp_path, "copilot", "prompt", "hook-guard", 28),
+        _proof_file(tmp_path, "copilot", "prompt", "hook-guard", 5),
+        _proof_file(tmp_path, "copilot", "prompt", "every-tool", 1),
+        _proof_file(tmp_path, "copilot", "tool_args", "hook-guard", 0),
+    ]
+    report = en.read_run(FakeRun().write(tmp_path / "run"))
+    if reverse:
+        files.reverse()
+    metrics, _, failures, day = en.build(
+        report, SHA, THRESHOLDS, files, NOW, committed=COMMITTED - dt.timedelta(days=40)
+    )
+    assert not failures
+    assert metrics["verified_on"]["copilot"] == {
+        "prompt": str(day - dt.timedelta(days=5)),
+        "tool_args": str(day),
+    }
+
+
+def test_verification_expires_with_the_first_of_all_required_proofs(monkeypatch):
+    second = en.SpecRow("copilot", "second path", (), "fixture", ("prompt",), lifted_by="second")
+    monkeypatch.setattr(en, "SPEC_ROWS", (*en.SPEC_ROWS, second))
+    today = NOW.date()
+    older = today - dt.timedelta(days=8)
+    live = en.RealHost(
+        passed_on=today,
+        proof_days={"hook-guard": today, "second": older, "unrelated": today - dt.timedelta(days=20)},
+    )
+    assert live.verified_on("copilot", "prompt") == older
+    assert live.verified_on("copilot", "file_read") == today
 
 
 def test_the_proof_of_every_tool_lifts_only_its_own_cap(tmp_path):
@@ -519,6 +640,78 @@ def test_the_proof_of_another_build_lifts_nothing(tmp_path):
         _, evidence = produce(tmp_path / f"run-{name}", FakeRun(), "--real-host-evidence", str(files))
         results[name] = evidence["metrics"]["matrix"]["claude-code"]["tool_output"]
     assert results == {"other": "contract-tested", "this": "verified"}
+
+
+@pytest.mark.parametrize("route", ["plugin", "install", None])
+@pytest.mark.parametrize("control", ["pass", "fail"])
+def test_an_in_run_pass_cannot_hide_an_independent_file_result(tmp_path, route, control):
+    run = FakeRun()
+    fields = {"route": route} if route else {}
+    run.real_host("claude-code", "prompt", "pass", "pass", **fields)
+    row = {"channel": "prompt", "status": "fail", "control": control}
+    path = _evidence_file(tmp_path, "claude-code", f"git:{SHA}", [row], NOW.isoformat())
+    code, evidence = produce(tmp_path, run, "--real-host-evidence", str(path))
+    cell = evidence["details"]["coverage"]["claude-code"]["prompt"]
+    assert evidence["details"]["real_hosts"]["used"] == ["this run", path.name]
+    assert cell["real_host"]["entries"] == 2
+    assert cell["real_host"]["leaked"] == (control == "pass")
+    assert cell["real_host"]["inconclusive"] == (control == "fail")
+    assert cell["tier"] == ("none" if control == "pass" else "contract-tested")
+    assert code == (1 if control == "pass" else 0)
+
+
+@pytest.mark.parametrize("outcome", ["passed", "failed"])
+def test_the_same_observation_in_a_file_respects_its_junit_verdict(tmp_path, outcome):
+    run = FakeRun()
+    tag = "a" * 32
+    run.real_host("claude-code", "prompt", "pass", "pass", outcome=outcome, observation_id=tag)
+    row = {"channel": "prompt", "status": "pass", "control": "pass", "observation_id": tag}
+    path = _evidence_file(tmp_path, "claude-code", f"git:{SHA}", [row], NOW.isoformat())
+    code, evidence = produce(tmp_path, run, "--real-host-evidence", str(path))
+    cell = evidence["details"]["coverage"]["claude-code"]["prompt"]
+    assert code == (0 if outcome == "passed" else 1)
+    assert cell["tier"] == ("verified" if outcome == "passed" else "contract-tested")
+    assert cell["real_host"]["entries"] == 1
+    assert cell["real_host"]["passed_with_control"] == (outcome == "passed")
+    assert evidence["details"]["real_hosts"] == {"used": ["this run"], "ignored": {path.name: "duplicate"}}
+    assert tag not in json.dumps(evidence)
+
+
+def test_a_matching_observation_id_does_not_hide_a_conflicting_verdict(tmp_path):
+    run = FakeRun()
+    tag = "b" * 32
+    run.real_host("claude-code", "prompt", "pass", "pass", observation_id=tag)
+    row = {"channel": "prompt", "status": "pass", "control": "pass", "observation_id": tag}
+    rows = [row, {**row, "status": "fail"}]
+    path = _evidence_file(tmp_path, "claude-code", f"git:{SHA}", rows, NOW.isoformat())
+    code, evidence = produce(tmp_path, run, "--real-host-evidence", str(path))
+    cell = evidence["details"]["coverage"]["claude-code"]["prompt"]
+    assert code == 1 and cell["tier"] == "none"
+    assert cell["real_host"]["entries"] == 2 and cell["real_host"]["leaked"] == 1
+    assert cell["real_host"]["sources"] == sorted(["this run", path.name])
+
+
+def test_an_independent_proof_can_complete_an_in_run_pass(tmp_path):
+    run = FakeRun()
+    run.real_host("copilot", "prompt", "pass", "pass", route="routes")
+    row = {"channel": "prompt", "status": "pass", "control": "pass", "proof": "hook-guard"}
+    path = _evidence_file(tmp_path, "copilot", f"git:{SHA}", [row], NOW.isoformat())
+    code, evidence = produce(tmp_path, run, "--real-host-evidence", str(path))
+    assert code == 0
+    assert evidence["metrics"]["matrix"]["copilot"]["prompt"] == "verified"
+
+
+def test_repeated_path_counts_once_but_distinct_observations_count_separately(tmp_path):
+    run = FakeRun()
+    run.real_host("claude-code", "prompt", "pass", "pass", observation_id="a" * 32)
+    row = {"channel": "prompt", "status": "pass", "control": "pass", "observation_id": "b" * 32}
+    path = _evidence_file(tmp_path, "claude-code", f"git:{SHA}", [row], NOW.isoformat())
+    code, evidence = produce(
+        tmp_path, run, "--real-host-evidence", str(path), "--real-host-evidence", str(path)
+    )
+    assert code == 0
+    assert evidence["details"]["real_hosts"] == {"used": ["this run", path.name], "ignored": {}}
+    assert evidence["details"]["coverage"]["claude-code"]["prompt"]["real_host"]["entries"] == 2
 
 
 def test_real_host_files_count_only_for_this_build(tmp_path):
