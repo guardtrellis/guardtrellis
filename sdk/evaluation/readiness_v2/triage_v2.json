@@ -1,0 +1,1208 @@
+{
+  "about": "Every blocking finding (class secret, over_cap or scan_error) on the pinned real-file corpus, under the default detectors and under every opt-in family, keyed by distribution, path, 1-based line and code, with a verdict and the configurations that report it. Reviewed by hand in WS1.1 (#15): each private-key verdict was checked to sit next to key material. run.py fails on an untriaged finding and lists stale entries. Locations only: matched text is never recorded.",
+  "findings": [
+    {
+      "distribution": "cryptography",
+      "path": "docs/hazmat/primitives/asymmetric/serialization.rst",
+      "line": 13,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a documentation example; indistinguishable from a real key"
+    },
+    {
+      "distribution": "cryptography",
+      "path": "docs/hazmat/primitives/asymmetric/serialization.rst",
+      "line": 476,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a documentation example; indistinguishable from a real key"
+    },
+    {
+      "distribution": "cryptography",
+      "path": "docs/hazmat/primitives/asymmetric/serialization.rst",
+      "line": 1167,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a documentation example; indistinguishable from a real key"
+    },
+    {
+      "distribution": "cryptography",
+      "path": "docs/hazmat/primitives/asymmetric/serialization.rst",
+      "line": 1219,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a documentation example; indistinguishable from a real key"
+    },
+    {
+      "distribution": "cryptography",
+      "path": "docs/x509/ocsp.rst",
+      "line": 83,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a documentation example; indistinguishable from a real key"
+    },
+    {
+      "distribution": "cryptography",
+      "path": "tests/hazmat/primitives/fixtures_rsa.py",
+      "line": 713,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a test fixture: a real key, generated for tests"
+    },
+    {
+      "distribution": "cryptography",
+      "path": "tests/hazmat/primitives/test_ec.py",
+      "line": 478,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a test fixture: a real key, generated for tests"
+    },
+    {
+      "distribution": "cryptography",
+      "path": "tests/hazmat/primitives/test_serialization.py",
+      "line": 1020,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a test fixture: a real key, generated for tests"
+    },
+    {
+      "distribution": "cryptography",
+      "path": "tests/hazmat/primitives/test_serialization.py",
+      "line": 1041,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a test fixture: a real key, generated for tests"
+    },
+    {
+      "distribution": "cryptography",
+      "path": "tests/hazmat/primitives/test_serialization.py",
+      "line": 1067,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a test fixture: a real key, generated for tests"
+    },
+    {
+      "distribution": "cryptography",
+      "path": "tests/hazmat/primitives/test_serialization.py",
+      "line": 1091,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a test fixture: a real key, generated for tests"
+    },
+    {
+      "distribution": "cryptography",
+      "path": "tests/hazmat/primitives/test_serialization.py",
+      "line": 1119,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a test fixture: a real key, generated for tests"
+    },
+    {
+      "distribution": "google-auth",
+      "path": "tests/data/es256_service_account.json",
+      "line": 5,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a test fixture: a real key, generated for tests"
+    },
+    {
+      "distribution": "google-auth",
+      "path": "tests/data/es384_service_account.json",
+      "line": 6,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a test fixture: a real key, generated for tests"
+    },
+    {
+      "distribution": "google-auth",
+      "path": "tests/data/gdch_service_account.json",
+      "line": 6,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a test fixture: a real key, generated for tests"
+    },
+    {
+      "distribution": "google-auth",
+      "path": "tests/data/impersonated_service_account_service_account_source.json",
+      "line": 10,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a test fixture: a real key, generated for tests"
+    },
+    {
+      "distribution": "google-auth",
+      "path": "tests/data/service_account.json",
+      "line": 5,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a test fixture: a real key, generated for tests"
+    },
+    {
+      "distribution": "google-auth",
+      "path": "tests/data/service_account_non_gdu.json",
+      "line": 6,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a test fixture: a real key, generated for tests"
+    },
+    {
+      "distribution": "google-auth",
+      "path": "tests/transport/test__mtls_helper.py",
+      "line": 35,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a test fixture: a real key, generated for tests"
+    },
+    {
+      "distribution": "google-auth",
+      "path": "tests/transport/test__mtls_helper.py",
+      "line": 99,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a test fixture: a real key, generated for tests"
+    },
+    {
+      "distribution": "google-auth",
+      "path": "tests/transport/test__mtls_helper.py",
+      "line": 103,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a test fixture: a real key, generated for tests"
+    },
+    {
+      "distribution": "google-auth",
+      "path": "tests/transport/test__mtls_helper.py",
+      "line": 107,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a test fixture: a real key, generated for tests"
+    },
+    {
+      "distribution": "google-auth",
+      "path": "tests/transport/test_requests.py",
+      "line": 42,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a test fixture: a real key, generated for tests"
+    },
+    {
+      "distribution": "google-auth",
+      "path": "tests/transport/test_urllib3.py",
+      "line": 30,
+      "code": "secret_private_key",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "Private-key material in a test fixture: a real key, generated for tests"
+    },
+    {
+      "distribution": "httpx",
+      "path": "tests/models/whatwg.json",
+      "line": 7406,
+      "code": "secret_redis_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "httpx",
+      "path": "tests/models/whatwg.json",
+      "line": 7408,
+      "code": "secret_redis_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "langgraph",
+      "path": "tests/conftest_checkpointer.py",
+      "line": 22,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "langgraph",
+      "path": "tests/conftest_store.py",
+      "line": 8,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "langgraph-sdk",
+      "path": "integration/docker-compose.yml",
+      "line": 62,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "langgraph-sdk",
+      "path": "integration/docker-compose.yml",
+      "line": 63,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "langsmith",
+      "path": "tests/unit_tests/test_anonymizer.py",
+      "line": 267,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "langsmith",
+      "path": "tests/unit_tests/test_anonymizer.py",
+      "line": 268,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "langsmith",
+      "path": "tests/unit_tests/test_anonymizer.py",
+      "line": 316,
+      "code": "secret_redis_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "HISTORY.md",
+      "line": 3081,
+      "code": "secret_redis_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "pydantic/networks.py",
+      "line": 735,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "pydantic/networks.py",
+      "line": 737,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "pydantic/networks.py",
+      "line": 740,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "pydantic/networks.py",
+      "line": 748,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "pydantic/networks.py",
+      "line": 813,
+      "code": "secret_redis_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 50,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 59,
+      "code": "secret_mysql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 67,
+      "code": "secret_mysql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 483,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 484,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 486,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 487,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 500,
+      "code": "secret_mysql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 520,
+      "code": "secret_mysql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 568,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 573,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 577,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 582,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 586,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 591,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 633,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 634,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 643,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 645,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 674,
+      "code": "secret_amqp_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 675,
+      "code": "secret_amqp_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 679,
+      "code": "secret_amqp_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 680,
+      "code": "secret_amqp_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 705,
+      "code": "secret_redis_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 706,
+      "code": "secret_redis_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 710,
+      "code": "secret_redis_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 711,
+      "code": "secret_redis_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 713,
+      "code": "secret_redis_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 714,
+      "code": "secret_redis_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 740,
+      "code": "secret_mongodb_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 741,
+      "code": "secret_mongodb_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 765,
+      "code": "secret_mongodb_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 767,
+      "code": "secret_mongodb_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 768,
+      "code": "secret_mongodb_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 1073,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 1074,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 1079,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 1082,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 1147,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 1148,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 1149,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 1199,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic",
+      "path": "tests/test_networks.py",
+      "line": 1203,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic_core",
+      "path": "tests/validators/test_url.py",
+      "line": 473,
+      "code": "secret_mongodb_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic_core",
+      "path": "tests/validators/test_url.py",
+      "line": 709,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic_core",
+      "path": "tests/validators/test_url.py",
+      "line": 711,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic_core",
+      "path": "tests/validators/test_url.py",
+      "line": 794,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic_core",
+      "path": "tests/validators/test_url.py",
+      "line": 796,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic_core",
+      "path": "tests/validators/test_url.py",
+      "line": 834,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic_core",
+      "path": "tests/validators/test_url.py",
+      "line": 836,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic_core",
+      "path": "tests/validators/test_url.py",
+      "line": 921,
+      "code": "secret_mongodb_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic_core",
+      "path": "tests/validators/test_url.py",
+      "line": 923,
+      "code": "secret_mongodb_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic_core",
+      "path": "tests/validators/test_url.py",
+      "line": 1317,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic_core",
+      "path": "tests/validators/test_url.py",
+      "line": 1318,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic_core",
+      "path": "tests/validators/test_url.py",
+      "line": 1346,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic_core",
+      "path": "tests/validators/test_url.py",
+      "line": 1347,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic_core",
+      "path": "tests/validators/test_url.py",
+      "line": 1381,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic_core",
+      "path": "tests/validators/test_url.py",
+      "line": 1382,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic_core",
+      "path": "tests/validators/test_url.py",
+      "line": 1417,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic_core",
+      "path": "tests/validators/test_url.py",
+      "line": 1434,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic_core",
+      "path": "tests/validators/test_url.py",
+      "line": 1474,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic_core",
+      "path": "tests/validators/test_url.py",
+      "line": 1478,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic_core",
+      "path": "tests/validators/test_url.py",
+      "line": 1506,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "pydantic_core",
+      "path": "tests/validators/test_url.py",
+      "line": 1507,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "requests-toolbelt",
+      "path": "tests/cassettes/stream_response_to_file.json",
+      "line": 1,
+      "code": "secret_aws_access_key_id",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "AWS access key ID recorded in an HTTP cassette (an AWSAccessKeyId presigned-URL parameter)"
+    },
+    {
+      "distribution": "requests-toolbelt",
+      "path": "tests/cassettes/stream_response_without_content_length_to_file.json",
+      "line": 1,
+      "code": "secret_aws_access_key_id",
+      "verdict": "true_positive",
+      "configs": [
+        "all_families",
+        "default"
+      ],
+      "note": "AWS access key ID recorded in an HTTP cassette (an AWSAccessKeyId presigned-URL parameter)"
+    },
+    {
+      "distribution": "starlette",
+      "path": "docs/config.md",
+      "line": 30,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    },
+    {
+      "distribution": "starlette",
+      "path": "tests/test_config.py",
+      "line": 44,
+      "code": "secret_postgresql_uri",
+      "verdict": "false_positive",
+      "configs": [
+        "all_families"
+      ],
+      "note": "Example or test URI with a placeholder or local development password (user:pass, foo:bar, postgres:postgres on localhost). The opt-in connection-string contract (frozen since 0.2.1) blocks any URI with a password component, so this stays a known false positive of that family"
+    }
+  ]
+}

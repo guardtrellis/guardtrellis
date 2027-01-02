@@ -1,0 +1,34 @@
+# Reviewed exceptions to scripts/check_duplication.py ("no detection logic outside sdk/").
+#
+# Each [[allow]] entry names one exact file, the checks it may fail, a reason, and
+# optionally `max`, the most findings it may hold:
+#   - "signature", "detector_regex": test fixtures only (a path under tests/, test/,
+#     __tests__/ or fixtures/), for example the fake tokens an arm's tests send to the SDK
+#     binary to see them blocked;
+#   - "python": a named file in an arm (arms otherwise hold no Python, tests included);
+#   - "finding_code": only a generated file ("@generated" in its first lines), such as an
+#     arm's generated protocol types. Hand-written tests and conformance fixtures cannot
+#     carry real SDK finding codes: use invented codes, or generate the fixtures.
+#
+# The guard fails on an entry whose file is gone or that no longer needs it, so this list
+# only shrinks truthfully. Protected path (/tests/): a change needs a code owner's approval.
+#
+# Example:
+#
+#   [[allow]]
+#   path = "arms/vscode/test/fixtures/tokens.ts"
+#   checks = ["signature"]
+#   reason = "Fake tokens the arm's tests send through the SDK binary to see them blocked"
+#   max = 4
+
+[[allow]]
+path = "arms/vscode/test/fixtures/secrets.cjs"
+checks = ["signature"]
+reason = "WS2.5: the VS Code arm's tests send a GitHub-token shape (prefix plus random characters made at run time) and a fictional PEM key through the real binary to see them blocked"
+max = 2
+
+[[allow]]
+path = "examples/demo/client_demo/fixtures/samples.json"
+checks = ["signature"]
+reason = "WS2.6: the demo's synthetic inputs, sent through the SDK to show its decisions: two fabricated GitHub-token shapes (an input and a retrieved document), the same shape split by a zero-width space, and a fictional PostgreSQL connection string with a password"
+max = 4

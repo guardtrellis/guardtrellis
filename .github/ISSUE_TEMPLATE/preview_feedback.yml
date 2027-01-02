@@ -1,0 +1,118 @@
+name: Platform preview feedback
+description: Share the outcome of a synthetic installation or first-use trial.
+title: "[Preview] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue and your GitHub identity are public.** Share only a fictional trial.
+        Omit prompts, credentials, logs, screenshots, paths, machine names and contact details.
+        Stop here for suspected vulnerabilities or unexpected exposure. Use
+        [private reporting](https://github.com/guardtrellis/guardtrellis/security/advisories/new).
+  - type: dropdown
+    id: route
+    attributes:
+      label: Test route
+      options:
+        - Claude Code user hooks
+        - Claude Code plugin
+        - Codex CLI
+        - VS Code desktop
+        - Copilot CLI
+        - Cursor
+        - Python SDK
+        - Local demo
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions and setup
+      description: Product or commit, client version, OS family and architecture, install method, scope and policy.
+      placeholder: "0.3.0 candidate, client 1.2.3, macOS arm64, installer, user, privacy"
+    validations:
+      required: true
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Step under test
+      options:
+        - Download or verification
+        - Installation or trust
+        - Prompt
+        - Tool call
+        - Tool result
+        - Editor draft or diagnostics
+        - Restart or upgrade
+        - Removal
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: control
+    attributes:
+      label: Did the same action with harmless input work first?
+      options:
+        - Worked once as expected
+        - Failed or duplicated
+        - Unobserved
+        - Not applicable
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: What did the interface show?
+      options:
+        - Block
+        - Masked text
+        - Warning
+        - Allowed
+        - Error or stalled
+        - Unobserved
+        - Not applicable
+    validations:
+      required: true
+  - type: dropdown
+    id: delivery
+    attributes:
+      label: What did an independent check of the recipient show?
+      description: A warning, missing response or empty log alone cannot establish delivery.
+      options:
+        - Unobserved
+        - Original received
+        - Changed text received
+        - No delivery with a working control
+        - Not applicable
+    validations:
+      required: true
+  - type: dropdown
+    id: count
+    attributes:
+      label: How many times did the tool action run?
+      options:
+        - Unobserved
+        - Zero
+        - Once
+        - More than once
+        - Not applicable
+    validations:
+      required: true
+  - type: input
+    id: time
+    attributes:
+      label: Time in seconds and starting point
+      description: Include interrupted attempts. Distinguish a first download from an existing or offline install.
+  - type: textarea
+    id: recovery
+    attributes:
+      label: What was unclear and what happened next?
+      description: Describe the expected outcome, clean retry, restart and removal in your own words. No raw data.
+  - type: checkboxes
+    id: public
+    attributes:
+      label: Before posting
+      options:
+        - label: I used synthetic data and checked that the title, text and any links are safe to make public.
+          required: true

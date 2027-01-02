@@ -1,0 +1,26 @@
+{
+  "captured_from": {
+    "method": "capture",
+    "host_version": "0.173.0",
+    "os": "darwin-arm64",
+    "captured_on": "2026-12-23",
+    "truncated": false
+  },
+  "host": "codex",
+  "event": "PostToolUse",
+  "payload": {
+    "cwd": "/home/user/my-project",
+    "hook_event_name": "PostToolUse",
+    "model": "gpt-5",
+    "permission_mode": "bypassPermissions",
+    "session_id": "session_id-control",
+    "tool_input": {
+      "command": "printf ok >> observed.txt; printf finished-local-check"
+    },
+    "tool_name": "Bash",
+    "tool_response": "finished-local-check",
+    "tool_use_id": "tool_use_id-control",
+    "transcript_path": "/home/user/transcript.jsonl",
+    "turn_id": "turn_id-control"
+  }
+}

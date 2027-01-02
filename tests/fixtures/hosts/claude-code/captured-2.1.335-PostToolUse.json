@@ -1,0 +1,36 @@
+{
+  "captured_from": {
+    "method": "capture",
+    "host_version": "2.1.335",
+    "os": "darwin-arm64",
+    "captured_on": "2026-12-23",
+    "truncated": false
+  },
+  "host": "claude-code",
+  "event": "PostToolUse",
+  "payload": {
+    "cwd": "/home/user/my-project",
+    "duration_ms": 1,
+    "effort": {
+      "level": "medium"
+    },
+    "hook_event_name": "PostToolUse",
+    "permission_mode": "default",
+    "prompt_id": "prompt_id-control",
+    "session_id": "session_id-control",
+    "tool_input": {
+      "command": "printf ok >> observed.txt; printf finished-local-check",
+      "description": "store"
+    },
+    "tool_name": "Bash",
+    "tool_response": {
+      "interrupted": false,
+      "isImage": false,
+      "noOutputExpected": false,
+      "stderr": "",
+      "stdout": "finished-local-check"
+    },
+    "tool_use_id": "tool_use_id-control",
+    "transcript_path": "/home/user/transcript.jsonl"
+  }
+}

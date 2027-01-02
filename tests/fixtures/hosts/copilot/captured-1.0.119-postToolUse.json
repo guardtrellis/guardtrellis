@@ -1,0 +1,27 @@
+{
+  "captured_from": {
+    "method": "capture",
+    "host_version": "1.0.119",
+    "os": "darwin-arm64",
+    "captured_on": "2026-12-23",
+    "truncated": false
+  },
+  "host": "copilot",
+  "event": "postToolUse",
+  "payload": {
+    "cwd": "/home/user/my-project",
+    "sessionId": "sessionId-control",
+    "timestamp": 1797984000000,
+    "toolArgs": {
+      "command": "printf ok >> observed.txt; printf finished-local-check",
+      "description": "store",
+      "mode": "sync"
+    },
+    "toolCallId": "toolCallId-control",
+    "toolName": "bash",
+    "toolResult": {
+      "resultType": "success",
+      "textResultForLlm": "finished-local-check"
+    }
+  }
+}

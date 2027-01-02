@@ -1,0 +1,4 @@
+# Tests quarantined because they fail for environmental reasons, not because of the code.
+# One per line: <pytest node id>  # <reason> <issue link>
+# Quarantined tests still run and report as xfail; they do not fail the build.
+# Protected path: adding a line needs a code owner's approval (docs/runbook.md).

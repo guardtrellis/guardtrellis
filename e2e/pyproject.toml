@@ -1,0 +1,23 @@
+# The GuardTrellis end-to-end suite: black-box tests of the `guardtrellis` command, the
+# host configs it writes and the hosts' documented semantics. Run it with `python e2e/run.py`
+# (see README.md). It needs Python 3.11+ and pytest, and never imports the SDK.
+[project]
+name = "guardtrellis-e2e"
+version = "0"
+requires-python = ">=3.11"
+dependencies = ["pytest>=8.3,<10"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -p no:cacheprovider"
+xfail_strict = false
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["harness", "hosts", "selftest"]

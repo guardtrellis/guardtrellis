@@ -1,0 +1,25 @@
+{
+  "captured_from": {
+    "method": "docs-example",
+    "source": "https://cursor.com/docs/agent/hooks",
+    "host_version": null,
+    "os": null,
+    "captured_on": "2026-12-25"
+  },
+  "host": "cursor",
+  "event": "preToolUse",
+  "payload": {
+    "conversation_id": "conv-1",
+    "generation_id": "gen-1",
+    "workspace_roots": [
+      "/home/user/my-project"
+    ],
+    "model": "default",
+    "cursor_version": "unknown",
+    "hook_event_name": "preToolUse",
+    "tool_name": "Read",
+    "tool_input": {
+      "file_path": "/home/user/my-project/README.md"
+    }
+  }
+}

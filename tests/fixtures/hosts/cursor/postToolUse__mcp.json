@@ -1,0 +1,31 @@
+{
+  "captured_from": {
+    "method": "docs-example",
+    "source": "https://cursor.com/docs/agent/hooks",
+    "host_version": null,
+    "os": null,
+    "captured_on": "2026-11-29",
+    "unconfirmed": [
+      "tool_name format for MCP tools in postToolUse"
+    ]
+  },
+  "host": "cursor",
+  "event": "postToolUse:mcp",
+  "payload": {
+    "conversation_id": "conv-1",
+    "generation_id": "gen-1",
+    "workspace_roots": [
+      "/home/user/my-project"
+    ],
+    "model": "default",
+    "cursor_version": "unknown",
+    "hook_event_name": "postToolUse",
+    "tool_name": "MCP:read_file",
+    "tool_input": {
+      "path": "README.md"
+    },
+    "tool_output": "{\"content\":\"# Demo\"}",
+    "tool_use_id": "t-2",
+    "duration": 80
+  }
+}

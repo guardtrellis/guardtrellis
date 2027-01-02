@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.@MANIFEST_VERSION@.schema.json
+# Rendered by packaging/render.py from a release's SHA256SUMS; never edit a rendered copy.
+# A portable zip: winget unpacks the whole one-folder build and links the command alias to
+# guardtrellis.exe. The bootloader resolves that link, so _internal/ is found.
+PackageIdentifier: @PACKAGE_IDENTIFIER@
+PackageVersion: @VERSION@
+InstallerType: zip
+NestedInstallerType: portable
+Commands:
+- guardtrellis
+Installers:
+@INSTALLERS@
+ManifestType: installer
+ManifestVersion: @MANIFEST_VERSION@

@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Check ROADMAP.md and the public project for related work. Discuss a substantial
+        Check the [public roadmap](https://github.com/orgs/guardtrellis/projects/1) for related work. Discuss a substantial
         API or dependency change before implementation. Use synthetic examples only.
   - type: textarea
     id: problem

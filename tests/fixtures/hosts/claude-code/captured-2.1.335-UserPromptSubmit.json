@@ -1,0 +1,20 @@
+{
+  "captured_from": {
+    "method": "capture",
+    "host_version": "2.1.335",
+    "os": "darwin-arm64",
+    "captured_on": "2026-12-23",
+    "truncated": false
+  },
+  "host": "claude-code",
+  "event": "UserPromptSubmit",
+  "payload": {
+    "cwd": "/home/user/my-project",
+    "hook_event_name": "UserPromptSubmit",
+    "permission_mode": "default",
+    "prompt": "Check the sample in the local test folder.",
+    "prompt_id": "prompt_id-control",
+    "session_id": "session_id-control",
+    "transcript_path": "/home/user/transcript.jsonl"
+  }
+}

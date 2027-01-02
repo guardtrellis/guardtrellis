@@ -1,0 +1,21 @@
+{
+  "captured_from": {
+    "method": "capture",
+    "host_version": "1.0.119",
+    "os": "darwin-arm64",
+    "captured_on": "2026-12-26",
+    "truncated": false
+  },
+  "host": "copilot",
+  "event": "preToolUse:view",
+  "payload": {
+    "sessionId": "sessionId-alias",
+    "timestamp": 1798243200000,
+    "cwd": "/home/user/my-project",
+    "toolCallId": "toolCallId-alias",
+    "toolName": "view",
+    "toolArgs": {
+      "path": "/home/user/my-project/README.md"
+    }
+  }
+}

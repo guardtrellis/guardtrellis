@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- productbuild distribution for the GuardTrellis command-line binary (one per CPU).
+     Rendered by packaging/macos/build_pkg.py; never edit a rendered copy. -->
+<installer-gui-script minSpecVersion="2">
+    <title>GuardTrellis @VERSION@</title>
+    <domains enable_localSystem="true" enable_currentUserHome="false" enable_anywhere="false"/>
+    <options customize="never" require-scripts="false" hostArchitectures="@PKG_ARCH@"/>
+    <allowed-os-versions>
+        <os-version min="@MINIMUM_OS@"/>
+    </allowed-os-versions>
+    <choices-outline>
+        <line choice="default">
+            <line choice="@IDENTIFIER@"/>
+        </line>
+    </choices-outline>
+    <choice id="default"/>
+    <choice id="@IDENTIFIER@" visible="false" title="GuardTrellis">
+        <pkg-ref id="@IDENTIFIER@"/>
+    </choice>
+    <pkg-ref id="@IDENTIFIER@" version="@VERSION@" onConclusion="none">@COMPONENT@</pkg-ref>
+</installer-gui-script>

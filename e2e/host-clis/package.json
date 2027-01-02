@@ -1,0 +1,11 @@
+{
+  "name": "guardtrellis-e2e-host-clis",
+  "private": true,
+  "description": "The agent host CLIs the E2E suite's real-hosts drivers run in CI (.github/workflows/e2e.yml): Claude Code's native Linux package, Codex and the Copilot CLI. Pinned; installed with npm ci --ignore-scripts (none of them needs an install script).",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@anthropic-ai/claude-code-linux-x64": "2.1.335",
+    "@github/copilot": "1.0.119",
+    "@openai/codex": "0.173.0"
+  }
+}

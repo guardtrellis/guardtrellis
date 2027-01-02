@@ -6,21 +6,21 @@ body:
   - type: markdown
     attributes:
       value: |
-        Search existing issues first. Use fabricated input and remove credentials,
-        personal data, and raw provider logs before submitting a reproduction.
+        This issue is public. Search existing issues first. Use invented examples.
+        Leave out real prompts, files, paths, credentials, personal data and logs.
+        [Report suspected vulnerabilities privately](https://github.com/guardtrellis/guardtrellis/security/advisories/new).
   - type: input
     id: environment
     attributes:
       label: Version and environment
-      description: GuardTrellis version or commit, Python version, OS, and relevant optional packages.
+      description: GuardTrellis version or commit, install route, OS, host and version, policy and scope. Include Python and extras for the SDK.
     validations:
       required: true
   - type: textarea
     id: reproduction
     attributes:
       label: Minimal reproduction
-      description: Include a small runnable example and installation command using safe synthetic data.
-      render: python
+      description: Give the smallest safe steps using a fictional example. Omit local paths and account details.
     validations:
       required: true
   - type: textarea
@@ -34,6 +34,6 @@ body:
     id: actual
     attributes:
       label: Actual behavior
-      description: Include a sanitized result or error and whether it reproduces consistently.
+      description: Summarize the effect, error code if any and whether it repeats. Leave out raw doctor output.
     validations:
       required: true

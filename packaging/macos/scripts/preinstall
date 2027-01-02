@@ -1,0 +1,65 @@
+#!/bin/sh
+# GuardTrellis .pkg preinstall (WS1.5). macOS Installer runs this as root before laying out
+# the payload; $3 is the target volume. It refuses to install through a symbolic link planted
+# at any place the package writes, because Installer would follow it as root. /usr/local is
+# often owned by a non-root user (Homebrew on Intel Macs), so such a link is easy to plant.
+#
+# Limit: this is check-then-use. Installer lays out the payload after this script exits, so
+# a local user who can write to /usr/local could still plant a link in that window. macOS
+# Installer offers no way to close it; on Macs where /usr/local is user-writable, prefer the
+# install script with a prefix only you can write to (see install/README.md).
+set -eu
+
+volume=${3:-/}
+volume=${volume%/}
+prefix="$volume/usr/local/guardtrellis"
+
+fail() {
+  printf 'guardtrellis preinstall: %s\n' "$*" >&2
+  exit 1
+}
+
+root_owned() {
+  [ -n "$(find "$1" -prune -user 0 -print 2>/dev/null)" ]
+}
+
+# System parents may be links (/etc -> private/etc on macOS), but only root's.
+for path in "$volume/usr" "$volume/usr/local" "$volume/etc" "$volume/etc/paths.d"; do
+  if [ -L "$path" ] && ! root_owned "$path"; then
+    fail "$path is a symbolic link not owned by root; refusing to install"
+  fi
+done
+
+# What the package writes must be real directories (or not exist yet), never links.
+for path in "$prefix" "$prefix/versions" "$prefix/bin" "$volume/etc/paths.d/guardtrellis"; do
+  if [ -L "$path" ]; then
+    fail "$path is a symbolic link; refusing to install through it"
+  fi
+done
+for path in "$prefix" "$prefix/versions" "$prefix/bin"; do
+  if [ -e "$path" ] && [ ! -d "$path" ]; then
+    fail "$path is not a directory; refusing to install"
+  fi
+done
+if [ -d "$prefix/versions" ]; then
+  for path in "$prefix/versions"/* "$prefix/versions"/.[!.]*; do
+    if [ -L "$path" ]; then
+      fail "$path is a symbolic link; refusing to install through it"
+    fi
+  done
+fi
+
+# The stable link may exist only in exactly the form this package makes.
+link="$prefix/bin/guardtrellis"
+if [ -L "$link" ]; then
+  target=$(readlink "$link")
+  version=${target#../versions/}
+  version=${version%/guardtrellis}
+  case "$target" in "../versions/$version/guardtrellis") ;; *) version=/ ;; esac
+  case "$version" in ''|.|..|*/*)
+    fail "$link is not a link this package made; refusing to replace it" ;;
+  esac
+elif [ -e "$link" ]; then
+  fail "$link exists and is not a link this package made; refusing to replace it"
+fi
+exit 0

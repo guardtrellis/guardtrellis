@@ -1,0 +1,18 @@
+{
+  "captured_from": {
+    "method": "capture",
+    "host_version": "1.0.119",
+    "os": "darwin-arm64",
+    "captured_on": "2026-12-26",
+    "truncated": false
+  },
+  "host": "copilot",
+  "event": "userPromptTransformed",
+  "payload": {
+    "sessionId": "sessionId-alias",
+    "timestamp": 1798243200000,
+    "cwd": "/home/user/my-project",
+    "prompt": "Show README.md",
+    "transformedPrompt": "<current_datetime>2026-12-26T00:00:00.000+00:00</current_datetime>\n\nShow README.md"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "captured_from": {
+    "method": "docs-example",
+    "source": "docs/spec/host-capabilities.md#codex",
+    "host_version": null,
+    "os": null,
+    "captured_on": "2026-12-25"
+  },
+  "host": "codex",
+  "event": "PreToolUse:view_image",
+  "payload": {
+    "session_id": "sess-1",
+    "transcript_path": null,
+    "cwd": "/home/user/my-project",
+    "model": "gpt-5",
+    "turn_id": "turn-1",
+    "permission_mode": "default",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "view_image",
+    "tool_use_id": "call-1",
+    "tool_input": {
+      "path": "control.png"
+    }
+  }
+}

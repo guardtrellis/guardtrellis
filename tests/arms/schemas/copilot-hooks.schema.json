@@ -1,0 +1,133 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$comment": "Transcribed by hand from https://docs.github.com/en/copilot/reference/hooks-reference on 2026-12-03 (GitHub publishes no JSON Schema for hook files). Hook configuration files in .github/hooks/*.json and ~/.copilot/hooks/.",
+  "title": "GitHub Copilot hook configuration file",
+  "type": "object",
+  "required": [
+    "version",
+    "hooks"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "hooks": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "sessionStart",
+          "sessionEnd",
+          "userPromptSubmitted",
+          "userPromptTransformed",
+          "preToolUse",
+          "postToolUse",
+          "postToolUseFailure",
+          "permissionRequest",
+          "agentStop",
+          "subagentStart",
+          "subagentStop",
+          "preCompact",
+          "errorOccurred",
+          "notification"
+        ]
+      },
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/hook"
+        }
+      }
+    }
+  },
+  "definitions": {
+    "hook": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "command",
+            "http",
+            "prompt"
+          ]
+        },
+        "bash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "powershell": {
+          "type": "string",
+          "minLength": 1
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "timeoutSec": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "timeout": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "exec": {
+          "description": "Copilot CLI only: run without a shell (the docs do not fix its shape)"
+        }
+      },
+      "if": {
+        "properties": {
+          "type": {
+            "const": "command"
+          }
+        }
+      },
+      "then": {
+        "propertyNames": {
+          "enum": [
+            "type",
+            "bash",
+            "powershell",
+            "command",
+            "exec",
+            "cwd",
+            "env",
+            "timeoutSec",
+            "timeout"
+          ]
+        },
+        "anyOf": [
+          {
+            "required": [
+              "bash"
+            ]
+          },
+          {
+            "required": [
+              "powershell"
+            ]
+          },
+          {
+            "required": [
+              "command"
+            ]
+          },
+          {
+            "required": [
+              "exec"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
