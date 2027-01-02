@@ -44,11 +44,12 @@ practice means Sahil or GhagSagar23, or the owner merging as an admin.
   protected path, whatever the check says; the owner merges those. This also covers a gap no
   check can close: required checks match by name, so a pull request could add its own job
   called `protected paths`.
-- **After a review:** `protected-paths-rerun.yml` checks the default branch's workflow
-  directory first. While it contains only the SDK workflows (`ci.yml`, `codeql.yml` and
-  `release.yml`), the helper posts a notice in the run summary and skips the rerun.
-  There is no `protected paths` result in this case. The code owner review still applies.
-  A failed lookup or an unexpected layout without the check needs investigation.
+- **After a review**, `protected-paths-rerun.yml` first checks the default branch's workflow
+  directory. Before the platform lands, it expects exactly `ci.yml`, `codeql.yml` and
+  `release.yml`, with or without `docs.yml`. For either listing the helper posts a notice
+  in the run summary and skips the rerun. This produces no `protected paths` result
+  and grants no approval. Code owner review still applies. Investigate any failed lookup
+  or unexpected listing without the check.
 - **Once installed:** the helper requests a rerun of the completed `protected-paths`
   run for the reviewed head. If no run exists, check the default branch and the Actions
   event policy. If a run is still active, wait for it to finish. Check the original run

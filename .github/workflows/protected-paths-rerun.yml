@@ -30,18 +30,21 @@ jobs:
         run: |
           set -euo pipefail
           # Without a ref, the Contents API reads the repository's default branch.
-          # Recognise only the complete pre-platform layout. Never swallow an API 404.
+          # Before the platform lands, only the docs workflow is optional.
+          # Match complete listings so duplicates, missing files and API errors still fail.
           installed=$(gh api "repos/$REPO/contents/.github/workflows" | jq -ers '
             if length != 1 or (.[0] | type) != "array" then error("Expected a workflow directory")
             else .[0] end
             | if any(.[]; .name == "protected-paths.yml" and .type == "file") then "true"
               elif all(.[]; .type == "file") and
-                   (map(.name) | sort) == ["ci.yml", "codeql.yml", "release.yml"] then "false"
+                   (map(.name) | sort |
+                    . == ["ci.yml", "codeql.yml", "release.yml"] or
+                    . == ["ci.yml", "codeql.yml", "docs.yml", "release.yml"]) then "false"
               else error("Cannot confirm the protected-paths workflow on the default branch")
               end')
           echo "installed=$installed" >> "$GITHUB_OUTPUT"
           if [ "$installed" = false ]; then
-            message="The SDK-only default branch has no protected-paths workflow. No approval was granted. Code owner review still applies."
+            message="The default branch has no protected-paths workflow. No approval was granted. Code owner review still applies."
             echo "::notice::$message"
             echo "$message" >> "$GITHUB_STEP_SUMMARY"
           fi

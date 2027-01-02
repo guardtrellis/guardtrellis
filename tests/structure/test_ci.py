@@ -201,7 +201,12 @@ esac
         "STATUS": status,
     }
     result = subprocess.run(
-        ["bash", "-e", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True, text=True, check=False
+        ["bash", "-e", "-c", step["run"]],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     return result, (tmp_path / "calls").read_text().splitlines()
 
@@ -225,41 +230,60 @@ def test_review_only_reruns_an_installed_check():
 
 
 SDK_WORKFLOWS = ["ci.yml", "codeql.yml", "release.yml"]
+SDK_WITH_DOCS = [*SDK_WORKFLOWS, "docs.yml"]
 DIRECTORY = "api repos/o/r/contents/.github/workflows"
 
 
-def test_review_before_the_platform_lands_only_reports_the_missing_check(tmp_path):
-    result, calls = review_step(tmp_path, "locate", listing=workflow_files(*reversed(SDK_WORKFLOWS)))
+@pytest.mark.parametrize("names", [SDK_WORKFLOWS, SDK_WITH_DOCS], ids=["sdk", "sdk-with-docs"])
+def test_review_before_the_platform_lands_only_reports_the_missing_check(tmp_path, names):
+    result, calls = review_step(tmp_path, "locate", listing=workflow_files(*reversed(names)))
     assert result.returncode == 0 and calls == [DIRECTORY]
     assert (tmp_path / "output").read_text().strip() == "installed=false"
     assert "::notice::" in result.stdout
-    assert "no approval" in (tmp_path / "summary").read_text().lower()
+    summary = (tmp_path / "summary").read_text().lower()
+    assert "no approval" in summary and "code owner review still applies" in summary
 
 
-def test_review_after_installation_enables_the_rerun(tmp_path):
-    files = workflow_files("platform.yml", "protected-paths.yml", "protected-paths-rerun.yml")
-    result, calls = review_step(tmp_path, "locate", listing=files)
+@pytest.mark.parametrize(
+    "names",
+    [
+        ["platform.yml", "protected-paths.yml", "protected-paths-rerun.yml"],
+        [*SDK_WITH_DOCS, "protected-paths.yml"],
+    ],
+    ids=["platform", "sdk-with-docs-and-check"],
+)
+def test_review_after_installation_enables_the_rerun(tmp_path, names):
+    result, calls = review_step(tmp_path, "locate", listing=workflow_files(*names))
     assert result.returncode == 0 and calls == [DIRECTORY]
     assert (tmp_path / "output").read_text().strip() == "installed=true"
+    assert not (tmp_path / "summary").exists()
 
 
 @pytest.mark.parametrize(
     ("listing", "api_exit"),
     [
         (workflow_files(*SDK_WORKFLOWS), 1),
+        (workflow_files(*SDK_WITH_DOCS), 1),
         ({"message": "Not Found"}, 1),
         ({"message": "Bad credentials"}, 0),
         ([], 0),
         (workflow_files("ci.yml"), 0),
         (workflow_files("platform.yml", "protected-paths-rerun.yml"), 0),
         (workflow_files(*SDK_WORKFLOWS, "other.yml"), 0),
+        (workflow_files("ci.yml", "codeql.yml", "docs.yml"), 0),
+        (workflow_files(*SDK_WITH_DOCS, "other.yml"), 0),
+        (workflow_files(*SDK_WITH_DOCS, "docs.yml"), 0),
+        ([*workflow_files(*SDK_WORKFLOWS), {"name": "docs.yml", "type": "dir"}], 0),
         ([{"name": "protected-paths.yml", "type": "dir"}], 0),
     ],
 )
-def test_review_cannot_infer_the_sdk_layout_from_an_error_or_unknown_listing(tmp_path, listing, api_exit):
+def test_review_cannot_infer_the_sdk_layout_from_an_error_or_unknown_listing(
+    tmp_path, listing, api_exit
+):
     result, calls = review_step(tmp_path, "locate", listing=listing, api_exit=api_exit)
     assert result.returncode != 0 and calls == [DIRECTORY]
     assert not (tmp_path / "output").exists()
+    assert not (tmp_path / "summary").exists()
 
 
 @pytest.mark.parametrize("run_id,status", [("", "completed"), ("123", "in_progress")])
